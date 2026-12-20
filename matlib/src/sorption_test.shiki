@@ -1,0 +1,31 @@
+import sorption as s
+import sorption.plot as plots
+
+@test fn adsorption_models() -> Result[Unit, String] {
+  let gas = s.Adsorbate.Nitrogen77K
+  let p = [0.01, 0.03, 0.05, 0.08, 0.10, 0.15, 0.2, 0.25, 0.3]
+  let y = p.iter().map(fn(x: F64) { 200.0 * x / ((1.0 - x) * (1.0 + 99.0 * x)) }).collect()
+  let iso = s.Isotherm.new(p, y, gas, s.IsothermBranch.Adsorption, 0.0)?
+  let b = s.fit_bet(iso, 0.01, 0.3, true)?
+  assert b.rouquerol_passed && (b.c_constant - 100.0).abs() < 1.0e-8
+  assert (b.monolayer_mmol_g - 2.0).abs() < 1.0e-8
+  let lang = s.Isotherm.new(p, p.iter().map(fn(x: F64) { 12.0 * x / (1.0 + 4.0 * x) }).collect(), gas, s.IsothermBranch.Adsorption, 0.0)?
+  assert (s.fit_langmuir(lang, 0.0, 1.0)?.monolayer_mmol_g - 3.0).abs() < 1.0e-8
+  assert (s.fit_sips(lang, 0.0, 1.0)?.n_s - 1.0).abs() < 1e-8
+  assert s.fit_dubinin_radushkevich(lang, 0.0, 1.0, 1.0)?.micropore_volume_cm3_g > 0.0
+  assert s.fit_freundlich(lang, 0.0, 1.0)?.n_inv > 0.0
+  assert !s.fit_bet(iso, 0.15, 0.3, true).is_ok()
+  Ok(())
+}
+@test fn pore_statistics() -> Result[Unit, String] {
+  let gas = s.Adsorbate.Nitrogen77K
+  let (ads, des) = s.split_isotherm_branches([0.2, 0.6, 0.9, 0.75, 0.5, 0.3], [1.0, 2.0, 5.0, 4.0, 3.0, 2.0], gas, 0.0)?
+  assert (s.total_pore_volume_gurvich(ads, 0.4)? - 1.5 * 0.03468).abs() < 1e-10
+  let pores = s.bjh_pore_distribution(des, 0.2, 0.99, s.ThicknessModel.Halsey)?
+  assert pores.total_pore_volume_cm3_g > 0.0 && pores.pore_diameter_nm[0] < pores.pore_diameter_nm[2]
+  assert pores.cumulative_volume_cm3_g[2] == pores.total_pore_volume_cm3_g
+  assert plots.bjh(pores).is_ok() && plots.isotherm(ads).is_ok()
+  assert s.analyze_t_plot(ads, 0.0, 2.0, s.ThicknessModel.HarkinsJura)?.external_surface_area_m2_g > 0.0
+  assert s.kelvin_radius_nm(1.0, gas).is_err()
+  Ok(())
+}

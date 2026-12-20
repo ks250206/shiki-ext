@@ -12,3 +12,15 @@ import signal as sig
   assert (sig.otsu_threshold(d, 256)? - 0.5).abs() < 1e-12
   Ok(())
 }
+
+@test fn polynomial_filter() -> Result[Unit, String] {
+  let x = [0.0, 0.3, 0.8, 2.0, 2.5, 3.1, 4.0]
+  let y = x.iter().map(fn(t: F64) { 5.0 * t * t + 3.0 * t - 2.0 }).collect()
+  let d = sig.savgol_filter_xy(x, y, 5, 2, 1)?
+  let dd = sig.savgol_filter_xy(x, y, 5, 2, 2)?
+  for i in 0..<x.len() {
+    assert (d[i] - 10.0 * x[i] - 3.0).abs() < 1e-9 && (dd[i] - 10.0).abs() < 1e-9
+  }
+  assert sig.savgol_filter_xy(x, y, 4, 2, 1).is_err()
+  Ok(())
+}

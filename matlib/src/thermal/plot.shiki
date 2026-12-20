@@ -6,3 +6,15 @@ pub fn kissinger(result: thermal.Kissinger) -> Result[Array[graph.Panel], String
   let f = result.fit
   graph.comparison("1/T (K⁻¹)", "ln(β/T²)", f.x, f.y, f.predicted)
 }
+
+pub fn dsc(curve: thermal.DscCurve, peak: thermal.DscPeakResult) -> Result[graph.Panel, String] {
+  let x = curve.temp_c.coordinates()
+  let raw = graph.line("DSC", x, curve.heat_flow_mw_mg.coordinates())
+  let baseline = graph.line("Baseline", x, peak.baseline.coordinates())
+  graph.auto_panel("Temperature (°C)", "Heat flow (mW/mg)", [raw, baseline], false, false)
+}
+pub fn tga(curve: thermal.TgaCurve, result: thermal.TgaAnalysis) -> Result[Array[graph.Panel], String] {
+  let a = graph.curve("Temperature (°C)", "Mass (%)", "TGA", curve.temp_c, curve.mass_pct)?
+  let b = graph.curve("Temperature (°C)", "Mass loss (%/°C)", "DTG", curve.temp_c, result.dtg_pct_per_c)?
+  Ok([a, b])
+}

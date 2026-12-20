@@ -1,3 +1,7 @@
+import std.ml
+import science.io
+import science.signal
+import science.integrate
 import science
 import std.constants
 
@@ -28,4 +32,311 @@ pub fn kissinger(rate_k_min: Array[F64], peak_k: Array[Quantity[F64, Kelvin]]) -
     return Err("expected positive activation energy")
   }
   Ok(Kissinger { activation_kj_mol: ea, fit: fit })
+}
+
+fn validate(temp: Array[F64], data: Array[F64], rate: F64) -> Result[Unit, String] {
+  if !(temp.len() >= 2 && temp.len() == data.len() && rate > 0.0 && rate.is_finite()) {
+    return Err("expected paired samples and positive finite heating rate")
+  }
+  for i in 0..<temp.len() {
+    if !(temp[i].is_finite() && temp[i] > -273.15 && data[i].is_finite()) || (i > 0 && temp[i] <= temp[i - 1]) {
+      return Err("expected finite heating curve with increasing temperature")
+    }
+  }
+  Ok(())
+}
+
+pub struct TgaCurve { pub temp_c: Array[F64], pub mass_pct: Array[F64], pub heating_rate_k_min: F64 }
+impl TgaCurve {
+  pub fn new(temp_c: Array[F64], mass_pct: Array[F64], rate: F64) -> Result[Self, String] {
+    validate(temp_c, mass_pct, rate)?
+    Ok(TgaCurve { temp_c: temp_c, mass_pct: mass_pct, heating_rate_k_min: rate })
+  }
+  pub fn from_mass_mg(temp_c: Array[F64], mass_mg: Array[F64], rate: F64, initial_mass_mg: Option[F64]) -> Result[Self, String] {
+    if mass_mg.is_empty() {
+      return Err("empty mass record")
+    }
+    let m = initial_mass_mg.unwrap_or(mass_mg[0])
+    if !(m > 0.0 && m.is_finite()) {
+      return Err("invalid initial mass")
+    }
+    TgaCurve.new(temp_c, mass_mg.iter().map(fn(v: F64) { 100.0 * (v / m) }).collect(), rate)
+  }
+  pub fn length(self: Self) -> Int { self.temp_c.len() }
+}
+
+pub struct DscCurve { pub temp_c: Array[F64], pub heat_flow_mw_mg: Array[F64], pub heating_rate_k_min: F64, pub endo_up: Bool }
+impl DscCurve {
+  pub fn new(temp_c: Array[F64], heat_flow_mw_mg: Array[F64], rate: F64, endo_up: Bool) -> Result[Self, String] {
+    validate(temp_c, heat_flow_mw_mg, rate)?
+    Ok(DscCurve { temp_c: temp_c, heat_flow_mw_mg: heat_flow_mw_mg, heating_rate_k_min: rate, endo_up: endo_up })
+  }
+  pub fn length(self: Self) -> Int { self.temp_c.len() }
+}
+pub fn parse_dsc_xy(text: String, rate: F64, endo_up: Bool) -> Result[DscCurve, String] {
+  let (x, y) = io.parse_xy_columns(text, 0, 1)?
+  DscCurve.new(x, y, rate, endo_up)
+}
+pub fn parse_tga_xy(text: String, rate: F64, is_mass_mg: Bool) -> Result[TgaCurve, String] {
+  let (x, y) = io.parse_xy_columns(text, 0, 1)?
+  if is_mass_mg { TgaCurve.from_mass_mg(x, y, rate, None) } else { TgaCurve.new(x, y, rate) }
+}
+pub fn crystallinity_percent(fusion: F64, reference: F64, cold_crystallization: F64) -> Result[F64, String] {
+  if !(reference.is_finite() && reference > 0.0 && fusion.is_finite() && cold_crystallization.is_finite()) {
+    return Err("invalid enthalpy in J/g")
+  }
+  Ok(100.0 * (fusion.abs() - cold_crystallization.abs()) / reference)
+}
+/// Sapphire reference method. Use unnormalized heat flows in mW and masses in mg.
+pub fn compute_specific_heat_cp(sample: Array[F64], blank: Array[F64], sapphire: Array[F64], sapphire_cp: Array[F64], mass: F64, reference_mass: F64) -> Result[Array[F64], String] {
+  let n = sample.len()
+  if n == 0 || n != blank.len() || n != sapphire.len() || n != sapphire_cp.len() || !(mass > 0.0 && reference_mass > 0.0 && mass.is_finite() && reference_mass.is_finite()) {
+    return Err("invalid reference measurement")
+  }
+  let mut out: Array[F64] = []
+  for i in 0..<n {
+    let denom = sapphire[i] - blank[i]
+    if !(sapphire_cp[i] > 0.0 && denom.abs() > 1e-15 && denom.is_finite()) {
+      return Err("invalid sapphire calibration")
+    }
+    let cp = sapphire_cp[i] * (reference_mass / mass) * ((sample[i] - blank[i]) / denom)
+    if !cp.is_finite() {
+      return Err("nonfinite heat capacity")
+    }
+    out = out.push(cp)
+  }
+  Ok(out)
+}
+
+/// Positive DTG denotes mass loss per degree Celsius.
+pub fn compute_dtg(c: TgaCurve, window: Int, degree: Int) -> Result[Array[F64], String] {
+  validate(c.temp_c, c.mass_pct, c.heating_rate_k_min)?
+  let dydt = signal.savgol_filter_xy(c.temp_c, c.mass_pct, window, degree, 1)?
+  Ok(dydt.iter().map(fn(v: F64) { -v }).collect())
+}
+
+pub struct TgaStep { pub onset_c: F64, pub peak_dtg_c: F64, pub endset_c: F64, pub mass_loss_pct: F64, pub max_dtg_pct_per_c: F64 }
+pub struct TgaAnalysis { pub dtg_pct_per_c: Array[F64], pub steps: Array[TgaStep], pub total_mass_loss_pct: F64, pub residual_mass_pct: F64 }
+
+/// Segment loss peaks at a fraction of the maximum DTG and estimate baseline intersections by tangents.
+pub fn analyze_tga(curve: TgaCurve, window: Int, min_step_loss_pct: F64, threshold_fraction: F64) -> Result[TgaAnalysis, String] {
+  if !(threshold_fraction > 0.0 && threshold_fraction < 1.0 && min_step_loss_pct >= 0.0 && min_step_loss_pct.is_finite()) {
+    return Err("invalid TGA thresholds")
+  }
+  let d = compute_dtg(curve, window, 2)?
+  let t = curve.temp_c
+  let y = curve.mass_pct
+  let n = t.len()
+  let mut peak = 0.0
+  for v in d { peak = peak.max(v) }
+  let threshold = peak * threshold_fraction
+  let mut indices: Array[Int] = []
+  for i in 0..<n {
+    if d[i] > 0.0 && d[i] >= threshold && (i == 0 || d[i] > d[i - 1]) && (i == n - 1 || d[i] >= d[i + 1]) { indices = indices.push(i) }
+  }
+  let mut steps: Array[TgaStep] = []
+  for p in indices {
+    let mut lo = p
+    let mut hi = p
+    let tail = 0.005 * d[p]
+    while lo > 0 && d[lo] > tail && d[lo - 1] <= d[lo] + 1e-12 { lo -= 1 }
+    while hi + 1 < n && d[hi] > tail && d[hi + 1] <= d[hi] + 1e-12 { hi += 1 }
+    let loss = y[lo] - y[hi]
+    if loss < min_step_loss_pct { continue }
+    let onset = t[p] - (y[lo] - y[p]) / d[p]
+    let endset = t[p] + (y[p] - y[hi]) / d[p]
+    steps = steps.push(TgaStep { onset_c: onset, peak_dtg_c: t[p], endset_c: endset, mass_loss_pct: loss, max_dtg_pct_per_c: d[p] })
+  }
+  Ok(TgaAnalysis { dtg_pct_per_c: d, steps: steps, total_mass_loss_pct: y[0] - y[n - 1], residual_mass_pct: y[n - 1] })
+}
+
+pub struct IsoconversionalResult {
+  pub alpha: Array[F64], pub ea_ofw_kj_mol: Array[F64], pub ea_kas_kj_mol: Array[F64], pub r2_ofw: Array[F64], pub r2_kas: Array[F64],
+}
+/// First crossing of each fractional mass loss. OFW uses the Doyle factor for natural logarithms.
+pub fn isoconversional_analysis(curves: Array[TgaCurve], alphas: Array[F64]) -> Result[IsoconversionalResult, String] {
+  if curves.len() < 3 || alphas.is_empty() {
+    return Err("expected three or more curves and at least one conversion")
+  }
+  let mut ofw: Array[F64] = []
+  let mut kas: Array[F64] = []
+  let mut ro: Array[F64] = []
+  let mut rk: Array[F64] = []
+  for alpha in alphas {
+    if !(alpha > 0.0 && alpha < 1.0) {
+      return Err("conversion must be in (0,1)")
+    }
+    let mut x: Array[F64] = []
+    let mut y: Array[F64] = []
+    let mut z: Array[F64] = []
+    for curve in curves {
+      let t = curve.temp_c
+      let m = curve.mass_pct
+      validate(t, m, curve.heating_rate_k_min)?
+      let loss = m[0] - m[m.len() - 1]
+      if loss <= 0.0 {
+        return Err("expected net mass loss")
+      }
+      let target = m[0] - alpha * loss
+      let mut i = 1
+      while i < m.len() && m[i] > target { i += 1 }
+      if i == m.len() || m[i] >= m[i - 1] {
+        return Err("missing mass crossing")
+      }
+      let kelvin = t[i - 1] + 273.15 + (t[i] - t[i - 1]) * (m[i - 1] - target) / (m[i - 1] - m[i])
+      let log_rate = curve.heating_rate_k_min.ln()
+      x = x.push(1.0 / kelvin)
+      y = y.push(log_rate)
+      z = z.push(log_rate - 2.0 * kelvin.ln())
+    }
+    let a = science.line(x, y)?
+    let b = science.line(x, z)?
+    if a.slope >= 0.0 || b.slope >= 0.0 {
+      return Err("nonpositive activation energy")
+    }
+    let gas = constants.R().value() / 1000.0
+    ofw = ofw.push(-a.slope * gas / 1.052)
+    kas = kas.push(-b.slope * gas)
+    ro = ro.push(ml.r2(y, a.predicted)?)
+    rk = rk.push(ml.r2(z, b.predicted)?)
+  }
+  Ok(IsoconversionalResult { alpha: alphas, ea_ofw_kj_mol: ofw, ea_kas_kj_mol: kas, r2_ofw: ro, r2_kas: rk })
+}
+
+pub struct DscPeakResult {
+  pub onset_c: F64, pub peak_c: F64, pub endset_c: F64, pub enthalpy_j_g: F64, pub is_endothermic: Bool, pub baseline: Array[F64],
+}
+pub struct GlassTransitionResult {
+  pub tg_midpoint_c: F64, pub tg_onset_c: F64, pub tg_endset_c: F64, pub delta_cp_j_g_k: F64,
+}
+
+fn region(c: DscCurve, lo: F64, hi: F64) -> Result[(Int, Array[F64], Array[F64]), String] {
+  validate(c.temp_c, c.heat_flow_mw_mg, c.heating_rate_k_min)?
+  let mut start = 0
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<c.length() {
+    let t = c.temp_c[i]
+    if t < lo { start += 1 }
+    if t >= lo && t <= hi {
+      x = x.push(t)
+      let q = c.heat_flow_mw_mg[i]
+      y = y.push(if c.endo_up { q } else { -q })
+    }
+  }
+  if x.len() < 5 {
+    return Err("expected at least five samples in the DSC region")
+  }
+  Ok((start, x, y))
+}
+fn end_fit(x: Array[F64], y: Array[F64], right: Bool) -> Result[science.Line, String] {
+  let n = x.len()
+  let k = (n / 6).max(2)
+  let i = if right { n - k } else { 0 }
+  science.line(x.slice(i, i + k).unwrap_or([]), y.slice(i, i + k).unwrap_or([]))
+}
+fn eval_line(f: science.Line, x: F64) -> F64 { f.slope * x + f.intercept }
+
+pub fn analyze_glass_transition(curve: DscCurve, lo: F64, hi: F64) -> Result[GlassTransitionResult, String] {
+  let (_, x, q) = region(curve, lo, hi)?
+  let a = end_fit(x, q, false)?
+  let b = end_fit(x, q, true)?
+  let n = x.len()
+  let derivative = signal.savgol_filter_xy(x, q, 5, 2, 1)?
+  let mut peak = 1
+  let mid = x[n / 2]
+  let sign = if eval_line(b, mid) > eval_line(a, mid) { 1.0 } else { -1.0 }
+  for i in 1..<(n - 1) { if sign * derivative[i] > sign * derivative[peak] { peak = i } }
+  let t = x[peak]
+  let g = derivative[peak]
+  if sign * (g - a.slope) <= 1e-12 || sign * (g - b.slope) <= 1e-12 {
+    return Err("unresolved glass transition")
+  }
+  let left = t + (eval_line(a, t) - q[peak]) / (g - a.slope)
+  let right = t + (eval_line(b, t) - q[peak]) / (g - b.slope)
+  if left >= right {
+    return Err("inconsistent transition baselines")
+  }
+  let mut best = hi - lo
+  let mut midpoint = t
+  let mut prev = 0.0
+  for i in 0..<n {
+    let d = q[i] - 0.5 * (eval_line(a, x[i]) + eval_line(b, x[i]))
+    if i > 0 && prev * d <= 0.0 && d != prev {
+      let crossing = x[i - 1] - prev * (x[i] - x[i - 1]) / (d - prev)
+      if (crossing - t).abs() < best { best = (crossing - t).abs()
+        midpoint = crossing
+      }
+    }
+    prev = d
+  }
+  let cp = (eval_line(b, midpoint) - eval_line(a, midpoint)) * 60.0 / curve.heating_rate_k_min
+  Ok(GlassTransitionResult { tg_midpoint_c: midpoint, tg_onset_c: left, tg_endset_c: right, delta_cp_j_g_k: cp })
+}
+
+fn peak_baseline(t: Array[F64], q: Array[F64], sigmoidal: Bool) -> Result[Array[F64], String] {
+  let last = t.len() - 1
+  let slope = (q[last] - q[0]) / (t[last] - t[0])
+  let mut base = t.iter().map(fn(v: F64) { q[0] + slope * (v - t[0]) }).collect()
+  if !sigmoidal {
+    return Ok(base)
+  }
+  let a = end_fit(t, q, false)?
+  let b = end_fit(t, q, true)?
+  for _ in 0..<100 {
+    let mut area = [0.0]
+    for i in 1..<t.len() {
+      let increment = 0.5 * (t[i] - t[i - 1]) * ((q[i] - base[i]) + (q[i - 1] - base[i - 1]))
+      area = area.push(area[i - 1] + increment)
+    }
+    if area[last].abs() < 1e-16 {
+      return Err("zero area in sigmoidal baseline")
+    }
+    let mut change = 0.0
+    for i in 0..<t.len() {
+      let f = (area[i] / area[last]).max(0.0).min(1.0)
+      let next = (1.0 - f) * (q[0] + a.slope * (t[i] - t[0])) + f * (q[last] + b.slope * (t[i] - t[last]))
+      change = change.max((next - base[i]).abs())
+      base[i] = next
+    }
+    if change < 1e-10 {
+      return Ok(base)
+    }
+  }
+  Err("sigmoidal baseline did not converge")
+}
+
+/// Integrate signed excess heat flow, returning positive enthalpy for an endotherm.
+pub fn analyze_dsc_peak(curve: DscCurve, lo: F64, hi: F64, sigmoidal: Bool) -> Result[DscPeakResult, String] {
+  let (start, t, q) = region(curve, lo, hi)?
+  let base = peak_baseline(t, q, sigmoidal)?
+  let mut baseline = curve.heat_flow_mw_mg
+  let mut y: Array[F64] = []
+  for i in 0..<q.len() {
+    y = y.push(q[i] - base[i])
+    baseline[i + start] = if curve.endo_up { base[i] } else { -base[i] }
+  }
+  let area = integrate.simpson(y, t)? * 60.0 / curve.heating_rate_k_min
+  if area == 0.0 || !area.is_finite() {
+    return Err("invalid peak area")
+  }
+  let sign = if area > 0.0 { 1.0 } else { -1.0 }
+  let mut peak = 0
+  for i in 1..<t.len() { if sign * y[i] > sign * y[peak] { peak = i } }
+  let last = t.len() - 1
+  if peak == 0 || peak == last {
+    return Err("peak outside the DSC region")
+  }
+  let d = signal.savgol_filter_xy(t, y, 5, 2, 1)?
+  let mut a = 0
+  let mut b = last
+  for i in 0..<peak { if sign * d[i] > sign * d[a] { a = i } }
+  for i in (peak + 1)..<t.len() { if sign * d[i] < sign * d[b] { b = i } }
+  let left = if sign * d[a] > 0.0 { (t[a] - y[a] / d[a]).max(t[0]) } else { t[0] }
+  let right = if sign * d[b] < 0.0 { (t[b] - y[b] / d[b]).min(t[last]) } else { t[last] }
+  let p = peak
+  let up = (y[p] - y[p - 1]) / (t[p] - t[p - 1])
+  let down = (y[p + 1] - y[p]) / (t[p + 1] - t[p])
+  let center = if up != down { 0.5 * (t[p - 1] + t[p]) - 0.5 * up * (t[p + 1] - t[p - 1]) / (down - up) } else { t[p] }
+  Ok(DscPeakResult { onset_c: left, peak_c: center, endset_c: right, enthalpy_j_g: area, is_endothermic: area > 0.0, baseline: baseline })
 }

@@ -1307,12 +1307,253 @@ pub struct Tafel {
 }
 ```
 
+### `TafelResult`
+
+```shiki
+pub struct TafelResult {
+  pub tafel_slope_mv_dec: F64, pub exchange_current_density: F64, pub transfer_coeff: F64, pub intercept_v: F64, pub r_squared: F64, pub model: Tafel,
+}
+```
+
+### `ButlerVolmerResult`
+
+```shiki
+pub struct ButlerVolmerResult { pub j0_ma_cm2: F64, pub alpha_anodic: F64, pub alpha_cathodic: F64, pub r_squared: F64, pub converged: Bool, pub y_calc: Array[F64] }
+```
+
+### `CvScan`
+
+```shiki
+pub struct CvScan {
+  pub potential_v: Array[F64], pub current_a: Array[F64], pub scan_rate_v_s: F64,
+  invariant potential_v.len() == current_a.len() && potential_v.len() >= 2 && scan_rate_v_s > 0.0
+}
+```
+
+### `CvPeakAnalysis`
+
+```shiki
+pub struct CvPeakAnalysis {
+  pub e_pa_v: F64, pub i_pa_a: F64, pub e_pc_v: F64, pub i_pc_a: F64, pub delta_ep_v: F64, pub e_half_v: F64, pub peak_current_ratio: F64,
+}
+```
+
+### `RandlesSevcikResult`
+
+```shiki
+pub struct RandlesSevcikResult { pub diffusion_cm2_s: F64, pub slope_a_sqrt_s_v: F64, pub intercept_a: F64, pub r_squared: F64 }
+```
+
+### `DunnAnalysisResult`
+
+```shiki
+pub struct DunnAnalysisResult { pub potential_v: F64, pub k1_capacitive: F64, pub k2_diffusive: F64, pub capacitive_fractions: Array[F64], pub r_squared: F64 }
+```
+
+### `GittPulse`
+
+```shiki
+pub struct GittPulse { pub tau_s: F64, pub delta_e_s_v: F64, pub delta_e_t_v: F64, pub time_s: Array[F64], pub voltage_v: Array[F64] }
+```
+
+### `GittResult`
+
+```shiki
+pub struct GittResult { pub diffusion_cm2_s: F64, pub sqrt_t_slope_v_s_half: F64, pub sqrt_t_r_squared: F64 }
+```
+
+### `HalfCycle`
+
+```shiki
+pub struct HalfCycle {
+  pub voltage_v: Array[F64], pub capacity_mah_g: Array[F64],
+  invariant voltage_v.len() == capacity_mah_g.len() && voltage_v.len() >= 2
+}
+```
+
+### `CycleData`
+
+```shiki
+pub struct CycleData { pub cycle_number: Int, pub charge: HalfCycle, pub discharge: HalfCycle }
+```
+
+### `CycleMetrics`
+
+```shiki
+pub struct CycleMetrics {
+  pub cycle_number: Int, pub charge_capacity_mah_g: F64, pub discharge_capacity_mah_g: F64, pub coulombic_efficiency_pct: F64,
+  pub charge_energy_wh_kg: F64, pub discharge_energy_wh_kg: F64, pub energy_efficiency_pct: F64,
+  pub mean_charge_voltage_v: F64, pub mean_discharge_voltage_v: F64, pub voltage_hysteresis_v: F64,
+}
+```
+
+### `CyclingSummary`
+
+```shiki
+pub struct CyclingSummary {
+  pub cycles: Array[CycleMetrics], pub initial_discharge_mah_g: F64, pub final_discharge_mah_g: F64,
+  pub capacity_retention_pct: F64, pub avg_coulombic_efficiency_pct: F64, pub fade_rate_pct_per_cycle: F64,
+}
+```
+
+### `DifferentialCapacity`
+
+```shiki
+pub struct DifferentialCapacity { pub voltage_v: Array[F64], pub dq_dv: Array[F64], pub peak_voltages_v: Array[F64], pub peak_values: Array[F64] }
+```
+
 ### `tafel`
 
 Fit signed overpotential against log₁₀ |j| on one branch. Current density in mA/cm².
 
 ```shiki
 pub fn tafel(overpotential_v: Array[F64], current_ma_cm2: Array[F64]) -> Result[Tafel, String]
+```
+
+### `ir_compensate`
+
+```shiki
+pub fn ir_compensate(potential: Array[F64], current_a: Array[F64], resistance_ohm: F64, fraction: F64) -> Result[Array[F64], String]
+```
+
+### `to_rhe`
+
+```shiki
+pub fn to_rhe(potential_v: F64, ref_vs_she_v: F64, ph: F64, temp_k: F64) -> Result[F64, String]
+```
+
+### `fit_tafel`
+
+```shiki
+pub fn fit_tafel(eta: Array[F64], j: Array[F64], log_min: F64, log_max: F64, temp_k: F64) -> Result[TafelResult, String]
+```
+
+### `overpotential_at_current`
+
+```shiki
+pub fn overpotential_at_current(eta: Array[F64], j: Array[F64], target: F64) -> Result[F64, String]
+```
+
+### `estimate_cdl_ecsa`
+
+```shiki
+pub fn estimate_cdl_ecsa(rates: Array[F64], delta_j: Array[F64], specific_mf_cm2: F64) -> Result[(F64, F64, F64), String]
+```
+
+### `fit_butler_volmer`
+
+```shiki
+pub fn fit_butler_volmer(eta: Array[F64], j: Array[F64], n_electrons: F64, temp_k: F64, constrain_sum_one: Bool) -> Result[ButlerVolmerResult, String]
+```
+
+### `parse_cv_xy`
+
+```shiki
+pub fn parse_cv_xy(text: String, rate: F64) -> Result[CvScan, String]
+```
+
+### `analyze_cv_peaks`
+
+```shiki
+pub fn analyze_cv_peaks(scan: CvScan) -> Result[CvPeakAnalysis, String]
+```
+
+### `fit_randles_sevcik`
+
+```shiki
+pub fn fit_randles_sevcik(rates: Array[F64], currents: Array[F64], electrons: F64, area_cm2: F64, conc_mol_cm3: F64, temp_k: F64) -> Result[RandlesSevcikResult, String]
+```
+
+### `dunn_capacitive_analysis`
+
+```shiki
+pub fn dunn_capacitive_analysis(rates: Array[F64], current: Array[F64], potential_v: F64) -> Result[DunnAnalysisResult, String]
+```
+
+### `power_law_b_value`
+
+```shiki
+pub fn power_law_b_value(rates: Array[F64], current: Array[F64]) -> Result[(F64, F64), String]
+```
+
+### `analyze_gitt_pulse`
+
+```shiki
+pub fn analyze_gitt_pulse(pulse: GittPulse, molar_volume_cm3_mol: F64, active_mass_g: F64, molar_mass_g_mol: F64, area_cm2: F64) -> Result[GittResult, String]
+```
+
+### `parse_half_cycle_xy`
+
+```shiki
+pub fn parse_half_cycle_xy(text: String) -> Result[HalfCycle, String]
+```
+
+### `analyze_cycle`
+
+```shiki
+pub fn analyze_cycle(data: CycleData) -> Result[CycleMetrics, String]
+```
+
+### `analyze_cycling`
+
+```shiki
+pub fn analyze_cycling(data: Array[CycleData]) -> Result[CyclingSummary, String]
+```
+
+### `extract_monotonic_voltage_segment`
+
+```shiki
+pub fn extract_monotonic_voltage_segment(h: HalfCycle, tolerance: F64) -> Result[HalfCycle, String]
+```
+
+### `compute_dqdv`
+
+```shiki
+pub fn compute_dqdv(h: HalfCycle, step: F64, window: Int, degree: Int, tol: F64) -> Result[DifferentialCapacity, String]
+```
+
+### `compute_dvdq`
+
+```shiki
+pub fn compute_dvdq(h: HalfCycle, step: F64, window: Int, degree: Int, tol: F64) -> Result[(Array[F64], Array[F64]), String]
+```
+
+## `matlib.electrochem.CvScan`
+
+### `new`
+
+```shiki
+pub fn new(v: Array[F64], i: Array[F64], rate: F64) -> Result[Self, String]
+```
+
+## `matlib.electrochem.CycleData`
+
+### `new`
+
+```shiki
+pub fn new(cycle_number: Int, charge: HalfCycle, discharge: HalfCycle) -> Self
+```
+
+## `matlib.electrochem.GittPulse`
+
+### `new`
+
+```shiki
+pub fn new(tau: F64, steady: F64, transient: F64, t: Array[F64], v: Array[F64]) -> Result[Self, String]
+```
+
+## `matlib.electrochem.HalfCycle`
+
+### `new`
+
+```shiki
+pub fn new(v: Array[F64], q: Array[F64]) -> Result[Self, String]
+```
+
+### `length`
+
+```shiki
+pub fn length(self: Self) -> Int
 ```
 
 ## `matlib.electrochem.plot`
@@ -1323,6 +1564,18 @@ Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
 pub fn tafel(result: electrochem.Tafel) -> Result[Array[plot.Panel], String]
+```
+
+### `dqdv`
+
+```shiki
+pub fn dqdv(d: electrochem.DifferentialCapacity) -> Result[plot.Panel, String]
+```
+
+### `cv`
+
+```shiki
+pub fn cv(scans: Array[(String, electrochem.CvScan)]) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.elements`
@@ -1891,12 +2144,221 @@ pub fn tauc(result: optics.Tauc) -> Result[Array[plot.Panel], String]
 pub enum Detector { PhotonCounting, Energy }
 ```
 
+### `RamanSpectrum`
+
+```shiki
+pub struct RamanSpectrum {
+  pub shift_cm1: Array[F64], pub intensity: Array[F64], pub laser_nm: F64,
+  invariant shift_cm1.len() == intensity.len() && shift_cm1.len() >= 2 && laser_nm > 0.0
+}
+```
+
+### `RamanPeakShape`
+
+```shiki
+pub enum RamanPeakShape { Gaussian, Lorentzian, PseudoVoigt, BwfFano }
+```
+
+### `RamanPeakSpec`
+
+```shiki
+pub struct RamanPeakSpec {
+  pub name: String, pub shape: RamanPeakShape, pub center: F64, pub amplitude: F64, pub fwhm: F64,
+  pub eta: F64, pub inv_q: F64, pub refine_shape: Bool,
+}
+```
+
+### `GrapheneDefectMetrics`
+
+```shiki
+pub struct GrapheneDefectMetrics { pub id_ig_ratio: F64, pub crystallite_size_la_nm: F64, pub l_d_nm: F64, pub defect_density_cm2: F64 }
+```
+
+### `RamanFitResult`
+
+```shiki
+pub struct RamanFitResult {
+  pub converged: Bool, pub peaks: Array[RamanPeakSpec], pub peak_areas: Array[F64], pub y_calc: Array[F64],
+  pub components: Array[Array[F64]], pub residuals: Array[F64], pub r_squared: F64, pub reduced_chi_sq: F64,
+  pub fit: optimize.LeastSquaresResult,
+}
+```
+
+### `GaussianMapFitResult`
+
+```shiki
+pub struct GaussianMapFitResult {
+  pub amplitudes: Array[F64], pub centers_cm1: Array[F64], pub fwhms_cm1: Array[F64], pub backgrounds: Array[F64], pub backend: String,
+}
+```
+
 ### `temperature`
 
 Estimate temperature from response-corrected Stokes and anti-Stokes intensities.
 
 ```shiki
 pub fn temperature(shift_cm1: F64, stokes: F64, anti_stokes: F64, laser: Quantity[F64, Meter], detector: Detector) -> Result[Quantity[F64, Kelvin], String]
+```
+
+### `shift_grid`
+
+```shiki
+pub fn shift_grid(lo: F64, hi: F64, step: F64) -> Result[Array[F64], String]
+```
+
+### `smooth_savgol`
+
+```shiki
+pub fn smooth_savgol(s: RamanSpectrum, window: Int, degree: Int) -> Result[RamanSpectrum, String]
+```
+
+### `despike_whitaker_hayes`
+
+```shiki
+pub fn despike_whitaker_hayes(s: RamanSpectrum, z_threshold: F64, half_window: Int) -> Result[RamanSpectrum, String]
+```
+
+### `estimate_baseline_asls`
+
+```shiki
+pub fn estimate_baseline_asls(s: RamanSpectrum, lambda: F64, p: F64, iterations: Int) -> Result[Array[F64], String]
+```
+
+### `subtract_baseline_asls`
+
+```shiki
+pub fn subtract_baseline_asls(s: RamanSpectrum, lambda: F64, p: F64) -> Result[RamanSpectrum, String]
+```
+
+### `estimate_baseline_snip`
+
+```shiki
+pub fn estimate_baseline_snip(s: RamanSpectrum, half_window: Int, decreasing: Bool, count_transform: Bool) -> Result[Array[F64], String]
+```
+
+### `subtract_baseline_snip`
+
+```shiki
+pub fn subtract_baseline_snip(s: RamanSpectrum, half_window: Int) -> Result[RamanSpectrum, String]
+```
+
+### `eval_raman_peak`
+
+```shiki
+pub fn eval_raman_peak(p: RamanPeakSpec, x: F64) -> Result[F64, String]
+```
+
+### `simulate_raman`
+
+```shiki
+pub fn simulate_raman(x: Array[F64], peaks: Array[RamanPeakSpec], laser_nm: F64) -> Result[RamanSpectrum, String]
+```
+
+### `graphene_defect_analysis`
+
+Empirical low-defect regime, integrated D and G areas and laser wavelength in nm.
+
+```shiki
+pub fn graphene_defect_analysis(id_area: F64, ig_area: F64, laser_nm: F64) -> Result[GrapheneDefectMetrics, String]
+```
+
+### `silicon_biaxial_stress_mpa`
+
+```shiki
+pub fn silicon_biaxial_stress_mpa(measured: F64, reference: F64) -> F64
+```
+
+### `silicon_uniaxial_stress_mpa`
+
+```shiki
+pub fn silicon_uniaxial_stress_mpa(measured: F64, reference: F64) -> F64
+```
+
+### `fit_raman`
+
+Fit nonnegative peak heights with bounded widths. Parameter errors in fit follow
+center, amplitude, FWHM, then the optional mixture or inverse Fano parameter.
+
+```shiki
+pub fn fit_raman(s: RamanSpectrum, initial: Array[RamanPeakSpec], subtract_baseline: Bool) -> Result[RamanFitResult, String]
+```
+
+### `batch_fit_gaussian_map`
+
+Fit a Gaussian and a constant per pixel on the CPU. Guesses are amplitude, center, FWHM, background.
+
+```shiki
+pub fn batch_fit_gaussian_map(x: Array[F64], spectra: Array[Array[F64]], initial: Array[(F64, F64, F64, F64)], max_iter: Int) -> Result[GaussianMapFitResult, String]
+```
+
+## `matlib.raman.RamanPeakSpec`
+
+### `gaussian`
+
+```shiki
+pub fn gaussian(name: String, center: F64, amplitude: F64, fwhm: F64) -> Self
+```
+
+### `lorentzian`
+
+```shiki
+pub fn lorentzian(name: String, center: F64, amplitude: F64, fwhm: F64) -> Self
+```
+
+### `pseudo_voigt`
+
+```shiki
+pub fn pseudo_voigt(name: String, center: F64, amplitude: F64, fwhm: F64, eta: F64, refine: Bool) -> Self
+```
+
+### `bwf_fano`
+
+```shiki
+pub fn bwf_fano(name: String, center: F64, amplitude: F64, fwhm: F64, inv_q: F64, refine: Bool) -> Self
+```
+
+### `analytic_area`
+
+BWF returns the area of its Lorentzian core. Fit results integrate the full BWF over the measured interval.
+
+```shiki
+pub fn analytic_area(self: Self) -> F64
+```
+
+## `matlib.raman.RamanSpectrum`
+
+### `new`
+
+```shiki
+pub fn new(shift: Array[F64], y: Array[F64], laser_nm: F64) -> Result[Self, String]
+```
+
+### `from_wavelength_nm`
+
+```shiki
+pub fn from_wavelength_nm(wavelength: Array[F64], y: Array[F64], laser_nm: F64) -> Result[Self, String]
+```
+
+### `length`
+
+```shiki
+pub fn length(self: Self) -> Int
+```
+
+### `crop`
+
+```shiki
+pub fn crop(self: Self, lo: F64, hi: F64) -> Result[Self, String]
+```
+
+## `matlib.raman.plot`
+
+### `fit`
+
+Reconstruct the fitted observations from the residuals so that baseline conventions agree.
+
+```shiki
+pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array[plot.Panel], String]
 ```
 
 ## `matlib.sem`
@@ -2138,6 +2600,12 @@ pub fn default() -> Self
 
 ## `matlib.sorption`
 
+### `STP_MOLAR_VOL_CM3`
+
+```shiki
+pub const STP_MOLAR_VOL_CM3: F64 = 22414.0
+```
+
 ### `Bet`
 
 ```shiki
@@ -2149,12 +2617,226 @@ pub struct Bet {
 }
 ```
 
+### `Adsorbate`
+
+Custom fields in order: cross section (nm²), liquid volume (cm³/mol), surface tension (N/m), temperature (K).
+
+```shiki
+pub enum Adsorbate { Nitrogen77K, Argon87K, CarbonDioxide273K, Custom(F64, F64, F64, F64) }
+```
+
+### `IsothermBranch`
+
+```shiki
+pub enum IsothermBranch { Adsorption, Desorption }
+```
+
+### `ThicknessModel`
+
+```shiki
+pub enum ThicknessModel { HarkinsJura, Halsey }
+```
+
+### `Isotherm`
+
+```shiki
+pub struct Isotherm {
+  pub rel_pressure: Array[F64], pub quantity_mmol_g: Array[F64], pub adsorbate: Adsorbate, pub branch: IsothermBranch,
+  invariant rel_pressure.len() == quantity_mmol_g.len() && rel_pressure.len() >= 2
+}
+```
+
+### `BetResult`
+
+```shiki
+pub struct BetResult {
+  pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub c_constant: F64, pub p_min: F64, pub p_max: F64,
+  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: science.Line,
+}
+```
+
+### `LangmuirResult`
+
+```shiki
+pub struct LangmuirResult { pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub b_constant: F64, pub r_squared: F64 }
+```
+
+### `FreundlichResult`
+
+```shiki
+pub struct FreundlichResult { pub k_f: F64, pub n_inv: F64, pub r_squared: F64 }
+```
+
+### `DrResult`
+
+```shiki
+pub struct DrResult { pub micropore_volume_cm3_g: F64, pub characteristic_energy_kj_mol: F64, pub r_squared: F64 }
+```
+
+### `SipsResult`
+
+```shiki
+pub struct SipsResult { pub q_max_mmol_g: F64, pub k_s: F64, pub n_s: F64, pub r_squared: F64, pub converged: Bool }
+```
+
+### `TPlotResult`
+
+```shiki
+pub struct TPlotResult {
+  pub t_nm: Array[F64], pub liquid_vol_cm3_g: Array[F64], pub micropore_volume_cm3_g: F64,
+  pub external_surface_area_m2_g: F64, pub r_squared: F64,
+}
+```
+
+### `BjhResult`
+
+```shiki
+pub struct BjhResult {
+  pub pore_diameter_nm: Array[F64], pub dv_dd_cm3_g_nm: Array[F64], pub dv_dlogd_cm3_g: Array[F64],
+  pub cumulative_volume_cm3_g: Array[F64], pub total_pore_volume_cm3_g: F64, pub mean_pore_diameter_nm: F64, pub total_pore_area_m2_g: F64,
+}
+```
+
 ### `bet`
 
 Supply a single, preselected adsorption branch. No automatic range selection.
 
 ```shiki
 pub fn bet(relative_pressure: Array[F64], uptake_mmol_g: Array[F64], cross_section_nm2: F64) -> Result[Bet, String]
+```
+
+### `parse_isotherm_xy`
+
+```shiki
+pub fn parse_isotherm_xy(text: String, gas: Adsorbate, stp: Bool, branch: IsothermBranch, tol: F64) -> Result[Isotherm, String]
+```
+
+### `split_isotherm_branches`
+
+```shiki
+pub fn split_isotherm_branches(p: Array[F64], q: Array[F64], gas: Adsorbate, tol: F64) -> Result[(Isotherm, Isotherm), String]
+```
+
+### `fit_bet`
+
+Inspect all contiguous subranges in the requested interval if automatic selection is enabled.
+
+```shiki
+pub fn fit_bet(iso: Isotherm, p_min: F64, p_max: F64, auto_rouquerol: Bool) -> Result[BetResult, String]
+```
+
+### `fit_langmuir`
+
+```shiki
+pub fn fit_langmuir(iso: Isotherm, p_min: F64, p_max: F64) -> Result[LangmuirResult, String]
+```
+
+### `fit_freundlich`
+
+```shiki
+pub fn fit_freundlich(iso: Isotherm, p_min: F64, p_max: F64) -> Result[FreundlichResult, String]
+```
+
+### `fit_dubinin_radushkevich`
+
+```shiki
+pub fn fit_dubinin_radushkevich(iso: Isotherm, p_min: F64, p_max: F64, beta: F64) -> Result[DrResult, String]
+```
+
+### `fit_sips`
+
+```shiki
+pub fn fit_sips(iso: Isotherm, p_min: F64, p_max: F64) -> Result[SipsResult, String]
+```
+
+### `kelvin_radius_nm`
+
+```shiki
+pub fn kelvin_radius_nm(p: F64, gas: Adsorbate) -> Result[F64, String]
+```
+
+### `statistical_thickness_nm`
+
+```shiki
+pub fn statistical_thickness_nm(p: F64, model: ThicknessModel) -> Result[F64, String]
+```
+
+### `total_pore_volume_gurvich`
+
+```shiki
+pub fn total_pore_volume_gurvich(iso: Isotherm, p_ref: F64) -> Result[F64, String]
+```
+
+### `analyze_t_plot`
+
+```shiki
+pub fn analyze_t_plot(iso: Isotherm, t_min_nm: F64, t_max_nm: F64, model: ThicknessModel) -> Result[TPlotResult, String]
+```
+
+### `bjh_pore_distribution`
+
+Cylindrical BJH model. Correct the desorbed volume for thinning of films on larger pores.
+
+```shiki
+pub fn bjh_pore_distribution(iso: Isotherm, p_min: F64, p_max: F64, model: ThicknessModel) -> Result[BjhResult, String]
+```
+
+## `matlib.sorption.Adsorbate`
+
+### `cross_section_nm2`
+
+```shiki
+pub fn cross_section_nm2(self: Self) -> F64
+```
+
+### `liquid_molar_vol_cm3_mol`
+
+```shiki
+pub fn liquid_molar_vol_cm3_mol(self: Self) -> F64
+```
+
+### `surface_tension_n_m`
+
+```shiki
+pub fn surface_tension_n_m(self: Self) -> F64
+```
+
+### `temperature_k`
+
+```shiki
+pub fn temperature_k(self: Self) -> F64
+```
+
+## `matlib.sorption.Isotherm`
+
+### `new`
+
+```shiki
+pub fn new(x: Array[F64], q: Array[F64], gas: Adsorbate, branch: IsothermBranch, tol: F64) -> Result[Self, String]
+```
+
+### `from_cm3_stp_g`
+
+```shiki
+pub fn from_cm3_stp_g(x: Array[F64], q: Array[F64], gas: Adsorbate, branch: IsothermBranch, tol: F64) -> Result[Self, String]
+```
+
+### `length`
+
+```shiki
+pub fn length(self: Self) -> Int
+```
+
+### `liquid_volume_cm3_g`
+
+```shiki
+pub fn liquid_volume_cm3_g(self: Self) -> Array[F64]
+```
+
+### `quantity_cm3_stp_g`
+
+```shiki
+pub fn quantity_cm3_stp_g(self: Self) -> Array[F64]
 ```
 
 ## `matlib.sorption.plot`
@@ -2165,6 +2847,18 @@ Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
 pub fn bet(result: sorption.Bet) -> Result[Array[plot.Panel], String]
+```
+
+### `isotherm`
+
+```shiki
+pub fn isotherm(iso: sorption.Isotherm) -> Result[plot.Panel, String]
+```
+
+### `bjh`
+
+```shiki
+pub fn bjh(result: sorption.BjhResult) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.spectroscopy`
@@ -2598,12 +3292,158 @@ pub struct Kissinger {
 }
 ```
 
+### `TgaCurve`
+
+```shiki
+pub struct TgaCurve { pub temp_c: Array[F64], pub mass_pct: Array[F64], pub heating_rate_k_min: F64 }
+```
+
+### `DscCurve`
+
+```shiki
+pub struct DscCurve { pub temp_c: Array[F64], pub heat_flow_mw_mg: Array[F64], pub heating_rate_k_min: F64, pub endo_up: Bool }
+```
+
+### `TgaStep`
+
+```shiki
+pub struct TgaStep { pub onset_c: F64, pub peak_dtg_c: F64, pub endset_c: F64, pub mass_loss_pct: F64, pub max_dtg_pct_per_c: F64 }
+```
+
+### `TgaAnalysis`
+
+```shiki
+pub struct TgaAnalysis { pub dtg_pct_per_c: Array[F64], pub steps: Array[TgaStep], pub total_mass_loss_pct: F64, pub residual_mass_pct: F64 }
+```
+
+### `IsoconversionalResult`
+
+```shiki
+pub struct IsoconversionalResult {
+  pub alpha: Array[F64], pub ea_ofw_kj_mol: Array[F64], pub ea_kas_kj_mol: Array[F64], pub r2_ofw: Array[F64], pub r2_kas: Array[F64],
+}
+```
+
+### `DscPeakResult`
+
+```shiki
+pub struct DscPeakResult {
+  pub onset_c: F64, pub peak_c: F64, pub endset_c: F64, pub enthalpy_j_g: F64, pub is_endothermic: Bool, pub baseline: Array[F64],
+}
+```
+
+### `GlassTransitionResult`
+
+```shiki
+pub struct GlassTransitionResult {
+  pub tg_midpoint_c: F64, pub tg_onset_c: F64, pub tg_endset_c: F64, pub delta_cp_j_g_k: F64,
+}
+```
+
 ### `kissinger`
 
 Fit ln(β/T²) against 1/T from three or more runs. Rates in K/min, peaks in K.
 
 ```shiki
 pub fn kissinger(rate_k_min: Array[F64], peak_k: Array[Quantity[F64, Kelvin]]) -> Result[Kissinger, String]
+```
+
+### `parse_dsc_xy`
+
+```shiki
+pub fn parse_dsc_xy(text: String, rate: F64, endo_up: Bool) -> Result[DscCurve, String]
+```
+
+### `parse_tga_xy`
+
+```shiki
+pub fn parse_tga_xy(text: String, rate: F64, is_mass_mg: Bool) -> Result[TgaCurve, String]
+```
+
+### `crystallinity_percent`
+
+```shiki
+pub fn crystallinity_percent(fusion: F64, reference: F64, cold_crystallization: F64) -> Result[F64, String]
+```
+
+### `compute_specific_heat_cp`
+
+Sapphire reference method. Use unnormalized heat flows in mW and masses in mg.
+
+```shiki
+pub fn compute_specific_heat_cp(sample: Array[F64], blank: Array[F64], sapphire: Array[F64], sapphire_cp: Array[F64], mass: F64, reference_mass: F64) -> Result[Array[F64], String]
+```
+
+### `compute_dtg`
+
+Positive DTG denotes mass loss per degree Celsius.
+
+```shiki
+pub fn compute_dtg(c: TgaCurve, window: Int, degree: Int) -> Result[Array[F64], String]
+```
+
+### `analyze_tga`
+
+Segment loss peaks at a fraction of the maximum DTG and estimate baseline intersections by tangents.
+
+```shiki
+pub fn analyze_tga(curve: TgaCurve, window: Int, min_step_loss_pct: F64, threshold_fraction: F64) -> Result[TgaAnalysis, String]
+```
+
+### `isoconversional_analysis`
+
+First crossing of each fractional mass loss. OFW uses the Doyle factor for natural logarithms.
+
+```shiki
+pub fn isoconversional_analysis(curves: Array[TgaCurve], alphas: Array[F64]) -> Result[IsoconversionalResult, String]
+```
+
+### `analyze_glass_transition`
+
+```shiki
+pub fn analyze_glass_transition(curve: DscCurve, lo: F64, hi: F64) -> Result[GlassTransitionResult, String]
+```
+
+### `analyze_dsc_peak`
+
+Integrate signed excess heat flow, returning positive enthalpy for an endotherm.
+
+```shiki
+pub fn analyze_dsc_peak(curve: DscCurve, lo: F64, hi: F64, sigmoidal: Bool) -> Result[DscPeakResult, String]
+```
+
+## `matlib.thermal.DscCurve`
+
+### `new`
+
+```shiki
+pub fn new(temp_c: Array[F64], heat_flow_mw_mg: Array[F64], rate: F64, endo_up: Bool) -> Result[Self, String]
+```
+
+### `length`
+
+```shiki
+pub fn length(self: Self) -> Int
+```
+
+## `matlib.thermal.TgaCurve`
+
+### `new`
+
+```shiki
+pub fn new(temp_c: Array[F64], mass_pct: Array[F64], rate: F64) -> Result[Self, String]
+```
+
+### `from_mass_mg`
+
+```shiki
+pub fn from_mass_mg(temp_c: Array[F64], mass_mg: Array[F64], rate: F64, initial_mass_mg: Option[F64]) -> Result[Self, String]
+```
+
+### `length`
+
+```shiki
+pub fn length(self: Self) -> Int
 ```
 
 ## `matlib.thermal.plot`
@@ -2614,6 +3454,18 @@ Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
 pub fn kissinger(result: thermal.Kissinger) -> Result[Array[plot.Panel], String]
+```
+
+### `dsc`
+
+```shiki
+pub fn dsc(curve: thermal.DscCurve, peak: thermal.DscPeakResult) -> Result[plot.Panel, String]
+```
+
+### `tga`
+
+```shiki
+pub fn tga(curve: thermal.TgaCurve, result: thermal.TgaAnalysis) -> Result[Array[plot.Panel], String]
 ```
 
 ## `matlib.thermo`

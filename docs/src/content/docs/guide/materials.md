@@ -144,3 +144,46 @@ fn main() -> Result[Unit, String] effects { Console } {
 任意の弾性行列は `ElasticTensor.from_matrix` に 6 行 6 列の対称行列を渡します。成分順は xx, yy, zz, yz, xz, xy、せん断は工学ひずみ、剛性の単位は GPa です。`is_born_stable` は無応力状態で剛性が正定値かを検査します。`young_extrema_gpa` は球面上でのサンプリングによる近似値です。
 
 `mechanics.analyze_tensile(curve, 0.001, 0.002)` は 0.1% 以下のひずみから直線を求め、これを 0.2% だけ右へ平行移動して耐力を算出します。応力は MPa、ひずみは無次元の比で入力します。測定範囲で交点が得られないときはエラーになります。
+
+## 発熱と吸熱の符号をそろえる
+
+`thermal.DscCurve.new` は温度（°C）、質量で規格化した熱流（mW/mg）、昇温速度（K/min）、吸熱が上向きかを受け取ります。`analyze_dsc_peak` は測定器の表示方向によらず吸熱を正の J/g で返します。ピークの両側に基線が含まれる範囲を指定してください。`compute_specific_heat_cp` は試料、空容器、サファイアの熱流を **質量で割る前の mW** で受け取ります。
+
+熱重量測定の `compute_dtg` は質量減少を正の %/°C とします。温度間隔が不均一でも、各点の周囲の奇数個の測定値から局所多項式を求めます。`isoconversional_analysis` は各転化率に最初に到達した温度を使います。重なり合う反応の分離は行いません。
+
+## ラマンピークを分ける
+
+`raman.RamanSpectrum` は波数シフト（cm⁻¹）を昇順で保持します。ピークを指定するときは中心、**高さ**、半値全幅の順です。`fit_raman` の最後の引数を `true` にするとフィット前に AsLS の背景を差し引きます。ガウス、ローレンツ、擬 Voigt の面積は解析式で求め、非対称な BWF の面積は測定範囲で積分します。マップの一括処理は 1 画素につきガウス形 1 本と定数背景を CPU でフィットします。
+
+## 等温線から比表面積を求める
+
+次は窒素の合成吸着データです。吸着量は mmol/g、横軸は相対圧です。`fit_bet` の最後の引数が `true` の場合は指定範囲内で Rouquerol の条件を満たす区間を探します。
+
+```shiki
+import matlib.sorption
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let p = [0.01, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20, 0.25, 0.30]
+  let q = p.iter().map(fn(x: F64) {
+    200.0 * x / ((1.0 - x) * (1.0 + 99.0 * x))
+  }).collect()
+  let gas = sorption.Adsorbate.Nitrogen77K
+  let branch = sorption.IsothermBranch.Adsorption
+  let iso = sorption.Isotherm.new(p, q, gas, branch, 0.0)?
+  let result = sorption.fit_bet(iso, 0.01, 0.30, true)?
+  println(result.surface_area_m2_g.to_fixed(1).unwrap_or("?") + " m²/g")
+  Ok(())
+}
+```
+
+```text
+195.1 m²/g
+```
+
+吸着と脱着を続けて記録したときは `split_isotherm_branches` で分けます。`bjh_pore_distribution` は円筒細孔を仮定し、大きい細孔から順に吸着膜の薄化を補正します。
+
+## 電圧と容量の微分
+
+`electrochem.HalfCycle.new` には時間順に電圧（V）と比容量（mAh/g）を渡します。`compute_dqdv` は電圧を、`compute_dvdq` は容量を等間隔に補間して微分します。入力の軸が指定した許容幅を超えて反転したときはエラーです。`extract_monotonic_voltage_segment` で切り出す場合は、解析したい充放電区間と一致するか確認してください。
+
+`CvScan` は電流（A）と走査速度（V/s）を使います。Tafel と Butler–Volmer の電流密度は mA/cm² です。GITT で求める拡散係数の単位は cm²/s です。

@@ -6,3 +6,10 @@ pub fn bet(result: sorption.Bet) -> Result[Array[graph.Panel], String] {
   let f = result.fit
   graph.comparison("p/p₀", "p / [n (p₀ − p)] (g/mmol)", f.x, f.y, f.predicted)
 }
+
+pub fn isotherm(iso: sorption.Isotherm) -> Result[graph.Panel, String] {
+  graph.curve("p/p₀", "Uptake (mmol/g)", "Isotherm", iso.rel_pressure, iso.quantity_mmol_g)
+}
+pub fn bjh(result: sorption.BjhResult) -> Result[graph.Panel, String] {
+  graph.curve("Pore diameter (nm)", "dV/dlog₁₀D (cm³/g)", "BJH", result.pore_diameter_nm, result.dv_dlogd_cm3_g)
+}

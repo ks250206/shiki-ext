@@ -1,3 +1,10 @@
+import std.math
+import std.stats
+import std.ml
+import spectroscopy as spec
+import science.signal
+import science.numeric
+import science.optimize
 import std.constants
 
 pub enum Detector { PhotonCounting, Energy }
@@ -25,4 +32,289 @@ pub fn temperature(shift_cm1: F64, stokes: F64, anti_stokes: F64, laser: Quantit
     return Err("invalid temperature")
   }
   Ok(Quantity[F64, Kelvin](t))
+}
+
+pub struct RamanSpectrum {
+  pub shift_cm1: Array[F64], pub intensity: Array[F64], pub laser_nm: F64,
+  invariant shift_cm1.len() == intensity.len() && shift_cm1.len() >= 2 && laser_nm > 0.0
+}
+impl RamanSpectrum {
+  pub fn new(shift: Array[F64], y: Array[F64], laser_nm: F64) -> Result[Self, String] {
+    let s = RamanSpectrum.try_from(shift, y, laser_nm)?
+    if !laser_nm.is_finite() {
+      return Err("invalid laser wavelength")
+    }
+    for i in 0..<shift.len() {
+      if !shift[i].is_finite() || !y[i].is_finite() || (i > 0 && shift[i] <= shift[i - 1]) {
+        return Err("expected finite spectrum ordered by increasing Raman shift")
+      }
+    }
+    Ok(s)
+  }
+  pub fn from_wavelength_nm(wavelength: Array[F64], y: Array[F64], laser_nm: F64) -> Result[Self, String] {
+    if !(laser_nm > 0.0) || !wavelength.iter().all(fn(w: F64) { w > 0.0 && w.is_finite() }) {
+      return Err("invalid wavelength")
+    }
+    RamanSpectrum.new(wavelength.iter().map(fn(w: F64) { 1e7 * (w - laser_nm) / (laser_nm * w) }).collect(), y, laser_nm)
+  }
+  pub fn length(self: Self) -> Int { self.shift_cm1.len() }
+  pub fn crop(self: Self, lo: F64, hi: F64) -> Result[Self, String] {
+    let mut x: Array[F64] = []
+    let mut y: Array[F64] = []
+    for i in 0..<self.length() {
+      if self.shift_cm1[i] >= lo && self.shift_cm1[i] <= hi {
+        x = x.push(self.shift_cm1[i])
+        y = y.push(self.intensity[i])
+      }
+    }
+    RamanSpectrum.new(x, y, self.laser_nm)
+  }
+  fn replace_y(self: Self, y: Array[F64]) -> Result[Self, String] { RamanSpectrum.new(self.shift_cm1, y, self.laser_nm) }
+}
+
+pub fn shift_grid(lo: F64, hi: F64, step: F64) -> Result[Array[F64], String] {
+  if !(step > 0.0 && hi > lo && step.is_finite()) {
+    return Err("invalid shift step or bounds")
+  }
+  let count = ((hi - lo) / step + 1e-10).floor().to_int().unwrap_or(-1)
+  if count < 1 || count >= Int.MAX {
+    return Err("invalid shift grid size")
+  }
+  Ok((0..=count).map(fn(i: Int) { lo + step * i.to_f64() }).collect())
+}
+pub fn smooth_savgol(s: RamanSpectrum, window: Int, degree: Int) -> Result[RamanSpectrum, String] {
+  s.replace_y(signal.savgol_filter_xy(s.shift_cm1, s.intensity, window, degree, 0)?)
+}
+pub fn despike_whitaker_hayes(s: RamanSpectrum, z_threshold: F64, half_window: Int) -> Result[RamanSpectrum, String] {
+  let n = s.length()
+  if !(z_threshold > 0.0 && z_threshold.is_finite() && half_window >= 1 && half_window < n) {
+    return Err("invalid spike filter")
+  }
+  let y = s.intensity
+  let delta = (1..<n).map(fn(i: Int) { y[i] - y[i - 1] }).collect()
+  let med = stats.median(delta)?
+  let mad = stats.median(delta.iter().map(fn(v: F64) { (v - med).abs() }).collect())?
+  let threshold = z_threshold * mad / 0.6744897501960817
+  let mut flagged = (0..<n).map(fn(i: Int) { false }).collect()
+  for i in 1..<(n - 1) {
+    let a = delta[i - 1] - med
+    let b = delta[i] - med
+    flagged[i] = a * b < 0.0 && a.abs() > threshold && b.abs() > threshold
+  }
+  let mut clean = y
+  for i in 1..<(n - 1) {
+    if !flagged[i] { continue }
+    let mut local: Array[F64] = []
+    for j in (i - half_window).max(0)..=(i + half_window).min(n - 1) {
+      if !flagged[j] { local = local.push(y[j]) }
+    }
+    if !local.is_empty() { clean[i] = stats.mean(local)? }
+  }
+  s.replace_y(clean)
+}
+pub fn estimate_baseline_asls(s: RamanSpectrum, lambda: F64, p: F64, iterations: Int) -> Result[Array[F64], String] {
+  Ok(signal.asls(s.intensity, lambda, p, iterations)?.background)
+}
+pub fn subtract_baseline_asls(s: RamanSpectrum, lambda: F64, p: F64) -> Result[RamanSpectrum, String] {
+  s.replace_y(signal.asls(s.intensity, lambda, p, 100)?.corrected)
+}
+pub fn estimate_baseline_snip(s: RamanSpectrum, half_window: Int, decreasing: Bool, count_transform: Bool) -> Result[Array[F64], String] {
+  let n = s.length()
+  if half_window < 1 || half_window > (n - 1) / 2 {
+    return Err("invalid SNIP window")
+  }
+  if decreasing && !count_transform {
+    return Ok(signal.snip(s.intensity, half_window)?.background)
+  }
+  let mut bg = s.intensity
+  if count_transform {
+    for i in 0..<n {
+      if bg[i] < 0.0 {
+        return Err("expected nonnegative photon counts")
+      }
+      bg[i] = math.ln_1p(math.ln_1p((bg[i] + 1.0).sqrt())?)?
+    }
+  }
+  for k in 0..<half_window {
+    let w = if decreasing { half_window - k } else { k + 1 }
+    let previous = bg
+    for i in w..<(n - w) { bg[i] = previous[i].min(0.5 * (previous[i - w] + previous[i + w])) }
+  }
+  if count_transform {
+    for i in 0..<n {
+      let a = math.expm1(math.expm1(bg[i])?)?
+      bg[i] = (a * a - 1.0).max(0.0)
+    }
+  }
+  Ok(bg)
+}
+pub fn subtract_baseline_snip(s: RamanSpectrum, half_window: Int) -> Result[RamanSpectrum, String] {
+  s.replace_y(signal.snip(s.intensity, half_window)?.corrected)
+}
+
+pub enum RamanPeakShape { Gaussian, Lorentzian, PseudoVoigt, BwfFano }
+pub struct RamanPeakSpec {
+  pub name: String, pub shape: RamanPeakShape, pub center: F64, pub amplitude: F64, pub fwhm: F64,
+  pub eta: F64, pub inv_q: F64, pub refine_shape: Bool,
+}
+fn peak(name: String, shape: RamanPeakShape, center: F64, amplitude: F64, fwhm: F64, eta: F64, inv_q: F64, refine: Bool) -> RamanPeakSpec {
+  RamanPeakSpec { name: name, shape: shape, center: center, amplitude: amplitude, fwhm: fwhm, eta: eta, inv_q: inv_q, refine_shape: refine }
+}
+impl RamanPeakSpec {
+  pub fn gaussian(name: String, center: F64, amplitude: F64, fwhm: F64) -> Self { peak(name, Gaussian, center, amplitude, fwhm, 0.0, 0.0, false) }
+  pub fn lorentzian(name: String, center: F64, amplitude: F64, fwhm: F64) -> Self { peak(name, Lorentzian, center, amplitude, fwhm, 1.0, 0.0, false) }
+  pub fn pseudo_voigt(name: String, center: F64, amplitude: F64, fwhm: F64, eta: F64, refine: Bool) -> Self { peak(name, PseudoVoigt, center, amplitude, fwhm, eta, 0.0, refine) }
+  pub fn bwf_fano(name: String, center: F64, amplitude: F64, fwhm: F64, inv_q: F64, refine: Bool) -> Self { peak(name, BwfFano, center, amplitude, fwhm, 1.0, inv_q, refine) }
+  /// BWF returns the area of its Lorentzian core. Fit results integrate the full BWF over the measured interval.
+  pub fn analytic_area(self: Self) -> F64 {
+    let lorentz = 0.5 * math.pi()
+    let gaussian = (math.pi() / (4.0 * math.ln2())).sqrt()
+    let mix = match self.shape { Gaussian => 0.0, PseudoVoigt => self.eta, _ => 1.0 }
+    self.amplitude * self.fwhm * ((1.0 - mix) * gaussian + mix * lorentz)
+  }
+}
+pub fn eval_raman_peak(p: RamanPeakSpec, x: F64) -> Result[F64, String] {
+  match p.shape {
+    Gaussian => spec.gaussian(x, p.amplitude, p.center, p.fwhm),
+    Lorentzian => spec.lorentzian(x, p.amplitude, p.center, p.fwhm),
+    PseudoVoigt => spec.pseudo_voigt(x, p.amplitude, p.center, p.fwhm, p.eta),
+    BwfFano => {
+      if !(p.fwhm > 0.0 && p.fwhm.is_finite()) {
+        return Err("invalid Fano width")
+      }
+      let u = 2.0 * (x - p.center) / p.fwhm
+      let v = 1.0 + p.inv_q * u
+      let y = p.amplitude * v * v / (1.0 + u * u)
+      if !y.is_finite() {
+        return Err("invalid Fano amplitude")
+      }
+      Ok(y)
+    },
+  }
+}
+fn curve(x: Array[F64], peaks: Array[RamanPeakSpec]) -> Result[Array[F64], String] {
+  let mut y: Array[F64] = []
+  for v in x {
+    let mut sum = 0.0
+    for p in peaks { sum += eval_raman_peak(p, v)? }
+    y = y.push(sum)
+  }
+  Ok(y)
+}
+pub fn simulate_raman(x: Array[F64], peaks: Array[RamanPeakSpec], laser_nm: F64) -> Result[RamanSpectrum, String] {
+  RamanSpectrum.new(x, curve(x, peaks)?, laser_nm)
+}
+pub struct GrapheneDefectMetrics { pub id_ig_ratio: F64, pub crystallite_size_la_nm: F64, pub l_d_nm: F64, pub defect_density_cm2: F64 }
+/// Empirical low-defect regime, integrated D and G areas and laser wavelength in nm.
+pub fn graphene_defect_analysis(id_area: F64, ig_area: F64, laser_nm: F64) -> Result[GrapheneDefectMetrics, String] {
+  if !(id_area > 0.0 && ig_area > 0.0 && laser_nm > 0.0) {
+    return Err("expected positive peak areas and wavelength")
+  }
+  let ratio = id_area / ig_area
+  let r = laser_nm.pow(4.0) / ratio
+  if !(r > 0.0 && r.is_finite()) {
+    return Err("invalid defect ratio")
+  }
+  Ok(GrapheneDefectMetrics { id_ig_ratio: ratio, crystallite_size_la_nm: 2.4e-10 * r, l_d_nm: (1.8e-9 * r).sqrt(), defect_density_cm2: 1e14 / (math.pi() * 1.8e-9 * r) })
+}
+pub fn silicon_biaxial_stress_mpa(measured: F64, reference: F64) -> F64 { -250.0 * (measured - reference) }
+pub fn silicon_uniaxial_stress_mpa(measured: F64, reference: F64) -> F64 { -434.0 * (measured - reference) }
+
+pub struct RamanFitResult {
+  pub converged: Bool, pub peaks: Array[RamanPeakSpec], pub peak_areas: Array[F64], pub y_calc: Array[F64],
+  pub components: Array[Array[F64]], pub residuals: Array[F64], pub r_squared: F64, pub reduced_chi_sq: F64,
+  pub fit: optimize.LeastSquaresResult,
+}
+
+fn unpack(initial: Array[RamanPeakSpec], x: Array[F64]) -> Array[RamanPeakSpec] {
+  let mut peaks: Array[RamanPeakSpec] = []
+  let mut i = 0
+  for p in initial {
+    let eta = if p.refine_shape && p.shape == PseudoVoigt { x[i + 3] } else { p.eta }
+    let q = if p.refine_shape && p.shape == BwfFano { x[i + 3] } else { p.inv_q }
+    peaks = peaks.push(peak(p.name, p.shape, x[i], x[i + 1], x[i + 2], eta, q, p.refine_shape))
+    i += if p.refine_shape { 4 } else { 3 }
+  }
+  peaks
+}
+fn parameters(x: Array[F64], peaks: Array[RamanPeakSpec]) -> Result[Array[optimize.Parameter], String] {
+  let lo = x[0]
+  let hi = x[x.len() - 1]
+  let mut params: Array[optimize.Parameter] = []
+  for p in peaks {
+    let r = p.fwhm * 2.0
+    params = params.push(optimize.Parameter.try_from(p.center, (p.center - r).max(lo), (p.center + r).min(hi))?)
+    params = params.push(optimize.Parameter.try_from(p.amplitude, 0.0, 1.0e20)?)
+    params = params.push(optimize.Parameter.try_from(p.fwhm, 1.0e-6, (hi - lo).max(r))?)
+    if p.refine_shape {
+      if p.shape == PseudoVoigt { params = params.push(optimize.Parameter.try_from(p.eta, 0.0, 1.0)?) }
+      else if p.shape == BwfFano { params = params.push(optimize.Parameter.try_from(p.inv_q, -5.0, 5.0)?) }
+      else {
+        return Err("no free shape parameter for this peak")
+      }
+    }
+  }
+  Ok(params)
+}
+
+/// Fit nonnegative peak heights with bounded widths. Parameter errors in fit follow
+/// center, amplitude, FWHM, then the optional mixture or inverse Fano parameter.
+pub fn fit_raman(s: RamanSpectrum, initial: Array[RamanPeakSpec], subtract_baseline: Bool) -> Result[RamanFitResult, String] {
+  let x = s.shift_cm1
+  let observed = if subtract_baseline { subtract_baseline_asls(s, 1e5, 0.01)?.intensity } else { s.intensity }
+  let params = parameters(x, initial)?
+  let fit = optimize.levenberg_marquardt(fn(v: Array[F64]) {
+    let model = curve(x, unpack(initial, v))?
+    Ok((0..<x.len()).map(fn(i: Int) { observed[i] - model[i] }).collect())
+  }, params, 150, 10000)?
+  let peaks = unpack(initial, fit.values)
+  let mut area: Array[F64] = []
+  let mut components: Array[Array[F64]] = []
+  for p in peaks {
+    let y = curve(x, [p])?
+    components = components.push(y)
+    area = area.push(if p.shape == BwfFano { numeric.trapz(y, x)? } else { p.analytic_area() })
+  }
+  let prediction = curve(x, peaks)?
+  let dof = (x.len() - params.len()).max(1).to_f64()
+  Ok(RamanFitResult { converged: fit.converged, peaks: peaks, peak_areas: area, y_calc: prediction, components: components, residuals: fit.residuals, r_squared: ml.r2(observed, prediction)?, reduced_chi_sq: 2.0 * fit.cost / dof, fit: fit })
+}
+pub struct GaussianMapFitResult {
+  pub amplitudes: Array[F64], pub centers_cm1: Array[F64], pub fwhms_cm1: Array[F64], pub backgrounds: Array[F64], pub backend: String,
+}
+/// Fit a Gaussian and a constant per pixel on the CPU. Guesses are amplitude, center, FWHM, background.
+pub fn batch_fit_gaussian_map(x: Array[F64], spectra: Array[Array[F64]], initial: Array[(F64, F64, F64, F64)], max_iter: Int) -> Result[GaussianMapFitResult, String] {
+  if x.len() < 4 || spectra.is_empty() || initial.len() != spectra.len() {
+    return Err("invalid Gaussian map dimensions")
+  }
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || (i > 0 && x[i] <= x[i - 1]) {
+      return Err("expected increasing shifts")
+    }
+  }
+  let mut amplitudes: Array[F64] = []
+  let mut centers: Array[F64] = []
+  let mut widths: Array[F64] = []
+  let mut backgrounds: Array[F64] = []
+  for k in 0..<spectra.len() {
+    let (a, c, w, b) = initial[k]
+    let y = spectra[k]
+    if y.len() != x.len() {
+      return Err("inconsistent map length")
+    }
+    let params = parameters(x, [RamanPeakSpec.gaussian("peak", c, a, w)])?.push(optimize.Parameter.try_from(b, -1e20, 1e20)?)
+    let fit = optimize.levenberg_marquardt(fn(v: Array[F64]) {
+      let mut r: Array[F64] = []
+      for i in 0..<x.len() { r = r.push(y[i] - spec.gaussian(x[i], v[1], v[0], v[2])? - v[3]) }
+      Ok(r)
+    }, params, max_iter, 10 * max_iter + 10)?
+    if !fit.converged {
+      return Err("Gaussian map fit did not converge at pixel " + k.to_string())
+    }
+    amplitudes = amplitudes.push(fit.values[1])
+    centers = centers.push(fit.values[0])
+    widths = widths.push(fit.values[2])
+    backgrounds = backgrounds.push(fit.values[3])
+  }
+  Ok(GaussianMapFitResult { amplitudes: amplitudes, centers_cm1: centers, fwhms_cm1: widths, backgrounds: backgrounds, backend: "cpu" })
 }

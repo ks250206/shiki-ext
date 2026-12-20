@@ -6,3 +6,15 @@ pub fn tafel(result: electrochem.Tafel) -> Result[Array[graph.Panel], String] {
   let f = result.fit
   graph.comparison("log₁₀ |j| (mA/cm²)", "Overpotential (V)", f.x, f.y, f.predicted)
 }
+
+pub fn dqdv(d: electrochem.DifferentialCapacity) -> Result[graph.Panel, String] {
+  graph.curve("Voltage (V)", "dQ/dV (mAh/g/V)", "Differential capacity", d.voltage_v, d.dq_dv)
+}
+pub fn cv(scans: Array[(String, electrochem.CvScan)]) -> Result[graph.Panel, String] {
+  let mut data: Array[graph.Series] = []
+  for entry in scans {
+    let (name, scan) = entry
+    data = data.push(graph.line(name, scan.potential_v.coordinates(), scan.current_a.coordinates()))
+  }
+  graph.auto_panel("Potential (V)", "Current (A)", data, false, false)
+}

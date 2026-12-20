@@ -1,0 +1,45 @@
+import electrochem as e
+import electrochem.plot as charts
+import std.constants
+import std.math
+
+@test fn polarization() -> Result[Unit, String] {
+  let v = math.linspace(-0.1, 0.1, 21)?
+  let f = constants.F().value() / (constants.R().value() * 298.15)
+  let j = v.iter().map(fn(x: F64) { 2.0 * ((0.4 * f * x).exp() - (-0.6 * f * x).exp()) }).collect()
+  let bv = e.fit_butler_volmer(v, j, 1.0, 298.15, true)?
+  assert bv.converged && (bv.j0_ma_cm2 - 2.0).abs() < 1e-6 && (bv.alpha_anodic - 0.4).abs() < 1e-6
+  assert (e.to_rhe(0.0, 0.0, 1.0, 298.15)? - 0.05916).abs() < 1e-5
+  assert e.ir_compensate([2.0, 4.0], [0.5, 1.0], 2.0, 1.0)? == [1.0, 2.0]
+  assert (e.overpotential_at_current([-0.1, -0.3], [-5.0, -15.0], 10.0)? + 0.2).abs() < 1e-9
+  let t = e.fit_tafel([0.0, 0.06, 0.12], [1.0, 10.0, 100.0], 0.0, 2.1, 298.15)?
+  assert (t.tafel_slope_mv_dec - 60.0).abs() < 1e-8
+  Ok(())
+}
+@test fn scan_rates() -> Result[Unit, String] {
+  let scan = e.parse_cv_xy("0 0\n1 2\n0 -1", 0.01)?
+  assert e.analyze_cv_peaks(scan)?.peak_current_ratio == 2.0 && charts.cv([("CV", scan)]).is_ok()
+  let rates = [1.0, 4.0, 9.0]
+  let d = e.dunn_capacitive_analysis(rates, [5.0, 14.0, 27.0], 0.3)?
+  assert (d.k1_capacitive - 2.0).abs() < 1e-8 && (d.k2_diffusive - 3.0).abs() < 1e-8
+  let (b, _) = e.power_law_b_value(rates, [1.0, 2.0, 3.0])?
+  assert (b - 0.5).abs() < 1e-8
+  let (_, roughness, _) = e.estimate_cdl_ecsa(rates, [2.0, 8.0, 18.0], 0.04)?
+  assert (roughness - 25.0).abs() < 1e-8
+  let pulse = e.GittPulse.new(60.0, 0.01, 0.02, [0.0, 1.0, 4.0], [3.0, 3.1, 3.2])?
+  assert (e.analyze_gitt_pulse(pulse, 10.0, 0.01, 100.0, 1.0)?.sqrt_t_slope_v_s_half - 0.1).abs() < 1e-8
+  Ok(())
+}
+@test fn cycling() -> Result[Unit, String] {
+  let a = e.parse_half_cycle_xy("3 0\n4 100")?
+  let b = e.HalfCycle.new([3.9, 2.9], [90.0, 0.0])?
+  let s = e.analyze_cycling([e.CycleData.new(1, a, b)])?
+  assert s.avg_coulombic_efficiency_pct == 90.0 && (s.cycles[0].discharge_energy_wh_kg - 306.0).abs() < 1e-9
+  let c = e.compute_dqdv(a, 0.1, 5, 2, 0.0)?
+  let (_, v) = e.compute_dvdq(a, 10.0, 5, 2, 0.0)?
+  assert (c.dq_dv[5] - 100.0).abs() < 1e-8 && (v[5] - 0.01).abs() < 1e-8
+  assert charts.dqdv(c).is_ok()
+  let mixed = e.HalfCycle.new([2.0, 3.0, 4.0, 3.0], [0.0, 1.0, 2.0, 3.0])?
+  assert e.compute_dqdv(mixed, 0.1, 5, 2, 0.01).is_err() && e.extract_monotonic_voltage_segment(mixed, 0.01)?.length() == 3
+  Ok(())
+}

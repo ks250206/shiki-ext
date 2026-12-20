@@ -1,3 +1,4 @@
+import std.linalg as la
 import std.stats
 pub import std.signal.{Peak, find_peaks, savitzky_golay, PeakOptions, default_peak_options, find_peaks_with, SavitzkyGolayOptions, default_savgol_options, savitzky_golay_with}
 pub import std.dsp.{Biquad, Spectrum, WelchOptions, default_welch_options, butterworth_lowpass, butterworth_highpass, butterworth_bandpass, filter_iir, filtfilt, convolve, correlate, moving_average, median_filter, welch_psd, stft_magnitude, resample_linear}
@@ -290,6 +291,41 @@ pub fn median_filter2d(data: Array[F64], rows: Int, cols: Int, h: Int, w: Int) -
       }
     }
     out = out.push(stats.median(window)?)
+  }
+  Ok(out)
+}
+
+/// Local polynomial derivative on increasing nonuniform abscissas. Shift end windows inside the data.
+pub fn savgol_filter_xy(x: Array[F64], y: Array[F64], window: Int, degree: Int, deriv: Int) -> Result[Array[F64], String] {
+  if window < 1 || window % 2 == 0 || window > x.len() || x.len() != y.len() || degree < 0 || degree >= window || deriv < 0 || deriv > degree {
+    return Err("invalid Savitzky-Golay window or derivative")
+  }
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || !y[i].is_finite() || (i > 0 && x[i] <= x[i - 1]) {
+      return Err("expected increasing finite abscissas and finite values")
+    }
+  }
+  if window == 1 {
+    return Ok(y)
+  }
+  let mut out: Array[F64] = []
+  for i in 0..<x.len() {
+    let start = (i - window / 2).max(0).min(x.len() - window)
+    let scale = (x[start + window - 1] - x[i]).max(x[i] - x[start])
+    let mut rows: Array[Array[F64]] = []
+    for j in start..<(start + window) {
+      let t = (x[j] - x[i]) / scale
+      let mut row = [1.0]
+      for k in 0..<degree { row = row.push(row[k] * t) }
+      rows = rows.push(row)
+    }
+    let poly = la.least_squares(la.from_rows(rows)?, y.slice(start, start + window).unwrap_or([]))?
+    let mut v = poly[deriv]
+    for k in 1..<(deriv + 1) { v *= k.to_f64() / scale }
+    if !v.is_finite() {
+      return Err("nonfinite Savitzky-Golay derivative")
+    }
+    out = out.push(v)
   }
   Ok(out)
 }

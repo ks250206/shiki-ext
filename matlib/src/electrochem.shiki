@@ -1,3 +1,9 @@
+import std.constants
+import std.ml
+import std.stats
+import science.signal
+import science.io
+import science.optimize
 import science
 import std.math
 
@@ -28,4 +34,360 @@ pub fn tafel(overpotential_v: Array[F64], current_ma_cm2: Array[F64]) -> Result[
     return Err("invalid Tafel parameters")
   }
   Ok(Tafel { slope_mv_dec: 1000.0 * fit.slope, exchange_ma_cm2: exchange, fit: fit })
+}
+
+fn pairs(x: Array[F64], y: Array[F64]) -> Bool {
+  x.len() == y.len() && x.len() >= 2 && x.iter().all(fn(v: F64) { v.is_finite() }) && y.iter().all(fn(v: F64) { v.is_finite() })
+}
+fn positive(v: F64) -> Bool { v.is_finite() && v > 0.0 }
+fn score(f: science.Line) -> Result[F64, String] {
+  if f.y.iter().all(fn(v: F64) { v == f.y[0] }) {
+    return Ok(1.0)
+  }
+  ml.r2(f.y, f.predicted)
+}
+pub fn ir_compensate(potential: Array[F64], current_a: Array[F64], resistance_ohm: F64, fraction: F64) -> Result[Array[F64], String] {
+  if !pairs(potential, current_a) || !(resistance_ohm >= 0.0 && resistance_ohm.is_finite() && fraction >= 0.0 && fraction <= 1.0) {
+    return Err("invalid iR correction")
+  }
+  Ok((0..<potential.len()).map(fn(i: Int) { potential[i] - fraction * resistance_ohm * current_a[i] }).collect())
+}
+pub fn to_rhe(potential_v: F64, ref_vs_she_v: F64, ph: F64, temp_k: F64) -> Result[F64, String] {
+  if !(potential_v.is_finite() && ref_vs_she_v.is_finite() && ph.is_finite() && positive(temp_k)) {
+    return Err("invalid RHE conversion")
+  }
+  Ok(potential_v + ref_vs_she_v + math.ln10() * constants.R().value() * temp_k * ph / constants.F().value())
+}
+pub struct TafelResult {
+  pub tafel_slope_mv_dec: F64, pub exchange_current_density: F64, pub transfer_coeff: F64, pub intercept_v: F64, pub r_squared: F64, pub model: Tafel,
+}
+pub fn fit_tafel(eta: Array[F64], j: Array[F64], log_min: F64, log_max: F64, temp_k: F64) -> Result[TafelResult, String] {
+  if !pairs(eta, j) || !positive(temp_k) {
+    return Err("invalid Tafel inputs")
+  }
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<j.len() {
+    if j[i] == 0.0 { continue }
+    let log_j = j[i].abs().ln() / math.ln10()
+    if log_j >= log_min && log_j <= log_max { x = x.push(eta[i])
+      y = y.push(j[i])
+    }
+  }
+  let model = tafel(x, y)?
+  let alpha = math.ln10() * constants.R().value() * temp_k / (constants.F().value() * model.fit.slope.abs())
+  Ok(TafelResult { tafel_slope_mv_dec: model.slope_mv_dec, exchange_current_density: model.exchange_ma_cm2, transfer_coeff: alpha, intercept_v: model.fit.intercept, r_squared: score(model.fit)?, model: model })
+}
+fn crossing(v: Array[F64], j: Array[F64], target: F64) -> Option[F64] {
+  for same in [true, false] {
+    for i in 1..<j.len() {
+      if same && (j[i] * target < 0.0 || j[i - 1] * target < 0.0) { continue }
+      if j[i - 1] == target {
+        return Some(v[i - 1])
+      }
+      if j[i] == target {
+        return Some(v[i])
+      }
+      if (j[i - 1] - target) * (j[i] - target) < 0.0 {
+        return Some(v[i - 1] + (target - j[i - 1]) * (v[i] - v[i - 1]) / (j[i] - j[i - 1]))
+      }
+    }
+  }
+  None
+}
+pub fn overpotential_at_current(eta: Array[F64], j: Array[F64], target: F64) -> Result[F64, String] {
+  if !pairs(eta, j) || !target.is_finite() {
+    return Err("invalid polarization curve")
+  }
+  if let Some(v) = crossing(eta, j, target) {
+    return Ok(v)
+  }
+  if target > 0.0 && j.iter().all(fn(v: F64) { v < 0.25 * target }) {
+    return crossing(eta, j, -target).ok_or("cathodic current not reached")
+  }
+  Err("target current not reached")
+}
+pub fn estimate_cdl_ecsa(rates: Array[F64], delta_j: Array[F64], specific_mf_cm2: F64) -> Result[(F64, F64, F64), String] {
+  if !positive(specific_mf_cm2) || !rates.iter().all(positive) {
+    return Err("invalid specific capacitance or scan rate")
+  }
+  let line = science.line(rates, delta_j.iter().map(fn(v: F64) { 0.5 * v }).collect())?
+  if line.slope <= 0.0 {
+    return Err("nonpositive double-layer capacitance")
+  }
+  Ok((line.slope, line.slope / specific_mf_cm2, score(line)?))
+}
+pub struct ButlerVolmerResult { pub j0_ma_cm2: F64, pub alpha_anodic: F64, pub alpha_cathodic: F64, pub r_squared: F64, pub converged: Bool, pub y_calc: Array[F64] }
+pub fn fit_butler_volmer(eta: Array[F64], j: Array[F64], n_electrons: F64, temp_k: F64, constrain_sum_one: Bool) -> Result[ButlerVolmerResult, String] {
+  if !pairs(eta, j) || !positive(n_electrons) || !positive(temp_k) {
+    return Err("invalid Butler-Volmer parameters")
+  }
+  let scale = n_electrons * constants.F().value() / (constants.R().value() * temp_k)
+  let mut params = [optimize.Parameter.try_from(0.0, -35.0, 25.0)?, optimize.Parameter.try_from(0.5, 0.0, 1.0)?]
+  if !constrain_sum_one { params = params.push(optimize.Parameter.try_from(0.5, 0.0, 1.0)?) }
+  let model = fn(a: Array[F64]) {
+    let ac = if constrain_sum_one { 1.0 - a[1] } else { a[2] }
+    eta.iter().map(fn(v: F64) { (a[0] + a[1] * scale * v).exp() - (a[0] - ac * scale * v).exp() }).collect()
+  }
+  let fit = optimize.levenberg_marquardt(fn(a: Array[F64]) {
+    let y = model(a)
+    Ok((0..<j.len()).map(fn(i: Int) { j[i] - y[i] }).collect())
+  }, params, 150, 1500)?
+  let a = fit.values
+  let y = model(a)
+  Ok(ButlerVolmerResult { j0_ma_cm2: a[0].exp(), alpha_anodic: a[1], alpha_cathodic: if constrain_sum_one { 1.0 - a[1] } else { a[2] }, r_squared: ml.r2(j, y)?, converged: fit.converged, y_calc: y })
+}
+
+pub struct CvScan {
+  pub potential_v: Array[F64], pub current_a: Array[F64], pub scan_rate_v_s: F64,
+  invariant potential_v.len() == current_a.len() && potential_v.len() >= 2 && scan_rate_v_s > 0.0
+}
+impl CvScan {
+  pub fn new(v: Array[F64], i: Array[F64], rate: F64) -> Result[Self, String] {
+    if !pairs(v, i) || !positive(rate) {
+      return Err("invalid CV scan")
+    }
+    CvScan.try_from(v, i, rate)
+  }
+}
+pub fn parse_cv_xy(text: String, rate: F64) -> Result[CvScan, String] {
+  let (v, i) = io.parse_xy_columns(text, 0, 1)?
+  CvScan.new(v, i, rate)
+}
+pub struct CvPeakAnalysis {
+  pub e_pa_v: F64, pub i_pa_a: F64, pub e_pc_v: F64, pub i_pc_a: F64, pub delta_ep_v: F64, pub e_half_v: F64, pub peak_current_ratio: F64,
+}
+pub fn analyze_cv_peaks(scan: CvScan) -> Result[CvPeakAnalysis, String] {
+  let mut a = 0
+  let mut c = 0
+  let i = scan.current_a
+  let v = scan.potential_v
+  for k in 1..<i.len() {
+    if i[k] > i[a] { a = k }
+    if i[k] < i[c] { c = k }
+  }
+  if i[a] <= 0.0 || i[c] >= 0.0 {
+    return Err("expected anodic and cathodic peaks")
+  }
+  Ok(CvPeakAnalysis { e_pa_v: v[a], i_pa_a: i[a], e_pc_v: v[c], i_pc_a: i[c], delta_ep_v: v[a] - v[c], e_half_v: 0.5 * (v[a] + v[c]), peak_current_ratio: (i[a] / i[c]).abs() })
+}
+pub struct RandlesSevcikResult { pub diffusion_cm2_s: F64, pub slope_a_sqrt_s_v: F64, pub intercept_a: F64, pub r_squared: F64 }
+pub fn fit_randles_sevcik(rates: Array[F64], currents: Array[F64], electrons: F64, area_cm2: F64, conc_mol_cm3: F64, temp_k: F64) -> Result[RandlesSevcikResult, String] {
+  if !rates.iter().all(positive) || ![electrons, area_cm2, conc_mol_cm3, temp_k].iter().all(positive) {
+    return Err("invalid Randles-Sevcik conditions")
+  }
+  let f = science.line(rates.iter().map(fn(v: F64) { v.sqrt() }).collect(), currents)?
+  let nf = electrons * constants.F().value()
+  let ratio = f.slope / (0.4463 * nf * area_cm2 * conc_mol_cm3 * (nf / (constants.R().value() * temp_k)).sqrt())
+  Ok(RandlesSevcikResult { diffusion_cm2_s: ratio * ratio, slope_a_sqrt_s_v: f.slope, intercept_a: f.intercept, r_squared: score(f)? })
+}
+pub struct DunnAnalysisResult { pub potential_v: F64, pub k1_capacitive: F64, pub k2_diffusive: F64, pub capacitive_fractions: Array[F64], pub r_squared: F64 }
+pub fn dunn_capacitive_analysis(rates: Array[F64], current: Array[F64], potential_v: F64) -> Result[DunnAnalysisResult, String] {
+  if !pairs(rates, current) || !rates.iter().all(positive) || !potential_v.is_finite() {
+    return Err("invalid scan series")
+  }
+  let x = rates.iter().map(fn(v: F64) { v.sqrt() }).collect()
+  let y = (0..<x.len()).map(fn(i: Int) { current[i] / x[i] }).collect()
+  let f = science.line(x, y)?
+  let frac = x.iter().map(fn(t: F64) {
+    let total = f.slope * t + f.intercept
+    if total.abs() < 1e-30 { 0.0 } else { (f.slope * t / total).max(0.0).min(1.0) }
+  }).collect()
+  Ok(DunnAnalysisResult { potential_v: potential_v, k1_capacitive: f.slope, k2_diffusive: f.intercept, capacitive_fractions: frac, r_squared: score(f)? })
+}
+pub fn power_law_b_value(rates: Array[F64], current: Array[F64]) -> Result[(F64, F64), String] {
+  if !rates.iter().all(positive) || current.iter().any(fn(v: F64) { v == 0.0 }) {
+    return Err("invalid logarithmic data")
+  }
+  let f = science.line(rates.iter().map(fn(v: F64) { v.ln() }).collect(), current.iter().map(fn(v: F64) { v.abs().ln() }).collect())?
+  Ok((f.slope, score(f)?))
+}
+
+pub struct GittPulse { pub tau_s: F64, pub delta_e_s_v: F64, pub delta_e_t_v: F64, pub time_s: Array[F64], pub voltage_v: Array[F64] }
+impl GittPulse {
+  pub fn new(tau: F64, steady: F64, transient: F64, t: Array[F64], v: Array[F64]) -> Result[Self, String] {
+    if !(positive(tau) && steady.is_finite() && transient.is_finite() && transient != 0.0 && ((t.is_empty() && v.is_empty()) || pairs(t, v))) {
+      return Err("invalid GITT pulse")
+    }
+    for i in 0..<t.len() { if t[i] < 0.0 || (i > 0 && t[i] <= t[i - 1]) {
+      return Err("invalid pulse times")
+    }
+    }
+    Ok(GittPulse { tau_s: tau, delta_e_s_v: steady, delta_e_t_v: transient, time_s: t, voltage_v: v })
+  }
+}
+pub struct GittResult { pub diffusion_cm2_s: F64, pub sqrt_t_slope_v_s_half: F64, pub sqrt_t_r_squared: F64 }
+pub fn analyze_gitt_pulse(pulse: GittPulse, molar_volume_cm3_mol: F64, active_mass_g: F64, molar_mass_g_mol: F64, area_cm2: F64) -> Result[GittResult, String] {
+  if ![molar_volume_cm3_mol, active_mass_g, molar_mass_g_mol, area_cm2].iter().all(positive) {
+    return Err("invalid electrode dimensions")
+  }
+  let p = GittPulse.new(pulse.tau_s, pulse.delta_e_s_v, pulse.delta_e_t_v, pulse.time_s, pulse.voltage_v)?
+  let length = active_mass_g * molar_volume_cm3_mol / (molar_mass_g_mol * area_cm2)
+  let x = length * p.delta_e_s_v / p.delta_e_t_v
+  let diffusion = 4.0 * x * x / (math.pi() * p.tau_s)
+  let mut slope = 0.0
+  let mut r2 = 0.0
+  if !p.time_s.is_empty() {
+    let f = science.line(p.time_s.iter().map(fn(t: F64) { t.sqrt() }).collect(), p.voltage_v)?
+    slope = f.slope
+    r2 = score(f)?
+  }
+  Ok(GittResult { diffusion_cm2_s: diffusion, sqrt_t_slope_v_s_half: slope, sqrt_t_r_squared: r2 })
+}
+
+pub struct HalfCycle {
+  pub voltage_v: Array[F64], pub capacity_mah_g: Array[F64],
+  invariant voltage_v.len() == capacity_mah_g.len() && voltage_v.len() >= 2
+}
+impl HalfCycle {
+  pub fn new(v: Array[F64], q: Array[F64]) -> Result[Self, String] {
+    if !pairs(v, q) {
+      return Err("invalid half-cycle data")
+    }
+    HalfCycle.try_from(v, q)
+  }
+  pub fn length(self: Self) -> Int { self.voltage_v.len() }
+}
+pub fn parse_half_cycle_xy(text: String) -> Result[HalfCycle, String] {
+  let (v, q) = io.parse_xy_columns(text, 0, 1)?
+  HalfCycle.new(v, q)
+}
+pub struct CycleData { pub cycle_number: Int, pub charge: HalfCycle, pub discharge: HalfCycle }
+impl CycleData {
+  pub fn new(cycle_number: Int, charge: HalfCycle, discharge: HalfCycle) -> Self {
+    CycleData { cycle_number: cycle_number, charge: charge, discharge: discharge }
+  }
+}
+pub struct CycleMetrics {
+  pub cycle_number: Int, pub charge_capacity_mah_g: F64, pub discharge_capacity_mah_g: F64, pub coulombic_efficiency_pct: F64,
+  pub charge_energy_wh_kg: F64, pub discharge_energy_wh_kg: F64, pub energy_efficiency_pct: F64,
+  pub mean_charge_voltage_v: F64, pub mean_discharge_voltage_v: F64, pub voltage_hysteresis_v: F64,
+}
+pub struct CyclingSummary {
+  pub cycles: Array[CycleMetrics], pub initial_discharge_mah_g: F64, pub final_discharge_mah_g: F64,
+  pub capacity_retention_pct: F64, pub avg_coulombic_efficiency_pct: F64, pub fade_rate_pct_per_cycle: F64,
+}
+fn energy(h: HalfCycle) -> Result[(F64, F64), String] {
+  let q = h.capacity_mah_g
+  let v = h.voltage_v
+  let dq = q[q.len() - 1] - q[0]
+  if dq == 0.0 {
+    return Err("zero net capacity")
+  }
+  let mut areas: Array[F64] = []
+  for i in 1..<q.len() { areas = areas.push(0.5 * (v[i] + v[i - 1]) * (q[i] - q[i - 1])) }
+  let signed = science.compensated_sum(areas)?
+  let wh = if dq > 0.0 { signed } else { -signed }
+  if !positive(wh) {
+    return Err("nonpositive energy")
+  }
+  Ok((dq.abs(), wh))
+}
+pub fn analyze_cycle(data: CycleData) -> Result[CycleMetrics, String] {
+  let (qc, ec) = energy(data.charge)?
+  let (qd, ed) = energy(data.discharge)?
+  Ok(CycleMetrics {
+    cycle_number: data.cycle_number, charge_capacity_mah_g: qc, discharge_capacity_mah_g: qd, coulombic_efficiency_pct: 100.0 * qd / qc,
+    charge_energy_wh_kg: ec, discharge_energy_wh_kg: ed, energy_efficiency_pct: 100.0 * ed / ec, mean_charge_voltage_v: ec / qc, mean_discharge_voltage_v: ed / qd, voltage_hysteresis_v: ec / qc - ed / qd,
+  })
+}
+pub fn analyze_cycling(data: Array[CycleData]) -> Result[CyclingSummary, String] {
+  if data.is_empty() {
+    return Err("empty cycling history")
+  }
+  let mut metrics: Array[CycleMetrics] = []
+  for c in data { metrics = metrics.push(analyze_cycle(c)?) }
+  let last = metrics[metrics.len() - 1]
+  let first = metrics[0].discharge_capacity_mah_g
+  let retention = 100.0 * last.discharge_capacity_mah_g / first
+  let avg = stats.mean(metrics.iter().map(fn(c: CycleMetrics) { c.coulombic_efficiency_pct }).collect())?
+  let span = last.cycle_number - metrics[0].cycle_number
+  let steps = if span > 0 { span } else { (metrics.len() - 1).max(1) }
+  Ok(CyclingSummary { cycles: metrics, initial_discharge_mah_g: first, final_discharge_mah_g: last.discharge_capacity_mah_g, capacity_retention_pct: retention, avg_coulombic_efficiency_pct: avg, fade_rate_pct_per_cycle: (100.0 - retention) / steps.to_f64() })
+}
+pub fn extract_monotonic_voltage_segment(h: HalfCycle, tolerance: F64) -> Result[HalfCycle, String] {
+  if !(tolerance >= 0.0 && tolerance.is_finite()) {
+    return Err("invalid voltage tolerance")
+  }
+  let v = h.voltage_v
+  let mut start = 0
+  let mut stop = 0
+  for sign in [1.0, -1.0] {
+    let mut left = 0
+    let mut peak = 0
+    for i in 1..<v.len() {
+      if sign * (v[peak] - v[i]) > tolerance {
+        left = peak + 1
+        peak = i
+      }
+      if sign * v[i] >= sign * v[peak] { peak = i }
+      if i - left + 1 > stop - start && v[i] != v[left] { start = left
+        stop = i + 1
+      }
+    }
+  }
+  HalfCycle.new(v.slice(start, stop).unwrap_or([]), h.capacity_mah_g.slice(start, stop).unwrap_or([]))
+}
+fn derivative(x: Array[F64], y: Array[F64], step: F64, window: Int, degree: Int, tol: F64) -> Result[(Array[F64], Array[F64]), String] {
+  if !positive(step) || !(tol >= 0.0 && tol.is_finite()) || window < 3 || !pairs(x, y) {
+    return Err("invalid differential axis")
+  }
+  let n = x.len()
+  let mut axis: Array[F64] = []
+  let mut data: Array[F64] = []
+  let mut repeats = 0
+  for i in 0..<n {
+    let j = if x[0] < x[n - 1] { i } else { n - 1 - i }
+    let k = axis.len() - 1
+    if k >= 0 && x[j] < axis[k] - tol {
+      return Err("reversal in differential axis")
+    }
+    if k >= 0 && x[j] <= axis[k] {
+      repeats += 1
+      data[k] = data[k] + (y[j] - data[k]) / repeats.to_f64()
+    } else {
+      axis = axis.push(x[j])
+      data = data.push(y[j])
+      repeats = 1
+    }
+  }
+  let span = axis[axis.len() - 1] - axis[0]
+  let bins = (span / step + 1e-9).floor().to_int().unwrap_or(-1)
+  if bins < window - 1 || bins > 1048575 {
+    return Err("invalid differential grid length")
+  }
+  let mut grid: Array[F64] = []
+  let mut values: Array[F64] = []
+  let mut j = 1
+  for k in 0..=bins {
+    let t = axis[0] + step * k.to_f64()
+    while j < axis.len() - 1 && t > axis[j] { j += 1 }
+    let f = (t - axis[j - 1]) / (axis[j] - axis[j - 1])
+    grid = grid.push(t)
+    values = values.push(data[j - 1] + f * (data[j] - data[j - 1]))
+  }
+  Ok((grid, signal.savitzky_golay(values, window, degree, 1, step)?))
+}
+pub struct DifferentialCapacity { pub voltage_v: Array[F64], pub dq_dv: Array[F64], pub peak_voltages_v: Array[F64], pub peak_values: Array[F64] }
+pub fn compute_dqdv(h: HalfCycle, step: F64, window: Int, degree: Int, tol: F64) -> Result[DifferentialCapacity, String] {
+  let (v, d) = derivative(h.voltage_v, h.capacity_mah_g, step, window, degree, tol)?
+  let mut peak = 0.0
+  for value in d { peak = peak.max(value.abs()) }
+  let mut flags = (0..<v.len()).map(fn(i: Int) { false }).collect()
+  if peak > 1e-12 {
+    for sign in [1.0, -1.0] {
+      let y = d.iter().map(fn(q: F64) { sign * q }).collect()
+      for p in signal.find_peaks(y, 0.05 * peak, 0.0, 0.05 * peak)? { flags[p.index] = true }
+    }
+  }
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  for i in 0..<flags.len() { if flags[i] { xs = xs.push(v[i])
+    ys = ys.push(d[i])
+  }
+  }
+  Ok(DifferentialCapacity { voltage_v: v, dq_dv: d, peak_voltages_v: xs, peak_values: ys })
+}
+pub fn compute_dvdq(h: HalfCycle, step: F64, window: Int, degree: Int, tol: F64) -> Result[(Array[F64], Array[F64]), String] {
+  derivative(h.capacity_mah_g, h.voltage_v, step, window, degree, tol)
 }

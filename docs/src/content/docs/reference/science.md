@@ -1811,6 +1811,14 @@ pub fn gaussian_filter2d(data: Array[F64], rows: Int, cols: Int, sy: F64, sx: F6
 pub fn median_filter2d(data: Array[F64], rows: Int, cols: Int, h: Int, w: Int) -> Result[Array[F64], String]
 ```
 
+### `savgol_filter_xy`
+
+Local polynomial derivative on increasing nonuniform abscissas. Shift end windows inside the data.
+
+```shiki
+pub fn savgol_filter_xy(x: Array[F64], y: Array[F64], window: Int, degree: Int, deriv: Int) -> Result[Array[F64], String]
+```
+
 ## `science.spatial`
 
 ### `lower_hull`

@@ -1,0 +1,11 @@
+import raman
+import plot as graph
+
+/// Reconstruct the fitted observations from the residuals so that baseline conventions agree.
+pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array[graph.Panel], String] {
+  if s.length() != result.residuals.len() || s.length() != result.y_calc.len() {
+    return Err("inconsistent fit lengths")
+  }
+  let observed = (0..<s.length()).map(fn(i: Int) { result.residuals[i] + result.y_calc[i] }).collect()
+  graph.comparison("Raman shift (cm⁻¹)", "Intensity", s.shift_cm1, observed, result.y_calc)
+}

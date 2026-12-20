@@ -135,3 +135,46 @@ fn main() -> Result[Unit, String] effects { Console } {
 Pass a symmetric 6 by 6 stiffness matrix in GPa to `ElasticTensor.from_matrix`. Use Voigt order xx, yy, zz, yz, xz, xy with engineering shear strains. The `is_born_stable` method checks positive definiteness at zero applied stress. The extrema from `young_extrema_gpa` are estimates from sampling directions on a sphere.
 
 `mechanics.analyze_tensile(curve, 0.001, 0.002)` fits the elastic line through 0.1% strain and shifts it right by 0.2% to determine proof stress. Supply stress in MPa and strain as a fraction. A missing intersection within the measured range returns an error.
+
+## Interpret thermal measurements
+
+Pass temperature (°C), mass-normalized heat flow (mW/mg), heating rate (K/min) and the endotherm-up flag to `thermal.DscCurve.new`. The `analyze_dsc_peak` function returns positive J/g for an endotherm regardless of instrument polarity. Include a baseline on both sides of the peak. The sapphire calibration in `compute_specific_heat_cp` takes **unnormalized mW** for the sample, blank and reference.
+
+For thermogravimetry, `compute_dtg` reports mass loss as positive %/°C. It fits a local polynomial over an odd number of points and supports uneven temperature steps. The isoconversional model uses the first crossing of each conversion fraction. It does not separate overlapping reactions.
+
+## Resolve Raman peaks
+
+`raman.RamanSpectrum` takes increasing shifts in cm⁻¹. Specify the center, **height** and full width at half maximum for each peak. Set the last argument of `fit_raman` to `true` to subtract an AsLS background first. Peak areas are analytic for Gaussian, Lorentzian and pseudo-Voigt shapes. The fit integrates asymmetric BWF peaks over the measured interval. Map fitting uses one Gaussian and a constant background per pixel on the CPU.
+
+## Measure specific surface area
+
+This synthetic nitrogen isotherm uses uptake in mmol/g and relative pressure. The final argument of `fit_bet` enables a search within the selected pressure range for intervals that meet the Rouquerol criteria.
+
+```shiki
+import matlib.sorption
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let p = [0.01, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20, 0.25, 0.30]
+  let q = p.iter().map(fn(x: F64) {
+    200.0 * x / ((1.0 - x) * (1.0 + 99.0 * x))
+  }).collect()
+  let gas = sorption.Adsorbate.Nitrogen77K
+  let branch = sorption.IsothermBranch.Adsorption
+  let iso = sorption.Isotherm.new(p, q, gas, branch, 0.0)?
+  let result = sorption.fit_bet(iso, 0.01, 0.30, true)?
+  println(result.surface_area_m2_g.to_fixed(1).unwrap_or("?") + " m²/g")
+  Ok(())
+}
+```
+
+```text
+195.1 m²/g
+```
+
+Use `split_isotherm_branches` to separate a combined adsorption and desorption run. The BJH calculation assumes cylindrical pores and corrects film thinning starting at the largest pores.
+
+## Differentiate voltage and capacity
+
+Pass voltage (V) and specific capacity (mAh/g) in acquisition order to `electrochem.HalfCycle.new`. The `compute_dqdv` and `compute_dvdq` functions resample on uniform voltage and capacity grids, respectively. A reversal beyond tolerance returns an error. When using `extract_monotonic_voltage_segment`, verify that the selected interval corresponds to the intended charge or discharge segment.
+
+`CvScan` uses current in A and scan rate in V/s. Tafel and Butler–Volmer fits take current density in mA/cm². GITT reports diffusivity in cm²/s.
