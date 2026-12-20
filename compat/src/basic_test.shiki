@@ -1,0 +1,9 @@
+import lib as m
+@test fn shared_binding() -> Result[Unit, String] {
+  let x = m.literal(1.0)
+  let y: m.Expr[Array[F64]] = m.array([x])
+  let z: m.Expr[F64] = m.call("test", [x.json])
+  let (p, b) = m.bind(m.plan(), z)
+  assert m.request(p, b).contains("ref") && y.json.contains("1")
+  Ok(())
+}
