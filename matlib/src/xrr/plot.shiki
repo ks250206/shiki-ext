@@ -11,3 +11,20 @@ pub fn profile(s: xrr.SldProfile) -> Result[graph.Panel, String] {
   let imag = graph.line("Imaginary", s.z_angstrom.coordinates(), s.sld_imag.coordinates())
   graph.auto_panel("Depth (Å)", "SLD (10⁻⁶ Å⁻²)", [real, imag], false, false)
 }
+
+pub struct XrrPlotConfig { pub preset: graph.JournalPreset, pub porod_q4: Bool }
+impl XrrPlotConfig {
+  pub fn default() -> Self { XrrPlotConfig { preset: graph.JournalPreset.NatureSingle, porod_q4: false } }
+}
+pub fn render_xrr_svg(f: xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Result[String, String] {
+  let q = f.qz
+  if f.r_obs.len() != q.len() || f.r_calc.len() != q.len() {
+    return Err("inconsistent reflectivity samples")
+  }
+  let factor = fn(i: Int) { if cfg.porod_q4 { q[i].pow(4.0) } else { 1.0 } }
+  let y = (0..<q.len()).map(fn(i: Int) { factor(i) * f.r_obs[i] }).collect()
+  let z = (0..<q.len()).map(fn(i: Int) { factor(i) * f.r_calc[i] }).collect()
+  let title = if cfg.porod_q4 { "*{R}*{q}_{z}^{4} (Å^{−4})" } else { "Reflectivity" }
+  let p = graph.auto_panel("*{q}_{z} (Å^{−1})", title, [graph.scatter("Observed", q.coordinates(), y.coordinates()), graph.line("Model", q.coordinates(), z.coordinates())], false, true)?
+  graph.paper(cfg.preset, [p])
+}

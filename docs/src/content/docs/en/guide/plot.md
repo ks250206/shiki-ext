@@ -153,3 +153,30 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 <img src="../../../rsm.svg" alt="Reciprocal-space map of substrate and film" />
+
+## Crystal, elasticity and phases
+
+<img src="../../../structure.svg" alt="Body-centered iron with eight nearest neighbors and a coordination outline" />
+
+`matlib.crystal.plot` projects body-centered iron with a lattice constant of 2.866 Å. The distance cutoff is 2.6 Å. `PolyhedronSpec` shades the outline of the coordination shell. Ligands beyond the selected bounds are excluded.
+
+<img src="../../../polar.svg" alt="Young modulus in the (001) plane of a cubic crystal" />
+
+`matlib.mechanics.plot.render_elastic_polar_svg` shows Young’s modulus for cubic stiffnesses 243, 146 and 116 GPa. The 0° axis is [100] and the 90° axis is [010].
+
+<img src="../../../ternary.svg" alt="Illustrative four-phase Li–Fe–O system" />
+
+This `matlib.thermo.plot.render_ternary_phase_svg` example assigns zero energies to the elements and −1 eV/atom to LiFeO₂. The four illustrative entries are insufficient to determine the actual Li–Fe–O stability regions.
+
+## Domain options
+
+| Goal | Module | Function |
+| --- | --- | --- |
+| Compare observations with a model using equal scales | `matlib.eis.plot` | `render_eis_nyquist_svg` |
+| Display individual Raman contributions | `matlib.raman.plot` | `render_raman_svg` |
+| Reverse the binding energy axis | `matlib.xps.plot` | `plot_xps_svg` |
+| Offset diffraction scans | `matlib.xrd.plot` | `plot_xrd_stack_svg` |
+| Multiply reflectivity by q to the fourth power | `matlib.xrr.plot` | `render_xrr_svg` |
+| Show relative spot intensity or a Wulff net | `matlib.tem.plot` | `render_saed_svg`, `render_stereogram_svg` |
+
+The domain configs default to Nature single-column sizing. XPS displays up to eight component curves. Each series holds at most 65,536 points. A smaller XPS `max_points` requests uniform thinning, which may miss narrow features. Consider cropping to the analysis window first.

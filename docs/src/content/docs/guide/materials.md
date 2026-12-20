@@ -224,5 +224,5 @@ XANES の標準物質の混合比には `fit_xanes_lcf` を使います。EXAFS 
 
 - `xrd.analyze_rsm_peak` は指定領域で強度が最大の画素を探し、横と縦の断面で対数強度を局所的に二次補間します。半値点が範囲外なら領域を広げます。`epitaxial_relaxation` には同じ非対称反射で測定した薄膜と基板のピークを渡します。[逆格子マップ](../plot/#逆格子マップを描く)
 - `xrd.simulate_pdf` は原子対分布関数 G(r) を計算します。等方性の温度因子を使い、変位が未指定またはほぼ 0 の場合は 0.004 Å² とします。有限の Q 上限では sinc 関数を畳み込みます。`matlib.xrd.plot.render_pdf_svg` の出力は SVG です。
-- `matlib.crystal.plot.render_crystal_structure_svg` は直接格子方向からの正射影です。セル境界の原子は両面に現れます。結合は距離（Å）で指定し、既定では描きません。球の大きさは表示用で、熱振動楕円体や配位多面体は未対応です。
+- `matlib.crystal.plot.render_crystal_structure_svg` は直接格子方向からの正射影です。セル境界の原子は両面に現れます。結合は距離（Å）で指定し、既定では描きません。球の大きさは表示用で、熱振動楕円体は未対応です。配位多面体は範囲内の配位原子を投影した凸包として描きます。
 - `matlib.mechanics.plot.render_elastic_polar_svg` は `young_polar_slice` の角度（度）と弾性率（GPa）を使います。`matlib.thermo.plot.render_ternary_phase_svg` は原子分率で組成を配置し、下側凸包の同一支持平面上にある安定相を結びます。縮退した面では複数の結び方があります。

@@ -50,5 +50,7 @@ import std.math
   assert (a.shells[0].distance_r - 2.1).abs() < 1e-6 && charts.k_space(a).is_ok()
   let b = x.fit_exafs_rspace(k, y, [make(2.09)], 2.0, 11.0, 1.0, 3.0, 2.0, x.Hanning, flags, true)?
   assert (b.shells[0].distance_r - 2.1).abs() < 1e-6 && charts.r_space(b).is_ok()
+  assert charts.render_exafs_k_svg(a, charts.XafsPlotConfig.default())?.contains("Observed")
+  assert charts.render_exafs_r_svg(b, charts.XafsPlotConfig.default())?.contains("Model")
   Ok(())
 }

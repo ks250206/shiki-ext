@@ -9,3 +9,24 @@ pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array
   let observed = (0..<s.length()).map(fn(i: Int) { result.residuals[i] + result.y_calc[i] }).collect()
   graph.comparison("Raman shift (cm⁻¹)", "Intensity", s.shift_cm1, observed, result.y_calc)
 }
+
+pub struct RamanPlotConfig { pub preset: graph.JournalPreset, pub show_components: Bool, pub show_legend: Bool }
+impl RamanPlotConfig {
+  pub fn default() -> Self { RamanPlotConfig { preset: graph.JournalPreset.NatureSingle, show_components: true, show_legend: true } }
+}
+pub fn render_raman_svg(s: raman.RamanSpectrum, result: raman.RamanFitResult, cfg: RamanPlotConfig) -> Result[String, String] {
+  let panels = fit(s, result)?
+  let mut top = panels[0]
+  if cfg.show_components {
+    if result.components.len() != result.peaks.len() {
+      return Err("inconsistent Raman components")
+    }
+    let x = s.shift_cm1.coordinates()
+    let observed = (0..<s.length()).map(fn(i: Int) { result.residuals[i] + result.y_calc[i] }).collect()
+    let mut data = [graph.scatter("Observed", x, observed.coordinates()), graph.line("Model", x, result.y_calc.coordinates())]
+    for i in 0..<result.components.len() { data = data.push(graph.line(result.peaks[i].name, x, result.components[i].coordinates())) }
+    top = graph.auto_panel("Raman shift (cm⁻¹)", "Intensity", data, false, false)?
+  }
+  let fig = graph.FigurePanel.fit([top, panels[1]])?.with_legend(cfg.show_legend)
+  graph.compose_figure_svg([fig], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}

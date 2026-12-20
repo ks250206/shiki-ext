@@ -12,13 +12,23 @@ impl FractionalBounds {
   }
   pub fn uniform(lo: F64, hi: F64) -> Self { Self.new(lo, hi, lo, hi, lo, hi) }
 }
+pub struct PolyhedronSpec { pub center: String, pub ligand: String, pub cutoff: F64, pub color: String, pub opacity: F64 }
+impl PolyhedronSpec {
+  pub fn new(center: String, ligand: String, cutoff: F64, color: String, opacity: F64) -> Result[Self, String] {
+    if !(cutoff > 0.0 && cutoff.is_finite() && opacity >= 0.0 && opacity <= 1.0) {
+      return Err("invalid coordination polyhedron")
+    }
+    Ok(PolyhedronSpec { center: center, ligand: ligand, cutoff: cutoff, color: color, opacity: opacity })
+  }
+}
 pub struct CrystalPlotConfig {
+  pub polyhedra: Array[PolyhedronSpec],
   pub preset: graph.JournalPreset, pub bounds: FractionalBounds, pub view_along: vec.Vec3, pub up_along: vec.Vec3,
   pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
 }
 impl CrystalPlotConfig {
   pub fn default() -> Self {
-    CrystalPlotConfig { preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 1.0, show_unit_cell: true, show_legend: true }
+    CrystalPlotConfig { polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 1.0, show_unit_cell: true, show_legend: true }
   }
 }
 struct Projected { position: vec.Vec3, element: String, occupancy: F64 }
@@ -93,6 +103,40 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
   let sy = fn(p: vec.Vec3) { 0.5 * (style.height_pt + legend) - scale * (p.y - 0.5 * (y0 + y1)) }
   let line = fn(p: vec.Vec3, q: vec.Vec3) { "M" + j.coord(sx(p), sy(p)) + "L" + j.coord(sx(q), sy(q)) }
   let mut svg = j.svg_begin(style)
+  // Orthographic outline of the convex hull of visible ligands around each center.
+  for spec in cfg.polyhedra {
+    for center in atoms {
+      if center.element != spec.center { continue }
+      let mut points: Array[(F64, F64)] = []
+      for ligand in atoms {
+        let d = ligand.position.distance(center.position)
+        if ligand.element == spec.ligand && d > 1e-7 && d <= spec.cutoff {
+          points = points.push((sx(ligand.position), sy(ligand.position)))
+        }
+      }
+      if points.len() < 3 { continue }
+      let sorted = points.sort_by_key(fn(a: (F64, F64)) { a.1 }).sort_by_key(fn(a: (F64, F64)) { a.0 })
+      let mut vertices_2d: Array[String] = []
+      for reverse in [false, true] {
+        let mut chain: Array[(F64, F64)] = []
+        for i in 0..<sorted.len() {
+          let v = sorted[if reverse { sorted.len() - 1 - i } else { i }]
+          while chain.len() >= 2 {
+            let a = chain[chain.len() - 2]
+            let b = chain[chain.len() - 1]
+            if (b.0 - a.0) * (v.1 - a.1) > (b.1 - a.1) * (v.0 - a.0) { break }
+            chain = chain.slice(0, chain.len() - 1).unwrap_or([])
+          }
+          chain = chain.push(v)
+        }
+        for i in 0..<(chain.len() - 1) { vertices_2d = vertices_2d.push(j.coord(chain[i].0, chain[i].1)) }
+      }
+      if vertices_2d.len() >= 3 {
+        let color = j.xml_escape(spec.color)
+        svg = svg + "<path d='M" + vertices_2d.join("L") + "Z' stroke='" + color + "' stroke-width='0.6' fill='" + color + "' fill-opacity='" + j.fmt_fixed(spec.opacity, 3) + "'/>"
+      }
+    }
+  }
   if cfg.show_unit_cell {
     let mut box = ""
     for i in 0..<8 {

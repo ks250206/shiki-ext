@@ -1,6 +1,6 @@
 # MoonBit 版からの API 移植状況
 
-[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の `pkg.generated.mbti` を基にしています。公開関数・メソッド 1,865 件のうち 653 件に対応先がありません。型・定数・公開値は TSV に併記し、下表の件数からは除いています。
+[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の `pkg.generated.mbti` を基にしています。公開関数・メソッド 1,865 件のうち 642 件に対応先がありません。型・定数・公開値は TSV に併記し、下表の件数からは除いています。
 
 - `shiki` は式で実装した同名 API または移植先候補です。
 - `std` は拡張パッケージから再公開した標準の機能です。
@@ -52,7 +52,7 @@
 | moonMatlib/electrochem | 23 | 23 | 0 | 0 | 0 |
 | moonMatlib/mechanics | 24 | 24 | 0 | 0 | 0 |
 | moonMatlib/optics | 21 | 21 | 0 | 0 | 0 |
-| moonMatlib/plot | 82 | 71 | 0 | 0 | 11 |
+| moonMatlib/plot | 82 | 82 | 0 | 0 | 0 |
 | moonMatlib/raman | 24 | 24 | 0 | 0 | 0 |
 | moonMatlib/sem | 23 | 22 | 0 | 0 | 1 |
 | moonMatlib/sorption | 21 | 21 | 0 | 0 | 0 |
@@ -63,6 +63,6 @@
 | moonMatlib/xps | 44 | 40 | 0 | 1 | 3 |
 | moonMatlib/xrd | 60 | 46 | 0 | 0 | 14 |
 | moonMatlib/xrr | 20 | 19 | 0 | 1 | 0 |
-| 計 | 1865 | 986 | 140 | 86 | 653 |
+| 計 | 1865 | 997 | 140 | 86 | 642 |
 
 更新時は参照版の `moonScienceCore` と `moonMatlib` をこのリポジトリの隣に置き、`python3 scripts/port_status.py` を実行します。

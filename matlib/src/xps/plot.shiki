@@ -45,6 +45,9 @@ pub fn fit_panels(result: xps.XpsFit, max_points: Int) -> Result[Array[graph.Pan
   if n < 2 {
     return Err("fit has fewer than 2 points")
   }
+  if result.counts.len() != n || result.background.len() != n || result.envelope.len() != n || result.residuals.len() != n || !result.curves.iter().all(fn(v: Array[F64]) { v.len() == n }) {
+    return Err("inconsistent XPS fit dimensions")
+  }
   if max_points < 2 || max_points > 65536 {
     return Err("invalid XPS point limit")
   }
@@ -57,6 +60,7 @@ pub fn fit_panels(result: xps.XpsFit, max_points: Int) -> Result[Array[graph.Pan
   for k in 0..<result.curves.len().min(8) {
     let curve = result.curves[k]
     let lifted = (0..<n).map(fn(i: Int) { curve[i] + base[i] }).collect()
+    shown = shown.push(thin(lifted, stride))
     series = series.push(graph.line("line " + (k + 1).to_string(), (unit, x), ("", thin(lifted, stride))))
   }
   series = series.push(graph.line("envelope", (unit, x), ("", thin(result.envelope, stride))))
@@ -81,4 +85,17 @@ pub fn paper(result: xps.XpsFit, preset: graph.JournalPreset) -> Result[String, 
     return Err("crop the fitted energy window or choose an explicit sampling limit")
   }
   graph.paper_fit(preset, fit_panels(result, 65536)?)
+}
+
+pub struct XpsPlotConfig { pub preset: graph.JournalPreset, pub show_legend: Bool, pub show_stats: Bool, pub max_points: Int }
+impl XpsPlotConfig {
+  pub fn default() -> Self { XpsPlotConfig { preset: graph.JournalPreset.NatureSingle, show_legend: true, show_stats: false, max_points: 65536 } }
+}
+pub fn plot_xps_svg(result: xps.XpsFit, cfg: XpsPlotConfig) -> Result[String, String] {
+  if result.energy.len() > 65536 && cfg.max_points == 65536 {
+    return Err("specify a smaller sampling limit or crop the fit")
+  }
+  let mut fig = graph.FigurePanel.fit(fit_panels(result, cfg.max_points)?)?.with_legend(cfg.show_legend)
+  if cfg.show_stats { fig = fig.annotate(0.06, 0.12, "*{R}^{2} = " + result.r_squared.to_fixed(4).ok_or("invalid fit statistic")?)? }
+  graph.compose_figure_svg([fig], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
 }

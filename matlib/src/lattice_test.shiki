@@ -1,3 +1,4 @@
+import plot as graph
 import crystal.plot as structure
 import xrd
 import xrd.plot as pairplot
@@ -29,6 +30,8 @@ import tem.plot as diffraction
 @test fn electron_diffraction() -> Result[Unit, String] {
   let iron = cell.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
   let drawing = structure.render_crystal_structure_svg(iron, structure.CrystalPlotConfig.default())?
+  let cfg = structure.CrystalPlotConfig { polyhedra: [structure.PolyhedronSpec.new("Fe", "Fe", 2.6, "#0072B2", 0.12)?], preset: graph.JournalPreset.NatureSingle, bounds: structure.FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 2.6, hetero_bonds_only: false, atom_radius_scale: 1.0, show_unit_cell: true, show_legend: true }
+  assert structure.render_crystal_structure_svg(iron, cfg)?.contains("#0072B2")
   assert drawing.split("<circle").len() == 11 && drawing.contains(">Fe<")
   let pdf = xrd.simulate_pdf(iron, xrd.PdfConfig { r_min: 1.0, r_max: 3.2, r_step: 0.05, q_max: 20.0, q_damp: 0.04, delta1: 0.0, delta2: 0.0 })?
   assert (pdf.rho0 * iron.volume() - 2.0).abs() < 1e-9
@@ -47,12 +50,14 @@ import tem.plot as diffraction
   let cfg = tem.SaedConfig { voltage_kv: 200.0, g_max: 0.55, max_excitation_error: 0.025, foil_thickness_angstrom: 120.0, max_laue_zone: 0, x_ref_hkl: Some((1, 1, 0)), min_rel_intensity: 0.2 }
   let saed = tem.simulate_saed(iron, (0, 0, 1), cfg)?
   assert saed.spots.len() == 4 && diffraction.saed(saed).is_ok()
+  assert diffraction.render_saed_svg(saed, diffraction.SaedPlotConfig.default())?.contains("circle")
   assert tem.simulate_saed(iron, (0, 0, 0), cfg).is_err()
   for spot in saed.spots {
     assert (spot.rel_intensity - 100.0).abs() < 1e-8
   }
   let p = tem.stereographic_projection(iron.lattice, (0, 0, 1), tem.Direction, tem.PlaneNormal, 1, None)?
   assert p.poles.len() == 17 && diffraction.stereogram(p).is_ok()
+  assert diffraction.render_stereogram_svg(p, diffraction.StereogramPlotConfig.default())?.contains("path")
   assert tem.wulff_net_curves(15.0, 60)?.len() == 22
   Ok(())
 }

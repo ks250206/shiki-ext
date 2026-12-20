@@ -78,3 +78,41 @@ pub fn render_pdf_svg(p: xrd.PdfPattern, cfg: PdfPlotConfig) -> Result[String, S
   }
   graph.compose_figure_svg([a], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
 }
+
+pub struct WilliamsonHallPlotConfig { pub preset: graph.JournalPreset, pub show_stats: Bool }
+impl WilliamsonHallPlotConfig {
+  pub fn default() -> Self { WilliamsonHallPlotConfig { preset: graph.JournalPreset.NatureSingle, show_stats: true } }
+}
+pub fn render_williamson_hall_svg(result: xrd.WilliamsonHall, cfg: WilliamsonHallPlotConfig) -> Result[String, String] {
+  let p = if cfg.show_stats { williamson_hall_figure(result)? } else { graph.FigurePanel.fit(williamson_hall(result)?)? }
+  graph.compose_figure_svg([p], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}
+pub struct XrdPlotConfig { pub preset: graph.JournalPreset, pub show_legend: Bool, pub show_stats: Bool }
+impl XrdPlotConfig {
+  pub fn default() -> Self { XrdPlotConfig { preset: graph.JournalPreset.NatureSingle, show_legend: true, show_stats: false } }
+}
+pub fn plot_rietveld_svg(result: xrd.RietveldResult, cfg: XrdPlotConfig) -> Result[String, String] {
+  let mut p = graph.FigurePanel.fit(rietveld(result)?)?.with_legend(cfg.show_legend)
+  if cfg.show_stats {
+    p = p.annotate(0.93, 0.12, "*{R}_{wp} = " + result.metrics.r_wp.to_fixed(2).ok_or("invalid agreement index")? + "%")?
+  }
+  graph.compose_figure_svg([p], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}
+pub struct XrdStackSeries { pub name: String, pub x: Array[F64], pub y: Array[F64] }
+impl XrdStackSeries {
+  pub fn new(name: String, x: Array[F64], y: Array[F64]) -> Result[Self, String] {
+    if x.is_empty() || x.len() != y.len() {
+      return Err("inconsistent diffraction scan")
+    }
+    Ok(XrdStackSeries { name: name, x: x, y: y })
+  }
+}
+pub fn plot_xrd_stack_svg(scans: Array[XrdStackSeries], offset: F64, cfg: XrdPlotConfig) -> Result[String, String] {
+  let mut data: Array[graph.Series] = []
+  for i in 0..<scans.len() {
+    let y = scans[i].y.iter().map(fn(v: F64) { v + offset * i.to_f64() }).collect()
+    data = data.push(graph.line(scans[i].name, scans[i].x.coordinates(), y.coordinates()))
+  }
+  let p = graph.FigurePanel.new(graph.auto_panel("2θ (°)", "Intensity + offset", data, false, false)?)?.with_legend(cfg.show_legend)
+  graph.compose_figure_svg([p], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}

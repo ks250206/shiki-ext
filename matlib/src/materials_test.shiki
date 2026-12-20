@@ -62,6 +62,7 @@ import xafs.plot as absorption
   assert spectrum.points[0].nyquist_y_ohm > 0.0
   assert impedance.bode(spectrum)?.len() == 2
   assert graph.svg("RC", [impedance.nyquist(spectrum)?])?.contains("Nyquist")
+  assert impedance.render_eis_nyquist_svg(spectrum, Some(spectrum), impedance.EisPlotConfig.default())?.contains("Model")
   Ok(())
 }
 
@@ -181,11 +182,23 @@ import xafs.plot as absorption
   let start = xrd.PhaseSpec.new("Fe", iron, config, profile, 0.008)?
   let weights = x.iter().map(fn(v: F64) { 1.0 }).collect()
   let result = xrd.refine_rietveld(start, x, y, weights, xrd.BackgroundParams.constant(4.0), 0.1)?
+  assert diffraction.plot_rietveld_svg(result, diffraction.XrdPlotConfig.default())?.contains("Observed")
   assert result.fit.converged && (result.phases[0].scale - 0.01).abs() < 1.0e-8
   assert result.metrics.r_wp < 1.0e-6 && (result.zero_shift - 0.02).abs() < 1.0e-8
   assert diffraction.rietveld(result)?.len() == 2
   let scales = xrd.scales_from_weight_fractions([iron, iron], [0.3, 0.7], 0.1)?
   let (m, v) = xrd.hill_howard_quantification([iron, iron], scales)?
   assert (m[0] - 30.0).abs() < 1.0e-9 && (v[1] - 70.0).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn publication_spectra() -> Result[Unit, String] {
+  let x = [1.0, 2.0, 3.0]
+  let y = [1.0, 2.0, 1.0]
+  let g = xps.XpsFit { peaks: [], energy: x, counts: y, background: [0.0, 0.0, 0.0], curves: [y], envelope: y, residuals: [0.0, 0.0, 0.0], r_squared: 1.0, reduced_chi_square: 0.0 }
+  let svg = photoelectron.plot_xps_svg(g, photoelectron.XpsPlotConfig.default())?
+  assert svg.contains("Binding energy (eV)") && svg.contains("envelope")
+  let scans = [diffraction.XrdStackSeries.new("A", x, y)?, diffraction.XrdStackSeries.new("B", x, y)?]
+  assert diffraction.plot_xrd_stack_svg(scans, 1.0, diffraction.XrdPlotConfig.default())?.contains("offset")
   Ok(())
 }

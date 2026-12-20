@@ -29,3 +29,20 @@ pub fn drt(result: eis.DrtResult) -> Result[graph.Panel, String] {
 pub fn nyquist_figure(s: eis.Spectrum) -> Result[graph.FigurePanel, String] {
   graph.FigurePanel.new(nyquist(s)?)?.equal_aspect()
 }
+
+pub struct EisPlotConfig { pub preset: graph.JournalPreset, pub equal_aspect: Bool }
+impl EisPlotConfig {
+  pub fn default() -> Self { EisPlotConfig { preset: graph.JournalPreset.NatureSingle, equal_aspect: true } }
+}
+pub fn render_eis_nyquist_svg(s: eis.Spectrum, model: Option[eis.Spectrum], cfg: EisPlotConfig) -> Result[String, String] {
+  let xy = fn(v: eis.Spectrum) { (v.points.iter().map(fn(p: eis.Point) { p.real_ohm }).collect(), v.points.iter().map(fn(p: eis.Point) { p.nyquist_y_ohm }).collect()) }
+  let (x, y) = xy(s)
+  let mut data = [graph.scatter("Observed", x.coordinates(), y.coordinates())]
+  if let Some(fit) = model {
+    let (a, b) = xy(fit)
+    data = data.push(graph.line("Model", a.coordinates(), b.coordinates()))
+  }
+  let p = graph.FigurePanel.new(graph.auto_panel("Z′ (Ω)", "−Z″ (Ω)", data, false, false)?)?
+  let figure = if cfg.equal_aspect { p.equal_aspect()? } else { p }
+  graph.compose_figure_svg([figure], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}

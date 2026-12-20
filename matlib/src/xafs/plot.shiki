@@ -18,3 +18,24 @@ pub fn k_space(f: xafs.ExafsFitResult) -> Result[graph.Panel, String] {
 pub fn r_space(f: xafs.ExafsFitResult) -> Result[graph.Panel, String] {
   graph.auto_panel("R (Å)", "|χ(R)|", [graph.scatter("Observed", f.ft_obs.r.coordinates(), f.ft_obs.chir_mag.coordinates()), graph.line("Model", f.ft_calc.r.coordinates(), f.ft_calc.chir_mag.coordinates())], false, false)
 }
+
+pub struct XafsPlotConfig { pub preset: graph.JournalPreset, pub show_real_part: Bool, pub show_window: Bool }
+impl XafsPlotConfig {
+  pub fn default() -> Self { XafsPlotConfig { preset: graph.JournalPreset.NatureSingle, show_real_part: false, show_window: false } }
+}
+pub fn render_exafs_r_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String] {
+  if !cfg.show_real_part {
+    return graph.paper(cfg.preset, [r_space(f)?])
+  }
+  let x = f.ft_obs.r.coordinates()
+  let data = [graph.scatter("Observed", x, f.ft_obs.chir_mag.coordinates()), graph.line("Model", x, f.ft_calc.chir_mag.coordinates()), graph.line("Re χ", x, f.ft_obs.chir_re.coordinates()), graph.line("Re fit", x, f.ft_calc.chir_re.coordinates())]
+  graph.paper(cfg.preset, [graph.auto_panel("*{R} (Å)", "Magnitude and real part", data, false, false)?])
+}
+pub fn render_exafs_k_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String] {
+  let p = k_space(f)?
+  if !cfg.show_window {
+    return graph.paper(cfg.preset, [p])
+  }
+  let win = graph.curve("k (Å⁻¹)", "Window", "Taper", f.ft_obs.k, f.ft_obs.k_window)?
+  graph.paper(cfg.preset, [p, win])
+}

@@ -8,6 +8,7 @@ import raman.plot as charts
   let s = r.simulate_raman(x, [a, b], 532.0)?
   let initial = [r.RamanPeakSpec.gaussian("A", 511.0, 90.0, 7.0), r.RamanPeakSpec.lorentzian("B", 531.0, 55.0, 7.0)]
   let fit = r.fit_raman(s, initial, false)?
+  assert charts.render_raman_svg(s, fit, charts.RamanPlotConfig.default())?.contains("Model")
   assert fit.converged && fit.r_squared > 0.999999 && charts.fit(s, fit)?.len() == 2
   assert (fit.peak_areas[0] - a.analytic_area()).abs() < 1e-5
   let raw = r.simulate_raman(x, [a], 532.0)?.intensity.iter().map(fn(v: F64) { v + 4.0 }).collect()

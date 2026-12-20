@@ -108,6 +108,7 @@ import xps
   let guess = xrr.Stack { ambient: stack.ambient, layers: [start], substrate: substrate }
   let model = xrr.ReflectivityModel { stack: guess, scale: 1.0, background: 1.0e-7, dq_over_q: 0.0 }
   let fit = xrr.fit_reflectivity(grid, observed, model, [xrr.Variable.Thickness(0), xrr.Variable.Scale], true, 60, 400)?
+  assert reflectometry.render_xrr_svg(fit, reflectometry.XrrPlotConfig.default())?.contains("Reflectivity")
   assert fit.fit.converged && fit.rms_log_residual < 1.0e-8
   assert (fit.model.stack.layers[0].thickness_angstrom - 100.0).abs() < 1.0e-6
   assert (fit.model.scale - 0.91).abs() < 1.0e-8

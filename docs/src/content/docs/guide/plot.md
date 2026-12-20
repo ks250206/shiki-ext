@@ -161,3 +161,30 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 <img src="../../rsm.svg" alt="基板と薄膜の逆格子マップ" />
+
+## 結晶・力学・相図
+
+<img src="../../structure.svg" alt="体心立方鉄の単位胞。中心の鉄原子と最近接 8 原子の結合と配位領域" />
+
+`matlib.crystal.plot` で格子定数 2.866 Å の体心立方鉄を投影した例です。中心と頂点を 2.6 Å のしきい値で結び、`PolyhedronSpec` で配位領域を着色しています。表示範囲外の配位原子は含まれません。
+
+<img src="../../polar.svg" alt="立方晶の (001) 面内のヤング率。45 度の方向で大きい" />
+
+`matlib.mechanics.plot.render_elastic_polar_svg` で、立方晶の弾性定数を 243、146、116 GPa としたときの面内ヤング率を描きました。0° は [100]、90° は [010] です。
+
+<img src="../../ternary.svg" alt="Li、Fe、O と LiFeO₂ の仮想的な三元相図" />
+
+`matlib.thermo.plot.render_ternary_phase_svg` の説明用に、単体のエネルギーを 0、LiFeO₂ を −1 eV/atom とした 4 相だけの例です。実在する Li–Fe–O 系の安定領域を表すものではありません。
+
+## 分野別の表示設定
+
+| 目的 | モジュール | 関数 |
+| --- | --- | --- |
+| 測定点とモデルを同じ縮尺の複素平面で比較する | `matlib.eis.plot` | `render_eis_nyquist_svg` |
+| ラマンの成分ごとの寄与を表示する | `matlib.raman.plot` | `render_raman_svg` |
+| 結合エネルギーの高い側を左にする | `matlib.xps.plot` | `plot_xps_svg` |
+| 回折パターンを上下にずらす | `matlib.xrd.plot` | `plot_xrd_stack_svg` |
+| 反射率に q の 4 乗を掛ける | `matlib.xrr.plot` | `render_xrr_svg` |
+| スポットの相対強度やウルフネットを表示する | `matlib.tem.plot` | `render_saed_svg`、`render_stereogram_svg` |
+
+設定型の `default()` は Nature の 1 段幅です。XPS では成分曲線を最大 8 本表示します。系列の点数の上限は 65,536 です。XPS で `max_points` を小さくすると等間隔の間引きが入り、狭いピークを取りこぼす可能性があります。描画前に解析窓で切り出す方法もあります。

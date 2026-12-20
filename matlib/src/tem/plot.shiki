@@ -1,3 +1,4 @@
+import plot.journal as j
 import plot as graph
 import tem
 
@@ -21,4 +22,73 @@ pub fn saed_figure(pattern: tem.SaedPattern) -> Result[graph.FigurePanel, String
 }
 pub fn stereogram_figure(p: tem.Stereogram) -> Result[graph.FigurePanel, String] {
   graph.FigurePanel.new(stereogram(p)?)?.equal_aspect()
+}
+
+pub struct SaedPlotConfig { pub preset: graph.JournalPreset, pub dark_field: Bool, pub max_labeled_spots: Int, pub show_scale_bar: Bool }
+impl SaedPlotConfig {
+  pub fn default() -> Self { SaedPlotConfig { preset: graph.JournalPreset.NatureSingle, dark_field: false, max_labeled_spots: 4, show_scale_bar: true } }
+}
+fn spot(x: F64, y: F64, r: F64, color: String) -> String {
+  "<circle cx='" + j.fmt_fixed(x, 3) + "' cy='" + j.fmt_fixed(y, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='" + j.xml_escape(color) + "'/>"
+}
+/// Equal reciprocal lengths on both detector axes. Marker area scales with relative intensity above a visibility floor.
+pub fn render_saed_svg(pattern: tem.SaedPattern, cfg: SaedPlotConfig) -> Result[String, String] {
+  let style = graph.PlotStyle.from_preset(cfg.preset, None)
+  let w = style.width_pt
+  let h = style.height_pt
+  let scale = (0.5 * w.min(h) - 19.0) / pattern.g_max
+  if !(scale > 0.0 && scale.is_finite() && cfg.max_labeled_spots >= 0) {
+    return Err("invalid detector extent")
+  }
+  let color = if cfg.dark_field { "#FFFFFF" } else { style.palette.frame }
+  let mut s = j.svg_begin(style)
+  if cfg.dark_field { s = s + "<rect width='100%' height='100%' fill='#10151D'/>" }
+  s = s + "<g fill='" + j.xml_escape(color) + "'>"
+  let mut left = cfg.max_labeled_spots
+  for p in pattern.spots.sort_by_key(fn(v: tem.SaedSpot) { -v.rel_intensity }) {
+    let x = 0.5 * w + scale * p.gx
+    let y = 0.5 * h - scale * p.gy
+    let r = 0.36 * p.rel_intensity.max(0.0).sqrt().max(2.0)
+    s = s + spot(x, y, r, color)
+    if left > 0 {
+      let name = "(" + p.h.to_string() + " " + p.k.to_string() + " " + p.l.to_string() + ")"
+      s = s + j.label(x, y - r - 2.5, style.annotation_font_pt, "middle", name)
+      left -= 1
+    }
+  }
+  if cfg.show_scale_bar {
+    let unit = j.compute_nice_ticks(0.0, pattern.g_max, 5, 1).step
+    s = s + "<rect x='10' y='" + j.fmt_fixed(h - 12.0, 3) + "' width='" + j.fmt_fixed(scale * unit, 3) + "' height='1.2'/>"
+    s = s + j.label(14.0 + unit * scale, h - 9.0, style.tick_font_pt, "start", j.fmt_tick(unit, unit) + " Å^{-1}")
+  }
+  Ok(s + "</g></svg>")
+}
+pub struct StereogramPlotConfig { pub preset: graph.JournalPreset, pub show_wulff_net: Bool, pub wulff_step_deg: F64, pub max_label_index_sum: Int }
+impl StereogramPlotConfig {
+  pub fn default() -> Self { StereogramPlotConfig { preset: graph.JournalPreset.NatureSingle, show_wulff_net: true, wulff_step_deg: 10.0, max_label_index_sum: 1 } }
+}
+pub fn render_stereogram_svg(p: tem.Stereogram, cfg: StereogramPlotConfig) -> Result[String, String] {
+  let style = graph.PlotStyle.from_preset(cfg.preset, None)
+  let x = style.width_pt / 2.0
+  let y = style.height_pt / 2.0
+  let r = x.min(y) - 18.0
+  if r < 20.0 {
+    return Err("invalid disk radius")
+  }
+  let mut s = j.svg_begin(style) + "<circle cx='" + j.fmt_fixed(x, 3) + "' cy='" + j.fmt_fixed(y, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='none' stroke='#222' stroke-width='0.75'/>"
+  if cfg.show_wulff_net {
+    for curve in tem.wulff_net_curves(cfg.wulff_step_deg, 100)? {
+      let path = curve.iter().map(fn(t: (F64, F64)) { j.coord(x + r * t.0, y - r * t.1) }).collect().join("L")
+      s = s + "<path d='M" + path + "' fill='none' stroke='#AAAAAA' stroke-width='0.4'/>"
+    }
+  }
+  for v in p.poles {
+    let u = x + r * v.x
+    let t = y - r * v.y
+    s = s + spot(u, t, 1.8, style.palette.series_color(1))
+    if v.h.abs() + v.k.abs() + v.l.abs() <= cfg.max_label_index_sum {
+      s = s + j.label(u, t - 4.0, style.annotation_font_pt, "middle", v.label)
+    }
+  }
+  Ok(s + "</svg>")
 }

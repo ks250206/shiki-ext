@@ -1032,10 +1032,17 @@ pub struct FractionalBounds {
 }
 ```
 
+### `PolyhedronSpec`
+
+```shiki
+pub struct PolyhedronSpec { pub center: String, pub ligand: String, pub cutoff: F64, pub color: String, pub opacity: F64 }
+```
+
 ### `CrystalPlotConfig`
 
 ```shiki
 pub struct CrystalPlotConfig {
+  pub polyhedra: Array[PolyhedronSpec],
   pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: science.vector.Vec3, pub up_along: science.vector.Vec3,
   pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
 }
@@ -1069,6 +1076,14 @@ pub fn new(x_min: F64, x_max: F64, y_min: F64, y_max: F64, z_min: F64, z_max: F6
 
 ```shiki
 pub fn uniform(lo: F64, hi: F64) -> Self
+```
+
+## `matlib.crystal.plot.PolyhedronSpec`
+
+### `new`
+
+```shiki
+pub fn new(center: String, ligand: String, cutoff: F64, color: String, opacity: F64) -> Result[Self, String]
 ```
 
 ## `matlib.discovery`
@@ -1585,6 +1600,12 @@ pub fn rows(self: Self) -> Array[Row]
 
 ## `matlib.eis.plot`
 
+### `EisPlotConfig`
+
+```shiki
+pub struct EisPlotConfig { pub preset: plot.JournalPreset, pub equal_aspect: Bool }
+```
+
 ### `nyquist`
 
 Plot real impedance against negative imaginary impedance in ohms.
@@ -1613,6 +1634,20 @@ Preserve impedance geometry by using the same number of points per ohm on each a
 
 ```shiki
 pub fn nyquist_figure(s: eis.Spectrum) -> Result[plot.FigurePanel, String]
+```
+
+### `render_eis_nyquist_svg`
+
+```shiki
+pub fn render_eis_nyquist_svg(s: eis.Spectrum, model: Option[eis.Spectrum], cfg: EisPlotConfig) -> Result[String, String]
+```
+
+## `matlib.eis.plot.EisPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.electrochem`
@@ -2681,12 +2716,32 @@ pub fn crop(self: Self, lo: F64, hi: F64) -> Result[Self, String]
 
 ## `matlib.raman.plot`
 
+### `RamanPlotConfig`
+
+```shiki
+pub struct RamanPlotConfig { pub preset: plot.JournalPreset, pub show_components: Bool, pub show_legend: Bool }
+```
+
 ### `fit`
 
 Reconstruct the fitted observations from the residuals so that baseline conventions agree.
 
 ```shiki
 pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array[plot.Panel], String]
+```
+
+### `render_raman_svg`
+
+```shiki
+pub fn render_raman_svg(s: raman.RamanSpectrum, result: raman.RamanFitResult, cfg: RamanPlotConfig) -> Result[String, String]
+```
+
+## `matlib.raman.plot.RamanPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.sem`
@@ -3601,6 +3656,18 @@ pub fn default() -> Self
 
 ## `matlib.tem.plot`
 
+### `SaedPlotConfig`
+
+```shiki
+pub struct SaedPlotConfig { pub preset: plot.JournalPreset, pub dark_field: Bool, pub max_labeled_spots: Int, pub show_scale_bar: Bool }
+```
+
+### `StereogramPlotConfig`
+
+```shiki
+pub struct StereogramPlotConfig { pub preset: plot.JournalPreset, pub show_wulff_net: Bool, pub wulff_step_deg: F64, pub max_label_index_sum: Int }
+```
+
 ### `saed`
 
 Spot positions on the detector plane. Relative intensities are in pattern.spots.
@@ -3625,6 +3692,36 @@ pub fn saed_figure(pattern: tem.SaedPattern) -> Result[plot.FigurePanel, String]
 
 ```shiki
 pub fn stereogram_figure(p: tem.Stereogram) -> Result[plot.FigurePanel, String]
+```
+
+### `render_saed_svg`
+
+Equal reciprocal lengths on both detector axes. Marker area scales with relative intensity above a visibility floor.
+
+```shiki
+pub fn render_saed_svg(pattern: tem.SaedPattern, cfg: SaedPlotConfig) -> Result[String, String]
+```
+
+### `render_stereogram_svg`
+
+```shiki
+pub fn render_stereogram_svg(p: tem.Stereogram, cfg: StereogramPlotConfig) -> Result[String, String]
+```
+
+## `matlib.tem.plot.SaedPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.tem.plot.StereogramPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.thermal`
@@ -4471,6 +4568,12 @@ pub fn new(name: String, energy: Array[F64], norm_mu: Array[F64]) -> Result[Self
 
 ## `matlib.xafs.plot`
 
+### `XafsPlotConfig`
+
+```shiki
+pub struct XafsPlotConfig { pub preset: plot.JournalPreset, pub show_real_part: Bool, pub show_window: Bool }
+```
+
 ### `derivative`
 
 Plot the absorption derivative versus photon energy in eV.
@@ -4495,6 +4598,26 @@ pub fn k_space(f: xafs.ExafsFitResult) -> Result[plot.Panel, String]
 
 ```shiki
 pub fn r_space(f: xafs.ExafsFitResult) -> Result[plot.Panel, String]
+```
+
+### `render_exafs_r_svg`
+
+```shiki
+pub fn render_exafs_r_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
+```
+
+### `render_exafs_k_svg`
+
+```shiki
+pub fn render_exafs_k_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
+```
+
+## `matlib.xafs.plot.XafsPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.xps`
@@ -4890,6 +5013,12 @@ pub fn photon_energy_ev(self: Self) -> F64
 
 ## `matlib.xps.plot`
 
+### `XpsPlotConfig`
+
+```shiki
+pub struct XpsPlotConfig { pub preset: plot.JournalPreset, pub show_legend: Bool, pub show_stats: Bool, pub max_points: Int }
+```
+
 ### `spectrum`
 
 Reverse the binding energy axis regardless of acquisition order.
@@ -4916,6 +5045,20 @@ Render all measured points up to the std.plot series limit.
 
 ```shiki
 pub fn paper(result: xps.XpsFit, preset: plot.JournalPreset) -> Result[String, String]
+```
+
+### `plot_xps_svg`
+
+```shiki
+pub fn plot_xps_svg(result: xps.XpsFit, cfg: XpsPlotConfig) -> Result[String, String]
+```
+
+## `matlib.xps.plot.XpsPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.xps.profiles`
@@ -5475,6 +5618,24 @@ pub struct PdfBondMarker { pub r: F64, pub label: String }
 pub struct PdfPlotConfig { pub preset: plot.JournalPreset, pub bond_markers: Array[PdfBondMarker] }
 ```
 
+### `WilliamsonHallPlotConfig`
+
+```shiki
+pub struct WilliamsonHallPlotConfig { pub preset: plot.JournalPreset, pub show_stats: Bool }
+```
+
+### `XrdPlotConfig`
+
+```shiki
+pub struct XrdPlotConfig { pub preset: plot.JournalPreset, pub show_legend: Bool, pub show_stats: Bool }
+```
+
+### `XrdStackSeries`
+
+```shiki
+pub struct XrdStackSeries { pub name: String, pub x: Array[F64], pub y: Array[F64] }
+```
+
 ### `williamson_hall`
 
 Plot the fitted data and signed residuals in the regression coordinates.
@@ -5525,6 +5686,24 @@ pub fn render_rsm_svg(m: xrd.RsmMap, cfg: RsmPlotConfig) -> Result[String, Strin
 pub fn render_pdf_svg(p: xrd.PdfPattern, cfg: PdfPlotConfig) -> Result[String, String]
 ```
 
+### `render_williamson_hall_svg`
+
+```shiki
+pub fn render_williamson_hall_svg(result: xrd.WilliamsonHall, cfg: WilliamsonHallPlotConfig) -> Result[String, String]
+```
+
+### `plot_rietveld_svg`
+
+```shiki
+pub fn plot_rietveld_svg(result: xrd.RietveldResult, cfg: XrdPlotConfig) -> Result[String, String]
+```
+
+### `plot_xrd_stack_svg`
+
+```shiki
+pub fn plot_xrd_stack_svg(scans: Array[XrdStackSeries], offset: F64, cfg: XrdPlotConfig) -> Result[String, String]
+```
+
 ## `matlib.xrd.plot.PdfBondMarker`
 
 ### `new`
@@ -5547,6 +5726,30 @@ pub fn default() -> Self
 
 ```shiki
 pub fn default() -> Self
+```
+
+## `matlib.xrd.plot.WilliamsonHallPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.xrd.plot.XrdPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.xrd.plot.XrdStackSeries`
+
+### `new`
+
+```shiki
+pub fn new(name: String, x: Array[F64], y: Array[F64]) -> Result[Self, String]
 ```
 
 ## `matlib.xrr`
@@ -5773,6 +5976,12 @@ pub fn wavelength_angstrom(self: Self) -> Option[F64]
 
 ## `matlib.xrr.plot`
 
+### `XrrPlotConfig`
+
+```shiki
+pub struct XrrPlotConfig { pub preset: plot.JournalPreset, pub porod_q4: Bool }
+```
+
 ### `reflectivity`
 
 ```shiki
@@ -5783,6 +5992,20 @@ pub fn reflectivity(q: Array[F64], data: Array[F64]) -> Result[plot.Panel, Strin
 
 ```shiki
 pub fn profile(s: xrr.SldProfile) -> Result[plot.Panel, String]
+```
+
+### `render_xrr_svg`
+
+```shiki
+pub fn render_xrr_svg(f: xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Result[String, String]
+```
+
+## `matlib.xrr.plot.XrrPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.xrr.scattering`
