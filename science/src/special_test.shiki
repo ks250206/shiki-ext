@@ -1,3 +1,4 @@
+import complex
 import special
 import std.math
 
@@ -9,4 +10,31 @@ import std.math
   assert (special.voigt_profile(0.0, 1.0, 0.0)? - 1.0 / math.tau().sqrt()).abs() < 1.0e-12
   assert (special.voigt_profile(0.0, 0.0, 1.0)? - 1.0 / math.pi()).abs() < 1.0e-12
   Ok(())
+}
+
+@test fn scaled_special_functions() -> Result[Unit, String] {
+  assert (special.fermi_dirac(10.0, 0.0)? - 0.9995171434980608).abs() < 1e-12
+  assert (special.fermi_dirac(500.0, 0.0)? - 1.0).abs() < 2e-12
+  for v in [1.0e-8, -2.0e-7, 0.25, 0.5] {
+    assert (math.erf(special.erfinv(v)?) / v - 1.0).abs() < 1e-14
+  }
+  assert (special.bessel_jn(2, 1e-40) / 1.25e-81 - 1.0).abs() < 1e-13
+  assert (special.bessel_in(2, 1e-115) / 1.25e-231 - 1.0).abs() < 1e-12
+  assert (special.bessel_in(500, 720.0) / 1.23055949801e238 - 1.0).abs() < 2e-12
+  assert (special.bessel_in(1200, 720.0) / 5.464306049825e-64 - 1.0).abs() < 2e-12
+  assert special.bessel_i0(F64.NEG_INFINITY) == F64.INFINITY
+  assert special.bessel_i1(F64.NEG_INFINITY) == F64.NEG_INFINITY
+  assert special.bessel_in(4, F64.NEG_INFINITY) == F64.INFINITY
+  Ok(())
+}
+
+@test fn complex_axis_limits() {
+  assert complex.pow(complex.zero(), complex.from_real(-2.0)).real() == F64.INFINITY
+  assert complex.pow(complex.zero(), complex.i()).real().is_nan()
+  assert complex.pow(complex.zero(), complex.zero()) == complex.one()
+  assert complex.pow(complex.zero(), Complex(0.1, 0.2)) == complex.zero()
+  let x = complex.from_real(1000.0)
+  assert complex.exp(x).imag() == 0.0 && complex.sinh(x).imag() == 0.0
+  assert complex.cosh(x).imag() == 0.0 && complex.sin(complex.from_imag(1000.0)).real() == 0.0
+  assert complex.pow_real(complex.zero(), -2.0).imag() == 0.0
 }

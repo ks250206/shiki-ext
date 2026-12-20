@@ -145,7 +145,7 @@ fn parratt(q: F64, layers: Array[Layer]) -> Result[F64, String] {
   let mut wave = [cx.from_real(k0)]
   for i in 1..<layers.len() {
     let rho = layers[i].sld_real - layers[0].sld_real
-    wave = wave.push(cx.sqrt(Complex(k0 * k0 - scale * rho, scale * layers[i].sld_imag)))
+    wave = wave.push(cx.sqrt(Complex(k0 * k0 - scale * rho, scale * (layers[i].sld_imag - layers[0].sld_imag))))
   }
   let mut r = cx.zero()
   for step in 1..<layers.len() {

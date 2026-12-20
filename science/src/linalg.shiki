@@ -18,7 +18,10 @@ pub fn expm(a: la.Matrix) -> Result[la.Matrix, String] {
   }
   let mut scaled = a
   let mut count = 0
-  while scaled.frobenius_norm() > 0.5 {
+  while mat.norm_inf(scaled) > 0.5 {
+    if count >= 1100 {
+      return Err("matrix exponential scaling failed")
+    }
     scaled = scaled.scale(0.5)?
     count += 1
   }
@@ -87,9 +90,43 @@ pub fn pinv_complex(a: mat.ComplexMatrix, rcond: F64) -> Result[mat.ComplexMatri
 pub fn lstsq_complex(a: mat.ComplexMatrix, b: Array[Complex[F64]], rcond: F64) -> Result[Array[Complex[F64]], String] {
   pinv_complex(a, rcond)?.mat_vec(b)
 }
+// The real SVD can pair null vectors inconsistently with multiplication
+// by i. Complete the partial isometry in complex space instead.
+fn complement(q: mat.ComplexMatrix, count: Int) -> Result[mat.ComplexMatrix, String] {
+  let mut p = mat.ComplexMatrix.identity(q.rows())?.sub(q.mat_mul(q.adjoint())?)?
+  let mut rows: Array[Array[Complex[F64]]] = []
+  for _ in 0..<count {
+    let mut pivot = 0
+    for i in 1..<p.rows() {
+      if p.get(i, i).unwrap().real() > p.get(pivot, pivot).unwrap().real() { pivot = i }
+    }
+    let norm = p.get(pivot, pivot).unwrap().real().sqrt()
+    let row = (0..<p.cols()).map(fn(j: Int) { complex.scale(p.get(pivot, j).unwrap(), 1.0 / norm) }).collect()
+    rows = rows.push(row)
+    let v = mat.ComplexMatrix.from_rows([row])?
+    p = p.sub(v.adjoint().mat_mul(v)?)?
+  }
+  mat.ComplexMatrix.from_rows(rows)
+}
 pub fn polar_complex(a: mat.ComplexMatrix) -> Result[(mat.ComplexMatrix, mat.ComplexMatrix), String] {
-  let (q, h) = polar(block(a)?)?
-  Ok((unblock(q)?, unblock(h)?))
+  let f = la.svd(block(a)?)?
+  let tol = F64.EPSILON * a.rows().max(a.cols()).to_f64() * f.s[0]
+  let mut mask: Array[F64] = []
+  let mut missing = 0
+  for i in 0..<a.rows().min(a.cols()) {
+    let keep = f.s[2 * i] > tol
+    if !keep { missing += 1 }
+    let v = if keep { 1.0 } else { 0.0 }
+    mask = mask.push(v).push(v)
+  }
+  let mut q = unblock(f.u.matmul(la.diagonal(mask)?)?.matmul(f.vt)?)?
+  let h = unblock(f.vt.transpose()?.matmul(la.diagonal(f.s)?)?.matmul(f.vt)?)?
+  if missing > 0 {
+    let left = complement(q, missing)?
+    let right = complement(q.adjoint(), missing)?
+    q = q.add(left.adjoint().mat_mul(right)?)?
+  }
+  Ok((q, h))
 }
 
 pub fn cholesky_complex(a: mat.ComplexMatrix) -> Result[mat.ComplexMatrix, String] {

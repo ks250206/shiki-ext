@@ -53,6 +53,8 @@ import science.vector as v
   let found = c.detect_space_group(raw, 1e-5)?
   assert found.number == 221 && found.point_group == "m-3m" && found.wyckoff_labels[0] != "?"
   let fcc = c.Structure.from_qe_input("&SYSTEM ibrav=2, A=4, nat=1 /\nATOMIC_POSITIONS crystal\nCu 0 0 0")?
+  let dataset = c.detect_space_group(fcc, 1e-5)?
+  assert dataset.operations.len() == 192 && dataset.number == 225
   let conv = fcc.symmetrize(1e-5)?
   assert conv.operations.len() == 192 && (conv.volume() - 64.0).abs() < 1e-10
   Ok(())

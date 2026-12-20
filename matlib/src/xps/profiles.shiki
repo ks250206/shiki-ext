@@ -20,15 +20,19 @@ pub fn gl_profile(dx: F64, fwhm: F64, m: F64) -> Result[F64, String] {
   asymmetric_gl_profile(dx, fwhm, m, 0.0)
 }
 pub fn asymmetric_gl_profile(dx: F64, fwhm: F64, m: F64, alpha: F64) -> Result[F64, String] {
-  if !(fwhm > 0.0 && fwhm.is_finite() && m >= 0.0 && m <= 1.0 && alpha >= 0.0 && alpha <= 0.95) {
+  if !(dx.is_finite() && fwhm > 0.0 && fwhm.is_finite() && m >= 0.0 && m <= 1.0 && alpha >= 0.0 && alpha <= 0.95) {
     return Err("invalid GL shape")
   }
   let a = 4.0 * math.ln2() * (1.0 - m)
   let b = 4.0 * m
-  let norm = if m < 1.0e-12 { (math.pi() / a).sqrt() } else { math.pi() / b.sqrt() * special.erfcx((a / b).sqrt()) }
+  let mut norm = if m < 1.0e-12 { (math.pi() / a).sqrt() } else { math.pi() / b.sqrt() * special.erfcx((a / b).sqrt()) }
+  let symmetric = fn(u: F64) { (-a * u * u).exp() / (1.0 + b * u * u) }
+  let decay = 2.0 * alpha + 0.25
+  let tail_at = fn(u: F64) { alpha * (1.0 - symmetric(u)) * (-u / decay).exp() }
+  if alpha > 0.0 { norm += integrate.quad(tail_at, 0.0, 36.0 * decay, 1.0e-11)? }
   let u = dx / fwhm
-  let sym = (-a * u * u).exp() / (1.0 + b * u * u)
-  let tail = if u > 0.0 { alpha * (1.0 - sym) * (-u / (2.0 * alpha + 0.25)).exp() } else { 0.0 }
+  let sym = symmetric(u)
+  let tail = if u > 0.0 { tail_at(u) } else { 0.0 }
   Ok((sym + tail) / (norm * fwhm))
 }
 

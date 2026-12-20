@@ -123,7 +123,7 @@ pub fn sample_colormap_hex(map: ColorMap, t: F64) -> Result[String, String] {
 pub fn field_svg(x: Array[F64], y: Array[F64], values: Array[F64], x_label: String, y_label: String, scale_label: String, preset: journal.JournalPreset) -> Result[String, String] {
   let nx = x.len()
   let ny = y.len()
-  if nx < 2 || ny < 2 || values.len() != nx * ny {
+  if nx < 2 || ny < 2 || values.len() / nx != ny || values.len() % nx != 0 {
     return Err("expected a rectangular grid")
   }
   for axis in [x, y] {
@@ -153,8 +153,8 @@ pub fn field_svg(x: Array[F64], y: Array[F64], values: Array[F64], x_label: Stri
     lo = lo.min(v)
     hi = hi.max(v)
   }
-  if hi == lo {
-    return Err("constant field has no color range")
+  if hi == lo || !(hi - lo).is_finite() {
+    return Err("invalid field color range")
   }
   let pal = colors(Viridis)?
   let mut ramp: Array[Array[Int]] = []
@@ -194,7 +194,7 @@ fn field_axis(coords: Array[F64], name: String) -> chart.Axis {
 /// One vector cell per measurement, no interpolation between sites. The first
 /// row is at the top. A vertical scale uses exactly the same lookup table.
 pub fn cells(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String] {
-  if nx <= 0 || ny <= 0 || data.len() / nx != ny || data.len() % nx != 0 || stops.len() < 2 || !(hi > lo && box.w > 0.0 && box.h > 0.0) {
+  if nx <= 0 || ny <= 0 || data.len() / nx != ny || data.len() % nx != 0 || stops.len() < 2 || !(hi > lo && (hi - lo).is_finite() && box.w > 0.0 && box.h > 0.0 && box.w.is_finite() && box.h.is_finite() && box.x.is_finite() && box.y.is_finite()) {
     return Err("invalid field")
   }
   let mut palette: Array[Array[Int]] = []

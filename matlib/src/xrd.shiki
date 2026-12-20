@@ -197,6 +197,9 @@ impl ProfileParams {
     }
   }
   pub fn eval_at(self: Self, x: F64, center: F64) -> Result[F64, String] {
+    if !(center > 0.0 && center < 180.0 && x.is_finite()) {
+      return Err("invalid profile coordinate")
+    }
     let (width, eta) = self.fwhm_and_eta(center)
     let dx = x - center
     let v = pseudo_voigt_profile(dx, width, eta)?
@@ -756,7 +759,7 @@ pub struct ProfileMicrostructure {
   pub gaussian_strain_pct: F64, pub apparent_size_nm: F64,
 }
 pub fn microstructure_from_profile(profile: ProfileParams, r: Radiation, u_inst: F64, w_inst: F64, angle: F64) -> Result[ProfileMicrostructure, String] {
-  if !u_inst.is_finite() || !w_inst.is_finite() || angle <= 0.0 || angle >= 180.0 {
+  if !u_inst.is_finite() || !w_inst.is_finite() || !(angle > 0.0 && angle < 180.0) {
     return Err("invalid profile reference")
   }
   let strain = math.deg_to_rad((profile.u - u_inst).max(0.0).sqrt()) / (4.0 * (2.0 * math.ln2()).sqrt())
@@ -766,7 +769,7 @@ pub fn microstructure_from_profile(profile: ProfileParams, r: Radiation, u_inst:
     ProfileModel.PseudoVoigt => 0.0,
   }
   let width = if l > 0.0 { tch_fwhm_eta(g, l).0 } else { g }
-  Ok(ProfileMicrostructure { gaussian_strain_pct: 100.0 * strain, apparent_size_nm: scherrer_nm(Peak.new(angle, width, 0.0), r)? })
+  Ok(ProfileMicrostructure { gaussian_strain_pct: 100.0 * strain, apparent_size_nm: if width == 0.0 { F64.INFINITY } else { scherrer_nm(Peak.new(angle, width, 0.0), r)? } })
 }
 
 pub fn estimate_background_snip(x: Array[F64], y: Array[F64], half_window: Int, decreasing: Bool, count_transform: Bool) -> Result[Array[F64], String] {
@@ -999,7 +1002,7 @@ pub fn evaluate_reflections(s: crystal.Structure, indices: Array[crystal.Reflect
       }
       if entry.0 == atom.element { corr = entry.1 }
     }
-    scatterers = scatterers.push((atom, crystal.lookup_form_factor(atom.element)?, corr))
+    scatterers = scatterers.push((atom, crystal.species_form_factor(atom.species)?, corr))
   }
   let mut result: Array[Reflection] = []
   for index in indices {
@@ -1095,6 +1098,9 @@ fn orbit_profiles(lattice: crystal.Lattice, group: crystal.SpaceGroup, x: Array[
         if values.is_empty() { first = r }
         let scale = line.1 * r.multiplicity.to_f64() * lorentz_polarization(r.two_theta, cfg.monochromator_2theta)?
         let center = r.two_theta + shift
+        if !(center > 0.0 && center < 180.0) {
+          return Err("invalid shifted center")
+        }
         let cutoff = profile.fwhm_and_eta(center).0 * profile.cutoff_fwhm
         let mut i = lower_bound(x, center - cutoff)
         while i < x.len() && x[i] <= center + cutoff {

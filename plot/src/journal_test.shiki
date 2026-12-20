@@ -41,3 +41,24 @@ import lib as plot
   assert j.FigurePanel.new(p)?.equal_aspect().is_err()
   Ok(())
 }
+
+@test fn marker_domains_and_text_escaping() -> Result[Unit, String] {
+  let a = plot.Axis { label: "", low: 0.0, high: 2.0, intervals: 4 }
+  let m = j.AxisMap { x: a, y: a, log_x: true, log_y: true, left: 0.0, top: 0.0, width: 100.0, height: 100.0 }
+  assert j.draw_open_circles(m, [1.0], [0.0], 2.0, "black").is_err()
+  assert j.draw_open_circles(m, [1.0], [1.0], F64.NAN, "black").is_err()
+  assert j.label(0.0, 0.0, 8.0, "end' test='1", "x").contains("end&apos; test=&apos;1")
+  Ok(())
+}
+
+@test fn zero_bars_and_log_baseline() -> Result[Unit, String] {
+  let x = [1.0, 2.0, 3.0].coordinates()
+  let bars = plot.bar("counts", x, [1.0, 0.0, 2.0].coordinates())
+  let p = plot.auto_panel("x", "y", [bars], false, false)?
+  assert !j.paper(j.AcsSingle, [p])?.contains("height='0.000'")
+  let positive = plot.bar("counts", x, [1.0, 2.0, 3.0].coordinates())
+  if let Ok(log) = plot.auto_panel("x", "y", [positive], false, true) {
+    assert j.paper(j.AcsSingle, [log]).is_err()
+  }
+  Ok(())
+}

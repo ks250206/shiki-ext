@@ -1,5 +1,6 @@
 import science.spatial
 import composition
+import elements
 import std.optimize
 import std.linalg
 import std.constants
@@ -254,7 +255,7 @@ pub fn compute_voltage_profile(pd: PhaseDiagram, ion: String, host: composition.
   if hull.len() < 2 {
     return Err("need two distinct intercalation levels")
   }
-  let mass = host.molar_mass_g_mol + x[hull[hull.len() - 1]] * composition.lookup_element_property(ion)?.atomic_weight
+  let mass = host.molar_mass_g_mol + x[hull[hull.len() - 1]] * elements.Element.from_symbol(ion)?.atomic_weight
   let factor = charge.to_f64() * constants.F().value() / (3.6 * mass)
   let mut steps: Array[VoltageStep] = []
   let mut capacity = 0.0

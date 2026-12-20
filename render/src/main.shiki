@@ -1,6 +1,18 @@
 import plot.export as ex
 import std.cli
 
+fn relative(path: String) -> Result[String, String] {
+  let parts = path.split("/")
+  if path.starts_with("/") || parts.contains("..") || path.contains("\\") || path.ends_with("/") {
+    return Err("expected a relative file path")
+  }
+  let name = parts.iter().filter(fn(p: String) { p != "." && !p.is_empty() }).collect().join("/")
+  if name.is_empty() {
+    return Err("empty path")
+  }
+  Ok(name)
+}
+
 async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
   let keys = ["dpi", "font", "bold"]
   let args = cli.parse_flags(await cli.args()?, keys)?
@@ -12,18 +24,21 @@ async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
       return Err("unknown option " + entry.0)
     }
   }
-  let src = args.positionals[0]
-  let dst = args.positionals[1]
+  let src = relative(args.positionals[0])?
+  let dst = relative(args.positionals[1])?
   let dpi = args.option("dpi").unwrap_or("600").to_int().ok_or("expected integer dpi")?
   if dpi < 72 || dpi > 2400 || !src.to_lower().ends_with(".svg") || src == dst {
     return Err("expected an SVG, a distinct destination and 72–2400 dpi")
   }
   let kind = ex.format(dst)?
+  if kind == ex.Svg {
+    return Err("use the original SVG")
+  }
   let svg = await Fs.read_text(src)?
   let data = match args.option("font") {
     Some(path) => {
-      let regular = await Fs.read_bytes(path)?
-      let bold = match args.option("bold") { Some(b) => await Fs.read_bytes(b)?, None => regular }
+      let regular = await Fs.read_bytes(relative(path)?)?
+      let bold = match args.option("bold") { Some(b) => await Fs.read_bytes(relative(b)?)?, None => regular }
       ex.export_with_fonts(svg, kind, dpi, regular, bold)?
     },
     None => {
@@ -34,4 +49,9 @@ async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
     },
   }
   await Fs.write_bytes(dst, data)
+}
+
+@test fn relative_paths() {
+  assert relative("a//./b.svg") == Ok("a/b.svg")
+  assert relative("../x.pdf").is_err() && relative("/x.svg").is_err()
 }

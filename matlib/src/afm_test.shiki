@@ -29,3 +29,13 @@ import afm
   assert afm.from_ascii_grid("1 2\n1").is_err()
   Ok(())
 }
+
+@test fn curved_surface_and_anisotropic_strip() -> Result[Unit, String] {
+  let z = afm.AfmImage.new(4, 3, 4.0, 3.0, [0.0, 0.0, 0.0, 0.0, 4.9, 5.0, 5.0, 5.1, 0.0, 0.0, 0.0, 0.0])?
+  assert afm.remove_scars(z, 3.0)? == z
+  let grid = (0..<25).map(fn(i: Int) { (i % 5 - 2).abs().to_f64() }).collect()
+  let im = afm.AfmImage.new(5, 5, 10.0, 5.0, grid)?
+  let line = afm.extract_line_profile(im, 4.0, 1.5, 6.0, 3.5, 3, 3)?
+  assert (line.height_nm[1] - 2.0 / (3.0 * 5.0.sqrt())).abs() < 1e-12
+  Ok(())
+}

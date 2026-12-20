@@ -7,7 +7,10 @@ pub fn one() -> Complex[F64] { Complex(1.0, 0.0) }
 pub fn i() -> Complex[F64] { Complex(0.0, 1.0) }
 pub fn from_real(x: F64) -> Complex[F64] { Complex(x, 0.0) }
 pub fn from_imag(y: F64) -> Complex[F64] { Complex(0.0, y) }
-pub fn from_polar(r: F64, theta: F64) -> Complex[F64] { Complex(r * theta.cos(), r * theta.sin()) }
+fn component(magnitude: F64, factor: F64) -> F64 {
+  if factor == 0.0 && magnitude.is_infinite() { 0.0 } else { magnitude * factor }
+}
+pub fn from_polar(r: F64, theta: F64) -> Complex[F64] { Complex(component(r, theta.cos()), component(r, theta.sin())) }
 pub fn to_polar(z: Complex[F64]) -> (F64, F64) { (z.abs(), z.arg()) }
 pub fn norm_sq(z: Complex[F64]) -> F64 { z.real() * z.real() + z.imag() * z.imag() }
 pub fn scale(z: Complex[F64], a: F64) -> Complex[F64] { Complex(a * z.real(), a * z.imag()) }
@@ -39,7 +42,13 @@ pub fn pow(z: Complex[F64], exponent: Complex[F64]) -> Complex[F64] {
     return one()
   }
   if z.abs() == 0.0 {
-    return zero()
+    if exponent.real() > 0.0 {
+      return zero()
+    }
+    if exponent.real() < 0.0 && exponent.imag() == 0.0 {
+      return from_real(F64.INFINITY)
+    }
+    return Complex(F64.NAN, F64.NAN)
   }
   exp(exponent * ln(z))
 }
@@ -48,10 +57,10 @@ pub fn pow_real(z: Complex[F64], exponent: F64) -> Complex[F64] {
 }
 
 pub fn sin(z: Complex[F64]) -> Complex[F64] {
-  Complex(z.real().sin() * z.imag().cosh(), z.real().cos() * z.imag().sinh())
+  Complex(component(z.imag().cosh(), z.real().sin()), component(z.imag().sinh(), z.real().cos()))
 }
 pub fn cos(z: Complex[F64]) -> Complex[F64] {
-  Complex(z.real().cos() * z.imag().cosh(), -z.real().sin() * z.imag().sinh())
+  Complex(component(z.imag().cosh(), z.real().cos()), -component(z.imag().sinh(), z.real().sin()))
 }
 pub fn tan(z: Complex[F64]) -> Complex[F64] {
   if z.imag().abs() > 20.0 {
@@ -59,8 +68,8 @@ pub fn tan(z: Complex[F64]) -> Complex[F64] {
   }
   sin(z) / cos(z)
 }
-pub fn sinh(z: Complex[F64]) -> Complex[F64] { sin(i() * z) * from_imag(-1.0) }
-pub fn cosh(z: Complex[F64]) -> Complex[F64] { cos(i() * z) }
+pub fn sinh(z: Complex[F64]) -> Complex[F64] { Complex(component(z.real().sinh(), z.imag().cos()), component(z.real().cosh(), z.imag().sin())) }
+pub fn cosh(z: Complex[F64]) -> Complex[F64] { Complex(component(z.real().cosh(), z.imag().cos()), component(z.real().sinh(), z.imag().sin())) }
 pub fn tanh(z: Complex[F64]) -> Complex[F64] { tan(i() * z) * from_imag(-1.0) }
 
 pub fn asin(z: Complex[F64]) -> Complex[F64] {

@@ -43,11 +43,16 @@ import std.math
   let shell = x.ExafsShell.from_feff_table("Fe-O", "Fe", "O", path, 0.004, 0.9, 0.0, 0.0)
   let k = math.linspace(1.0, 12.0, 45)?
   assert x.simulate_exafs_k(k, [shell])?[1].abs() > 0.0
+  let mut broken = path
+  broken.lambda = [1.0]
+  assert x.simulate_exafs_k(k, [x.ExafsShell.from_feff_table("Fe-O", "Fe", "O", broken, 0.004, 0.9, 0.0, 0.0)]).is_err()
   let make = fn(r: F64) { x.ExafsShell.new("Fe-O", "Fe", "O", 6.0, r, 0.004, 0.9, 0.0, 0.0) }
+  assert x.simulate_exafs_k(k, [make(F64.INFINITY)]).is_err()
   let y = x.simulate_exafs_k(k, [make(2.1)])?
   let flags = x.ExafsFitFlags { refine_coord_number: false, refine_distance_r: true, refine_sigma2: false, refine_delta_e0: false, refine_c3: false }
   let a = x.fit_exafs_kspace(k, y, [make(2.07)], 2.0, 11.0, 2.0, flags, true)?
   assert (a.shells[0].distance_r - 2.1).abs() < 1e-6 && charts.k_space(a).is_ok()
+  assert x.fit_exafs_rspace(k, y, [make(2.09)], 2.0, 11.0, 1.0, 1.1, 2.0, x.Hanning, flags, true).is_err()
   let b = x.fit_exafs_rspace(k, y, [make(2.09)], 2.0, 11.0, 1.0, 3.0, 2.0, x.Hanning, flags, true)?
   assert (b.shells[0].distance_r - 2.1).abs() < 1e-6 && charts.r_space(b).is_ok()
   assert charts.render_exafs_k_svg(a, charts.XafsPlotConfig.default())?.contains("Observed")

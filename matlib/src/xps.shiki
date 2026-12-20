@@ -272,6 +272,9 @@ pub fn shirley_options() -> ShirleyOptions {
 
 // Iterative Shirley background between the two end points.
 pub fn shirley(s: Spectrum, options: ShirleyOptions) -> Result[Array[F64], String] {
+  if s.energy.len() > 1 && s.energy[1] > s.energy[0] {
+    return Ok(spec.shirley_background(s.energy.reverse(), s.counts.reverse(), options.max_iterations, options.tolerance)?.reverse())
+  }
   spec.shirley_background(s.energy, s.counts, options.max_iterations, options.tolerance)
 }
 

@@ -421,14 +421,25 @@ pub fn fit(initial: Circuit, rows: Array[Row], weighting: Weighting) -> Result[E
   let mut damping = 0.001
   for step in 0..<100 {
     let mut grad = 0.0
-    for g in state.rhs { grad = grad.max(g.abs()) }
+    let mut rhs = state.rhs
+    let mut matrix = state.matrix
+    for i in 0..<n {
+      let g = rhs[i]
+      if exponent[i] && ((p.values[i] <= 1.0e-6 && g < 0.0) || (p.values[i] >= 1.0 && g > 0.0)) {
+        rhs[i] = 0.0
+        for j in 0..<n { if i != j { matrix[i * n + j] = 0.0
+          matrix[j * n + i] = 0.0
+        }
+        }
+      } else { grad = grad.max(g.abs()) }
+    }
     if state.cost <= power * 1.0e-24 || grad <= state.cost.sqrt() * 1.0e-9 {
       let covariance = linalg.inv(linalg.from_flat(n, n, state.matrix)?)?.to_flat()
       let variance = state.cost / (2 * rows.len() - n).to_f64()
       let mut errors: Array[F64] = []
       for i in 0..<n {
         let derivative = if exponent[i] { 1.0 } else { p.values[i] }
-        let error = derivative / state.scale[i] * (variance * covariance[i * n + i]).sqrt()
+        let error = derivative / state.scale[i] * (variance * covariance[i * n + i].max(0.0)).sqrt()
         if !error.is_finite() {
           return Err("invalid parameter uncertainty")
         }
@@ -442,13 +453,12 @@ pub fn fit(initial: Circuit, rows: Array[Row], weighting: Weighting) -> Result[E
         iterations: step,
       })
     }
-    let mut matrix = state.matrix
     for i in 0..<n { matrix[i * n + i] = matrix[i * n + i] + damping }
-    let delta = linalg.solve(linalg.from_flat(n, n, matrix)?, state.rhs)?
+    let delta = linalg.solve(linalg.from_flat(n, n, matrix)?, rhs)?
     let mut candidate = p.values
     for i in 0..<n {
       let d = delta[i] / state.scale[i]
-      candidate[i] = if exponent[i] { candidate[i] + d } else { candidate[i] * d.exp() }
+      candidate[i] = if exponent[i] { (candidate[i] + d).max(1.0e-6).min(1.0) } else { candidate[i] * d.exp() }
     }
     let trial = Plan { ops: p.ops, values: candidate }
     let mut accepted = false

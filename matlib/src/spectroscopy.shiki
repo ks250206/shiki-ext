@@ -114,6 +114,12 @@ pub fn shirley_background(x: Array[F64], y: Array[F64], max_iter: Int, tol: F64)
   if n < 3 || n != y.len() || max_iter < 1 || !(tol > 0.0 && tol.is_finite()) {
     return Err("invalid Shirley background parameters")
   }
+  let ascending = x[1] > x[0]
+  for i in 0..<n {
+    if !x[i].is_finite() || !y[i].is_finite() || (i > 0 && (x[i] == x[i - 1] || (x[i] > x[i - 1]) != ascending)) {
+      return Err("expected finite data on a strictly monotone axis")
+    }
+  }
   let left = y[0]
   let right = y[n - 1]
   let span = left - right

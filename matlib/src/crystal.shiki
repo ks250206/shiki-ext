@@ -363,11 +363,15 @@ fn periodic_distance_sq(m: Array[F64], a: Vec3, b: Vec3) -> F64 {
   best
 }
 
-fn expand_with(s: Structure, tolerance: F64) -> Array[Atom] {
+fn expand_with(s: Structure, tolerance: F64) -> Array[Atom] { expand_indexed(s, tolerance).0 }
+// Source indices correspond to geometric sites (one per group of components).
+fn expand_indexed(s: Structure, tolerance: F64) -> (Array[Atom], Array[Int]) {
+  let mut sources: Array[Int] = []
   let m = metric(s.lattice)
   let tol2 = tolerance * tolerance
   let mut atoms: Array[Atom] = []
-  for site in s.sites {
+  for idx in 0..<s.sites.len() {
+    let site = s.sites[idx]
     let mut seen: Array[Vec3] = []
     for op in s.operations {
       let p = wrap3(op.apply(site.position))
@@ -380,6 +384,7 @@ fn expand_with(s: Structure, tolerance: F64) -> Array[Atom] {
       }
       if !dup {
         seen = seen.push(p)
+        sources = sources.push(idx)
         let u = site.aniso_u.map(fn(v: AnisoU) { v.transform(op, s.lattice) })
         for j in 0..<site.occupancies.len() {
           let part = site.occupancies[j]
@@ -388,7 +393,7 @@ fn expand_with(s: Structure, tolerance: F64) -> Array[Atom] {
       }
     }
   }
-  atoms
+  (atoms, sources)
 }
 
 // Every atom of the unit cell: each site under every operation, without
@@ -534,7 +539,7 @@ fn enumerate_indices(lat: Lattice, operations: Array[Operation], options: Diffra
   }
   let d_min = options.wavelength / (2.0 * math.deg_to_rad(0.5 * options.max_two_theta).sin())
   // Reject oversized ranges before integer conversion and multiplication.
-  let bound = fn(length: F64) { (length / d_min).floor().to_int().unwrap_or(200000) }
+  let bound = fn(length: F64) { (length / d_min + 1.0e-9).floor().to_int().unwrap_or(200000) }
   let hm = bound(lat.a)
   let km = bound(lat.b)
   let lm = bound(lat.c)
@@ -980,6 +985,12 @@ fn element_of(text: String) -> String {
     return ""
   }
   let first = cs[0].to_string().to_upper()
+  if cs.len() > 1 && cs[1] >= 'A' && cs[1] <= 'Z' {
+    let pair = first + cs[1].to_string().to_lower()
+    if Element.from_symbol(pair).is_ok() {
+      return pair
+    }
+  }
   if cs.len() > 1 && cs[1] >= 'a' && cs[1] <= 'z' { first + cs[1].to_string() } else { first }
 }
 
@@ -1099,7 +1110,7 @@ fn read_block(block: CifBlock) -> Result[Structure, String] {
   let mut sites: Array[Site] = []
   for r in 0..<labels.len() {
     let label = labels[r]
-    let element = match types { Some(t) => t[r], None => element_of(label) }
+    let element = match types { Some(t) if t[r] != "?" && t[r] != "." => t[r], _ => element_of(label) }
     let occupancy = match occupancies {
       Some(o) => if o[r] == "?" || o[r] == "." { 1.0 } else { number_of(o[r], "occupancy of " + label)? },
       None => 1.0,
@@ -1150,17 +1161,25 @@ fn read_block(block: CifBlock) -> Result[Structure, String] {
       }
     }
   }
-  let hall = item(items, "_space_group_name_hall")
-  if hall.is_some() {
-    let g = SpaceGroup.from_hall(hall.unwrap())?
-    symbol = g.hm_symbol + if g.choice.is_empty() { "" } else { ":" + g.choice }
-  }
   let listed = match find_loop(loops, "_space_group_symop_operation_xyz") {
     Some(lp) => column(lp, "_space_group_symop_operation_xyz"),
     None => match find_loop(loops, "_symmetry_equiv_pos_as_xyz") {
       Some(lp) => column(lp, "_symmetry_equiv_pos_as_xyz"),
       None => None,
     },
+  }
+  for tag in ["_space_group_name_hall", "_symmetry_space_group_name_hall"] {
+    if let Some(hall) = item(items, tag) {
+      if hall == "?" || hall == "." { continue }
+      match SpaceGroup.from_hall(hall) {
+        Ok(g) => { symbol = g.hm_symbol + if g.choice.is_empty() { "" } else { ":" + g.choice }
+          break
+        },
+        Err(e) => if listed.is_none() {
+          return Err(e)
+        },
+      }
+    }
   }
   let operations = match listed {
     Some(texts) => {
@@ -1395,10 +1414,7 @@ pub fn density_g_cm3(s: Structure) -> Result[F64, String] {
   let atoms = expand(s, expand_options())?
   let mut masses: Array[F64] = []
   for atom in atoms {
-    let mass = match spec.atomic_mass(atom.element) {
-      Some(v) => v,
-      None => return Err("unknown atomic mass for " + atom.element),
-    }
+    let mass = atom.species.element.atomic_weight
     masses = masses.push(mass * atom.occupancy)
   }
   let density = science.compensated_sum(masses)? / (s.volume() * (constants.N_A().value() * 1.0e-24))
@@ -1488,7 +1504,13 @@ impl Structure {
   }
   pub fn composition(self: Self) -> Result[chem.Composition, String] {
     let atoms = expand(self, expand_options())?
-    chem.Composition.from_amounts(atoms.iter().map(fn(atom: Atom) { (atom.element, atom.occupancy) }).collect())
+    let deuterium = Element.from_symbol("D")?
+    let tritium = Element.from_symbol("T")?
+    chem.Composition.from_amounts(atoms.iter().map(fn(atom: Atom) {
+      let el = atom.species.element
+      let name = if el == deuterium { "D" } else if el == tritium { "T" } else { atom.element }
+      (name, atom.occupancy)
+    }).collect())
   }
   pub fn unit_cell_molar_mass(self: Self) -> Result[F64, String] { Ok(self.composition()?.molar_mass()) }
 }
@@ -1666,6 +1688,13 @@ fn match_setting(symbol: String) -> Option[SpaceGroupEntry] {
   for i in 0..<rows.len() {
     let r = metadata(i, rows[i])
     if !choice.is_empty() && r.choice.to_lower() != choice { continue }
+    // Monoclinic short symbols omit the two identity axes.
+    if r.number >= 3 && r.number <= 15 && (r.choice.starts_with("b") || r.choice.starts_with("-b")) {
+      let short = r.hm_full.split(" ").iter().filter(fn(v: String) { v != "1" }).collect().join("")
+      if key == normalize_symbol(short).to_lower() {
+        return Some(r)
+      }
+    }
     if key == r.number.to_string() || key == normalize_symbol(r.hm_short).to_lower() || key == normalize_symbol(r.hm_full).to_lower() || key == normalize_symbol(r.hm_ita).to_lower() {
       if !choice.is_empty() || r.choice == "" || r.choice == "2" || r.choice == "H" {
         return Some(r)
@@ -1840,8 +1869,11 @@ impl Species {
     let suffix = s.substring(sym.len(), s.len()).unwrap_or("")
     let negative = suffix.starts_with("-") || suffix.ends_with("-")
     let positive = suffix.starts_with("+") || suffix.ends_with("+")
-    if !positive && !negative {
+    if suffix.is_empty() {
       return Ok(Self.new(element, 0))
+    }
+    if !positive && !negative {
+      return Err("invalid species suffix")
     }
     if positive && negative {
       return Err("ambiguous oxidation state")
@@ -1959,141 +1991,107 @@ pub struct PolyhedronMetrics {
   pub distortion_index: F64, pub angle_variance: F64, pub bond_lengths: Array[F64], pub angles_deg: Array[F64],
 }
 /// Tabulated Brown–Altermatt / Brese–O'Keeffe distances (Å).
-fn bond_r0(cation: Species, anion: Species) -> Option[F64] {
+// Return R0 and the absolute nominal valences for this cation/anion pair.
+fn bond_r0(cation: Species, anion: Species) -> Option[(F64, Int, Int)] {
   let key = anion.element.symbol
   let q = anion.charge
   let cat = (cation.element.symbol, cation.charge)
   if key == "O" && (q == -2 || q == 0) {
     return match cat {
-      ("Li", 1) => Some(1.466),
-      ("Li", 0) => Some(1.466),
-      ("Na", 1) => Some(1.803),
-      ("Na", 0) => Some(1.803),
-      ("K", 1) => Some(2.132),
-      ("K", 0) => Some(2.132),
-      ("Mg", 2) => Some(1.693),
-      ("Mg", 0) => Some(1.693),
-      ("Ca", 2) => Some(1.967),
-      ("Ca", 0) => Some(1.967),
-      ("Sr", 2) => Some(2.118),
-      ("Sr", 0) => Some(2.118),
-      ("Ba", 2) => Some(2.285),
-      ("Ba", 0) => Some(2.285),
-      ("Al", 3) => Some(1.651),
-      ("Al", 0) => Some(1.651),
-      ("Si", 4) => Some(1.624),
-      ("Si", 0) => Some(1.624),
-      ("P", 5) => Some(1.617),
-      ("P", 0) => Some(1.617),
-      ("Ti", 4) => Some(1.815),
-      ("Ti", 0) => Some(1.815),
-      ("Ti", 3) => Some(1.791),
-      ("V", 5) => Some(1.803),
-      ("V", 4) => Some(1.784),
-      ("V", 3) => Some(1.743),
-      ("Cr", 3) => Some(1.724),
-      ("Mn", 2) => Some(1.790),
-      ("Mn", 3) => Some(1.760),
-      ("Mn", 4) => Some(1.753),
-      ("Fe", 2) => Some(1.734),
-      ("Fe", 3) => Some(1.759),
-      ("Fe", 0) => Some(1.759),
-      ("Co", 2) => Some(1.692),
-      ("Co", 3) => Some(1.700),
-      ("Ni", 2) => Some(1.654),
-      ("Ni", 0) => Some(1.654),
-      ("Cu", 1) => Some(1.593),
-      ("Cu", 2) => Some(1.679),
-      ("Cu", 0) => Some(1.679),
-      ("Zn", 2) => Some(1.704),
-      ("Zn", 0) => Some(1.704),
-      ("Ga", 3) => Some(1.730),
-      ("Ga", 0) => Some(1.730),
-      ("Ge", 4) => Some(1.748),
-      ("Ge", 0) => Some(1.748),
-      ("Y", 3) => Some(2.019),
-      ("Y", 0) => Some(2.019),
-      ("Zr", 4) => Some(1.937),
-      ("Zr", 0) => Some(1.937),
-      ("Nb", 5) => Some(1.911),
-      ("Nb", 0) => Some(1.911),
-      ("Sn", 4) => Some(1.905),
-      ("Sn", 0) => Some(1.905),
-      ("La", 3) => Some(2.172),
-      ("La", 0) => Some(2.172),
-      ("Ce", 3) => Some(2.151),
-      ("Ce", 4) => Some(2.028),
-      ("Ce", 0) => Some(2.028),
-      ("Pb", 2) => Some(2.112),
-      ("Bi", 3) => Some(2.094),
-      ("Bi", 0) => Some(2.094),
+      ("Li", 1) | ("Li", 0) => Some((1.466, 1, 2)),
+      ("Na", 1) | ("Na", 0) => Some((1.803, 1, 2)),
+      ("K", 1) | ("K", 0) => Some((2.132, 1, 2)),
+      ("Mg", 2) | ("Mg", 0) => Some((1.693, 2, 2)),
+      ("Ca", 2) | ("Ca", 0) => Some((1.967, 2, 2)),
+      ("Sr", 2) | ("Sr", 0) => Some((2.118, 2, 2)),
+      ("Ba", 2) | ("Ba", 0) => Some((2.285, 2, 2)),
+      ("Al", 3) | ("Al", 0) => Some((1.651, 3, 2)),
+      ("Si", 4) | ("Si", 0) => Some((1.624, 4, 2)),
+      ("P", 5) | ("P", 0) => Some((1.617, 5, 2)),
+      ("Ti", 4) | ("Ti", 0) => Some((1.815, 4, 2)),
+      ("Ti", 3) => Some((1.791, 3, 2)),
+      ("V", 5) => Some((1.803, 5, 2)),
+      ("V", 4) => Some((1.784, 4, 2)),
+      ("V", 3) => Some((1.743, 3, 2)),
+      ("Cr", 3) => Some((1.724, 3, 2)),
+      ("Mn", 2) => Some((1.790, 2, 2)),
+      ("Mn", 3) => Some((1.760, 3, 2)),
+      ("Mn", 4) => Some((1.753, 4, 2)),
+      ("Fe", 2) => Some((1.734, 2, 2)),
+      ("Fe", 3) | ("Fe", 0) => Some((1.759, 3, 2)),
+      ("Co", 2) => Some((1.692, 2, 2)),
+      ("Co", 3) => Some((1.700, 3, 2)),
+      ("Ni", 2) | ("Ni", 0) => Some((1.654, 2, 2)),
+      ("Cu", 1) => Some((1.593, 1, 2)),
+      ("Cu", 2) | ("Cu", 0) => Some((1.679, 2, 2)),
+      ("Zn", 2) | ("Zn", 0) => Some((1.704, 2, 2)),
+      ("Ga", 3) | ("Ga", 0) => Some((1.730, 3, 2)),
+      ("Ge", 4) | ("Ge", 0) => Some((1.748, 4, 2)),
+      ("Y", 3) | ("Y", 0) => Some((2.019, 3, 2)),
+      ("Zr", 4) | ("Zr", 0) => Some((1.937, 4, 2)),
+      ("Nb", 5) | ("Nb", 0) => Some((1.911, 5, 2)),
+      ("Sn", 4) | ("Sn", 0) => Some((1.905, 4, 2)),
+      ("La", 3) | ("La", 0) => Some((2.172, 3, 2)),
+      ("Ce", 3) => Some((2.151, 3, 2)),
+      ("Ce", 4) | ("Ce", 0) => Some((2.028, 4, 2)),
+      ("Pb", 2) => Some((2.112, 2, 2)),
+      ("Bi", 3) | ("Bi", 0) => Some((2.094, 3, 2)),
       _ => None,
     }
   }
   if key == "F" && (q == -1 || q == 0) {
     return match cat {
-      ("Li", 1) => Some(1.36),
-      ("Li", 0) => Some(1.36),
-      ("Na", 1) => Some(1.677),
-      ("Na", 0) => Some(1.677),
-      ("K", 1) => Some(1.992),
-      ("K", 0) => Some(1.992),
-      ("Mg", 2) => Some(1.578),
-      ("Mg", 0) => Some(1.578),
-      ("Ca", 2) => Some(1.842),
-      ("Ca", 0) => Some(1.842),
-      ("Al", 3) => Some(1.545),
-      ("Al", 0) => Some(1.545),
-      ("Fe", 3) => Some(1.65),
+      ("Li", 1) | ("Li", 0) => Some((1.36, 1, 1)),
+      ("Na", 1) | ("Na", 0) => Some((1.677, 1, 1)),
+      ("K", 1) | ("K", 0) => Some((1.992, 1, 1)),
+      ("Mg", 2) | ("Mg", 0) => Some((1.578, 2, 1)),
+      ("Ca", 2) | ("Ca", 0) => Some((1.842, 2, 1)),
+      ("Al", 3) | ("Al", 0) => Some((1.545, 3, 1)),
+      ("Fe", 3) => Some((1.65, 3, 1)),
       _ => None,
     }
   }
   if key == "Cl" && (q == -1 || q == 0) {
     return match cat {
-      ("Li", 1) => Some(1.91),
-      ("Li", 0) => Some(1.91),
-      ("Na", 1) => Some(2.15),
-      ("Na", 0) => Some(2.15),
-      ("K", 1) => Some(2.519),
-      ("K", 0) => Some(2.519),
-      ("Mg", 2) => Some(2.08),
-      ("Mg", 0) => Some(2.08),
-      ("Ca", 2) => Some(2.37),
-      ("Ca", 0) => Some(2.37),
-      ("Cs", 1) => Some(2.791),
-      ("Cs", 0) => Some(2.791),
-      ("Pb", 2) => Some(2.53),
+      ("Li", 1) | ("Li", 0) => Some((1.91, 1, 1)),
+      ("Na", 1) | ("Na", 0) => Some((2.15, 1, 1)),
+      ("K", 1) | ("K", 0) => Some((2.519, 1, 1)),
+      ("Mg", 2) | ("Mg", 0) => Some((2.08, 2, 1)),
+      ("Ca", 2) | ("Ca", 0) => Some((2.37, 2, 1)),
+      ("Cs", 1) | ("Cs", 0) => Some((2.791, 1, 1)),
+      ("Pb", 2) => Some((2.53, 2, 1)),
       _ => None,
     }
   }
   if key == "S" && (q == -2 || q == 0) {
     return match cat {
-      ("Zn", 2) => Some(2.09),
-      ("Zn", 0) => Some(2.09),
-      ("Cd", 2) => Some(2.29),
-      ("Cd", 0) => Some(2.29),
-      ("Fe", 2) => Some(2.16),
-      ("Cu", 1) => Some(1.86),
-      ("Pb", 2) => Some(2.55),
+      ("Zn", 2) | ("Zn", 0) => Some((2.09, 2, 2)),
+      ("Cd", 2) | ("Cd", 0) => Some((2.29, 2, 2)),
+      ("Fe", 2) => Some((2.16, 2, 2)),
+      ("Cu", 1) => Some((1.86, 1, 2)),
+      ("Pb", 2) => Some((2.55, 2, 2)),
       _ => None,
     }
   }
   if key == "N" && (q == -3 || q == 0) {
     return match cat {
-      ("Al", 3) => Some(1.79),
-      ("Al", 0) => Some(1.79),
-      ("Ga", 3) => Some(1.84),
-      ("Ga", 0) => Some(1.84),
-      ("Si", 4) => Some(1.77),
-      ("Si", 0) => Some(1.77),
-      ("Ti", 3) => Some(1.93),
+      ("Al", 3) | ("Al", 0) => Some((1.79, 3, 3)),
+      ("Ga", 3) | ("Ga", 0) => Some((1.84, 3, 3)),
+      ("Si", 4) | ("Si", 0) => Some((1.77, 4, 3)),
+      ("Ti", 3) => Some((1.93, 3, 3)),
       _ => None,
     }
   }
   None
 }
+fn bond_parameter(a: Species, b: Species) -> Option[(F64, Int)] {
+  match bond_r0(a, b) {
+    Some((r, v, _)) => Some((r, v)),
+    None => match bond_r0(b, a) { Some((r, _, v)) => Some((r, v)), None => None },
+  }
+}
 pub fn lookup_bvs_params(a: Species, b: Species) -> Option[(F64, F64)] {
-  match bond_r0(a, b) { Some(r) => Some((r, 0.37)), None => bond_r0(b, a).map(fn(v: F64) { (v, 0.37) }) }
+  match bond_parameter(a, b) { Some((r, _)) => Some((r, 0.37)), None => None }
 }
 fn geometric_sites(s: Structure) -> Array[Atom] {
   expand_with(s, 0.01).iter().filter(fn(a: Atom) { a.component == 0 }).collect()
@@ -2116,34 +2114,37 @@ impl Structure {
     }
     Ok(out)
   }
-  pub fn bond_valence_sum(self: Self, i: Int, cutoff: F64) -> Result[BvsResult, String] {
-    let atoms = geometric_sites(self)
-    let a = atoms.get(i).ok_or("site index out of range")?
+  fn component_bvs(self: Self, atoms: Array[Atom], sources: Array[Int], i: Int, species: Species, cutoff: F64) -> Result[BvsResult, String] {
+    let a = atoms[i]
     let mut total = 0.0
     let mut count = 0
+    let mut nominal = species.charge.abs()
     for nb in around(self, atoms, a.position, cutoff)? {
-      for s in self.sites {
-        if s.label != nb.label { continue }
-        for o in s.occupancies {
-          match lookup_bvs_params(a.species, o.species) {
-            Some((r, b)) => { total += o.occupancy * ((r - nb.distance) / b).exp()
-              count += 1
-            },
-            None => (),
-          }
+      for o in self.sites[sources[nb.site_index]].occupancies {
+        if let Some((r, valence)) = bond_parameter(species, o.species) {
+          nominal = valence
+          total += o.occupancy * ((r - nb.distance) / 0.37).exp()
+          count += 1
         }
       }
     }
-    Ok(BvsResult { site_index: i, label: a.label, species: a.species.label(), formal_charge: a.species.charge, bvs: total, deviation: total - a.species.charge.abs().to_f64(), num_bonds: count })
+    Ok(BvsResult { site_index: i, label: a.label, species: species.label(), formal_charge: species.charge, bvs: total, deviation: total - nominal.to_f64(), num_bonds: count })
+  }
+  pub fn bond_valence_sum(self: Self, i: Int, cutoff: F64) -> Result[BvsResult, String] {
+    let (all, sources) = expand_indexed(self, 0.01)
+    let atoms = all.iter().filter(fn(a: Atom) { a.component == 0 }).collect()
+    let a = atoms.get(i).ok_or("site index out of range")?
+    self.component_bvs(atoms, sources, i, a.species, cutoff)
   }
   pub fn bvs_report(self: Self, cutoff: F64) -> Result[Array[BvsResult], String] {
-    let atoms = geometric_sites(self)
+    let (all, sources) = expand_indexed(self, 0.01)
+    let atoms = all.iter().filter(fn(a: Atom) { a.component == 0 }).collect()
     let mut out: Array[BvsResult] = []
-    let mut seen: Array[String] = []
     for i in 0..<atoms.len() {
-      if seen.contains(atoms[i].label) { continue }
-      seen = seen.push(atoms[i].label)
-      out = out.push(self.bond_valence_sum(i, cutoff)?)
+      if i > 0 && sources[i] == sources[i - 1] { continue }
+      for o in self.sites[sources[i]].occupancies {
+        out = out.push(self.component_bvs(atoms, sources, i, o.species, cutoff)?)
+      }
     }
     Ok(out)
   }
@@ -2922,7 +2923,7 @@ fn supercell_sites(s: Structure, sites: Array[Site], transform: mat.Mat3, tol: F
 /// shifts and the conventional-cell conversion of common cubic primitives.
 pub fn detect_space_group(s: Structure, tol: F64) -> Result[SymmetryDataset, String] {
   let sites = full_sites(s, tol)?
-  let ops = matching_ops(s.lattice, sites, reduction.find_lattice_point_group(s.lattice, tol)?, tol)?
+  let mut ops = matching_ops(s.lattice, sites, reduction.find_lattice_point_group(s.lattice, tol)?, tol)?
   let mut l = s.lattice
   let mut transform = mat.Mat3.identity()
   let mut expanded = sites
@@ -2935,7 +2936,8 @@ pub fn detect_space_group(s: Structure, tol: F64) -> Result[SymmetryDataset, Str
       expanded = conv.sites
       l = conv.lattice
       ftol = tol / l.a
-      found = assign_group(find_symmetry_operations(conv, tol)?, ftol)?
+      ops = find_symmetry_operations(conv, tol)?
+      found = assign_group(ops, ftol)?
     }
   }
   let (g, shift) = found.ok_or("no Hall match in these axes, try the conventional setting")?

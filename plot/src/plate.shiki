@@ -87,11 +87,14 @@ pub fn axes(slot: Slot, m: j.AxisMap, dx: F64, dy: F64, xlabel: String, ylabel: 
   let mut out = path("M" + j.coord(m.left, m.top) + "h" + num(m.width) + "v" + num(m.height) + "h-" + num(m.width) + "Z", ink, style.frame_stroke_pt, "")
   for horizontal in [true, false] {
     let a = if horizontal { m.x } else { m.y }
-    let step = if horizontal { dx } else { dy }
-    if step <= 0.0 { continue }
+    let requested = if horizontal { dx } else { dy }
+    let span = (a.high - a.low).abs()
+    if !requested.is_finite() || requested <= 0.0 || !span.is_finite() || span == 0.0 { continue }
+    // Coarsen dense ticks across the whole axis instead of truncating one end.
+    let step = if span / requested > 24.0 { j.compute_nice_ticks(a.low, a.high, 12, 4).step } else { requested }
     let n = if step == 5.0 || step == 0.05 || step == 50.0 { 5 } else { 4 }
     let start = (a.low.min(a.high) / step).floor()
-    for i in 0..<120 {
+    for i in 0..<130 {
       let value = (start + i.to_f64() / n.to_f64()) * step
       if value > a.high.max(a.low) + step * 1e-6 { break }
       if value < a.high.min(a.low) - step * 1e-6 { continue }
@@ -148,7 +151,7 @@ impl Profile {
     let s = self.scaled(1.0)?
     let values = (0..<s.x.len()).map(fn(i: Int) { s.observed[i] - s.model[i] }).collect()
     let (lo, hi) = extent(values)?
-    let lim = (1.35 * hi.max(-lo)).max(0.04 * (m.y.high - m.y.low))
+    let lim = (1.35 * hi.max(-lo)).max(0.04 * (m.y.high - m.y.low).abs()).max(1e-15)
     let q = frame(m.left, slot.height * 0.78 - 17.0, m.left + m.width, slot.height - 28.0, m.x.low, m.x.high, -lim, lim)
     let c = slot.style.palette.residual
     Ok(axes(slot, q, step, 0.0, label, "") + line(q.left, q.sy(0.0), q.left + q.width, q.sy(0.0), "#AAB2C0", 0.45, "2 2") + trace(q, s.x, values, c, 0.62, "")? + text(q.left + 4.0, q.top + 9.0, 6.5, "start", name, c, false))

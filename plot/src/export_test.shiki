@@ -1,3 +1,4 @@
+import export.bitmap as bitmap
 import std.compress
 import export as ex
 import export.scene as scene
@@ -79,10 +80,45 @@ fn std_font(face: scene.Face) -> Result[Array[Int], String] { compress.zlib_deco
   let svg = sample().replace("</svg>", "<image x='6' y='4' width='10' height='5' preserveAspectRatio='none' href='data:image/png;base64," + data + "'/></svg>")
   let im = ex.rasterize_svg(svg, 72)?
   assert im.pixels[(5 * 72 + 7) * 3 + 1] == 255 && im.pixels[(5 * 72 + 14) * 3 + 2] == 255
-  assert ex.export_pdf(svg).is_ok() && ex.export_eps(svg).is_ok()
+  let pdf = ex.export_pdf(svg)?
+  for key in ["/Subtype /Image", "/XObject << /Im0 15 0 R", "/Plate-UCS-R", "/Plate-UCS-B"] {
+    assert bytes.index_of(pdf, bytes.utf8(key)?).is_some()
+  }
+  assert bytes.from_utf8(ex.export_eps(svg)?)?.contains("%%LanguageLevel: 2")
   let panel = fn(slot: plate.Slot) -> Result[String, String] { Ok(plate.title(slot, "β_{1}")) }
   let grid = plate.compose(j.AcsDouble, 2, [panel, panel])?
   assert grid.contains(">(a)<") && grid.contains(">(b)<") && scene.parse(grid)?.marks.len() >= 6
   assert plate.compose(j.NatureSingle, 3, [panel, panel]).is_err()
+  Ok(())
+}
+
+@test fn text_and_gradient_boundaries() -> Result[Unit, String] {
+  let svg = fn(body: String) { sample().replace("</svg>", body + "</svg>") }
+  assert scene.parse(svg("<text/><title/><text>1 > 0</text ><text\nx='1' data-unit='⁻¹'>s⁻¹</text>")).is_ok()
+  assert scene.parse("<text>oops</text>" + sample()).is_err()
+  assert scene.parse(sample() + "<title/>").is_err()
+  let head = "<radialGradient id='g'>"
+  let tail = "</radialGradient>"
+  let stops = "<stop offset='0' stop-color='#000'/><stop offset='100%' stop-color='#fff'/>"
+  let dot = "<circle r='3' fill='url(#g)'/>"
+  assert scene.parse(svg(head + dot + stops + tail)).is_err()
+  assert scene.parse(svg(head + stops + dot + tail)).is_err()
+  assert scene.parse(svg(head + tail)).is_err()
+  assert scene.parse(svg(head + stops + tail + dot)).is_ok()
+  Ok(())
+}
+
+@test fn rgb_validation_and_prime_mcu_rows() -> Result[Unit, String] {
+  assert ex.format("pdf").is_err() && ex.format("a.b/pdf").is_err()
+  let im = image.Image { width: 0, height: 1, pixels: [] }
+  let short = image.Image { width: 1, height: 1, pixels: [0] }
+  let valid = image.rgb(1, 1, [1, 2, 3])?
+  for encode in [bitmap.png, bitmap.bmp, bitmap.tiff, bitmap.jpeg] {
+    assert encode(im, 72).is_err() && encode(short, 72).is_err() && encode(valid, 0).is_err()
+  }
+  let wide = image.Image { width: 4323, height: 9, pixels: (0..<(4323 * 9 * 3)).map(fn(i: Int) { 80 }).collect() }
+  let jpeg = bitmap.jpeg(wide, 600)?
+  assert bytes.index_of(jpeg, [255, 221, 0, 4, 2, 0]).is_some()
+  assert bytes.index_of(jpeg, [255, 209]).is_some() && bytes.index_of(jpeg, [255, 210]).is_none()
   Ok(())
 }

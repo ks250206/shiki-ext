@@ -162,3 +162,34 @@ import tem.plot as diffraction
   assert (cell.lookup_form_factor("Ti")?.eval(0.0)? - 22.0).abs() < 0.05
   Ok(())
 }
+
+@test fn cif_labels_and_settings() -> Result[Unit, String] {
+  let header = "data_sites\n_cell_length_a 4\n_cell_length_b 4\n_cell_length_c 4\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_Hall ?\n_symmetry_space_group_name_Hall 'P 1'\n"
+  let rows = "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFE1 ? 0 0 0\nCA1 . 0 0 0.1\nSI1 ? 0 0 0.2\nNA1 ? 0 0 0.3\nCO1 ? 0 0 0.4\n"
+  let s = cell.from_cif(header + rows)?
+  assert s.sites.iter().map(fn(site: cell.Site) { site.element }).collect() == ["Fe", "Ca", "Si", "Na", "Co"]
+  let explicit = "loop_\n_space_group_symop_operation_xyz\n'x,y,z'\n"
+  assert cell.from_cif(header.replace("'P 1'", "'unknown'") + explicit + rows).is_ok()
+  for bad in ["Iron", "Carbon", "CaCO3", "Fe2+3"] {
+    assert cell.Species.parse(bad).is_err()
+  }
+  for pair in [("P21/n", 14), ("P21/a", 14), ("I2/a", 15), ("P2/n", 13), ("Pn", 7)] {
+    assert cell.SpaceGroup.from_hm(pair.0)?.number == pair.1
+  }
+  let indices = cell.reflection_indices(s.lattice, cell.SpaceGroup.from_number(1)?, cell.DiffractionOptions { wavelength: 2.0, max_two_theta: 60.0 })?
+  assert indices.iter().any(fn(r: cell.Reflection) { r.h == 2 && r.k == 0 && r.l == 0 })
+  Ok(())
+}
+
+@test fn mixed_neutral_valence() -> Result[Unit, String] {
+  let na = cell.SiteOccupancy.new(cell.Species.parse("Na")?, 0.5)?
+  let k = cell.SiteOccupancy.new(cell.Species.parse("K")?, 0.5)?
+  let site = cell.Site.mixed("X", [na, k], vec.Vec3.zero(), 0.0)?
+  let cl = cell.Site.single("X", "Cl", vec.Vec3.new(0.25, 0.0, 0.0), 1.0, 0.0)?
+  let s = cell.Structure.new(cell.Lattice.cubic(8.6)?, cell.SpaceGroup.from_number(1)?, [site, cl])?
+  let report = s.bvs_report(2.5)?
+  assert report.len() == 3 && report[0].num_bonds == 1 && report[2].num_bonds == 2
+  assert report[0].formal_charge == 0 && report[0].deviation.abs() < 1e-12
+  assert (report[2].bvs - (report[0].bvs + report[1].bvs) * 0.5).abs() < 1e-12
+  Ok(())
+}
