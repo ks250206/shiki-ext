@@ -172,6 +172,14 @@ pub fn atan(z: Complex[F64]) -> Complex[F64]
 
 ## `science.fft`
 
+### `FftPlan`
+
+Immutable transform size. The runtime owns twiddle tables and work buffers.
+
+```shiki
+pub struct FftPlan { pub length: Int, invariant length > 0 && length <= 65536 }
+```
+
 ### `fft`
 
 Use the native Shiki transforms along each axis. The last axis is contiguous.
@@ -302,6 +310,83 @@ Finite-window principal value integral. Subtract the pole before quadrature.
 
 ```shiki
 pub fn kramers_kronig(x: Array[F64], imaginary: Array[F64], offset: F64) -> Result[Array[F64], String]
+```
+
+### `rfft3`
+
+```shiki
+pub fn rfft3(x: Array[Array[Array[F64]]]) -> Result[Array[Array[Array[Complex[F64]]]], String]
+```
+
+### `irfft3`
+
+```shiki
+pub fn irfft3(x: Array[Array[Array[Complex[F64]]]], n: Int) -> Result[Array[Array[Array[F64]]], String]
+```
+
+### `fft_split`
+
+```shiki
+pub fn fft_split(re: Array[F64], im: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
+```
+
+### `ifft_split`
+
+```shiki
+pub fn ifft_split(re: Array[F64], im: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
+```
+
+### `rfft_split`
+
+```shiki
+pub fn rfft_split(x: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
+```
+
+### `irfft_split`
+
+```shiki
+pub fn irfft_split(re: Array[F64], im: Array[F64], n: Int) -> Result[Array[F64], String]
+```
+
+### `kaiser_window`
+
+```shiki
+pub fn kaiser_window(n: Int, beta: F64) -> Result[Array[F64], String]
+```
+
+### `czt`
+
+Chirp Z transform along z[k] = a / w^k. Use a Bluestein convolution
+so that zoomed spectra also use the built-in FFT kernel.
+
+```shiki
+pub fn czt(x: Array[Complex[F64]], m: Int, w: Complex[F64], a: Complex[F64]) -> Result[Array[Complex[F64]], String]
+```
+
+## `science.fft.FftPlan`
+
+### `new`
+
+```shiki
+pub fn new(n: Int) -> Result[Self, String]
+```
+
+### `forward`
+
+```shiki
+pub fn forward(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
+```
+
+### `inverse`
+
+```shiki
+pub fn inverse(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
+```
+
+### `transform_split`
+
+```shiki
+pub fn transform_split(self: Self, re: Array[F64], im: Array[F64], inverse: Bool) -> Result[(Array[F64], Array[F64]), String]
 ```
 
 ## `science.fit`
@@ -514,6 +599,58 @@ Return the most frequent complete row width as column-major data.
 
 ```shiki
 pub fn parse_numeric_columns(text: String, min_cols: Int) -> Result[Array[Array[F64]], String]
+```
+
+## `science.least_squares`
+
+### `Parameter`
+
+```shiki
+pub struct Parameter {
+  pub initial: F64,
+  pub lower: F64,
+  pub upper: F64,
+  invariant lower.is_finite() && upper.is_finite() && lower < upper && lower <= initial && initial <= upper
+}
+```
+
+### `LeastSquaresResult`
+
+```shiki
+pub struct LeastSquaresResult {
+  pub values: Array[F64],
+  pub residuals: Array[F64],
+  pub cost: F64,
+  pub iterations: Int,
+  pub evaluations: Int,
+  pub converged: Bool,
+  pub standard_errors: Option[Array[F64]],
+}
+```
+
+### `NnlsResult`
+
+```shiki
+pub struct NnlsResult { pub x: Array[F64], pub residual_norm: F64, pub iterations: Int }
+```
+
+### `levenberg_marquardt`
+
+Box-constrained Levenberg–Marquardt with finite differences. Solve the
+augmented system by QR, scaling the damping by column norms. Cost is
+one half the residual sum of squares. Check converged before using a fit.
+
+```shiki
+pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String], params: Array[Parameter], max_iter: Int, max_eval: Int) -> Result[LeastSquaresResult, String]
+```
+
+### `nnls`
+
+Lawson–Hanson active-set method with optional unrestricted columns.
+A passive subproblem must have full column rank.
+
+```shiki
+pub fn nnls(matrix: linalg.Matrix, b: Array[F64], free: Array[Int]) -> Result[NnlsResult, String]
 ```
 
 ## `science`
@@ -777,6 +914,62 @@ For coincident abscissae keep the lowest ordinate.
 
 ```shiki
 pub fn lower_hull(x: Array[F64], y: Array[F64]) -> Result[Array[Int], String]
+```
+
+## `science.special`
+
+### `i0e`
+
+exp(-|x|) I0(x), evaluated without overflow even for large window parameters.
+
+```shiki
+pub fn i0e(x: F64) -> F64
+```
+
+### `bessel_i0`
+
+```shiki
+pub fn bessel_i0(x: F64) -> F64
+```
+
+### `wofz`
+
+Faddeeva function exp(-z²) erfc(-iz).
+
+```shiki
+pub fn wofz(z: Complex[F64]) -> Complex[F64]
+```
+
+### `erfcx`
+
+```shiki
+pub fn erfcx(x: F64) -> F64
+```
+
+### `voigt_profile`
+
+Unit area, Gaussian standard deviation sigma and Lorentzian half-width gamma.
+
+```shiki
+pub fn voigt_profile(x: F64, sigma: F64, gamma: F64) -> Result[F64, String]
+```
+
+### `voigt_profile_array`
+
+```shiki
+pub fn voigt_profile_array(x: Array[F64], sigma: F64, gamma: F64) -> Result[Array[F64], String]
+```
+
+### `erfinv`
+
+```shiki
+pub fn erfinv(y: F64) -> Result[F64, String]
+```
+
+### `erfcinv`
+
+```shiki
+pub fn erfcinv(y: F64) -> Result[F64, String]
 ```
 
 ## `science.units`
@@ -1598,6 +1791,7 @@ pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
 - `science.matrix` ← `std.linalg` · `Matrix`, `from_rows`, `from_flat`, `identity`, `diagonal`, `zeros`
 - `science.numeric` ← `std.math` · `log_sum_exp`, `clamp`
 - `science.ode` ← `std.numeric` · `rk4`, `rk45`, `stiff`, `stiff_path`, `OdeOptions`, `default_ode_options`, `rk45_with`, `stiff_with`, `stiff_path_with`, `EventDirection`, `OdeEventSpec`, `OdeEvent`, `OdeSolution`, `rk45_solve`, `rk45_path`, `SymplecticSolution`, `verlet`, `leapfrog`
+- `science.optimize` ← `least_squares` · `nnls`, `NnlsResult`, `Parameter`, `LeastSquaresResult`, `levenberg_marquardt`
 - `science.optimize` ← `std.numeric` · `FitOptions`, `CurveFit`, `fit_options`, `curve_fit`, `fit_options_bounded`, `curve_fit_bounded`, `curve_fit_with`
 - `science.optimize` ← `std.optimize` · `RootOptions`, `default_root_options`, `RootResult`, `MinimizeOptions`, `default_minimize_options`, `OptResult`, `DeOptions`, `default_de_options`, `SimplexSolution`, `bisect`, `brent`, `newton`, `bfgs`, `nelder_mead`, `differential_evolution`, `simplex_eq`, `simplex`, `LbfgsbOptions`, `default_lbfgsb_options`, `ConstrainedOptions`, `default_constrained_options`, `ConstrainedResult`, `lbfgsb`, `lbfgsb_with_grad`, `minimize_constrained`, `minimize_constrained_with_grad`
 - `science.pde` ← `std.pde` · `Grid2D`, `Grid3D`, `grid2d`, `grid3d`, `index2d`, `index3d`, `sample2d`, `sample3d`, `Boundary`, `Operator`, `laplacian1d`, `laplacian2d`, `laplacian3d`, `poisson`, `poisson_direct`, `poisson_direct_with`, `explicit_steps`, `crank_nicolson_steps`, `neighbor2d`, `laplace2d`, `advect_upwind2d`, `laplace1d`, `advect_upwind1d`, `upwind_dt`, `euler_steps`, `ssprk2_steps`, `ssprk3_steps`, `Grid3DConfig`, `grid3d_with`, `ExplicitOptions`, `TimeStepOptions`, `default_time_step_options`, `crank_nicolson_with`

@@ -1,7 +1,11 @@
 import science
+import science.io
+import science.optimize
+import crystal
+pub import crystal.{structure_factor, reflections, DiffractionOptions, PatternPeak}
 import std.math
 
-pub enum Broadening { Gaussian, Lorentzian }
+pub enum Broadening { Gaussian, Lorentzian, VoigtApprox }
 
 pub struct Peak {
   pub two_theta_deg: F64,
@@ -26,10 +30,7 @@ fn coordinates(p: Peak, correction: Broadening) -> Result[(F64, F64), String] {
   if !(p.two_theta_deg > 0.0 && p.two_theta_deg < 180.0 && w.is_finite() && w > b && b >= 0.0) {
     return Err("expected 0 < 2θ < 180 and observed width > instrument width ≥ 0")
   }
-  let width = match correction {
-    Broadening.Gaussian => ((w - b) * (w + b)).sqrt(),
-    Broadening.Lorentzian => w - b,
-  }
+  let width = correct_instrumental_fwhm(w, b, correction)
   let theta = math.deg_to_rad(0.5 * p.two_theta_deg)
   Ok((4.0 * theta.sin(), math.deg_to_rad(width) * theta.cos()))
 }
@@ -68,4 +69,357 @@ pub fn williamson_hall(peaks: Array[Peak], r: Radiation) -> Result[WilliamsonHal
   }
   let fit = science.line(xs, ys)?
   Ok(WilliamsonHall { size_nm: size_nm(r, fit.intercept)?, microstrain: fit.slope, fit: fit })
+}
+
+pub fn correct_instrumental_fwhm(w: F64, b: F64, correction: Broadening) -> F64 {
+  if w <= 0.0 || w <= b {
+    return 0.0
+  }
+  if b <= 0.0 {
+    return w
+  }
+  match correction {
+    Broadening.Gaussian => ((w - b) * (w + b)).sqrt(),
+    Broadening.Lorentzian => w - b,
+    Broadening.VoigtApprox => w - b * b / w,
+  }
+}
+
+pub fn omega_2theta_to_q(omega_deg: F64, two_theta_deg: F64, wavelength: F64) -> Result[(F64, F64), String] {
+  if !(wavelength > 0.0 && wavelength.is_finite() && omega_deg.is_finite() && two_theta_deg.is_finite()) {
+    return Err("invalid goniometer setting")
+  }
+  let w = math.deg_to_rad(omega_deg)
+  let e = math.deg_to_rad(two_theta_deg - omega_deg)
+  let k = math.tau() / wavelength
+  Ok((k * (w.cos() - e.cos()), k * (w.sin() + e.sin())))
+}
+pub fn q_to_omega_2theta(qx: F64, qz: F64, wavelength: F64) -> Result[(F64, F64), String] {
+  let q = qx.hypot(qz)
+  let s = q * wavelength / (4.0 * math.pi())
+  if !(wavelength > 0.0 && s >= 0.0 && s <= 1.0 + 1.0e-12) {
+    return Err("outside the Ewald sphere")
+  }
+  if q == 0.0 {
+    return Ok((0.0, 0.0))
+  }
+  let theta = s.min(1.0).asin()
+  Ok((math.rad_to_deg(theta - qx.atan2(qz)), math.rad_to_deg(2.0 * theta)))
+}
+pub fn rsm_q_grid(lo: F64, hi: F64, count: Int) -> Result[Array[F64], String] {
+  if !(hi > lo && count >= 2) {
+    return Err("expected an increasing axis")
+  }
+  math.linspace(lo, hi, count)
+}
+pub fn two_theta_grid(start: F64, stop: F64, step: F64) -> Result[Array[F64], String] {
+  if !(step.is_finite() && step > 0.0 && stop > start) {
+    return Err("invalid angular grid")
+  }
+  let n = (((stop - start) / step + 1.0e-10).floor()).to_int().ok_or("grid too large")?
+  Ok((0..=n).map(fn(i: Int) { start + step * i.to_f64() }).collect())
+}
+
+pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]] }
+pub fn parse_xrd_xy(text: String) -> Result[ObservedPattern, String] {
+  let cols = io.parse_numeric_columns(text, 2)?
+  if cols[0].len() < 2 {
+    return Err("expected at least two samples")
+  }
+  let order = (0..<cols[0].len()).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { cols[0][i] })
+  let sorted = fn(j: Int) { order.iter().map(fn(i: Int) { cols[j][i] }).collect() }
+  Ok(ObservedPattern { two_theta: sorted(0), intensity: sorted(1), sigma: if cols.len() > 2 { Some(sorted(2)) } else { None } })
+}
+pub fn lorentz_polarization(two_theta: F64, monochromator: Option[F64]) -> Result[F64, String] {
+  if !(two_theta > 0.0 && two_theta < 180.0) {
+    return Err("invalid scattering angle")
+  }
+  let theta = math.deg_to_rad(0.5 * two_theta)
+  let c = (2.0 * theta).cos()
+  let m = math.deg_to_rad(monochromator.unwrap_or(0.0)).cos()
+  Ok((1.0 + m * m * c * c) / ((1.0 + m * m) * theta.sin() * theta.sin() * theta.cos()))
+}
+
+/// Unit-area profiles in degrees of 2θ.
+pub fn gaussian_profile(dx: F64, fwhm: F64) -> Result[F64, String] {
+  if !(fwhm > 0.0 && fwhm.is_finite()) {
+    return Err("invalid peak width")
+  }
+  let u = dx / fwhm
+  Ok((4.0 * math.ln2() / math.pi()).sqrt() * (-4.0 * math.ln2() * u * u).exp() / fwhm)
+}
+pub fn lorentzian_profile(dx: F64, fwhm: F64) -> Result[F64, String] {
+  if !(fwhm > 0.0 && fwhm.is_finite()) {
+    return Err("invalid peak width")
+  }
+  let u = 2.0 * dx / fwhm
+  Ok(2.0 / (math.pi() * fwhm * (1.0 + u * u)))
+}
+pub fn pseudo_voigt_profile(dx: F64, fwhm: F64, eta: F64) -> Result[F64, String] {
+  if !(eta >= 0.0 && eta <= 1.0) {
+    return Err("invalid mixing fraction")
+  }
+  Ok((1.0 - eta) * gaussian_profile(dx, fwhm)? + eta * lorentzian_profile(dx, fwhm)?)
+}
+pub fn tch_fwhm_eta(hg: F64, hl: F64) -> (F64, F64) {
+  let width = hg.max(hl)
+  if width <= 0.0 {
+    return (1.0e-6, 0.5)
+  }
+  let g = hg.max(0.0) / width
+  let l = hl.max(0.0) / width
+  let h5 = g * g * g * g * g + l * (2.69269 * g * g * g * g + l * (2.42843 * g * g * g + l * (4.47163 * g * g + l * (0.07842 * g + l))))
+  let h = width * h5.pow(0.2)
+  let r = hl.max(0.0) / h
+  (h, (r * (1.36603 + r * (-0.47719 + r * 0.11116))).min(1.0).max(0.0))
+}
+
+pub enum ProfileModel { PseudoVoigt, ThompsonCoxHastings }
+pub struct ProfileParams {
+  pub model: ProfileModel, pub u: F64, pub v: F64, pub w: F64, pub eta0: F64, pub eta1: F64, pub asymmetry: F64, pub cutoff_fwhm: F64,
+}
+impl ProfileParams {
+  pub fn pseudo_voigt(u: F64, v: F64, w: F64, eta0: F64, eta1: F64, asymmetry: F64, cutoff: F64) -> Self {
+    ProfileParams { model: ProfileModel.PseudoVoigt, u: u, v: v, w: w, eta0: eta0, eta1: eta1, asymmetry: asymmetry, cutoff_fwhm: cutoff }
+  }
+  pub fn tch(u: F64, v: F64, w: F64, x: F64, y: F64, asymmetry: F64, cutoff: F64) -> Self {
+    ProfileParams { model: ProfileModel.ThompsonCoxHastings, u: u, v: v, w: w, eta0: x, eta1: y, asymmetry: asymmetry, cutoff_fwhm: cutoff }
+  }
+  pub fn fwhm_and_eta(self: Self, center: F64) -> (F64, F64) {
+    let theta = math.deg_to_rad(center * 0.5)
+    let t = theta.tan()
+    let g = (self.u * t * t + self.v * t + self.w).max(1.0e-8).sqrt()
+    match self.model {
+      ProfileModel.PseudoVoigt => (g, (self.eta0 + self.eta1 * center).max(0.0).min(1.0)),
+      ProfileModel.ThompsonCoxHastings => tch_fwhm_eta(g, self.eta0 * t + self.eta1 / theta.cos()),
+    }
+  }
+  pub fn eval_at(self: Self, x: F64, center: F64) -> Result[F64, String] {
+    let (width, eta) = self.fwhm_and_eta(center)
+    let dx = x - center
+    let v = pseudo_voigt_profile(dx, width, eta)?
+    if self.asymmetry == 0.0 {
+      return Ok(v)
+    }
+    let z = self.asymmetry * dx * dx.abs() / math.deg_to_rad(0.5 * center).tan()
+    Ok(2.0 * v * math.sigmoid(-2.0 * z))
+  }
+}
+
+pub struct BackgroundParams { pub coeffs: Array[F64] }
+impl BackgroundParams {
+  pub fn constant(c: F64) -> Self { BackgroundParams { coeffs: [c] } }
+  pub fn chebyshev(c: Array[F64]) -> Self { BackgroundParams { coeffs: c } }
+  pub fn eval(self: Self, x: F64, low: F64, high: F64) -> F64 {
+    if self.coeffs.len() == 0 {
+      return 0.0
+    }
+    let z = if low == high { 0.0 } else { 2.0 * (x - low) / (high - low) - 1.0 }
+    let mut a = 0.0
+    let mut b = 0.0
+    for j in 1..<self.coeffs.len() {
+      let c = self.coeffs[self.coeffs.len() - j] + 2.0 * z * a - b
+      b = a
+      a = c
+    }
+    self.coeffs[0] + z * a - b
+  }
+}
+
+pub struct PhaseSpec {
+  pub name: String,
+  pub peaks: Array[crystal.PatternPeak],
+  pub profile: ProfileParams,
+  pub scale: F64,
+}
+impl PhaseSpec {
+  /// Cache structure factors while the lattice and atomic sites are fixed.
+  pub fn new(name: String, s: crystal.Structure, config: crystal.DiffractionOptions, profile: ProfileParams, scale: F64) -> Result[Self, String] {
+    if !scale.is_finite() || scale < 0.0 || !(profile.cutoff_fwhm > 0.0) {
+      return Err("invalid phase")
+    }
+    Ok(PhaseSpec { name: name, peaks: crystal.pattern(s, config)?, profile: profile, scale: scale })
+  }
+}
+
+fn grid_limits(x: Array[F64]) -> Result[(F64, F64), String] {
+  if x.len() < 2 {
+    return Err("expected at least two scattering angles")
+  }
+  for i in 0..<x.len() {
+    if !(x[i].is_finite() && x[i] >= 0.0 && x[i] < 180.0) || (i > 0 && x[i] <= x[i - 1]) {
+      return Err("expected increasing scattering angles in [0,180)")
+    }
+  }
+  Ok((x[0], x[x.len() - 1]))
+}
+
+fn lower_bound(x: Array[F64], target: F64) -> Int {
+  let mut a = 0
+  let mut b = x.len()
+  while a < b {
+    let i = a + (b - a) / 2
+    if x[i] < target { a = i + 1 } else { b = i }
+  }
+  a
+}
+
+/// Unnormalized integrated intensities preserve the relative scales of phases.
+pub fn simulate_multiphase(phases: Array[PhaseSpec], x: Array[F64], bg: BackgroundParams, shift: F64) -> Result[(Array[F64], Array[Array[F64]]), String] {
+  let (lo, hi) = grid_limits(x)?
+  if phases.len() == 0 || !shift.is_finite() {
+    return Err("invalid diffraction model")
+  }
+  let mut result = x.iter().map(fn(a: F64) { bg.eval(a, lo, hi) }).collect()
+  let mut parts: Array[Array[F64]] = []
+  for phase in phases {
+    let mut signal = x.iter().map(fn(a: F64) { 0.0 }).collect()
+    for peak in phase.peaks {
+      let center = peak.reflection.two_theta + shift
+      let (width, _) = phase.profile.fwhm_and_eta(center)
+      let cutoff = width * phase.profile.cutoff_fwhm
+      let intensity = 0.5 * phase.scale * peak.f_squared * peak.reflection.multiplicity.to_f64() * peak.lorentz_polarization
+      let start = lower_bound(x, center - cutoff)
+      let mut i = start
+      while i < x.len() && x[i] <= center + cutoff {
+        let y = intensity * phase.profile.eval_at(x[i], center)?
+        signal[i] = signal[i] + y
+        result[i] = result[i] + y
+        i += 1
+      }
+    }
+    parts = parts.push(signal)
+  }
+  for y in result { if !y.is_finite() {
+    return Err("non-finite model intensity")
+  }
+  }
+  Ok((result, parts))
+}
+pub fn simulate_pattern(phase: PhaseSpec, x: Array[F64], bg: BackgroundParams, shift: F64) -> Result[Array[F64], String] {
+  let (model, _) = simulate_multiphase([phase], x, bg, shift)?
+  Ok(model)
+}
+
+pub struct RietveldMetrics {
+  pub r_p: F64, pub r_wp: F64, pub r_exp: F64, pub gof: F64, pub chi_sq: F64, pub free_parameters: Int, pub observations: Int,
+}
+pub fn compute_rietveld_metrics(observed: Array[F64], predicted: Array[F64], weights: Array[F64], parameters: Int) -> Result[RietveldMetrics, String] {
+  let n = observed.len()
+  if n != predicted.len() || n != weights.len() || parameters < 0 || n <= parameters {
+    return Err("invalid degrees of freedom")
+  }
+  let mut diff = 0.0
+  let mut sum = 0.0
+  let mut sse = 0.0
+  let mut power = 0.0
+  for i in 0..<n {
+    let d = observed[i] - predicted[i]
+    let w = weights[i]
+    if !(w > 0.0 && w.is_finite()) {
+      return Err("expected positive weights")
+    }
+    diff += d.abs()
+    sum += observed[i].abs()
+    sse += w * d * d
+    power += w * observed[i] * observed[i]
+  }
+  if !(power > 0.0 && power.is_finite() && sse.is_finite()) {
+    return Err("undefined profile residual")
+  }
+  let dof = (n - parameters).to_f64()
+  let chi = sse / dof
+  Ok(RietveldMetrics { r_p: 100.0 * diff / sum, r_wp: 100.0 * (sse / power).sqrt(), r_exp: 100.0 * (dof / power).sqrt(), gof: chi.sqrt(), chi_sq: chi, free_parameters: parameters, observations: n })
+}
+
+pub struct RietveldResult {
+  pub phases: Array[PhaseSpec], pub background: BackgroundParams, pub zero_shift: F64,
+  pub two_theta: Array[F64], pub observed: Array[F64], pub calculated: Array[F64],
+  pub metrics: RietveldMetrics, pub fit: optimize.LeastSquaresResult,
+}
+fn refined(phases: Array[PhaseSpec], values: Array[F64], terms: Int) -> (Array[PhaseSpec], BackgroundParams, F64) {
+  let mut out = phases
+  for j in 0..<phases.len() {
+    let p = phases[j]
+    out[j] = PhaseSpec { name: p.name, peaks: p.peaks, profile: p.profile, scale: values[j] }
+  }
+  let end = phases.len() + terms
+  (out, BackgroundParams.chebyshev(values.slice(phases.len(), end).unwrap_or([])), values.get(end).unwrap_or(0.0))
+}
+
+/// Fixed-structure whole-pattern refinement of phase scales, Chebyshev
+/// coefficients and an optional common zero shift. Lattice parameters,
+/// atomic positions and peak profiles stay fixed. Weights are inverse variances.
+pub fn refine_multiphase_rietveld(phases: Array[PhaseSpec], x: Array[F64], observed: Array[F64], weights: Array[F64], bg: BackgroundParams, shift_bound: F64) -> Result[RietveldResult, String] {
+  let mut params: Array[optimize.Parameter] = []
+  for phase in phases { params = params.push(optimize.Parameter.try_from(phase.scale, 0.0, 1.0e15)?) }
+  for c in bg.coeffs { params = params.push(optimize.Parameter.try_from(c, -1.0e15, 1.0e15)?) }
+  if !(shift_bound.is_finite() && shift_bound >= 0.0) {
+    return Err("invalid shift bound")
+  }
+  if shift_bound > 0.0 { params = params.push(optimize.Parameter.try_from(0.0, -shift_bound, shift_bound)?) }
+  if x.len() != observed.len() || x.len() != weights.len() || x.len() <= params.len() {
+    return Err("insufficient data")
+  }
+  for w in weights { if !(w > 0.0 && w.is_finite()) {
+    return Err("expected positive weights")
+  }
+  }
+  let residual = fn(v: Array[F64]) -> Result[Array[F64], String] {
+    let (model, baseline, zero) = refined(phases, v, bg.coeffs.len())
+    let (calc, _) = simulate_multiphase(model, x, baseline, zero)?
+    Ok((0..<x.len()).map(fn(i: Int) { (observed[i] - calc[i]) * weights[i].sqrt() }).collect())
+  }
+  let fit = optimize.levenberg_marquardt(residual, params, 100, 2000)?
+  let (model, baseline, zero) = refined(phases, fit.values, bg.coeffs.len())
+  let (calc, _) = simulate_multiphase(model, x, baseline, zero)?
+  let metrics = compute_rietveld_metrics(observed, calc, weights, params.len())?
+  Ok(RietveldResult { phases: model, background: baseline, zero_shift: zero, two_theta: x, observed: observed, calculated: calc, metrics: metrics, fit: fit })
+}
+
+/// Single-phase variant with fixed lattice, positions and profile parameters.
+pub fn refine_rietveld(phase: PhaseSpec, x: Array[F64], observed: Array[F64], weights: Array[F64], bg: BackgroundParams, shift_bound: F64) -> Result[RietveldResult, String] {
+  refine_multiphase_rietveld([phase], x, observed, weights, bg, shift_bound)
+}
+
+fn normalize(values: Array[F64], total: F64) -> Result[Array[F64], String] {
+  let sum = science.compensated_sum(values)?
+  if sum <= 0.0 || !(total > 0.0 && total.is_finite()) {
+    return Err("expected a positive total")
+  }
+  Ok(values.iter().map(fn(v: F64) { total * (v / sum) }).collect())
+}
+
+/// Weight and volume percentages, respectively. Density is proportional
+/// to cell mass divided by volume, with a common unit conversion factor.
+pub fn hill_howard_quantification(structures: Array[crystal.Structure], scales: Array[F64]) -> Result[(Array[F64], Array[F64]), String] {
+  if structures.len() != scales.len() {
+    return Err("phase count mismatch")
+  }
+  let mut mass: Array[F64] = []
+  let mut volume: Array[F64] = []
+  for i in 0..<scales.len() {
+    if scales[i] < 0.0 {
+      return Err("negative scale")
+    }
+    let v = structures[i].volume()
+    let factor = scales[i] * v * v
+    mass = mass.push(factor * crystal.density_g_cm3(structures[i])?)
+    volume = volume.push(factor)
+  }
+  Ok((normalize(mass, 100.0)?, normalize(volume, 100.0)?))
+}
+pub fn scales_from_weight_fractions(structures: Array[crystal.Structure], weights: Array[F64], total: F64) -> Result[Array[F64], String] {
+  if structures.len() != weights.len() {
+    return Err("phase count mismatch")
+  }
+  let mut values: Array[F64] = []
+  for i in 0..<weights.len() {
+    if weights[i] < 0.0 {
+      return Err("negative weight fraction")
+    }
+    let v = structures[i].volume()
+    values = values.push(weights[i] / (v * v * crystal.density_g_cm3(structures[i])?))
+  }
+  normalize(values, total)
 }

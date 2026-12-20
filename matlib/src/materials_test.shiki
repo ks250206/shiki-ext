@@ -1,3 +1,4 @@
+import xrd
 import lib as mat
 import std.math
 import std.constants
@@ -154,5 +155,37 @@ import xafs.plot as absorption
   assert fit.iterations > 0
   assert fit.residuals.len() == rows.len()
   assert guess.fit(rows, circuit.Weighting.Coefficients([1.0])).is_err()
+  Ok(())
+}
+
+@test fn powder_profiles() -> Result[Unit, String] {
+  let (qx, qz) = xrd.omega_2theta_to_q(20.0, 55.0, 1.54)?
+  let (omega, angle) = xrd.q_to_omega_2theta(qx, qz, 1.54)?
+  assert (omega - 20.0).abs() < 1.0e-12 && (angle - 55.0).abs() < 1.0e-12
+  let profile = xrd.ProfileParams.pseudo_voigt(0.0, 0.0, 0.16, 0.3, 0.0, 0.0, 12.0)
+  assert (profile.eval_at(40.2, 40.0)? / profile.eval_at(40.0, 40.0)? - 0.5).abs() < 1.0e-12
+  let (width, eta) = xrd.tch_fwhm_eta(0.0, 0.4)
+  assert (width - 0.4).abs() < 1.0e-10 && (eta - 1.0).abs() < 1.0e-10
+  let data = xrd.parse_xrd_xy("angle counts sigma\n30 12 3\n20 6 2\n")?
+  assert data.two_theta == [20.0, 30.0] && data.sigma == Some([2.0, 3.0])
+  Ok(())
+}
+
+@test fn fixed_structure_fit() -> Result[Unit, String] {
+  let iron = cif.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
+  let config = cif.DiffractionOptions { wavelength: 1.5406, max_two_theta: 50.0 }
+  let profile = xrd.ProfileParams.pseudo_voigt(0.0, 0.0, 0.16, 0.3, 0.0, 0.0, 12.0)
+  let x = xrd.two_theta_grid(43.0, 46.0, 0.1)?
+  let phase = xrd.PhaseSpec.new("Fe", iron, config, profile, 0.01)?
+  let y = xrd.simulate_pattern(phase, x, xrd.BackgroundParams.constant(5.0), 0.02)?
+  let start = xrd.PhaseSpec.new("Fe", iron, config, profile, 0.008)?
+  let weights = x.iter().map(fn(v: F64) { 1.0 }).collect()
+  let result = xrd.refine_rietveld(start, x, y, weights, xrd.BackgroundParams.constant(4.0), 0.1)?
+  assert result.fit.converged && (result.phases[0].scale - 0.01).abs() < 1.0e-8
+  assert result.metrics.r_wp < 1.0e-6 && (result.zero_shift - 0.02).abs() < 1.0e-8
+  assert diffraction.rietveld(result)?.len() == 2
+  let scales = xrd.scales_from_weight_fractions([iron, iron], [0.3, 0.7], 0.1)?
+  let (m, v) = xrd.hill_howard_quantification([iron, iron], scales)?
+  assert (m[0] - 30.0).abs() < 1.0e-9 && (v[1] - 70.0).abs() < 1.0e-9
   Ok(())
 }

@@ -1,3 +1,9 @@
+import xps.profiles
+pub import xps.profiles.{Lineshape, PeakSpec, add_spin_orbit_doublet, eval_lineshape, gaussian, lorentzian, gl_profile, sgl_profile, asymmetric_gl_profile, faddeeva, erf, erfc, erfcx, doniach_sunjic_raw, doniach_sunjic_voigt, voigt_profile, voigt_fwhm}
+pub import xps.orbitals.{XpsSource, OrbitalRef, lookup_orbital, lookup_orbital_rsf, QuantificationInput, QuantificationResult, quantify_atomic_percent}
+import xps.orbitals
+import science.io
+import std.signal
 // Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
 // X-ray photoelectron spectra on a binding-energy axis (ADR 0070): reading
 // VAMAS and CSV text, backgrounds, singlet and doublet peak models, curve
@@ -286,19 +292,21 @@ pub fn tougaard_options() -> TougaardOptions {
 // the integral of K(E - E') (j(E') - j_low) over lower binding energies E',
 // by the trapezoid rule. Up to 4096 points (the cost grows as n^2).
 pub fn tougaard(s: Spectrum, options: TougaardOptions) -> Result[Array[F64], String] {
+  return tougaard_background(s, TougaardParams.universal(options.b, options.c, 0.0, options.match_end))
+}
+
+pub fn tougaard_background(s: Spectrum, options: TougaardParams) -> Result[Array[F64], String] {
   let n = s.len()
   if n > 4096 {
     return Err("tougaard supports up to 4096 points")
   }
-  if !(options.b > 0.0) || !(options.c > 0.0) || !options.b.is_finite() || !options.c.is_finite() {
+  if !options.d.is_finite() || options.d < 0.0 || !(options.b > 0.0) || !(options.c > 0.0) || !options.b.is_finite() || !options.c.is_finite() {
     return Err("tougaard requires finite b > 0 and c > 0")
   }
   let rising = s.energy[1] > s.energy[0]
   let e = if rising { s.energy } else { s.energy.reverse() }
   let y = if rising { s.counts } else { s.counts.reverse() }
   let low = y[0]
-  let b = options.b
-  let c = options.c
   let mut dy: Array[F64] = []
   let mut half_de: Array[F64] = []
   for k in 0..<n {
@@ -312,12 +320,10 @@ pub fn tougaard(s: Spectrum, options: TougaardOptions) -> Result[Array[F64], Str
     let ei = e[i]
     let mut sum = 0.0
     let t0 = ei - e[0]
-    let d0 = c + t0 * t0
-    let mut left = (b * t0 / (d0 * d0)) * dy[0]
+    let mut left = tougaard_cross_section(t0, options) * dy[0]
     for k in 0..<i {
       let tk = ei - e[k + 1]
-      let dk = c + tk * tk
-      let right = (b * tk / (dk * dk)) * dy[k + 1]
+      let right = tougaard_cross_section(tk, options) * dy[k + 1]
       sum += (left + right) * half_de[k]
       left = right
     }
@@ -720,4 +726,70 @@ pub fn quantify(lines: Array[Intensity]) -> Result[Array[F64], String] {
   }
   let total = sum
   Ok(scaled.iter().map(fn(v: F64) { v / total }).collect())
+}
+
+pub fn binding_energy_grid(low: F64, high: F64, step: F64) -> Result[Array[F64], String] {
+  if !(step > 0.0 && high > low && step.is_finite()) {
+    return Err("invalid energy grid")
+  }
+  let n = ((high - low) / step + 1.0e-9).floor().to_int().ok_or("invalid point count")?
+  if n < 1 || n >= 65536 {
+    return Err("expected 2..65536 points")
+  }
+  Ok((0..=n).map(fn(i: Int) { low + i.to_f64() * step }).collect())
+}
+pub fn parse_xps_xy(text: String, label: String) -> Result[Spectrum, String] {
+  let (x, y) = io.parse_xy_columns(text, 0, 1)?
+  Spectrum.try_from(x, y, label)
+}
+impl Spectrum {
+  pub fn calibrate_c1s(self: Self, measured_ev: F64, reference_ev: F64) -> Result[Self, String] {
+    self.shift(reference_ev - measured_ev)
+  }
+  pub fn kinetic_energy(self: Self, source: orbitals.XpsSource, work_function_ev: F64) -> Result[Array[F64], String] {
+    let e = source.photon_energy_ev() - work_function_ev
+    if !e.is_finite() {
+      return Err("invalid kinetic energy offset")
+    }
+    Ok(self.energy.iter().map(fn(be: F64) { e - be }).collect())
+  }
+  pub fn smooth_savgol(self: Self, window: Int, degree: Int, order: Int) -> Result[Self, String] {
+    let step = self.energy[1] - self.energy[0]
+    for i in 1..<self.len() {
+      if (self.energy[i] - self.energy[i - 1] - step).abs() > 1.0e-6 * step.abs() {
+        return Err("expected uniformly spaced binding energies")
+      }
+    }
+    let reverse = step < 0.0
+    let y = if reverse { self.counts.reverse() } else { self.counts }
+    let result = signal.savitzky_golay(y, window, degree, order, step.abs())?
+    Spectrum.try_from(self.energy, if reverse { result.reverse() } else { result }, self.label)
+  }
+}
+
+pub fn simulate_xps(energy: Array[F64], peaks: Array[profiles.PeakSpec], baseline: Option[Array[F64]], label: String) -> Result[Spectrum, String] {
+  let mut y = baseline.unwrap_or(energy.iter().map(fn(v: F64) { 0.0 }).collect())
+  if y.len() != energy.len() {
+    return Err("background length mismatch")
+  }
+  for p in peaks {
+    for i in 0..<energy.len() {
+      y[i] = y[i] + profiles.eval_lineshape(p.shape, energy[i], p.center, p.area, p.width, p.mixing, p.asymmetry)?
+    }
+  }
+  Spectrum.try_from(energy, y, label)
+}
+
+pub struct TougaardParams { pub b: F64, pub c: F64, pub d: F64, pub match_end: Bool }
+impl TougaardParams {
+  pub fn universal(b: F64, c: F64, d: F64, match_end: Bool) -> Self { TougaardParams { b: b, c: c, d: d, match_end: match_end } }
+  pub fn polymer(match_end: Bool) -> Self { TougaardParams.universal(1000.0, 551.0, 436.0, match_end) }
+}
+pub fn tougaard_cross_section(loss: F64, params: TougaardParams) -> F64 {
+  if loss <= 0.0 {
+    return 0.0
+  }
+  let t2 = loss * loss
+  let v = if params.d > 0.0 { params.c - t2 } else { params.c + t2 }
+  params.b * loss / (v * v + params.d * t2)
 }

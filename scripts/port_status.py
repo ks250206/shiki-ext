@@ -14,6 +14,8 @@ repos = {"science": "moonScienceCore", "matlib": "moonMatlib"}
 # Shiki idioms and deliberate module moves. Use qualified destinations when
 # the implementation belongs to another module.
 moves = {
+    "fft": "fft_in_place=fft ifft_in_place=ifft FftPlan.fft_into=FftPlan.forward FftPlan.ifft_into=FftPlan.inverse FftPlan.transform_split_in_place=FftPlan.transform_split",
+    "uncertainty": "UFloat=Uncertain UFloat.new=new UFloat.exact=exact monte_carlo_propagate=monte_carlo",
     "numeric": "neumaier_sum=compensated_sum",
     "vector": "Vector.from_fixed=Vector.new Vector.axpy_in_place=Vector.axpy Vector.scale_in_place=Vector.scale Vector.set_in_place=Vector.with_set Vector.unsafe_get=Vector.get",
     "graph": "Graph.add_edge=add_edge Graph.new=directed ShortestPathResult.reconstruct_path=reconstruct_path",
@@ -29,15 +31,16 @@ moves = {
     "ode": "rk45_events=rk45_solve",
     "interpolate": "interp1d_linear=interpolate",
     "crystal": "parse_cif=from_cif parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SpaceGroup.from_hm=space_group SpaceGroup.from_number=space_group SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
-    "xrd": "scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
+    "xps": "XpsSpectrum=Spectrum XpsSpectrum.length=Spectrum.len XpsSpectrum.shift_energy=Spectrum.shift XpsSpectrum.slice=Spectrum.crop parse_vamas=from_vamas fit_xps=fit shirley_background=shirley XpsFitOptions.default=fit_options XpsFitOptions=FitOptions",
+    "xrd": "generate_reflection_indices=reflections generate_reflections=matlib.crystal.pattern scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
     "xrr": "two_theta_to_qz=qz",
     "optics": "fit_tauc_bandgap=tauc ev_to_wavelength_nm=science.units.ev_to_wavelength_nm",
     "thermal": "kissinger_analysis=kissinger",
     "sorption": "fit_bet=bet",
     "electrochem": "fit_tafel=tafel",
     "mechanics": "fit_hollomon=hollomon",
-    "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum",
-    "plot": "render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
+    "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum CircuitElement=Circuit",
+    "plot": "plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
 }
 # Methods inherited through standard types, language operations, and fields.
 members = {
@@ -45,6 +48,8 @@ members = {
     "vector": "Vector.copy=assignment",
     "matrix": "Matrix.copy=assignment",
     "composition": "Composition.elements=matlib.composition.Composition.elements Composition.atomic_fractions=matlib.composition.Composition.atomic_fractions",
+    "xps": "XpsSpectrum.new=matlib.xps.Spectrum.try_from",
+    "uncertainty": "UFloat.ln=science.uncertainty.Uncertain.ln UFloat.exp=science.uncertainty.Uncertain.exp UFloat.sqrt=science.uncertainty.Uncertain.sqrt UFloat.pow=science.uncertainty.Uncertain.pow",
     "xrr": "Layer.new=matlib.xrr.Layer.try_from",
 }
 for module, owner, entries in [
@@ -84,9 +89,14 @@ def lookup(pkg, module, original):
         target = target.replace("Quantity","DynamicQuantity")
     if not target.startswith(("science.","matlib.","plot.")):
         target = ".".join(filter(None,(pkg,module,target)))
-    if module == "thermo" and target not in index:
-        for sub in ("phase","aqueous","solution"):
-            nested = target.replace("thermo.",f"thermo.{sub}.")
+    if module == "eis":
+        target = target.replace("EisSpectrum.", "Spectrum.")
+    if module == "xps":
+        target = target.replace("XpsSpectrum.", "Spectrum.")
+    submodules = {"thermo": ("phase","aqueous","solution"), "xps": ("profiles","orbitals")}
+    if module in submodules and target not in index:
+        for sub in submodules[module]:
+            nested = target.replace(module+".",f"{module}.{sub}.")
             if nested in index:
                 target = nested
                 break

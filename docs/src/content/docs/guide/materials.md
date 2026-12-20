@@ -78,3 +78,19 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `matlib.thermo.plot` の `binary_hull` は二元系の凸包、`pourbaix` は電位–pH 図と水の安定限界を描きます。[材料 API](../../reference/matlib/) では `thermo.phase`、`thermo.solution`、`thermo.aqueous` の定義を確認できます。
+
+## 薄膜の逆解析
+
+`optics.fit_tmm_thickness` は非偏光反射率と波長（nm）を受け取ります。各層の屈折率と消衰係数は波長に対して一定です。厚さを既知とする層のマスクを `false` にし、動かす層の厚さの下限と上限を nm で指定します。層ごとの粗い探索後に同時最適化します。複数の局所解があり得るため、探索範囲や初期値を変えて残差を確認してください。
+
+`xrr.fit_reflectivity` では膜厚と粗さは Å、散乱長密度は 10⁻⁶ Å⁻² です。`[xrr.Variable.Thickness(0), xrr.Variable.Scale]` で最初の膜の厚さと強度係数だけを推定できます。対数フィットでは強度の下限を 10⁻³⁰ とします。収束判定は `result.fit.converged`、対数空間の残差は `result.rms_log_residual` で確認します。
+
+## 回折パターン全体のフィット
+
+`xrd.PhaseSpec.new` に `matlib.crystal.Structure`、回折条件、ピーク形状とスケールを与えます。`simulate_pattern` は昇順の 2θ 軸上で積分強度を面積規格化したピークに配分します。`refine_rietveld` と `refine_multiphase_rietveld` が調整するのは各相のスケール、Chebyshev 背景係数、共通のゼロ点ずれです。格子定数、原子位置、ピーク形状は固定です。重みには観測強度の分散の逆数を渡します。`matlib.xrd.plot.rietveld` が観測値・計算値・残差を描きます。
+
+## 電気化学と表面分析
+
+`matlib.eis` の `log_freq_grid` は Hz の物理量の配列を返します。`compute_drt` は緩和時間の対数に対して非負の分布を求めます。平滑化の強さと格子数を変えてピーク位置の安定性を確認してください。`kramers_kronig_check` の `is_valid` は平均絶対相対残差が指定した閾値以内という意味です。
+
+`matlib.xps` で線源を指定すると、`lookup_orbital_rsf` が C 1s を 1 とした Scofield 感度係数を返します。Mg Kα 以外は Al Kα の値を使います。装置固有の値は `QuantificationInput` の `rsf_override` で指定してください。`quantify_atomic_percent` は透過率補正と運動エネルギーのべき乗による補正後に百分率へ換算します。指数 0 で後者を省略できます。

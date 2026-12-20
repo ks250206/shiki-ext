@@ -1,3 +1,4 @@
+import science.optimize
 import science.complex as cx
 import science.fft
 import science.io
@@ -310,4 +311,75 @@ pub fn simulate_tmm_spectrum(wavelength_nm: Array[F64], angle_deg: F64, ambient_
     result = result.push(simulate_tmm_single(w, angle_deg, ambient_n, layers, substrate_n, substrate_k)?)
   }
   Ok(result)
+}
+
+pub struct TmmFitResult {
+  pub layers: Array[OpticalLayer],
+  pub thickness_esds_nm: Option[Array[F64]],
+  pub r_calc: Array[F64],
+  pub rmse: F64,
+  pub r_squared: Option[F64],
+  pub converged: Bool,
+}
+
+fn with_thickness(layers: Array[OpticalLayer], indices: Array[Int], values: Array[F64]) -> Result[Array[OpticalLayer], String] {
+  let mut result = layers
+  for j in 0..<indices.len() {
+    let i = indices[j]
+    let layer = layers[i]
+    result[i] = OpticalLayer.new(layer.name, values[j], layer.n, layer.k)?
+  }
+  Ok(result)
+}
+
+/// Fit unpolarized reflectance. An empty mask varies all layers. Scan each
+/// active thickness separately to seed the joint local least-squares fit.
+pub fn fit_tmm_thickness(wavelength_nm: Array[F64], observed: Array[F64], angle_deg: F64, ambient_n: F64, layers: Array[OpticalLayer], substrate_n: F64, substrate_k: F64, refine: Array[Bool], lower_nm: F64, upper_nm: F64) -> Result[TmmFitResult, String] {
+  if observed.len() < 2 || observed.len() != wavelength_nm.len() || (refine.len() != 0 && refine.len() != layers.len()) || lower_nm < 0.0 {
+    return Err("invalid thickness fit inputs")
+  }
+  let mut indices: Array[Int] = []
+  let mut seed: Array[F64] = []
+  for i in 0..<layers.len() {
+    if refine.len() == 0 || refine[i] {
+      indices = indices.push(i)
+      seed = seed.push(layers[i].thickness_nm.max(lower_nm).min(upper_nm))
+    }
+  }
+  if indices.len() == 0 || indices.len() > observed.len() || !(upper_nm > lower_nm && upper_nm.is_finite()) {
+    return Err("invalid number or bounds of variable layers")
+  }
+  let active = indices
+  let residual = fn(v: Array[F64]) -> Result[Array[F64], String] {
+    let film = with_thickness(layers, active, v)?
+    let points = simulate_tmm_spectrum(wavelength_nm, angle_deg, ambient_n, film, substrate_n, substrate_k)?
+    Ok((0..<points.len()).map(fn(i: Int) { points[i].r_unpol - observed[i] }).collect())
+  }
+  let mut best = science.rms(residual(seed)?)?
+  let mut parameters: Array[optimize.Parameter] = []
+  for j in 0..<active.len() {
+    let mut trial = seed
+    for t in math.linspace(lower_nm, upper_nm, 65)? {
+      trial[j] = t
+      let score = science.rms(residual(trial)?)?
+      if score < best {
+        seed[j] = t
+        best = score
+      }
+    }
+    parameters = parameters.push(optimize.Parameter.try_from(seed[j], lower_nm, upper_nm)?)
+  }
+  let fit = optimize.levenberg_marquardt(residual, parameters, 100, 1000)?
+  let model = with_thickness(layers, active, fit.values)?
+  let calculated = (0..<observed.len()).map(fn(i: Int) { observed[i] + fit.residuals[i] }).collect()
+  let mean = science.compensated_sum(observed)? / observed.len().to_f64()
+  let centered = observed.iter().map(fn(y: F64) { y - mean }).collect()
+  let total = science.dot(centered, centered)?
+  let mut esd: Option[Array[F64]] = None
+  if let Some(errors) = fit.standard_errors {
+    let mut values = layers.iter().map(fn(layer: OpticalLayer) { 0.0 }).collect()
+    for j in 0..<active.len() { values[active[j]] = errors[j] }
+    esd = Some(values)
+  }
+  Ok(TmmFitResult { layers: model, thickness_esds_nm: esd, r_calc: calculated, rmse: science.rms(fit.residuals)?, r_squared: if total > 0.0 { Some(1.0 - 2.0 * fit.cost / total) } else { None }, converged: fit.converged })
 }

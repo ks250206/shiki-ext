@@ -1,0 +1,131 @@
+// Scofield (1976) relative sensitivity factors, C 1s = 1.
+// Table adapted from moonMatlib 0aaf477, xps/quantification.mbt (MIT).
+import science
+
+pub enum XpsSource { AlKa, MgKa, AgLa, CrKa, Custom(F64) }
+impl XpsSource {
+  pub fn photon_energy_ev(self: Self) -> F64 {
+    match self { AlKa => 1486.68, MgKa => 1253.64, AgLa => 2984.3, CrKa => 5414.7, Custom(e) => e }
+  }
+}
+pub struct OrbitalRef {
+  pub element: String, pub orbital: String, pub binding_energy_ev: F64,
+  pub rsf_scofield: F64, pub rsf_scofield_mg: F64, pub spin_orbit_split_ev: F64,
+}
+impl OrbitalRef {
+  /// Use the Al Kα table for sources other than Mg Kα. Supply an override
+  /// for instrument-specific sensitivity factors.
+  pub fn rsf_for_source(self: Self, source: XpsSource) -> Result[F64, String] {
+    let v = if source == XpsSource.MgKa { self.rsf_scofield_mg } else { self.rsf_scofield }
+    if !(source.photon_energy_ev() > self.binding_energy_ev && v > 0.0) {
+      return Err("orbital inaccessible at this photon energy")
+    }
+    Ok(v)
+  }
+}
+fn record(element: String, orbital: String, be: F64, al: F64, mg: F64, split: F64) -> OrbitalRef {
+  OrbitalRef { element: element, orbital: orbital, binding_energy_ev: be, rsf_scofield: al, rsf_scofield_mg: mg, spin_orbit_split_ev: split }
+}
+pub fn lookup_orbital(orbital: String) -> Result[OrbitalRef, String] {
+  let key = orbital.to_lower().replace(" ", "").replace("_", "").replace("-", "").replace("\t", "")
+  match key {
+    "li1s" => Ok(record("Li", "Li 1s", 54.8, 0.0568, 0.0593, 0.0)),
+    "be1s" => Ok(record("Be", "Be 1s", 111.8, 0.194, 0.199, 0.0)),
+    "b1s" => Ok(record("B", "B 1s", 188.0, 0.486, 0.489, 0.0)),
+    "c1s" => Ok(record("C", "C 1s", 284.8, 1.000, 1.000, 0.0)),
+    "n1s" => Ok(record("N", "N 1s", 399.0, 1.800, 1.770, 0.0)),
+    "o1s" => Ok(record("O", "O 1s", 531.0, 2.930, 2.850, 0.0)),
+    "f1s" => Ok(record("F", "F 1s", 686.0, 4.430, 4.260, 0.0)),
+    "na1s" => Ok(record("Na", "Na 1s", 1071.8, 8.520, 7.990, 0.0)),
+    "mg2p" => Ok(record("Mg", "Mg 2p", 49.8, 0.334, 0.355, 0.28)),
+    "mg1s" => Ok(record("Mg", "Mg 1s", 1303.5, 11.18, 0.0, 0.0)),
+    "al2p" => Ok(record("Al", "Al 2p", 74.4, 0.537, 0.570, 0.41)),
+    "si2p" => Ok(record("Si", "Si 2p", 99.4, 0.817, 0.865, 0.61)),
+    "p2p" => Ok(record("P", "P 2p", 130.0, 1.192, 1.250, 0.87)),
+    "s2p" => Ok(record("S", "S 2p", 164.0, 1.677, 1.740, 1.18)),
+    "cl2p" => Ok(record("Cl", "Cl 2p", 199.0, 2.285, 2.360, 1.60)),
+    "k2p" => Ok(record("K", "K 2p", 293.0, 3.970, 4.030, 2.80)),
+    "ca2p" => Ok(record("Ca", "Ca 2p", 347.0, 5.070, 5.130, 3.55)),
+    "ti2p" => Ok(record("Ti", "Ti 2p", 458.6, 7.810, 7.900, 5.72)),
+    "v2p" => Ok(record("V", "V 2p", 516.0, 9.660, 9.690, 7.60)),
+    "cr2p" => Ok(record("Cr", "Cr 2p", 576.5, 11.67, 11.65, 9.20)),
+    "mn2p" => Ok(record("Mn", "Mn 2p", 641.5, 13.91, 13.84, 11.20)),
+    "fe2p" => Ok(record("Fe", "Fe 2p", 710.8, 16.42, 16.27, 13.10)),
+    "co2p" => Ok(record("Co", "Co 2p", 780.0, 19.16, 18.89, 15.05)),
+    "ni2p" => Ok(record("Ni", "Ni 2p", 855.0, 22.18, 21.74, 17.30)),
+    "cu2p" => Ok(record("Cu", "Cu 2p", 932.6, 25.39, 24.78, 19.75)),
+    "zn2p" => Ok(record("Zn", "Zn 2p", 1021.8, 28.72, 27.97, 23.10)),
+    "ga2p" => Ok(record("Ga", "Ga 2p", 1117.5, 32.30, 31.34, 26.85)),
+    "ge3d" => Ok(record("Ge", "Ge 3d", 29.4, 1.420, 1.540, 0.58)),
+    "sr3d" => Ok(record("Sr", "Sr 3d", 133.5, 5.100, 5.370, 1.78)),
+    "y3d" => Ok(record("Y", "Y 3d", 156.8, 5.980, 6.290, 2.05)),
+    "zr3d" => Ok(record("Zr", "Zr 3d", 182.2, 7.040, 7.360, 2.43)),
+    "nb3d" => Ok(record("Nb", "Nb 3d", 207.0, 8.210, 8.530, 2.75)),
+    "mo3d" => Ok(record("Mo", "Mo 3d", 232.5, 9.500, 9.810, 3.13)),
+    "ag3d" => Ok(record("Ag", "Ag 3d", 368.2, 18.04, 18.29, 6.00)),
+    "in3d" => Ok(record("In", "In 3d", 444.5, 22.23, 22.24, 7.54)),
+    "sn3d" => Ok(record("Sn", "Sn 3d", 486.6, 24.53, 24.36, 8.41)),
+    "ba3d" => Ok(record("Ba", "Ba 3d", 780.0, 40.91, 39.20, 15.30)),
+    "la3d" => Ok(record("La", "La 3d", 834.5, 43.99, 41.80, 16.80)),
+    "ce3d" => Ok(record("Ce", "Ce 3d", 882.4, 47.08, 44.30, 18.60)),
+    "w4f" => Ok(record("W", "W 4f", 31.4, 9.800, 10.65, 2.18)),
+    "pt4f" => Ok(record("Pt", "Pt 4f", 71.1, 15.46, 16.65, 3.33)),
+    "au4f" => Ok(record("Au", "Au 4f", 84.0, 17.12, 18.39, 3.67)),
+    "pb4f" => Ok(record("Pb", "Pb 4f", 138.0, 22.74, 24.06, 4.87)),
+    "bi4f" => Ok(record("Bi", "Bi 4f", 159.0, 24.85, 26.14, 5.31)),
+    _ => Err("unknown orbital " + orbital),
+  }
+}
+pub fn lookup_orbital_rsf(orbital: String, source: XpsSource) -> Result[F64, String] {
+  lookup_orbital(orbital)?.rsf_for_source(source)
+}
+
+pub struct QuantificationInput {
+  pub label: String, pub orbital: String, pub area: F64,
+  pub rsf_override: Option[F64], pub binding_energy_ev: Option[F64], pub transmission: F64,
+}
+impl QuantificationInput {
+  pub fn new(label: String, orbital: String, area: F64, rsf: Option[F64], be: Option[F64], transmission: F64) -> Self {
+    QuantificationInput { label: label, orbital: orbital, area: area, rsf_override: rsf, binding_energy_ev: be, transmission: transmission }
+  }
+}
+pub struct QuantificationResult {
+  pub label: String, pub orbital: String, pub rsf: F64,
+  pub normalized_intensity: F64, pub atomic_percent: F64,
+}
+
+/// Correct areas for sensitivity, transmission and a kinetic-energy power
+/// law for the inelastic mean free path. Set exponent to zero to omit it.
+pub fn quantify_atomic_percent(inputs: Array[QuantificationInput], source: XpsSource, work_function_ev: F64, exponent: F64) -> Result[Array[QuantificationResult], String] {
+  if inputs.len() == 0 || !exponent.is_finite() {
+    return Err("invalid quantification inputs")
+  }
+  let mut normalized: Array[F64] = []
+  let mut factors: Array[F64] = []
+  for line in inputs {
+    let rsf = match line.rsf_override { Some(value) => value, None => lookup_orbital_rsf(line.orbital, source)? }
+    if !(line.area >= 0.0 && rsf > 0.0 && rsf.is_finite() && line.transmission > 0.0 && line.transmission.is_finite()) {
+      return Err("invalid peak area or sensitivity")
+    }
+    let mut factor = 1.0
+    if exponent != 0.0 {
+      let be = match line.binding_energy_ev { Some(value) => value, None => lookup_orbital(line.orbital)?.binding_energy_ev }
+      let ke = source.photon_energy_ev() - be - work_function_ev
+      if !(ke > 1.0 && ke.is_finite()) {
+        return Err("invalid kinetic energy")
+      }
+      factor = ke.pow(exponent)
+    }
+    normalized = normalized.push(line.area / (rsf * line.transmission * factor))
+    factors = factors.push(rsf)
+  }
+  let sum = science.compensated_sum(normalized)?
+  if sum <= 0.0 {
+    return Err("zero corrected area")
+  }
+  let mut output: Array[QuantificationResult] = []
+  for i in 0..<inputs.len() {
+    output = output.push(QuantificationResult { label: inputs[i].label, orbital: inputs[i].orbital, rsf: factors[i], normalized_intensity: normalized[i], atomic_percent: 100.0 * normalized[i] / sum })
+  }
+  Ok(output)
+}

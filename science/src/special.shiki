@@ -1,1 +1,107 @@
+import complex
 pub import std.math.{lgamma, gamma, lbeta, beta, erf, erfc, regularized_incomplete_gamma_p, regularized_incomplete_beta, factorial, binomial}
+import std.math
+
+/// exp(-|x|) I0(x), evaluated without overflow even for large window parameters.
+pub fn i0e(x: F64) -> F64 {
+  let z = x.abs()
+  if z > 50.0 {
+    let mut term = 1.0
+    let mut sum = term
+    for j in 1..=14 {
+      let k = j.to_f64()
+      term *= (2.0 * k - 1.0) * (2.0 * k - 1.0) / (8.0 * k * z)
+      sum += term
+    }
+    return sum / math.tau().sqrt() / z.sqrt()
+  }
+  let mut term = 1.0
+  let mut sum = term
+  for j in 1..=100 {
+    let a = z / (2.0 * j.to_f64())
+    term *= a * a
+    sum += term
+    if term < sum * F64.EPSILON { break }
+  }
+  sum * (-z).exp()
+}
+pub fn bessel_i0(x: F64) -> F64 {
+  let a = (x.abs() / 2.0).exp()
+  i0e(x) * a * a
+}
+
+// Weideman (1994), N=40. Coefficients are the first 40 positive-frequency
+// cosine coefficients of exp(-t²) (L²+t²), t=L tan(theta/2), on 160 nodes.
+fn w_upper(z: Complex[F64]) -> Complex[F64] {
+  let inv_root_pi = 1.0 / math.pi().sqrt()
+  if z.abs() > 8.0 {
+    let mut w = z
+    for j in 0..<16 { w = z - complex.from_real(0.5 * (16 - j).to_f64()) / w }
+    return complex.from_imag(inv_root_pi) / w
+  }
+  let coeffs = [2.8996245093897053, 2.61605415276186, 2.201513794878312, 1.7253830848179779, 1.2563815675765133, 0.8472174576593818, 0.5266528988277086, 0.29989437996150065, 0.15504263802479495, 0.07182361779074337, 0.029202916471241867, 0.010048186242783424, 0.0027054056330737914, 0.0004398070159869668, -3.939363145489569e-05, -5.591309264248318e-05, -1.8007447144750956e-05, -1.0660138984947143e-06, 1.483566113220078e-06, 5.912136951899494e-07, 1.4198642399935674e-08, -6.35177348504429e-08, -1.8315616783040462e-08, 3.2497465180436973e-09, 3.0177805400090707e-09, 2.1086006347066517e-10, -3.5632339865976533e-10, -9.055124450928292e-11, 3.47272670930455e-11, 1.7714495214011192e-11, -2.7276023158200452e-12, -2.907688342182867e-12, 1.2031458219387989e-13, 4.5329666782606727e-13, 1.37256205867155e-14, -7.074086260286855e-14, -5.409310282882142e-15, 1.1357687198999241e-14, 1.128073562364402e-15, -1.899694947394927e-15]
+  let l = complex.from_real(5.3182958969449885)
+  let iz = complex.i() * z
+  let d = l - iz
+  let u = (l + iz) / d
+  let mut p = complex.zero()
+  for a in coeffs.reverse() { p = p * u + complex.from_real(a) }
+  (complex.scale(p, 2.0) / d + complex.from_real(inv_root_pi)) / d
+}
+
+/// Faddeeva function exp(-z²) erfc(-iz).
+pub fn wofz(z: Complex[F64]) -> Complex[F64] {
+  if z.imag() >= 0.0 {
+    return w_upper(z)
+  }
+  let neg = complex.scale(z, -1.0)
+  complex.scale(complex.exp(neg * z), 2.0) - w_upper(neg)
+}
+pub fn erfcx(x: F64) -> F64 { wofz(complex.from_imag(x)).real() }
+
+/// Unit area, Gaussian standard deviation sigma and Lorentzian half-width gamma.
+pub fn voigt_profile(x: F64, sigma: F64, gamma: F64) -> Result[F64, String] {
+  if !(sigma >= 0.0 && gamma >= 0.0 && sigma + gamma > 0.0 && (sigma + gamma).is_finite() && x.is_finite()) {
+    return Err("invalid Voigt parameters")
+  }
+  if sigma == 0.0 {
+    return Ok(gamma / math.pi() / (x * x + gamma * gamma))
+  }
+  let scale = sigma * math.sqrt2()
+  if gamma == 0.0 {
+    return Ok((-(x / scale) * (x / scale)).exp() / (sigma * math.tau().sqrt()))
+  }
+  Ok(w_upper(Complex(x / scale, gamma / scale)).real().max(0.0) / (sigma * math.tau().sqrt()))
+}
+pub fn voigt_profile_array(x: Array[F64], sigma: F64, gamma: F64) -> Result[Array[F64], String] {
+  let mut values: Array[F64] = []
+  for v in x { values = values.push(voigt_profile(v, sigma, gamma)?) }
+  Ok(values)
+}
+
+pub fn erfinv(y: F64) -> Result[F64, String] {
+  if !(y > -1.0 && y < 1.0) {
+    return Err("erfinv expects -1 < y < 1")
+  }
+  if y.abs() < 1.0e-8 {
+    return Ok(0.5 * math.pi().sqrt() * y)
+  }
+  let x = erfcinv(1.0 - y.abs())?
+  Ok(if y < 0.0 { -x } else { x })
+}
+pub fn erfcinv(y: F64) -> Result[F64, String] {
+  if !(y > 0.0 && y < 2.0) {
+    return Err("erfcinv expects 0 < y < 2")
+  }
+  if y == 1.0 {
+    return Ok(0.0)
+  }
+  let p = if y > 1.0 { 2.0 - y } else { y }
+  let mut low = 0.0
+  let mut high = 28.0
+  for _ in 0..<80 {
+    let x = 0.5 * (low + high)
+    if math.erfc(x) > p { low = x } else { high = x }
+  }
+  Ok(if y > 1.0 { -low } else { low })
+}

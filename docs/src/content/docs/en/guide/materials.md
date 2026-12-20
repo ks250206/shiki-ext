@@ -69,3 +69,19 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 Use `binary_hull` and `pourbaix` in `matlib.thermo.plot` for phase diagrams. See `thermo.phase`, `thermo.solution` and `thermo.aqueous` in the [materials API](../../reference/matlib/).
+
+## Thin films
+
+`optics.fit_tmm_thickness` fits unpolarized reflectance versus wavelength in nm. Refractive indices and extinction coefficients are constant across the spectrum. Set the mask to false for fixed layers. Specify thickness bounds in nm. A coarse scan of individual layers seeds a joint local fit. Vary bounds and initial values to check for other minima.
+
+In `xrr.fit_reflectivity`, use Å for thickness and roughness and 10⁻⁶ Å⁻² for scattering length density. Pass `[xrr.Variable.Thickness(0), xrr.Variable.Scale]` to fit just the first layer thickness and intensity scale. Log fitting floors intensity at 10⁻³⁰. Check `result.fit.converged` and `result.rms_log_residual`.
+
+## Whole-pattern fitting
+
+Build an `xrd.PhaseSpec` from a `matlib.crystal.Structure`, diffraction settings, profile and scale. `simulate_pattern` distributes integrated intensities over unit-area peaks on an increasing 2θ axis. Both `refine_rietveld` and `refine_multiphase_rietveld` adjust phase scales, Chebyshev background coefficients and an optional common zero shift. Unit cells, sites and peak profiles remain fixed. Supply inverse variances as weights. Use `matlib.xrd.plot.rietveld` to compare the observed pattern, model and residuals.
+
+## Electrochemistry and surface analysis
+
+`matlib.eis.log_freq_grid` produces an array of quantities in Hz. `compute_drt` estimates a nonnegative density over log relaxation time. Check sensitivity to smoothing and grid size. In `kramers_kronig_check`, `is_valid` means the mean absolute relative residual falls within the selected threshold.
+
+`matlib.xps.lookup_orbital_rsf` returns Scofield sensitivity factors relative to C 1s. Sources other than Mg Kα use the Al Kα table. Supply instrument-specific values with `QuantificationInput.rsf_override`. `quantify_atomic_percent` corrects for transmission and a power law in kinetic energy before normalization. Set the exponent to zero to omit the energy correction.

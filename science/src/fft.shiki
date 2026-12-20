@@ -1,3 +1,4 @@
+import special
 import std.math
 import std.numeric as calculus
 import complex
@@ -217,4 +218,139 @@ pub fn kramers_kronig(x: Array[F64], imaginary: Array[F64], offset: F64) -> Resu
     output = output.push(value)
   }
   Ok(if descending { reverse(output) } else { output })
+}
+
+pub fn rfft3(x: Array[Array[Array[F64]]]) -> Result[Array[Array[Array[Complex[F64]]]], String] {
+  let volume = x.iter().map(fn(p: Array[Array[F64]]) {
+    p.iter().map(fn(r: Array[F64]) { r.iter().map(complex.from_real).collect() }).collect()
+  }).collect()
+  let full = fft3(volume)?
+  Ok(full.iter().map(fn(p: Array[Array[Complex[F64]]]) {
+    p.iter().map(fn(r: Array[Complex[F64]]) { r.slice(0, r.len() / 2 + 1).unwrap_or([]) }).collect()
+  }).collect())
+}
+
+pub fn irfft3(x: Array[Array[Array[Complex[F64]]]], n: Int) -> Result[Array[Array[Array[F64]]], String] {
+  if n <= 0 || n > 65536 || x.len() == 0 || x[0].len() == 0 {
+    return Err("invalid volume shape")
+  }
+  let h = x[0].len()
+  let d = x.len()
+  for plane in x {
+    if plane.len() != h {
+      return Err("ragged volume")
+    }
+    for row in plane {
+      if row.len() != n / 2 + 1 {
+        return Err("invalid half volume")
+      }
+    }
+  }
+  let full = (0..<d).map(fn(k: Int) {
+    (0..<h).map(fn(i: Int) {
+      (0..<n).map(fn(j: Int) {
+        if j <= n / 2 { x[k][i][j] } else { x[(d - k) % d][(h - i) % h][n - j].conj() }
+      }).collect()
+    }).collect()
+  }).collect()
+  Ok(ifft3(full)?.iter().map(fn(p: Array[Array[Complex[F64]]]) {
+    p.iter().map(fn(row: Array[Complex[F64]]) { row.iter().map(fn(z: Complex[F64]) { z.real() }).collect() }).collect()
+  }).collect())
+}
+
+fn split(x: Array[Complex[F64]]) -> (Array[F64], Array[F64]) {
+  (x.iter().map(fn(z: Complex[F64]) { z.real() }).collect(), x.iter().map(fn(z: Complex[F64]) { z.imag() }).collect())
+}
+fn combine(re: Array[F64], im: Array[F64]) -> Result[Array[Complex[F64]], String] {
+  if re.len() != im.len() {
+    return Err("mismatched component lengths")
+  }
+  Ok((0..<re.len()).map(fn(i: Int) { Complex(re[i], im[i]) }).collect())
+}
+pub fn fft_split(re: Array[F64], im: Array[F64]) -> Result[(Array[F64], Array[F64]), String] {
+  Ok(split(combine(re, im)?.fft()?))
+}
+pub fn ifft_split(re: Array[F64], im: Array[F64]) -> Result[(Array[F64], Array[F64]), String] {
+  Ok(split(combine(re, im)?.ifft()?))
+}
+pub fn rfft_split(x: Array[F64]) -> Result[(Array[F64], Array[F64]), String] { Ok(split(x.rfft()?)) }
+pub fn irfft_split(re: Array[F64], im: Array[F64], n: Int) -> Result[Array[F64], String] { irfft(combine(re, im)?, n) }
+
+pub fn kaiser_window(n: Int, beta: F64) -> Result[Array[F64], String] {
+  if n < 0 || !beta.is_finite() {
+    return Err("invalid window")
+  }
+  if n == 1 {
+    return Ok([1.0])
+  }
+  let b = beta.abs()
+  let denom = special.i0e(b)
+  Ok((0..<n).map(fn(i: Int) {
+    let t = 2.0 * i.to_f64() / (n - 1).to_f64() - 1.0
+    let v = b * (1.0 - t * t).sqrt()
+    (v - b).exp() * special.i0e(v) / denom
+  }).collect())
+}
+
+/// Chirp Z transform along z[k] = a / w^k. Use a Bluestein convolution
+/// so that zoomed spectra also use the built-in FFT kernel.
+pub fn czt(x: Array[Complex[F64]], m: Int, w: Complex[F64], a: Complex[F64]) -> Result[Array[Complex[F64]], String] {
+  let n = x.len()
+  if n == 0 {
+    return Ok([])
+  }
+  if m <= 0 || m > 65536 || n > 65537 - m || !w.is_finite() || !a.is_finite() || w.abs() == 0.0 || a.abs() == 0.0 {
+    return Err("invalid contour or convolution size")
+  }
+  let size = next_pow2(m + n - 1)?
+  let angle = w.arg()
+  let log_r = if (w.abs() - 1.0).abs() < 1.0e-15 { 0.0 } else { w.abs().ln() }
+  let chirp = fn(k: Int) {
+    let t = 0.5 * k.to_f64() * k.to_f64()
+    complex.from_polar((log_r * t).exp(), angle * t)
+  }
+  let mut lhs: Array[Complex[F64]] = []
+  let mut rhs: Array[Complex[F64]] = []
+  let mut power = complex.one()
+  for k in 0..<size {
+    if k < n {
+      lhs = lhs.push(x[k] * power * chirp(k))
+      power = power / a
+    } else { lhs = lhs.push(complex.zero()) }
+    let j = if k < m { k } else { size - k }
+    rhs = rhs.push(if k < m || j < n { complex.inv(chirp(j)) } else { complex.zero() })
+  }
+  let p = lhs.fft()?
+  let q = rhs.fft()?
+  let convolution = (0..<size).map(fn(k: Int) { p[k] * q[k] }).collect().ifft()?
+  let output = (0..<m).map(fn(k: Int) { convolution[k] * chirp(k) }).collect()
+  for z in output { if !z.is_finite() {
+    return Err("chirp contour overflow")
+  }
+  }
+  Ok(output)
+}
+
+/// Immutable transform size. The runtime owns twiddle tables and work buffers.
+pub struct FftPlan { pub length: Int, invariant length > 0 && length <= 65536 }
+impl FftPlan {
+  pub fn new(n: Int) -> Result[Self, String] { FftPlan.try_from(n) }
+  pub fn forward(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String] {
+    if x.len() != self.length {
+      return Err("plan length mismatch")
+    }
+    x.fft()
+  }
+  pub fn inverse(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String] {
+    if x.len() != self.length {
+      return Err("plan length mismatch")
+    }
+    x.ifft()
+  }
+  pub fn transform_split(self: Self, re: Array[F64], im: Array[F64], inverse: Bool) -> Result[(Array[F64], Array[F64]), String] {
+    if re.len() != self.length {
+      return Err("plan length mismatch")
+    }
+    if inverse { ifft_split(re, im) } else { fft_split(re, im) }
+  }
 }

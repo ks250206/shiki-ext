@@ -1,0 +1,202 @@
+import std.linalg
+import numeric
+
+pub struct Parameter {
+  pub initial: F64,
+  pub lower: F64,
+  pub upper: F64,
+  invariant lower.is_finite() && upper.is_finite() && lower < upper && lower <= initial && initial <= upper
+}
+pub struct LeastSquaresResult {
+  pub values: Array[F64],
+  pub residuals: Array[F64],
+  pub cost: F64,
+  pub iterations: Int,
+  pub evaluations: Int,
+  pub converged: Bool,
+  pub standard_errors: Option[Array[F64]],
+}
+
+fn norm2(v: Array[F64], n: Int) -> Result[F64, String] {
+  if v.len() != n {
+    return Err("residual length changed")
+  }
+  numeric.dot(v, v)
+}
+
+// Local covariance estimate in the unconstrained tangent space.
+fn errors(columns: Array[Array[F64]], cost: F64) -> Result[Array[F64], String] {
+  let n = columns.len()
+  let m = columns[0].len()
+  if m <= n {
+    return Err("no residual degrees of freedom")
+  }
+  let a = linalg.from_rows(columns)?
+  let cov = linalg.inv(a.matmul(a.transpose()?)?)?.to_flat()
+  let mut se: Array[F64] = []
+  for j in 0..<n {
+    let variance = cov[j * n + j] * (2.0 * cost / (m - n).to_f64())
+    if !variance.is_finite() || variance < 0.0 {
+      return Err("invalid covariance")
+    }
+    se = se.push(variance.sqrt())
+  }
+  Ok(se)
+}
+
+/// Box-constrained Levenberg–Marquardt with finite differences. Solve the
+/// augmented system by QR, scaling the damping by column norms. Cost is
+/// one half the residual sum of squares. Check converged before using a fit.
+pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String], params: Array[Parameter], max_iter: Int, max_eval: Int) -> Result[LeastSquaresResult, String] {
+  let n = params.len()
+  if n == 0 || max_iter <= 0 || max_eval < 2 * n + 1 {
+    return Err("empty model or insufficient budget")
+  }
+  let mut x = params.iter().map(fn(p: Parameter) { p.initial }).collect()
+  let mut r = residual(x)?
+  let m = r.len()
+  if m < n {
+    return Err("underdetermined fit")
+  }
+  let mut cost = 0.5 * norm2(r, m)?
+  let mut damping = 0.001
+  let mut evals = 1
+  let mut iterations = 0
+  let mut converged = false
+  let mut se: Option[Array[F64]] = None
+  while evals + 2 * n <= max_eval {
+    let mut cols: Array[Array[F64]] = []
+    let mut scales: Array[F64] = []
+    let mut grad = 0.0
+    let mut boundary = false
+    for j in 0..<n {
+      let h = numeric.CBRT_EPS * x[j].abs().max(1.0e-6)
+      let mut low = x
+      let mut high = x
+      low[j] = (x[j] - h).max(params[j].lower)
+      high[j] = (x[j] + h).min(params[j].upper)
+      let step = high[j] - low[j]
+      if !(step > 0.0 && step.is_finite()) {
+        return Err("invalid differentiation step")
+      }
+      let a = residual(low)?
+      let b = residual(high)?
+      evals += 2
+      if a.len() != m || b.len() != m {
+        return Err("residual length changed")
+      }
+      let column = (0..<m).map(fn(i: Int) { (b[i] - a[i]) / step }).collect()
+      let scale = norm2(column, m)?.sqrt().max(1.0e-20)
+      let g = numeric.dot(column, r)? / scale
+      if x[j] == params[j].lower || x[j] == params[j].upper { boundary = true }
+      if !((x[j] == params[j].lower && g >= 0.0) || (x[j] == params[j].upper && g <= 0.0)) {
+        grad = grad.max(g.abs())
+      }
+      cols = cols.push(column)
+      scales = scales.push(scale)
+    }
+    if grad <= 1.0e-10 * (2.0 * cost).sqrt() || cost <= 1.0e-28 || converged {
+      converged = true
+      if !boundary {
+        if let Ok(sigma) = errors(cols, cost) { se = Some(sigma) }
+      }
+      break
+    }
+    let mut accepted = false
+    while !accepted && iterations < max_iter && evals < max_eval && damping < 1.0e15 {
+      iterations += 1
+      let mut augmented = cols
+      let mut rhs = r.iter().map(fn(v: F64) { -v }).collect()
+      for j in 0..<n {
+        let mut col = cols[j]
+        for k in 0..<n {
+          col = col.push(if k == j { damping.sqrt() * scales[j] } else { 0.0 })
+        }
+        augmented[j] = col
+        rhs = rhs.push(0.0)
+      }
+      let step = linalg.least_squares(linalg.from_rows(augmented)?.transpose()?, rhs)?
+      let mut trial = x
+      for j in 0..<n {
+        trial[j] = (x[j] + step[j]).max(params[j].lower).min(params[j].upper)
+      }
+      let next = residual(trial)?
+      evals += 1
+      let value = 0.5 * norm2(next, m)?
+      if value < cost {
+        converged = cost - value <= 1.0e-12 * cost
+        accepted = true
+        r = next
+        x = trial
+        cost = value
+        damping = (damping / 3.0).max(1.0e-15)
+      } else {
+        damping = damping * 10.0
+      }
+    }
+    if !accepted { break }
+  }
+  Ok(LeastSquaresResult { values: x, residuals: r, cost: cost, iterations: iterations, evaluations: evals, converged: converged, standard_errors: se })
+}
+
+pub struct NnlsResult { pub x: Array[F64], pub residual_norm: F64, pub iterations: Int }
+
+/// Lawson–Hanson active-set method with optional unrestricted columns.
+/// A passive subproblem must have full column rank.
+pub fn nnls(matrix: linalg.Matrix, b: Array[F64], free: Array[Int]) -> Result[NnlsResult, String] {
+  let n = matrix.col_count()
+  let m = matrix.row_count()
+  if m != b.len() || m < n {
+    return Err("invalid NNLS dimensions")
+  }
+  for i in free { if i < 0 || i >= n {
+    return Err("invalid free column")
+  }
+  }
+  let mut active = (0..<n).map(fn(i: Int) { free.contains(i) }).collect()
+  let mut x = (0..<n).map(fn(i: Int) { 0.0 }).collect()
+  let rows = matrix.to_rows()
+  let transposed = matrix.transpose()?
+  let tolerance = 32.0 * F64.EPSILON * m.to_f64() * matrix.frobenius_norm() * numeric.dot(b, b)?.sqrt()
+  for iter in 0..<(10 * n + 1) {
+    let mut indices: Array[Int] = []
+    for i in 0..<n { if active[i] { indices = indices.push(i) } }
+    if indices.len() > 0 {
+      let cols = indices
+      let reduced = rows.iter().map(fn(row: Array[F64]) { cols.iter().map(fn(i: Int) { row[i] }).collect() }).collect()
+      let candidate = linalg.least_squares(linalg.from_rows(reduced)?, b)?
+      let mut alpha = 1.0
+      let mut leaving = -1
+      for j in 0..<cols.len() {
+        let i = cols[j]
+        if !free.contains(i) && candidate[j] <= 0.0 {
+          let a = if x[i] == 0.0 { 0.0 } else { x[i] / (x[i] - candidate[j]) }
+          if a <= alpha { alpha = a
+            leaving = i
+          }
+        }
+      }
+      for j in 0..<cols.len() {
+        let i = cols[j]
+        x[i] = (1.0 - alpha) * x[i] + alpha * candidate[j]
+      }
+      if leaving >= 0 {
+        x[leaving] = 0.0
+        active[leaving] = false
+        continue
+      }
+    }
+    let model = matrix.mul_vec(x)?
+    let r = (0..<m).map(fn(i: Int) { b[i] - model[i] }).collect()
+    let dual = transposed.mul_vec(r)?
+    let mut entering = -1
+    for j in 0..<n {
+      if !active[j] && dual[j] > tolerance && (entering < 0 || dual[j] > dual[entering]) { entering = j }
+    }
+    if entering < 0 {
+      return Ok(NnlsResult { x: x, residual_norm: numeric.dot(r, r)?.sqrt(), iterations: iter })
+    }
+    active[entering] = true
+  }
+  Err("NNLS active set did not converge")
+}

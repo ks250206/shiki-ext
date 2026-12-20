@@ -17,3 +17,18 @@ pub fn pattern(peaks: Array[crystal.PatternPeak]) -> Result[graph.Panel, String]
   let sticks = graph.bar("Reflections", angle.coordinates(), intensity.coordinates())
   graph.auto_panel("2θ (°)", "Relative intensity", [sticks], false, false)
 }
+
+pub fn rietveld(result: xrd.RietveldResult) -> Result[Array[graph.Panel], String] {
+  graph.comparison("2θ (°)", "Intensity", result.two_theta, result.observed, result.calculated)
+}
+pub fn stack(x: Array[F64], curves: Array[Array[F64]], labels: Array[String], offset: F64) -> Result[graph.Panel, String] {
+  if labels.len() != curves.len() || !offset.is_finite() {
+    return Err("invalid diffraction stack")
+  }
+  let mut data: Array[graph.Series] = []
+  for j in 0..<curves.len() {
+    let y = curves[j].iter().map(fn(v: F64) { v + offset * j.to_f64() }).collect()
+    data = data.push(graph.line(labels[j], x.coordinates(), y.coordinates()))
+  }
+  graph.auto_panel("2θ (°)", "Intensity + offset", data, false, false)
+}

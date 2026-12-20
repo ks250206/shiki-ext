@@ -104,6 +104,38 @@ pub struct HeaDescriptors {
 }
 ```
 
+### `PrecursorSpec`
+
+```shiki
+pub struct PrecursorSpec {
+  pub name: String, pub formula: Composition, pub purity: F64, pub excess_fraction: F64,
+}
+```
+
+### `BatchResult`
+
+```shiki
+pub struct BatchResult {
+  pub target_mass_g: F64, pub target_moles: F64,
+  pub precursor_masses_g: Array[(String, F64)], pub precursor_moles: Array[(String, F64)],
+  pub total_batch_mass_g: F64, pub volatile_loss_pct: F64, pub residual_norm: F64,
+}
+```
+
+### `MagpieFeatures`
+
+```shiki
+pub struct MagpieFeatures {
+  pub names: Array[String], pub values: Array[Option[F64]], pub missing_properties: Array[String],
+}
+```
+
+### `OxidationGuess`
+
+```shiki
+pub struct OxidationGuess { pub states: Array[(String, F64)], pub score: F64, pub is_mixed_valence: Bool }
+```
+
 ### `composition`
 
 One positive stoichiometric coefficient per element, in input order.
@@ -128,6 +160,33 @@ pub fn perovskite_tolerance_factors(a: F64, b: F64, x: F64, charge: F64) -> Resu
 
 ```shiki
 pub fn hea_descriptors(c: Composition) -> Result[HeaDescriptors, String]
+```
+
+### `balance_precursors`
+
+Balance nonvolatile elements before applying purity and intentional excess.
+For nonunique solutions minimize the total stoichiometric precursor moles.
+
+```shiki
+pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec], mass_g: F64, volatile_elements: Array[String]) -> Result[BatchResult, String]
+```
+
+### `magpie_features`
+
+Six concentration-weighted statistics for ten properties followed by
+element count and stoichiometric norms. Missing values are explicit.
+
+```shiki
+pub fn magpie_features(c: Composition) -> Result[MagpieFeatures, String]
+```
+
+### `guess_oxidation_states`
+
+Rank charge-neutral assignments by common valences and electronegativity.
+Consider one mixed-valence element only if integer assignments fail.
+
+```shiki
+pub fn guess_oxidation_states(c: Composition, limit: Int, allow_mixed: Bool) -> Result[Array[OxidationGuess], String]
 ```
 
 ## `matlib.composition.Composition`
@@ -272,6 +331,26 @@ pub fn reduced_composition(self: Self) -> Result[(Self, F64), String]
 
 ```shiki
 pub fn reduced_formula(self: Self) -> Result[String, String]
+```
+
+### `anonymous_formula`
+
+```shiki
+pub fn anonymous_formula(self: Self) -> Result[String, String]
+```
+
+### `markup_formula`
+
+```shiki
+pub fn markup_formula(self: Self) -> String
+```
+
+## `matlib.composition.PrecursorSpec`
+
+### `new`
+
+```shiki
+pub fn new(name: String, formula: String, purity: F64, excess: F64) -> Result[Self, String]
 ```
 
 ## `matlib.crystal`
@@ -600,6 +679,8 @@ pub enum Circuit {
   L(Quantity[F64, Henry]),
   Cpe(Quantity[F64, Siemens], Quantity[F64, One]),
   Warburg(Quantity[F64, Ohm]),
+  WarburgFiniteShort(Quantity[F64, Ohm], Quantity[F64, Second]),
+  WarburgFiniteOpen(Quantity[F64, Ohm], Quantity[F64, Second]),
   Series(Circuit, Circuit),
   Parallel(Circuit, Circuit),
 }
@@ -624,6 +705,38 @@ pub struct Estimate {
   pub residuals: Array[Complex[Quantity[F64, Ohm]]],
   pub rms: Quantity[F64, Ohm],
   pub iterations: Int,
+}
+```
+
+### `RandlesParams`
+
+```shiki
+pub struct RandlesParams { pub r_s: F64, pub r_ct: F64, pub q_dl: F64, pub alpha_dl: F64, pub sigma_w: F64 }
+```
+
+### `DualRcParams`
+
+```shiki
+pub struct DualRcParams { pub r_s: F64, pub r1: F64, pub q1: F64, pub a1: F64, pub r2: F64, pub q2: F64, pub a2: F64, pub sigma_w: F64 }
+```
+
+### `DrtResult`
+
+```shiki
+pub struct DrtResult {
+  pub tau_s: Array[F64], pub freq_hz: Array[F64], pub gamma: Array[F64],
+  pub r_inf: F64, pub z_calc: Spectrum,
+}
+```
+
+### `KramersKronigResult`
+
+```shiki
+pub struct KramersKronigResult {
+  pub tau_s: Array[F64], pub r_inf: F64, pub r_elements: Array[F64],
+  pub l_series: F64, pub c_series: F64, pub mu: F64, pub z_calc: Spectrum,
+  pub rel_residual_re: Array[F64], pub rel_residual_im: Array[F64],
+  pub mean_abs_residual_pct: F64, pub max_abs_residual_pct: F64, pub is_valid: Bool,
 }
 ```
 
@@ -671,6 +784,52 @@ Evaluate a matlib circuit at two or more frequencies in input order.
 pub fn simulate(circuit: Circuit, frequencies: Array[Quantity[F64, Hz]]) -> Result[Spectrum, String]
 ```
 
+### `complex_phase_deg`
+
+```shiki
+pub fn complex_phase_deg(z: Complex[F64]) -> F64
+```
+
+### `log_freq_grid`
+
+Return typed frequencies in increasing order.
+
+```shiki
+pub fn log_freq_grid(low: F64, high: F64, count: Int) -> Result[Array[Quantity[F64, Hz]], String]
+```
+
+### `fit_randles`
+
+A zero sigma omits the Warburg term. A positive sigma is fitted.
+
+```shiki
+pub fn fit_randles(s: Spectrum, initial: RandlesParams, weighting: Weighting) -> Result[Estimate, String]
+```
+
+### `fit_dual_rc`
+
+```shiki
+pub fn fit_dual_rc(s: Spectrum, initial: DualRcParams, weighting: Weighting) -> Result[Estimate, String]
+```
+
+### `compute_drt`
+
+Regularized nonnegative distribution of relaxation times. The series
+resistance is unconstrained. lambda penalizes second differences of gamma.
+
+```shiki
+pub fn compute_drt(s: Spectrum, lambda: F64, count: Int) -> Result[DrtResult, String]
+```
+
+### `kramers_kronig_check`
+
+Weighted linear Kramers–Kronig consistency check. Set count to zero for
+automatic selection by the Schönleber mu criterion.
+
+```shiki
+pub fn kramers_kronig_check(s: Spectrum, count: Int, threshold_pct: F64, ind: Bool, cap: Bool, mu_threshold: F64, max_rc: Int) -> Result[KramersKronigResult, String]
+```
+
 ## `matlib.eis.Circuit`
 
 ### `impedance`
@@ -683,6 +842,60 @@ pub fn impedance(self: Self, frequency: Quantity[F64, Hz]) -> Result[Complex[Qua
 
 ```shiki
 pub fn fit(self: Self, rows: Array[Row], weighting: Weighting) -> Result[Estimate, String]
+```
+
+## `matlib.eis.DualRcParams`
+
+### `to_circuit`
+
+```shiki
+pub fn to_circuit(self: Self) -> Circuit
+```
+
+## `matlib.eis.RandlesParams`
+
+### `to_circuit`
+
+```shiki
+pub fn to_circuit(self: Self) -> Circuit
+```
+
+## `matlib.eis.Spectrum`
+
+### `new`
+
+```shiki
+pub fn new(hz: Array[F64], re: Array[F64], im: Array[F64]) -> Result[Self, String]
+```
+
+### `length`
+
+```shiki
+pub fn length(self: Self) -> Int
+```
+
+### `neg_z_im`
+
+```shiki
+pub fn neg_z_im(self: Self) -> Array[F64]
+```
+
+### `z_mag`
+
+```shiki
+pub fn z_mag(self: Self) -> Array[F64]
+```
+
+### `phase_deg`
+
+```shiki
+pub fn phase_deg(self: Self) -> Array[F64]
+```
+
+### `rows`
+
+```shiki
+pub fn rows(self: Self) -> Array[Row]
 ```
 
 ## `matlib.eis.plot`
@@ -701,6 +914,12 @@ Log frequency with log magnitude and linear phase in degrees.
 
 ```shiki
 pub fn bode(s: eis.Spectrum) -> Result[Array[plot.Panel], String]
+```
+
+### `drt`
+
+```shiki
+pub fn drt(result: eis.DrtResult) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.electrochem`
@@ -921,6 +1140,19 @@ pub struct TmmPointResult {
 }
 ```
 
+### `TmmFitResult`
+
+```shiki
+pub struct TmmFitResult {
+  pub layers: Array[OpticalLayer],
+  pub thickness_esds_nm: Option[Array[F64]],
+  pub r_calc: Array[F64],
+  pub rmse: F64,
+  pub r_squared: Option[F64],
+  pub converged: Bool,
+}
+```
+
 ### `photon_ev`
 
 Convert vacuum wavelength to photon energy in eV using SI defining constants.
@@ -1039,6 +1271,15 @@ pub fn simulate_tmm_single(wavelength_nm: F64, angle_deg: F64, ambient_n: F64, l
 
 ```shiki
 pub fn simulate_tmm_spectrum(wavelength_nm: Array[F64], angle_deg: F64, ambient_n: F64, layers: Array[OpticalLayer], substrate_n: F64, substrate_k: F64) -> Result[Array[TmmPointResult], String]
+```
+
+### `fit_tmm_thickness`
+
+Fit unpolarized reflectance. An empty mask varies all layers. Scan each
+active thickness separately to seed the joint local least-squares fit.
+
+```shiki
+pub fn fit_tmm_thickness(wavelength_nm: Array[F64], observed: Array[F64], angle_deg: F64, ambient_n: F64, layers: Array[OpticalLayer], substrate_n: F64, substrate_k: F64, refine: Array[Bool], lower_nm: F64, upper_nm: F64) -> Result[TmmFitResult, String]
 ```
 
 ## `matlib.optics.OpticalLayer`
@@ -1805,6 +2046,12 @@ pub struct Intensity {
 }
 ```
 
+### `TougaardParams`
+
+```shiki
+pub struct TougaardParams { pub b: F64, pub c: F64, pub d: F64, pub match_end: Bool }
+```
+
 ### `find`
 
 ```shiki
@@ -1845,6 +2092,12 @@ pub fn tougaard_options() -> TougaardOptions
 
 ```shiki
 pub fn tougaard(s: Spectrum, options: TougaardOptions) -> Result[Array[F64], String]
+```
+
+### `tougaard_background`
+
+```shiki
+pub fn tougaard_background(s: Spectrum, options: TougaardParams) -> Result[Array[F64], String]
 ```
 
 ### `linear_background`
@@ -1889,6 +2142,30 @@ pub fn fit(s: Spectrum, background: Array[F64], peaks: Array[Peak], options: Fit
 pub fn quantify(lines: Array[Intensity]) -> Result[Array[F64], String]
 ```
 
+### `binding_energy_grid`
+
+```shiki
+pub fn binding_energy_grid(low: F64, high: F64, step: F64) -> Result[Array[F64], String]
+```
+
+### `parse_xps_xy`
+
+```shiki
+pub fn parse_xps_xy(text: String, label: String) -> Result[Spectrum, String]
+```
+
+### `simulate_xps`
+
+```shiki
+pub fn simulate_xps(energy: Array[F64], peaks: Array[profiles.PeakSpec], baseline: Option[Array[F64]], label: String) -> Result[Spectrum, String]
+```
+
+### `tougaard_cross_section`
+
+```shiki
+pub fn tougaard_cross_section(loss: F64, params: TougaardParams) -> F64
+```
+
 ## `matlib.xps.Spectrum`
 
 ### `len`
@@ -1909,6 +2186,121 @@ pub fn shift(self: Self, delta: F64) -> Result[Spectrum, String]
 pub fn crop(self: Self, low: F64, high: F64) -> Result[Spectrum, String]
 ```
 
+### `calibrate_c1s`
+
+```shiki
+pub fn calibrate_c1s(self: Self, measured_ev: F64, reference_ev: F64) -> Result[Self, String]
+```
+
+### `kinetic_energy`
+
+```shiki
+pub fn kinetic_energy(self: Self, source: orbitals.XpsSource, work_function_ev: F64) -> Result[Array[F64], String]
+```
+
+### `smooth_savgol`
+
+```shiki
+pub fn smooth_savgol(self: Self, window: Int, degree: Int, order: Int) -> Result[Self, String]
+```
+
+## `matlib.xps.TougaardParams`
+
+### `universal`
+
+```shiki
+pub fn universal(b: F64, c: F64, d: F64, match_end: Bool) -> Self
+```
+
+### `polymer`
+
+```shiki
+pub fn polymer(match_end: Bool) -> Self
+```
+
+## `matlib.xps.orbitals`
+
+### `XpsSource`
+
+```shiki
+pub enum XpsSource { AlKa, MgKa, AgLa, CrKa, Custom(F64) }
+```
+
+### `OrbitalRef`
+
+```shiki
+pub struct OrbitalRef {
+  pub element: String, pub orbital: String, pub binding_energy_ev: F64,
+  pub rsf_scofield: F64, pub rsf_scofield_mg: F64, pub spin_orbit_split_ev: F64,
+}
+```
+
+### `QuantificationInput`
+
+```shiki
+pub struct QuantificationInput {
+  pub label: String, pub orbital: String, pub area: F64,
+  pub rsf_override: Option[F64], pub binding_energy_ev: Option[F64], pub transmission: F64,
+}
+```
+
+### `QuantificationResult`
+
+```shiki
+pub struct QuantificationResult {
+  pub label: String, pub orbital: String, pub rsf: F64,
+  pub normalized_intensity: F64, pub atomic_percent: F64,
+}
+```
+
+### `lookup_orbital`
+
+```shiki
+pub fn lookup_orbital(orbital: String) -> Result[OrbitalRef, String]
+```
+
+### `lookup_orbital_rsf`
+
+```shiki
+pub fn lookup_orbital_rsf(orbital: String, source: XpsSource) -> Result[F64, String]
+```
+
+### `quantify_atomic_percent`
+
+Correct areas for sensitivity, transmission and a kinetic-energy power
+law for the inelastic mean free path. Set exponent to zero to omit it.
+
+```shiki
+pub fn quantify_atomic_percent(inputs: Array[QuantificationInput], source: XpsSource, work_function_ev: F64, exponent: F64) -> Result[Array[QuantificationResult], String]
+```
+
+## `matlib.xps.orbitals.OrbitalRef`
+
+### `rsf_for_source`
+
+Use the Al Kα table for sources other than Mg Kα. Supply an override
+for instrument-specific sensitivity factors.
+
+```shiki
+pub fn rsf_for_source(self: Self, source: XpsSource) -> Result[F64, String]
+```
+
+## `matlib.xps.orbitals.QuantificationInput`
+
+### `new`
+
+```shiki
+pub fn new(label: String, orbital: String, area: F64, rsf: Option[F64], be: Option[F64], transmission: F64) -> Self
+```
+
+## `matlib.xps.orbitals.XpsSource`
+
+### `photon_energy_ev`
+
+```shiki
+pub fn photon_energy_ev(self: Self) -> F64
+```
+
 ## `matlib.xps.plot`
 
 ### `spectrum`
@@ -1925,12 +2317,112 @@ pub fn spectrum(s: xps.Spectrum) -> Result[plot.Panel, String]
 pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String]
 ```
 
+## `matlib.xps.profiles`
+
+### `Lineshape`
+
+```shiki
+pub enum Lineshape { SGL, GL, Voigt, DoniachSunjic, AsymmetricGL }
+```
+
+### `PeakSpec`
+
+```shiki
+pub struct PeakSpec {
+  pub label: String, pub center: F64, pub area: F64, pub width: F64, pub shape: Lineshape, pub mixing: F64, pub asymmetry: F64,
+}
+```
+
+### `faddeeva`
+
+```shiki
+pub fn faddeeva(x: F64, y: F64) -> Complex[F64]
+```
+
+### `gaussian`
+
+```shiki
+pub fn gaussian(dx: F64, fwhm: F64) -> Result[F64, String]
+```
+
+### `lorentzian`
+
+```shiki
+pub fn lorentzian(dx: F64, fwhm: F64) -> Result[F64, String]
+```
+
+### `voigt_profile`
+
+Unit-area Voigt. Both width parameters are full widths at half maximum.
+
+```shiki
+pub fn voigt_profile(dx: F64, g: F64, l: F64) -> Result[F64, String]
+```
+
+### `voigt_fwhm`
+
+```shiki
+pub fn voigt_fwhm(g: F64, l: F64) -> F64
+```
+
+### `sgl_profile`
+
+```shiki
+pub fn sgl_profile(dx: F64, fwhm: F64, m: F64) -> Result[F64, String]
+```
+
+### `gl_profile`
+
+```shiki
+pub fn gl_profile(dx: F64, fwhm: F64, m: F64) -> Result[F64, String]
+```
+
+### `asymmetric_gl_profile`
+
+```shiki
+pub fn asymmetric_gl_profile(dx: F64, fwhm: F64, m: F64, alpha: F64) -> Result[F64, String]
+```
+
+### `doniach_sunjic_raw`
+
+```shiki
+pub fn doniach_sunjic_raw(dx: F64, fwhm: F64, alpha: F64) -> Result[F64, String]
+```
+
+### `doniach_sunjic_voigt`
+
+Convolve the metallic high-binding-energy tail with a Gaussian.
+
+```shiki
+pub fn doniach_sunjic_voigt(dx: F64, g: F64, l: F64, alpha: F64) -> Result[F64, String]
+```
+
+### `eval_lineshape`
+
+```shiki
+pub fn eval_lineshape(shape: Lineshape, be: F64, center: F64, area: F64, width: F64, mixing: F64, alpha: F64) -> Result[F64, String]
+```
+
+### `add_spin_orbit_doublet`
+
+```shiki
+pub fn add_spin_orbit_doublet(peaks: Array[PeakSpec], main: PeakSpec, splitting: F64, ratio: F64) -> Result[Array[PeakSpec], String]
+```
+
+## `matlib.xps.profiles.PeakSpec`
+
+### `singlet`
+
+```shiki
+pub fn singlet(label: String, center: F64, area: F64, width: F64, shape: Lineshape, mixing: F64, asymmetry: F64) -> Self
+```
+
 ## `matlib.xrd`
 
 ### `Broadening`
 
 ```shiki
-pub enum Broadening { Gaussian, Lorentzian }
+pub enum Broadening { Gaussian, Lorentzian, VoigtApprox }
 ```
 
 ### `Peak`
@@ -1963,6 +2455,61 @@ pub struct WilliamsonHall {
 }
 ```
 
+### `ObservedPattern`
+
+```shiki
+pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]] }
+```
+
+### `ProfileModel`
+
+```shiki
+pub enum ProfileModel { PseudoVoigt, ThompsonCoxHastings }
+```
+
+### `ProfileParams`
+
+```shiki
+pub struct ProfileParams {
+  pub model: ProfileModel, pub u: F64, pub v: F64, pub w: F64, pub eta0: F64, pub eta1: F64, pub asymmetry: F64, pub cutoff_fwhm: F64,
+}
+```
+
+### `BackgroundParams`
+
+```shiki
+pub struct BackgroundParams { pub coeffs: Array[F64] }
+```
+
+### `PhaseSpec`
+
+```shiki
+pub struct PhaseSpec {
+  pub name: String,
+  pub peaks: Array[crystal.PatternPeak],
+  pub profile: ProfileParams,
+  pub scale: F64,
+}
+```
+
+### `RietveldMetrics`
+
+```shiki
+pub struct RietveldMetrics {
+  pub r_p: F64, pub r_wp: F64, pub r_exp: F64, pub gof: F64, pub chi_sq: F64, pub free_parameters: Int, pub observations: Int,
+}
+```
+
+### `RietveldResult`
+
+```shiki
+pub struct RietveldResult {
+  pub phases: Array[PhaseSpec], pub background: BackgroundParams, pub zero_shift: F64,
+  pub two_theta: Array[F64], pub observed: Array[F64], pub calculated: Array[F64],
+  pub metrics: RietveldMetrics, pub fit: optimize.LeastSquaresResult,
+}
+```
+
 ### `cu_ka1`
 
 Cu Kα₁ radiation, K = 0.9 and Gaussian instrumental broadening.
@@ -1987,6 +2534,183 @@ Fit β cos θ against 4 sin θ. Return size in nm and signed strain.
 pub fn williamson_hall(peaks: Array[Peak], r: Radiation) -> Result[WilliamsonHall, String]
 ```
 
+### `correct_instrumental_fwhm`
+
+```shiki
+pub fn correct_instrumental_fwhm(w: F64, b: F64, correction: Broadening) -> F64
+```
+
+### `omega_2theta_to_q`
+
+```shiki
+pub fn omega_2theta_to_q(omega_deg: F64, two_theta_deg: F64, wavelength: F64) -> Result[(F64, F64), String]
+```
+
+### `q_to_omega_2theta`
+
+```shiki
+pub fn q_to_omega_2theta(qx: F64, qz: F64, wavelength: F64) -> Result[(F64, F64), String]
+```
+
+### `rsm_q_grid`
+
+```shiki
+pub fn rsm_q_grid(lo: F64, hi: F64, count: Int) -> Result[Array[F64], String]
+```
+
+### `two_theta_grid`
+
+```shiki
+pub fn two_theta_grid(start: F64, stop: F64, step: F64) -> Result[Array[F64], String]
+```
+
+### `parse_xrd_xy`
+
+```shiki
+pub fn parse_xrd_xy(text: String) -> Result[ObservedPattern, String]
+```
+
+### `lorentz_polarization`
+
+```shiki
+pub fn lorentz_polarization(two_theta: F64, monochromator: Option[F64]) -> Result[F64, String]
+```
+
+### `gaussian_profile`
+
+Unit-area profiles in degrees of 2θ.
+
+```shiki
+pub fn gaussian_profile(dx: F64, fwhm: F64) -> Result[F64, String]
+```
+
+### `lorentzian_profile`
+
+```shiki
+pub fn lorentzian_profile(dx: F64, fwhm: F64) -> Result[F64, String]
+```
+
+### `pseudo_voigt_profile`
+
+```shiki
+pub fn pseudo_voigt_profile(dx: F64, fwhm: F64, eta: F64) -> Result[F64, String]
+```
+
+### `tch_fwhm_eta`
+
+```shiki
+pub fn tch_fwhm_eta(hg: F64, hl: F64) -> (F64, F64)
+```
+
+### `simulate_multiphase`
+
+Unnormalized integrated intensities preserve the relative scales of phases.
+
+```shiki
+pub fn simulate_multiphase(phases: Array[PhaseSpec], x: Array[F64], bg: BackgroundParams, shift: F64) -> Result[(Array[F64], Array[Array[F64]]), String]
+```
+
+### `simulate_pattern`
+
+```shiki
+pub fn simulate_pattern(phase: PhaseSpec, x: Array[F64], bg: BackgroundParams, shift: F64) -> Result[Array[F64], String]
+```
+
+### `compute_rietveld_metrics`
+
+```shiki
+pub fn compute_rietveld_metrics(observed: Array[F64], predicted: Array[F64], weights: Array[F64], parameters: Int) -> Result[RietveldMetrics, String]
+```
+
+### `refine_multiphase_rietveld`
+
+Fixed-structure whole-pattern refinement of phase scales, Chebyshev
+coefficients and an optional common zero shift. Lattice parameters,
+atomic positions and peak profiles stay fixed. Weights are inverse variances.
+
+```shiki
+pub fn refine_multiphase_rietveld(phases: Array[PhaseSpec], x: Array[F64], observed: Array[F64], weights: Array[F64], bg: BackgroundParams, shift_bound: F64) -> Result[RietveldResult, String]
+```
+
+### `refine_rietveld`
+
+Single-phase variant with fixed lattice, positions and profile parameters.
+
+```shiki
+pub fn refine_rietveld(phase: PhaseSpec, x: Array[F64], observed: Array[F64], weights: Array[F64], bg: BackgroundParams, shift_bound: F64) -> Result[RietveldResult, String]
+```
+
+### `hill_howard_quantification`
+
+Weight and volume percentages, respectively. Density is proportional
+to cell mass divided by volume, with a common unit conversion factor.
+
+```shiki
+pub fn hill_howard_quantification(structures: Array[crystal.Structure], scales: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
+```
+
+### `scales_from_weight_fractions`
+
+```shiki
+pub fn scales_from_weight_fractions(structures: Array[crystal.Structure], weights: Array[F64], total: F64) -> Result[Array[F64], String]
+```
+
+## `matlib.xrd.BackgroundParams`
+
+### `constant`
+
+```shiki
+pub fn constant(c: F64) -> Self
+```
+
+### `chebyshev`
+
+```shiki
+pub fn chebyshev(c: Array[F64]) -> Self
+```
+
+### `eval`
+
+```shiki
+pub fn eval(self: Self, x: F64, low: F64, high: F64) -> F64
+```
+
+## `matlib.xrd.PhaseSpec`
+
+### `new`
+
+Cache structure factors while the lattice and atomic sites are fixed.
+
+```shiki
+pub fn new(name: String, s: crystal.Structure, config: crystal.DiffractionOptions, profile: ProfileParams, scale: F64) -> Result[Self, String]
+```
+
+## `matlib.xrd.ProfileParams`
+
+### `pseudo_voigt`
+
+```shiki
+pub fn pseudo_voigt(u: F64, v: F64, w: F64, eta0: F64, eta1: F64, asymmetry: F64, cutoff: F64) -> Self
+```
+
+### `tch`
+
+```shiki
+pub fn tch(u: F64, v: F64, w: F64, x: F64, y: F64, asymmetry: F64, cutoff: F64) -> Self
+```
+
+### `fwhm_and_eta`
+
+```shiki
+pub fn fwhm_and_eta(self: Self, center: F64) -> (F64, F64)
+```
+
+### `eval_at`
+
+```shiki
+pub fn eval_at(self: Self, x: F64, center: F64) -> Result[F64, String]
+```
+
 ## `matlib.xrd.plot`
 
 ### `williamson_hall`
@@ -2003,6 +2727,18 @@ Draw standard powder reflections at their full scattering angles.
 
 ```shiki
 pub fn pattern(peaks: Array[crystal.PatternPeak]) -> Result[plot.Panel, String]
+```
+
+### `rietveld`
+
+```shiki
+pub fn rietveld(result: xrd.RietveldResult) -> Result[Array[plot.Panel], String]
+```
+
+### `stack`
+
+```shiki
+pub fn stack(x: Array[F64], curves: Array[Array[F64]], labels: Array[String], offset: F64) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.xrr`
@@ -2055,6 +2791,48 @@ pub struct SldProfile {
   pub z_angstrom: Array[F64],
   pub sld_real: Array[F64],
   pub sld_imag: Array[F64],
+}
+```
+
+### `Variable`
+
+Select individual film properties. Indices are zero-based in Stack.layers.
+
+```shiki
+pub enum Variable {
+  Thickness(Int),
+  RealSld(Int),
+  ImaginarySld(Int),
+  Roughness(Int),
+  SubstrateRoughness,
+  Scale,
+  Background,
+}
+```
+
+### `ReflectivityModel`
+
+```shiki
+pub struct ReflectivityModel {
+  pub stack: Stack,
+  pub scale: F64,
+  pub background: F64,
+  pub dq_over_q: F64,
+}
+```
+
+### `ReflectivityFitResult`
+
+```shiki
+pub struct ReflectivityFitResult {
+  pub model: ReflectivityModel,
+  pub qz: Array[F64],
+  pub r_obs: Array[F64],
+  pub r_calc: Array[F64],
+  pub residuals: Array[F64],
+  pub rms_log_residual: F64,
+  pub variables: Array[Variable],
+  pub fit: optimize.LeastSquaresResult,
 }
 ```
 
@@ -2136,6 +2914,15 @@ pub fn simulate_reflectivity(grid: Array[F64], stack: Stack, scale: F64, backgro
 pub fn compute_sld_profile(stack: Stack, step: F64, padding: F64) -> Result[SldProfile, String]
 ```
 
+### `fit_reflectivity`
+
+Refine selected parameters by local least squares. Log residuals use
+log10 and a floor of 1e-30. The returned raw residuals are observed minus model.
+
+```shiki
+pub fn fit_reflectivity(grid: Array[F64], observed: Array[F64], initial: ReflectivityModel, vars: Array[Variable], log_fit: Bool, max_iter: Int, max_eval: Int) -> Result[ReflectivityFitResult, String]
+```
+
 ## `matlib.xrr.Layer`
 
 ### `vacuum`
@@ -2160,6 +2947,20 @@ pub fn from_optical_constants(name: String, thickness: F64, delta: F64, beta: F6
 
 ```shiki
 pub fn from_structure(name: String, thickness: F64, s: crystal.Structure, probe: ReflectivityProbe, sigma: F64) -> Result[Self, String]
+```
+
+## `matlib.xrr.ReflectivityProbe`
+
+### `cu_ka1`
+
+```shiki
+pub fn cu_ka1() -> Self
+```
+
+### `wavelength_angstrom`
+
+```shiki
+pub fn wavelength_angstrom(self: Self) -> Option[F64]
 ```
 
 ## `matlib.xrr.plot`
@@ -2221,4 +3022,8 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib.thermo` ← `thermo.aqueous` · `EllinghamLine`, `ellingham_crossover_temp_k`, `water_her_potential_v`, `water_oer_potential_v`, `PourbaixSpecies`, `PourbaixGrid`, `dominant_pourbaix_species`, `compute_pourbaix_diagram`
 - `matlib.thermo` ← `thermo.phase` · `VoltageStep`, `VoltageProfile`, `compute_voltage_profile`, `PhaseEntry`, `PhaseDiagram`, `DecompositionProduct`, `HullStability`, `GrandPotentialEntry`, `GrandPotentialResult`
 - `matlib.thermo` ← `thermo.solution` · `RedlichKisterModel`, `MiscibilityGap`, `regular_solution_critical_temp_k`, `ideal_mixing_gibbs_j_mol`
+- `matlib.xps` ← `xps.orbitals` · `XpsSource`, `OrbitalRef`, `lookup_orbital`, `lookup_orbital_rsf`, `QuantificationInput`, `QuantificationResult`, `quantify_atomic_percent`
+- `matlib.xps` ← `xps.profiles` · `Lineshape`, `PeakSpec`, `add_spin_orbit_doublet`, `eval_lineshape`, `gaussian`, `lorentzian`, `gl_profile`, `sgl_profile`, `asymmetric_gl_profile`, `faddeeva`, `erf`, `erfc`, `erfcx`, `doniach_sunjic_raw`, `doniach_sunjic_voigt`, `voigt_profile`, `voigt_fwhm`
+- `matlib.xps.profiles` ← `science.special` · `erf`, `erfc`, `erfcx`
+- `matlib.xrd` ← `crystal` · `structure_factor`, `reflections`, `DiffractionOptions`, `PatternPeak`
 - `matlib.xrr` ← `xrr.scattering` · `lookup_neutron_scattering_length_fm`

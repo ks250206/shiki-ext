@@ -1,0 +1,105 @@
+import std.math
+import science.special
+import science.integrate
+pub import science.special.{erf, erfc, erfcx}
+
+pub fn faddeeva(x: F64, y: F64) -> Complex[F64] { special.wofz(Complex(x, y)) }
+fn sigma(fwhm: F64) -> F64 { fwhm / (2.0 * (2.0 * math.ln2()).sqrt()) }
+pub fn gaussian(dx: F64, fwhm: F64) -> Result[F64, String] { special.voigt_profile(dx, sigma(fwhm), 0.0) }
+pub fn lorentzian(dx: F64, fwhm: F64) -> Result[F64, String] { special.voigt_profile(dx, 0.0, fwhm * 0.5) }
+/// Unit-area Voigt. Both width parameters are full widths at half maximum.
+pub fn voigt_profile(dx: F64, g: F64, l: F64) -> Result[F64, String] { special.voigt_profile(dx, sigma(g), l * 0.5) }
+pub fn voigt_fwhm(g: F64, l: F64) -> F64 { 0.5346 * l + g.hypot(0.2166.sqrt() * l) }
+pub fn sgl_profile(dx: F64, fwhm: F64, m: F64) -> Result[F64, String] {
+  if !(m >= 0.0 && m <= 1.0) {
+    return Err("invalid mixing fraction")
+  }
+  Ok((1.0 - m) * gaussian(dx, fwhm)? + m * lorentzian(dx, fwhm)?)
+}
+pub fn gl_profile(dx: F64, fwhm: F64, m: F64) -> Result[F64, String] {
+  asymmetric_gl_profile(dx, fwhm, m, 0.0)
+}
+pub fn asymmetric_gl_profile(dx: F64, fwhm: F64, m: F64, alpha: F64) -> Result[F64, String] {
+  if !(fwhm > 0.0 && fwhm.is_finite() && m >= 0.0 && m <= 1.0 && alpha >= 0.0 && alpha <= 0.95) {
+    return Err("invalid GL shape")
+  }
+  let a = 4.0 * math.ln2() * (1.0 - m)
+  let b = 4.0 * m
+  let norm = if m < 1.0e-12 { (math.pi() / a).sqrt() } else { math.pi() / b.sqrt() * special.erfcx((a / b).sqrt()) }
+  let u = dx / fwhm
+  let sym = (-a * u * u).exp() / (1.0 + b * u * u)
+  let tail = if u > 0.0 { alpha * (1.0 - sym) * (-u / (2.0 * alpha + 0.25)).exp() } else { 0.0 }
+  Ok((sym + tail) / (norm * fwhm))
+}
+
+fn ds(dx: F64, gamma: F64, alpha: F64) -> F64 {
+  let phase = math.pi() * 0.5 * alpha - (1.0 - alpha) * dx.atan2(gamma)
+  phase.cos().max(0.0) * (gamma / dx.hypot(gamma)).pow(1.0 - alpha) / (math.pi() * gamma)
+}
+pub fn doniach_sunjic_raw(dx: F64, fwhm: F64, alpha: F64) -> Result[F64, String] {
+  if !(fwhm > 0.0 && fwhm.is_finite() && alpha >= 0.0 && alpha < 0.5) {
+    return Err("invalid DS shape")
+  }
+  Ok(ds(dx, fwhm * 0.5, alpha))
+}
+/// Convolve the metallic high-binding-energy tail with a Gaussian.
+pub fn doniach_sunjic_voigt(dx: F64, g: F64, l: F64, alpha: F64) -> Result[F64, String] {
+  if !(alpha >= 0.0 && alpha < 0.5 && l >= 0.0 && g >= 0.0 && (l + g).is_finite()) {
+    return Err("invalid DS profile")
+  }
+  if alpha == 0.0 || l == 0.0 {
+    return voigt_profile(dx, g, l)
+  }
+  if g == 0.0 {
+    return doniach_sunjic_raw(dx, l, alpha)
+  }
+  let sd = sigma(g)
+  let gamma = 0.5 * l
+  let integrand = fn(t: F64) { ds(dx - sd * t, gamma, alpha) * (-0.5 * t * t).exp() / math.tau().sqrt() }
+  let mut knots = [-9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0]
+  let mut span = gamma
+  for _ in 0..<64 {
+    for p in [dx - span, dx, dx + span] {
+      if p.abs() < 9.0 * sd && !knots.contains(p / sd) { knots = knots.push(p / sd) }
+    }
+    if span > 9.0 * sd { break }
+    span *= 3.0
+  }
+  let grid = knots.sort_by_key(fn(t: F64) { t })
+  let rule = integrate.gauss_legendre_nodes(16)?
+  let mut sum = 0.0
+  for j in 1..<grid.len() { sum += rule.interval(integrand, grid[j - 1], grid[j])? }
+  Ok(sum)
+}
+pub enum Lineshape { SGL, GL, Voigt, DoniachSunjic, AsymmetricGL }
+pub fn eval_lineshape(shape: Lineshape, be: F64, center: F64, area: F64, width: F64, mixing: F64, alpha: F64) -> Result[F64, String] {
+  if !(width > 0.0 && width.is_finite() && mixing >= 0.0 && mixing <= 1.0 && area.is_finite() && (be - center).is_finite()) {
+    return Err("invalid peak parameters")
+  }
+  let dx = be - center
+  let l = width * mixing
+  let rem = width - 0.5346 * l
+  let g = (rem * rem - 0.2166 * l * l).max(0.0).sqrt()
+  let v = match shape {
+    SGL => sgl_profile(dx, width, mixing)?,
+    GL => gl_profile(dx, width, mixing)?,
+    Voigt => voigt_profile(dx, g, l)?,
+    DoniachSunjic => doniach_sunjic_voigt(dx, g, l, alpha)?,
+    AsymmetricGL => asymmetric_gl_profile(dx, width, mixing, alpha)?,
+  }
+  Ok(area * v)
+}
+pub struct PeakSpec {
+  pub label: String, pub center: F64, pub area: F64, pub width: F64, pub shape: Lineshape, pub mixing: F64, pub asymmetry: F64,
+}
+impl PeakSpec {
+  pub fn singlet(label: String, center: F64, area: F64, width: F64, shape: Lineshape, mixing: F64, asymmetry: F64) -> Self {
+    PeakSpec { label: label, center: center, area: area, width: width, shape: shape, mixing: mixing, asymmetry: asymmetry }
+  }
+}
+pub fn add_spin_orbit_doublet(peaks: Array[PeakSpec], main: PeakSpec, splitting: F64, ratio: F64) -> Result[Array[PeakSpec], String] {
+  if !(splitting > 0.0 && ratio > 0.0 && (splitting + ratio).is_finite()) {
+    return Err("invalid doublet")
+  }
+  Ok(peaks.push(main).push(PeakSpec.singlet(main.label + " partner", main.center + splitting, main.area * ratio, main.width, main.shape, main.mixing, main.asymmetry)))
+}

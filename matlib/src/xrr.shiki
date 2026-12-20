@@ -1,3 +1,5 @@
+import science.optimize
+import science
 import crystal
 import science.complex as cx
 import xrr.scattering
@@ -235,4 +237,128 @@ pub fn compute_sld_profile(stack: Stack, step: F64, padding: F64) -> Result[SldP
     im = im.push(b)
   }
   Ok(SldProfile { z_angstrom: zs, sld_real: re, sld_imag: im })
+}
+
+impl ReflectivityProbe {
+  pub fn cu_ka1() -> Self { ReflectivityProbe.XRay(CU_KA1_ANGSTROM) }
+  pub fn wavelength_angstrom(self: Self) -> Option[F64] {
+    match self {
+      ReflectivityProbe.XRay(wavelength) => Some(wavelength),
+      ReflectivityProbe.Neutron => None,
+    }
+  }
+}
+
+/// Select individual film properties. Indices are zero-based in Stack.layers.
+pub enum Variable {
+  Thickness(Int),
+  RealSld(Int),
+  ImaginarySld(Int),
+  Roughness(Int),
+  SubstrateRoughness,
+  Scale,
+  Background,
+}
+
+pub struct ReflectivityModel {
+  pub stack: Stack,
+  pub scale: F64,
+  pub background: F64,
+  pub dq_over_q: F64,
+}
+pub struct ReflectivityFitResult {
+  pub model: ReflectivityModel,
+  pub qz: Array[F64],
+  pub r_obs: Array[F64],
+  pub r_calc: Array[F64],
+  pub residuals: Array[F64],
+  pub rms_log_residual: F64,
+  pub variables: Array[Variable],
+  pub fit: optimize.LeastSquaresResult,
+}
+fn film_index(v: Variable) -> Option[Int] {
+  match v {
+    Variable.Thickness(i) => Some(i),
+    Variable.RealSld(i) => Some(i),
+    Variable.ImaginarySld(i) => Some(i),
+    Variable.Roughness(i) => Some(i),
+    _ => None,
+  }
+}
+fn parameters(input: ReflectivityModel, vars: Array[Variable]) -> Result[Array[optimize.Parameter], String] {
+  let mut params: Array[optimize.Parameter] = []
+  let mut seen: Array[Variable] = []
+  for v in vars {
+    if seen.contains(v) {
+      return Err("duplicate fit parameter")
+    }
+    seen = seen.push(v)
+    if let Some(i) = film_index(v) {
+      if i < 0 || i >= input.stack.layers.len() {
+        return Err("invalid film index")
+      }
+    }
+    let layers = input.stack.layers
+    let x = match v {
+      Variable.Thickness(i) => layers[i].thickness_angstrom,
+      Variable.RealSld(i) => layers[i].sld_real,
+      Variable.ImaginarySld(i) => layers[i].sld_imag,
+      Variable.Roughness(i) => layers[i].roughness_angstrom,
+      Variable.SubstrateRoughness => input.stack.substrate.roughness_angstrom,
+      Variable.Scale => input.scale,
+      Variable.Background => input.background,
+    }
+    let low = match v { Variable.RealSld(_) => -1.0e12, _ => 0.0 }
+    params = params.push(optimize.Parameter.try_from(x, low, 1.0e12)?)
+  }
+  Ok(params)
+}
+fn update(input: ReflectivityModel, vars: Array[Variable], values: Array[F64]) -> Result[ReflectivityModel, String] {
+  let mut layers = input.stack.layers
+  let mut substrate = input.stack.substrate
+  let mut scale = input.scale
+  let mut background = input.background
+  for k in 0..<vars.len() {
+    let v = vars[k]
+    let x = values[k]
+    if let Some(i) = film_index(v) {
+      let l = layers[i]
+      let d = if v == Variable.Thickness(i) { x } else { l.thickness_angstrom }
+      let re = if v == Variable.RealSld(i) { x } else { l.sld_real }
+      let im = if v == Variable.ImaginarySld(i) { x } else { l.sld_imag }
+      let sigma = if v == Variable.Roughness(i) { x } else { l.roughness_angstrom }
+      layers[i] = Layer.try_from(l.name, d, re, im, sigma)?
+    } else if v == Variable.Scale { scale = x }
+    else if v == Variable.Background { background = x }
+    else { substrate = Layer.substrate(substrate.name, substrate.sld_real, substrate.sld_imag, x)? }
+  }
+  let stack = Stack { ambient: input.stack.ambient, layers: layers, substrate: substrate }
+  Ok(ReflectivityModel { stack: stack, scale: scale, background: background, dq_over_q: input.dq_over_q })
+}
+fn log_ratio(a: F64, b: F64) -> F64 {
+  (a.max(1.0e-30).ln() - b.max(1.0e-30).ln()) / math.ln10()
+}
+/// Refine selected parameters by local least squares. Log residuals use
+/// log10 and a floor of 1e-30. The returned raw residuals are observed minus model.
+pub fn fit_reflectivity(grid: Array[F64], observed: Array[F64], initial: ReflectivityModel, vars: Array[Variable], log_fit: Bool, max_iter: Int, max_eval: Int) -> Result[ReflectivityFitResult, String] {
+  if grid.len() != observed.len() || grid.len() < 2 {
+    return Err("invalid reflectivity data")
+  }
+  for y in observed {
+    if !y.is_finite() || (log_fit && y < 0.0) {
+      return Err("invalid observed intensity")
+    }
+  }
+  let params = parameters(initial, vars)?
+  let residual = fn(values: Array[F64]) -> Result[Array[F64], String] {
+    let p = update(initial, vars, values)?
+    let r = simulate_reflectivity(grid, p.stack, p.scale, p.background, p.dq_over_q)?
+    Ok((0..<grid.len()).map(fn(i: Int) { if log_fit { log_ratio(observed[i], r[i]) } else { observed[i] - r[i] } }).collect())
+  }
+  let fit = optimize.levenberg_marquardt(residual, params, max_iter, max_eval)?
+  let p = update(initial, vars, fit.values)?
+  let r = simulate_reflectivity(grid, p.stack, p.scale, p.background, p.dq_over_q)?
+  let diff = (0..<grid.len()).map(fn(i: Int) { observed[i] - r[i] }).collect()
+  let log_diff = (0..<grid.len()).map(fn(i: Int) { log_ratio(observed[i], r[i]) }).collect()
+  Ok(ReflectivityFitResult { model: p, qz: grid, r_obs: observed, r_calc: r, residuals: diff, rms_log_residual: science.rms(log_diff)?, variables: vars, fit: fit })
 }
