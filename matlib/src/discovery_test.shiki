@@ -1,0 +1,44 @@
+import discovery as d
+import discovery.plot as chart
+import composition as chem
+
+@test fn projections_and_predictions() -> Result[Unit, String] {
+  let x = [[1.0, 2.0], [2.0, 4.0], [3.0, 6.0], [4.0, 8.0]]
+  let p = d.fit_pca(x, 1)?
+  assert (p.project(x)?[2][0] - p.transformed[2][0]).abs() < 1e-9
+  let y = [1.0, 2.0, 3.0, 4.0]
+  let cv = d.cross_validate_gp(x, y, 2, 0.001)?
+  assert cv.y_pred.len() == 4 && cv.mae >= 0.0 && cv.y_true == y
+  let sparse = d.fit_sparse_gp_surrogate(x, y, 4, 1e-5, 2)?
+  let (m, s) = sparse.predict(x)?
+  assert (m[0] - 1.0).abs() < 0.01 && s[0] < 0.01
+  let pool = d.suggest_next_candidate(x, y, x, ["A", "B", "C", "D"], true, d.UpperConfidenceBound(1.0), 1e-5)?
+  assert pool.best_label == "D" && pool.ranked_indices()[0] == 3
+  Ok(())
+}
+
+@test fn mixed_objectives() -> Result[Unit, String] {
+  let values = [[1.0, 2.0], [2.0, 3.0], [3.0, 1.0]]
+  let front = d.extract_pareto_front(values, ["A", "B", "C"], [false, true], Some([4.0, 0.0]))?
+  assert front.front_indices == [0, 1] && front.hypervolume == Some(8.0)
+  assert chart.pareto(values, front, "Cost", "Strength").is_ok()
+  Ok(())
+}
+
+@test fn mixture_search() -> Result[Unit, String] {
+  let fe = chem.Composition.parse("Fe")?
+  let ni = chem.Composition.parse("Ni")?
+  assert d.featurize_composition(fe, "")?.values.len() == 63
+  let f = fn(c: chem.Composition) { c.atomic_fraction("Fe") }
+  let g = fn(c: chem.Composition) { c.atomic_fraction("Fe") - 0.99 }
+  let r = d.optimize_composition_constrained([fe, ni], f, [g], 3, 1, true, 1)?
+  assert r.best_feasible && r.best_y <= 0.99 && r.history_weights.len() == 4
+  let (q, best) = d.optimize_composition_simplex([fe, ni], f, 3, 1, false, 1)?
+  assert (q.best_y - f(best)).abs() < 1e-12
+  let batch = d.suggest_batch_compositions([fe, ni], [[0.0, 1.0], [1.0, 0.0]], [0.0, 1.0], 2, true, 0.01, 7)?
+  assert batch.len() == 2 && batch[0].0 != batch[1].0
+  let h = fn(c: chem.Composition) { [c.atomic_fraction("Fe"), c.atomic_fraction("Ni")] }
+  let p = d.optimize_composition_pareto([fe, ni], h, [true, true], 3, 1, [0.0, 0.0], 3)?
+  assert p.pareto_weights.len() == 4 && p.hypervolume.unwrap_or(0.0) > 0.0
+  Ok(())
+}

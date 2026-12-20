@@ -239,6 +239,12 @@ pub struct AfmPlotConfig {
 pub fn render_afm_svg(im: afm.AfmImage, cfg: AfmPlotConfig) -> Result[String, String]
 ```
 
+### `paper`
+
+```shiki
+pub fn paper(im: afm.AfmImage, cfg: AfmPlotConfig, preset: plot.JournalPreset) -> Result[String, String]
+```
+
 ### `line_profile`
 
 ```shiki
@@ -828,6 +834,14 @@ pub fn wrap_unit(p: Vec3) -> Vec3
 pub fn lookup_form_factor(symbol: String) -> Result[FormFactorCoeffs, String]
 ```
 
+### `space_group_number`
+
+International number for a recognized Hermann–Mauguin symbol in the standard setting.
+
+```shiki
+pub fn space_group_number(symbol: String) -> Option[Int]
+```
+
 ## `matlib.crystal.Amplitude`
 
 ### `intensity`
@@ -994,14 +1008,255 @@ pub fn composition(self: Self) -> Result[composition.Composition, String]
 pub fn unit_cell_molar_mass(self: Self) -> Result[F64, String]
 ```
 
+### `coordination_number`
+
+```shiki
+pub fn coordination_number(self: Self, label: String, cutoff: F64) -> Result[Int, String]
+```
+
 ## `matlib.discovery`
+
+### `StandardScaler`
+
+```shiki
+pub struct StandardScaler { pub means: Array[F64], pub stds: Array[F64], /* private fields */ }
+```
+
+### `PcaResult`
+
+```shiki
+pub struct PcaResult {
+  pub scaler: StandardScaler,
+  pub components: Array[Array[F64]],
+  pub explained_variance: Array[F64],
+  pub explained_variance_ratio: Array[F64],
+  pub transformed: Array[Array[F64]],
+  /* private fields */
+}
+```
+
+### `FeatureVector`
+
+```shiki
+pub struct FeatureVector { pub label: String, pub names: Array[String], pub values: Array[F64] }
+```
+
+### `ParetoResult`
+
+```shiki
+pub struct ParetoResult { pub front_indices: Array[Int], pub front_labels: Array[String], pub front_objectives: Array[Array[F64]], pub hypervolume: Option[F64] }
+```
+
+### `AcquisitionKind`
+
+```shiki
+pub enum AcquisitionKind { ExpectedImprovement(F64), ProbabilityOfImprovement(F64), UpperConfidenceBound(F64) }
+```
+
+### `SurrogatePrediction`
+
+```shiki
+pub struct SurrogatePrediction { pub label: String, pub mean: F64, pub std: F64, pub acquisition_score: F64 }
+```
+
+### `PoolSuggestion`
+
+```shiki
+pub struct PoolSuggestion { pub best_index: Int, pub best_label: String, pub predictions: Array[SurrogatePrediction] }
+```
+
+### `CvValidationResult`
+
+```shiki
+pub struct CvValidationResult {
+  pub n_folds: Int, pub rmse: F64, pub mae: F64, pub r_squared: F64, pub y_true: Array[F64], pub y_pred: Array[F64], pub y_std: Array[F64],
+}
+```
+
+### `SparseSurrogate`
+
+```shiki
+pub struct SparseSurrogate {
+  pub scaler: StandardScaler,
+  pub n_train: Int,
+  pub n_inducing: Int,
+  /* private fields */
+}
+```
+
+### `ContinuousOptResult`
+
+```shiki
+pub struct ContinuousOptResult { pub best_x: Array[F64], pub best_y: F64, pub history_x: Array[Array[F64]], pub history_y: Array[F64] }
+```
+
+### `ConstrainedCompositionResult`
+
+```shiki
+pub struct ConstrainedCompositionResult {
+  pub best_weights: Array[F64], pub best_composition: composition.Composition, pub best_y: F64, pub best_feasible: Bool,
+  pub history_weights: Array[Array[F64]], pub history_y: Array[F64], pub history_constraints: Array[Array[F64]],
+}
+```
+
+### `MultiObjectiveOptResult`
+
+```shiki
+pub struct MultiObjectiveOptResult {
+  pub pareto_weights: Array[Array[F64]], pub pareto_compositions: Array[composition.Composition],
+  pub pareto_objectives: Array[Array[F64]], pub history_weights: Array[Array[F64]],
+  pub history_objectives: Array[Array[F64]], pub hypervolume: Option[F64],
+}
+```
 
 ### `pareto`
 
-Stable indices into the input, preserving ties.
+Stable input indices. Ties are retained.
 
 ```shiki
 pub fn pareto(objectives: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String]
+```
+
+### `fit_pca`
+
+```shiki
+pub fn fit_pca(x: Array[Array[F64]], n_components: Int) -> Result[PcaResult, String]
+```
+
+### `featurize_composition`
+
+Material descriptors for a complete Magpie property record. Missing values are errors.
+
+```shiki
+pub fn featurize_composition(c: composition.Composition, label: String) -> Result[FeatureVector, String]
+```
+
+### `extract_pareto_front`
+
+```shiki
+pub fn extract_pareto_front(values: Array[Array[F64]], labels: Array[String], maximize: Array[Bool], reference: Option[Array[F64]]) -> Result[ParetoResult, String]
+```
+
+### `suggest_next_candidate`
+
+```shiki
+pub fn suggest_next_candidate(x: Array[Array[F64]], y: Array[F64], candidates: Array[Array[F64]], labels: Array[String], maximize: Bool, acquisition: AcquisitionKind, noise: F64) -> Result[PoolSuggestion, String]
+```
+
+### `suggest_next_composition`
+
+```shiki
+pub fn suggest_next_composition(observed: Array[(composition.Composition, F64)], candidates: Array[composition.Composition], maximize: Bool, acquisition: AcquisitionKind, noise: F64) -> Result[PoolSuggestion, String]
+```
+
+### `cross_validate_gp`
+
+Deterministic interleaved folds. Scaling is re-fitted using only the training rows.
+
+```shiki
+pub fn cross_validate_gp(x: Array[Array[F64]], y: Array[F64], folds: Int, noise: F64) -> Result[CvValidationResult, String]
+```
+
+### `fit_sparse_gp_surrogate`
+
+```shiki
+pub fn fit_sparse_gp_surrogate(x: Array[Array[F64]], y: Array[F64], m: Int, noise: F64, seed: Int) -> Result[SparseSurrogate, String]
+```
+
+### `featurize_structure`
+
+Composition features followed by seven cell descriptors and a shell-volume-normalized RDF.
+
+```shiki
+pub fn featurize_structure(s: crystal.Structure, rdf_r_max: F64, rdf_n_bins: Int, bond_cutoff: F64) -> Result[FeatureVector, String]
+```
+
+### `suggest_batch_compositions`
+
+Kriging believer batch selection over a seeded candidate pool.
+
+```shiki
+pub fn suggest_batch_compositions(endmembers: Array[composition.Composition], observed_weights: Array[Array[F64]], observations: Array[F64], count: Int, maximize: Bool, xi: F64, seed: Int) -> Result[Array[(Array[F64], composition.Composition)], String]
+```
+
+### `optimize_composition_constrained`
+
+Inequality constraints are feasible at g(c) ≤ 0. Expected improvement is weighted by the probability of feasibility.
+
+```shiki
+pub fn optimize_composition_constrained(endmembers: Array[composition.Composition], objective: fn(composition.Composition) -> F64, constraints: Array[fn(composition.Composition) -> F64], n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[ConstrainedCompositionResult, String]
+```
+
+### `optimize_composition_simplex`
+
+```shiki
+pub fn optimize_composition_simplex(endmembers: Array[composition.Composition], objective: fn(composition.Composition) -> F64, n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[(ContinuousOptResult, composition.Composition), String]
+```
+
+### `optimize_composition_pareto`
+
+Seeded random scalarization of standardized objectives, with expected improvement on a finite pool.
+
+```shiki
+pub fn optimize_composition_pareto(endmembers: Array[composition.Composition], objectives: fn(composition.Composition) -> Array[F64], maximize: Array[Bool], n_init: Int, n_iter: Int, reference: Array[F64], seed: Int) -> Result[MultiObjectiveOptResult, String]
+```
+
+## `matlib.discovery.PcaResult`
+
+### `project`
+
+```shiki
+pub fn project(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], String]
+```
+
+## `matlib.discovery.PoolSuggestion`
+
+### `ranked_indices`
+
+```shiki
+pub fn ranked_indices(self: Self) -> Array[Int]
+```
+
+## `matlib.discovery.SparseSurrogate`
+
+### `predict_one`
+
+```shiki
+pub fn predict_one(self: Self, x: Array[F64]) -> Result[(F64, F64), String]
+```
+
+### `predict`
+
+```shiki
+pub fn predict(self: Self, x: Array[Array[F64]]) -> Result[(Array[F64], Array[F64]), String]
+```
+
+## `matlib.discovery.StandardScaler`
+
+### `fit`
+
+```shiki
+pub fn fit(x: Array[Array[F64]]) -> Result[Self, String]
+```
+
+### `transform_one`
+
+```shiki
+pub fn transform_one(self: Self, x: Array[F64]) -> Result[Array[F64], String]
+```
+
+### `transform`
+
+```shiki
+pub fn transform(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], String]
+```
+
+## `matlib.discovery.plot`
+
+### `pareto`
+
+```shiki
+pub fn pareto(values: Array[Array[F64]], front: discovery.ParetoResult, x_label: String, y_label: String) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.eis`
@@ -1293,6 +1548,14 @@ pub fn bode(s: eis.Spectrum) -> Result[Array[plot.Panel], String]
 
 ```shiki
 pub fn drt(result: eis.DrtResult) -> Result[plot.Panel, String]
+```
+
+### `nyquist_figure`
+
+Preserve impedance geometry by using the same number of points per ohm on each axis.
+
+```shiki
+pub fn nyquist_figure(s: eis.Spectrum) -> Result[plot.FigurePanel, String]
 ```
 
 ## `matlib.electrochem`
@@ -2590,6 +2853,12 @@ pub fn histogram(result: sem.SemParticleStats) -> Result[plot.Panel, String]
 pub fn render_sem_svg(im: sem.SemImage, cfg: SemPlotConfig) -> Result[String, String]
 ```
 
+### `paper`
+
+```shiki
+pub fn paper(im: sem.SemImage, cfg: SemPlotConfig, preset: plot.JournalPreset) -> Result[String, String]
+```
+
 ## `matlib.sem.plot.SemPlotConfig`
 
 ### `default`
@@ -3281,6 +3550,18 @@ pub fn saed(pattern: tem.SaedPattern) -> Result[plot.Panel, String]
 pub fn stereogram(p: tem.Stereogram) -> Result[plot.Panel, String]
 ```
 
+### `saed_figure`
+
+```shiki
+pub fn saed_figure(pattern: tem.SaedPattern) -> Result[plot.FigurePanel, String]
+```
+
+### `stereogram_figure`
+
+```shiki
+pub fn stereogram_figure(p: tem.Stereogram) -> Result[plot.FigurePanel, String]
+```
+
 ## `matlib.thermal`
 
 ### `Kissinger`
@@ -3837,6 +4118,12 @@ pub fn find_miscibility_gap(self: Self, t: F64) -> Result[Option[MiscibilityGap]
 
 ## `matlib.xafs`
 
+### `E_TO_K2_CONST`
+
+```shiki
+pub const E_TO_K2_CONST: F64 = 0.2624682917
+```
+
 ### `Edge`
 
 ```shiki
@@ -3844,6 +4131,88 @@ pub struct Edge {
   pub e0_ev: F64,
   pub energy_ev: Array[F64],
   pub derivative: Array[F64],
+}
+```
+
+### `XafsSpectrum`
+
+```shiki
+pub struct XafsSpectrum { pub energy: Array[F64], pub mu: Array[F64] }
+```
+
+### `NormalizedXafs`
+
+```shiki
+pub struct NormalizedXafs {
+  pub energy: Array[F64], pub mu: Array[F64], pub e0: F64, pub edge_step: F64,
+  pub pre_edge: Array[F64], pub post_edge: Array[F64], pub norm: Array[F64], pub flat: Array[F64],
+}
+```
+
+### `ExafsData`
+
+```shiki
+pub struct ExafsData { pub k: Array[F64], pub chi: Array[F64], pub e0: F64, pub edge_step: F64, pub rbkg: F64, pub bkg_k: Array[F64], pub bkg_mu0: Array[F64] }
+```
+
+### `FtWindow`
+
+```shiki
+pub enum FtWindow { Hanning, Sine, KaiserBessel, Tukey }
+```
+
+### `ExafsFtResult`
+
+```shiki
+pub struct ExafsFtResult { pub r: Array[F64], pub chir_re: Array[F64], pub chir_im: Array[F64], pub chir_mag: Array[F64], pub k: Array[F64], pub k_window: Array[F64], pub k_weight: F64 }
+```
+
+### `ScatteringPathTable`
+
+```shiki
+pub struct ScatteringPathTable {
+  pub k: Array[F64], pub real_2phc: Array[F64], pub mag_feff: Array[F64], pub phase_feff: Array[F64],
+  pub red_factor: Array[F64], pub lambda: Array[F64], pub real_p: Array[F64], pub reff: F64, pub degeneracy: F64,
+}
+```
+
+### `ExafsShell`
+
+```shiki
+pub struct ExafsShell {
+  pub label: String, pub absorber: String, pub scatterer: String, pub coord_number: F64, pub distance_r: F64,
+  pub sigma2: F64, pub s02: F64, pub delta_e0: F64, pub c3: F64, pub path: Option[ScatteringPathTable],
+}
+```
+
+### `XanesStandard`
+
+```shiki
+pub struct XanesStandard { pub name: String, pub energy: Array[F64], pub norm_mu: Array[F64] }
+```
+
+### `XanesLcfResult`
+
+```shiki
+pub struct XanesLcfResult {
+  pub converged: Bool, pub standard_names: Array[String], pub weights: Array[F64], pub weight_esds: Option[Array[F64]], pub energy_shift_ev: F64,
+  pub energy: Array[F64], pub y_obs: Array[F64], pub y_calc: Array[F64], pub residuals: Array[F64], pub r_factor: F64, pub reduced_chi_sq: F64,
+}
+```
+
+### `ExafsFitFlags`
+
+```shiki
+pub struct ExafsFitFlags { pub refine_coord_number: Bool, pub refine_distance_r: Bool, pub refine_sigma2: Bool, pub refine_delta_e0: Bool, pub refine_c3: Bool }
+```
+
+### `ExafsFitResult`
+
+```shiki
+pub struct ExafsFitResult {
+  pub converged: Bool, pub shells: Array[ExafsShell], pub k: Array[F64], pub chi_obs: Array[F64], pub chi_calc: Array[F64],
+  pub ft_obs: ExafsFtResult, pub ft_calc: ExafsFtResult, pub r_factor: F64, pub reduced_chi_sq: F64,
+  pub parameter_names: Array[String], pub parameter_values: Array[F64], pub parameter_esds: Option[Array[F64]],
 }
 ```
 
@@ -3855,6 +4224,166 @@ Find the largest positive interior gradient of μ on an increasing energy grid.
 pub fn edge(energy_ev: Array[F64], mu: Array[F64]) -> Result[Edge, String]
 ```
 
+### `interp_linear`
+
+```shiki
+pub fn interp_linear(x: Array[F64], y: Array[F64], at: F64) -> Result[F64, String]
+```
+
+### `find_e0`
+
+Peak derivative from five-point local quadratic regressions on the measured energy axis.
+
+```shiki
+pub fn find_e0(spec: XafsSpectrum) -> Result[F64, String]
+```
+
+### `normalize_xafs`
+
+Pre- and post-edge intervals are relative to E0 in eV. No automatic widening.
+
+```shiki
+pub fn normalize_xafs(spec: XafsSpectrum, e0: Option[F64], pre_range: (F64, F64), norm_range: (F64, F64), norm_order: Int) -> Result[NormalizedXafs, String]
+```
+
+### `extract_exafs`
+
+AUTOBK with cubic B-splines, endpoint clamps and a low-R Fourier objective.
+
+```shiki
+pub fn extract_exafs(norm: NormalizedXafs, rbkg: F64, k_step: F64, k_weight_bkg: F64) -> Result[ExafsData, String]
+```
+
+### `bessel_i0`
+
+```shiki
+pub fn bessel_i0(x: F64) -> F64
+```
+
+### `eval_ft_window`
+
+```shiki
+pub fn eval_ft_window(k: F64, k_min: F64, k_max: F64, dk: F64, window: FtWindow) -> F64
+```
+
+### `forward_ft_exafs`
+
+Trapezoidal transform with exp(−2ikR)/√π on arbitrary increasing k grids.
+
+```shiki
+pub fn forward_ft_exafs(k: Array[F64], chi: Array[F64], k_min: F64, k_max: F64, dk: F64, k_weight: F64, window: FtWindow, r_max: F64, r_step: F64) -> Result[ExafsFtResult, String]
+```
+
+### `parse_feff_dat`
+
+```shiki
+pub fn parse_feff_dat(text: String) -> Result[ScatteringPathTable, String]
+```
+
+### `mckale_scattering_amp_phase`
+
+Approximation for exploration. Use a calculated FEFF path for quantitative analysis.
+
+```shiki
+pub fn mckale_scattering_amp_phase(absorber: String, scatterer: String, k: F64) -> Result[(F64, F64, F64), String]
+```
+
+### `simulate_exafs_k`
+
+```shiki
+pub fn simulate_exafs_k(k: Array[F64], shells: Array[ExafsShell]) -> Result[Array[F64], String]
+```
+
+### `fit_xanes_lcf`
+
+```shiki
+pub fn fit_xanes_lcf(energy: Array[F64], mu: Array[F64], standards: Array[XanesStandard], e_min: F64, e_max: F64, constrain_sum_one: Bool, fit_energy_shift: Bool) -> Result[XanesLcfResult, String]
+```
+
+### `fit_exafs_kspace`
+
+```shiki
+pub fn fit_exafs_kspace(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], k_min: F64, k_max: F64, k_weight: F64, flags: ExafsFitFlags, share_delta_e0: Bool) -> Result[ExafsFitResult, String]
+```
+
+### `fit_exafs_rspace`
+
+```shiki
+pub fn fit_exafs_rspace(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], k_min: F64, k_max: F64, r_min: F64, r_max: F64, k_weight: F64, window: FtWindow, flags: ExafsFitFlags, share_delta_e0: Bool) -> Result[ExafsFitResult, String]
+```
+
+## `matlib.xafs.ExafsData`
+
+### `weighted_chi`
+
+```shiki
+pub fn weighted_chi(self: Self, weight: F64) -> Array[F64]
+```
+
+## `matlib.xafs.ExafsFitFlags`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.xafs.ExafsShell`
+
+### `new`
+
+```shiki
+pub fn new(label: String, absorber: String, scatterer: String, coord_number: F64, distance_r: F64, sigma2: F64, s02: F64, delta_e0: F64, c3: F64) -> Self
+```
+
+### `from_feff_table`
+
+```shiki
+pub fn from_feff_table(label: String, absorber: String, scatterer: String, table: ScatteringPathTable, sigma2: F64, s02: F64, delta_e0: F64, c3: F64) -> Self
+```
+
+## `matlib.xafs.ScatteringPathTable`
+
+### `to_feff_table`
+
+```shiki
+pub fn to_feff_table(self: Self) -> (Array[F64], Array[F64], Array[F64], Array[F64])
+```
+
+### `eval_at`
+
+```shiki
+pub fn eval_at(self: Self, k: F64) -> (F64, F64, F64)
+```
+
+## `matlib.xafs.XafsSpectrum`
+
+### `new`
+
+```shiki
+pub fn new(energy: Array[F64], mu: Array[F64]) -> Result[Self, String]
+```
+
+### `from_transmission`
+
+```shiki
+pub fn from_transmission(energy: Array[F64], incident: Array[F64], transmitted: Array[F64]) -> Result[Self, String]
+```
+
+### `from_fluorescence`
+
+```shiki
+pub fn from_fluorescence(energy: Array[F64], incident: Array[F64], fluorescence: Array[F64]) -> Result[Self, String]
+```
+
+## `matlib.xafs.XanesStandard`
+
+### `new`
+
+```shiki
+pub fn new(name: String, energy: Array[F64], norm_mu: Array[F64]) -> Result[Self, String]
+```
+
 ## `matlib.xafs.plot`
 
 ### `derivative`
@@ -3863,6 +4392,24 @@ Plot the absorption derivative versus photon energy in eV.
 
 ```shiki
 pub fn derivative(edge: xafs.Edge) -> Result[plot.Panel, String]
+```
+
+### `normalized`
+
+```shiki
+pub fn normalized(s: xafs.NormalizedXafs) -> Result[plot.Panel, String]
+```
+
+### `k_space`
+
+```shiki
+pub fn k_space(f: xafs.ExafsFitResult) -> Result[plot.Panel, String]
+```
+
+### `r_space`
+
+```shiki
+pub fn r_space(f: xafs.ExafsFitResult) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.xps`
@@ -4266,10 +4813,24 @@ Reverse the binding energy axis regardless of acquisition order.
 pub fn spectrum(s: xps.Spectrum) -> Result[plot.Panel, String]
 ```
 
+### `fit_panels`
+
+```shiki
+pub fn fit_panels(result: xps.XpsFit, max_points: Int) -> Result[Array[plot.Panel], String]
+```
+
 ### `plot_fit`
 
 ```shiki
 pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String]
+```
+
+### `paper`
+
+Render all measured points up to the std.plot series limit.
+
+```shiki
+pub fn paper(result: xps.XpsFit, preset: plot.JournalPreset) -> Result[String, String]
 ```
 
 ## `matlib.xps.profiles`
@@ -4694,6 +5255,14 @@ pub fn rietveld(result: xrd.RietveldResult) -> Result[Array[plot.Panel], String]
 
 ```shiki
 pub fn stack(x: Array[F64], curves: Array[Array[F64]], labels: Array[String], offset: F64) -> Result[plot.Panel, String]
+```
+
+### `williamson_hall_figure`
+
+Shared abscissa and measured-minus-fitted residuals, with the regression estimates in the frame.
+
+```shiki
+pub fn williamson_hall_figure(result: xrd.WilliamsonHall) -> Result[plot.FigurePanel, String]
 ```
 
 ## `matlib.xrr`

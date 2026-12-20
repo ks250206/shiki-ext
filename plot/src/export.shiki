@@ -1,0 +1,26 @@
+import std.process
+import std.bytes
+import std.image
+
+pub enum ExportFormat { Svg, Pdf, Eps, Png, Tiff, Jpeg, Bmp }
+/// Absolute paths to Python and the bundled plot/export.py. Requires an exact host policy grant.
+pub struct Renderer { pub python: String, pub helper: String }
+/// Binary export through Inkscape. For SVGs over the host's stdin limit use the file CLI.
+pub async fn export_image(renderer: Renderer, svg: String, format: ExportFormat, dpi: Int) -> Result[Array[Int], String] effects { Async, Process } {
+  let kind = match format { Svg => "svg", Pdf => "pdf", Eps => "eps", Png => "png", Tiff => "tiff", Jpeg => "jpeg", Bmp => "bmp" }
+  let argv = [renderer.helper, "-", kind, "--dpi", dpi.to_string(), "--base64"]
+  let reply = await process.spawn(renderer.python, argv, svg, [], "")?
+  if reply.code != 0 {
+    return Err(reply.stderr)
+  }
+  bytes.from_base64(reply.stdout.trim())
+}
+pub async fn export_pdf(renderer: Renderer, svg: String) -> Result[Array[Int], String] effects { Async, Process } { await export_image(renderer, svg, Pdf, 600) }
+pub async fn export_eps(renderer: Renderer, svg: String) -> Result[Array[Int], String] effects { Async, Process } { await export_image(renderer, svg, Eps, 600) }
+pub async fn export_png(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process } { await export_image(renderer, svg, Png, dpi) }
+pub async fn export_tiff(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process } { await export_image(renderer, svg, Tiff, dpi) }
+pub async fn export_jpeg(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process } { await export_image(renderer, svg, Jpeg, dpi) }
+pub async fn export_bmp(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process } { await export_image(renderer, svg, Bmp, dpi) }
+pub async fn rasterize_svg(renderer: Renderer, svg: String, dpi: Int) -> Result[image.Image, String] effects { Async, Process } {
+  image.decode(await export_png(renderer, svg, dpi)?)
+}

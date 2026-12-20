@@ -1,3 +1,4 @@
+import discovery
 import mechanics
 import crystal as cell
 import science.vector as vec
@@ -24,6 +25,8 @@ import tem.plot as diffraction
 
 @test fn electron_diffraction() -> Result[Unit, String] {
   let iron = cell.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
+  let features = discovery.featurize_structure(iron, 3.0, 6, 2.6)?
+  assert features.values.len() == 76 && features.values[66] == 8.0
   assert iron.is_systematically_absent(1, 0, 0) && !iron.is_systematically_absent(1, 1, 0)
   assert iron.multiplicity_hkl(1, 1, 0, true) == 12
   assert (iron.unit_cell_molar_mass()? - 111.69).abs() < 1e-6

@@ -1,31 +1,425 @@
-/// Stable indices into the input, preserving ties.
-pub fn pareto(objectives: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String] {
-  if maximize.len() == 0 {
-    return Err("no objectives")
+import science.stats as st
+import science.matrix as mat
+import science.bayes as bayes
+import std.stats
+import std.ml
+import std.math
+import composition as chem
+import crystal
+import elements
+
+/// Stable input indices. Ties are retained.
+pub fn pareto(objectives: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String] { bayes.pareto_indices(objectives, maximize) }
+
+pub struct StandardScaler { model: st.Scaler, pub means: Array[F64], pub stds: Array[F64] }
+impl StandardScaler {
+  pub fn fit(x: Array[Array[F64]]) -> Result[Self, String] {
+    let s = st.Scaler.fit(mat.from_rows(x)?, st.Scaling.Standard)?
+    Ok(StandardScaler { model: s, means: s.center, stds: s.scale })
   }
-  for row in objectives {
-    if row.len() != maximize.len() || !row.iter().all(fn(v: F64) { v.is_finite() }) {
-      return Err("expected finite values for every objective")
+  pub fn transform_one(self: Self, x: Array[F64]) -> Result[Array[F64], String] { self.model.transform_row(x) }
+  pub fn transform(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], String] {
+    let mut rows: Array[Array[F64]] = []
+    for row in x { rows = rows.push(self.transform_one(row)?) }
+    Ok(rows)
+  }
+}
+pub struct PcaResult {
+  pub scaler: StandardScaler, pub components: Array[Array[F64]], pub explained_variance: Array[F64],
+  pub explained_variance_ratio: Array[F64], pub transformed: Array[Array[F64]], model: st.PcaResult,
+}
+pub fn fit_pca(x: Array[Array[F64]], n_components: Int) -> Result[PcaResult, String] {
+  let scaler = StandardScaler.fit(x)?
+  let p = st.pca(mat.from_rows(scaler.transform(x)?)?, n_components)?
+  Ok(PcaResult { scaler: scaler, components: p.components.to_rows(), explained_variance: p.explained_variance, explained_variance_ratio: p.explained_variance_ratio, transformed: p.transformed.to_rows(), model: p })
+}
+impl PcaResult {
+  pub fn project(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], String] {
+    let mut result: Array[Array[F64]] = []
+    for row in self.scaler.transform(x)? { result = result.push(self.model.transform_row(row)?) }
+    Ok(result)
+  }
+}
+
+pub struct FeatureVector { pub label: String, pub names: Array[String], pub values: Array[F64] }
+/// Material descriptors for a complete Magpie property record. Missing values are errors.
+pub fn featurize_composition(c: chem.Composition, label: String) -> Result[FeatureVector, String] {
+  let features = chem.magpie_features(c)?
+  let mut data: Array[F64] = []
+  for i in 0..<features.names.len() {
+    data = data.push(features.values[i].ok_or("missing elemental property: " + features.names[i])?)
+  }
+  let name = if label.is_empty() { c.reduced_formula()? } else { label }
+  Ok(FeatureVector { label: name, names: features.names, values: data })
+}
+pub struct ParetoResult { pub front_indices: Array[Int], pub front_labels: Array[String], pub front_objectives: Array[Array[F64]], pub hypervolume: Option[F64] }
+fn orient(row: Array[F64], maximize: Array[Bool]) -> Result[Array[F64], String] {
+  if row.len() != maximize.len() {
+    return Err("objective dimension mismatch")
+  }
+  Ok((0..<row.len()).map(fn(i: Int) { if maximize[i] { -row[i] } else { row[i] } }).collect())
+}
+pub fn extract_pareto_front(values: Array[Array[F64]], labels: Array[String], maximize: Array[Bool], reference: Option[Array[F64]]) -> Result[ParetoResult, String] {
+  if values.len() != labels.len() {
+    return Err("expected one label per candidate")
+  }
+  let ids = pareto(values, maximize)?
+  let front = ids.iter().map(fn(i: Int) { values[i] }).collect()
+  let mut hv: Option[F64] = None
+  if let Some(point) = reference {
+    let mut rows: Array[Array[F64]] = []
+    for row in front { rows = rows.push(orient(row, maximize)?) }
+    hv = Some(bayes.hypervolume_2d(rows, orient(point, maximize)?)?)
+  }
+  Ok(ParetoResult { front_indices: ids, front_labels: ids.iter().map(fn(i: Int) { labels[i] }).collect(), front_objectives: front, hypervolume: hv })
+}
+pub enum AcquisitionKind { ExpectedImprovement(F64), ProbabilityOfImprovement(F64), UpperConfidenceBound(F64) }
+pub struct SurrogatePrediction { pub label: String, pub mean: F64, pub std: F64, pub acquisition_score: F64 }
+pub struct PoolSuggestion { pub best_index: Int, pub best_label: String, pub predictions: Array[SurrogatePrediction] }
+impl PoolSuggestion {
+  pub fn ranked_indices(self: Self) -> Array[Int] {
+    (0..<self.predictions.len()).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { -self.predictions[i].acquisition_score })
+  }
+}
+fn target(y: Array[F64]) -> Result[(F64, F64, Array[F64]), String] {
+  let m = stats.mean(y)?
+  let s = stats.std(y, 0)?
+  let scale = if s > 1e-6 { s } else { 1.0 }
+  Ok((m, scale, y.iter().map(fn(v: F64) { (v - m) / scale }).collect()))
+}
+fn predict(x: Array[Array[F64]], y: Array[F64], test: Array[Array[F64]], noise: F64) -> Result[Array[(F64, F64)], String] {
+  if x.len() != y.len() || x.len() < 2 {
+    return Err("expected two or more observations")
+  }
+  let scaler = StandardScaler.fit(x)?
+  let (center, scale, z) = target(y)?
+  let model = bayes.fit(scaler.transform(x)?, z, bayes.matern52(scaler.means.len().to_f64().sqrt(), 1.0)?, noise / (scale * scale))?
+  let mut out: Array[(F64, F64)] = []
+  for row in test {
+    let (m, v) = bayes.predict(model, scaler.transform_one(row)?)?
+    out = out.push((center + scale * m, scale * v.max(0.0).sqrt()))
+  }
+  Ok(out)
+}
+pub fn suggest_next_candidate(x: Array[Array[F64]], y: Array[F64], candidates: Array[Array[F64]], labels: Array[String], maximize: Bool, acquisition: AcquisitionKind, noise: F64) -> Result[PoolSuggestion, String] {
+  if candidates.is_empty() || candidates.len() != labels.len() {
+    return Err("invalid candidate pool")
+  }
+  let predictions = predict(x, y, candidates, noise)?
+  let sign = if maximize { -1.0 } else { 1.0 }
+  let mut best = sign * y[0]
+  for v in y { best = best.min(sign * v) }
+  let mut rows: Array[SurrogatePrediction] = []
+  let mut id = 0
+  for i in 0..<predictions.len() {
+    let (m, s) = predictions[i]
+    let score = match acquisition {
+      ExpectedImprovement(xi) => bayes.expected_improvement(sign * m, s * s, best, xi)?,
+      ProbabilityOfImprovement(xi) => bayes.probability_of_improvement(sign * m, s * s, best, xi)?,
+      UpperConfidenceBound(kappa) => bayes.upper_confidence_bound(sign * m, s * s, kappa)?,
+    }
+    rows = rows.push(SurrogatePrediction { label: labels[i], mean: m, std: s, acquisition_score: score })
+    if score > rows[id].acquisition_score { id = i }
+  }
+  Ok(PoolSuggestion { best_index: id, best_label: labels[id], predictions: rows })
+}
+pub fn suggest_next_composition(observed: Array[(chem.Composition, F64)], candidates: Array[chem.Composition], maximize: Bool, acquisition: AcquisitionKind, noise: F64) -> Result[PoolSuggestion, String] {
+  let mut x: Array[Array[F64]] = []
+  let mut y: Array[F64] = []
+  let mut test: Array[Array[F64]] = []
+  let mut names: Array[String] = []
+  for entry in observed {
+    let (c, v) = entry
+    x = x.push(featurize_composition(c, "")?.values)
+    y = y.push(v)
+  }
+  for c in candidates {
+    let f = featurize_composition(c, "")?
+    test = test.push(f.values)
+    names = names.push(f.label)
+  }
+  suggest_next_candidate(x, y, test, names, maximize, acquisition, noise)
+}
+pub struct CvValidationResult {
+  pub n_folds: Int, pub rmse: F64, pub mae: F64, pub r_squared: F64, pub y_true: Array[F64], pub y_pred: Array[F64], pub y_std: Array[F64],
+}
+/// Deterministic interleaved folds. Scaling is re-fitted using only the training rows.
+pub fn cross_validate_gp(x: Array[Array[F64]], y: Array[F64], folds: Int, noise: F64) -> Result[CvValidationResult, String] {
+  if x.len() != y.len() || folds < 2 || folds > y.len() {
+    return Err("invalid folds")
+  }
+  let mut estimates = y
+  let mut sigma = y
+  for f in 0..<folds {
+    let mut train: Array[Array[F64]] = []
+    let mut observed: Array[F64] = []
+    let mut test: Array[Array[F64]] = []
+    for i in 0..<y.len() {
+      if i % folds == f { test = test.push(x[i]) } else { train = train.push(x[i])
+        observed = observed.push(y[i])
+      }
+    }
+    let pairs = predict(train, observed, test, noise)?
+    for k in 0..<pairs.len() {
+      let (m, s) = pairs[k]
+      estimates[k * folds + f] = m
+      sigma[k * folds + f] = s
     }
   }
-  let mut front: Array[Int] = []
-  for i in 0..<objectives.len() {
-    let mut dominated = false
-    for other in objectives {
-      let mut better = false
-      let mut worse = false
-      for k in 0..<maximize.len() {
-        let v = objectives[i][k]
-        if other[k] != v {
-          if (other[k] > v) == maximize[k] { better = true } else { worse = true }
-        }
-      }
-      if better && !worse {
-        dominated = true
+  Ok(CvValidationResult { n_folds: folds, rmse: ml.rmse(y, estimates)?, mae: ml.mae(y, estimates)?, r_squared: ml.r2(y, estimates)?, y_true: y, y_pred: estimates, y_std: sigma })
+}
+pub struct SparseSurrogate {
+  pub scaler: StandardScaler, pub n_train: Int, pub n_inducing: Int, center: F64, scale: F64, model: bayes.SparseGaussianProcess,
+}
+pub fn fit_sparse_gp_surrogate(x: Array[Array[F64]], y: Array[F64], m: Int, noise: F64, seed: Int) -> Result[SparseSurrogate, String] {
+  let scaler = StandardScaler.fit(x)?
+  let (center, scale, z) = target(y)?
+  let model = bayes.SparseGaussianProcess.fit_kmeans(scaler.transform(x)?, z, m, bayes.matern52(scaler.means.len().to_f64().sqrt(), 1.0)?, noise / (scale * scale), seed)?
+  Ok(SparseSurrogate { scaler: scaler, n_train: x.len(), n_inducing: m, center: center, scale: scale, model: model })
+}
+impl SparseSurrogate {
+  pub fn predict_one(self: Self, x: Array[F64]) -> Result[(F64, F64), String] {
+    let (m, s) = self.model.predict_one(self.scaler.transform_one(x)?)?
+    Ok((self.center + m * self.scale, s * self.scale))
+  }
+  pub fn predict(self: Self, x: Array[Array[F64]]) -> Result[(Array[F64], Array[F64]), String] {
+    let mut means: Array[F64] = []
+    let mut deviations: Array[F64] = []
+    for row in x {
+      let (mean, stddev) = self.predict_one(row)?
+      means = means.push(mean)
+      deviations = deviations.push(stddev)
+    }
+    Ok((means, deviations))
+  }
+}
+
+/// Composition features followed by seven cell descriptors and a shell-volume-normalized RDF.
+pub fn featurize_structure(s: crystal.Structure, rdf_r_max: F64, rdf_n_bins: Int, bond_cutoff: F64) -> Result[FeatureVector, String] {
+  if !(rdf_r_max > 0.0 && rdf_r_max <= 12.0 && rdf_n_bins > 0 && bond_cutoff > 0.0 && bond_cutoff <= 12.0) {
+    return Err("invalid radial distribution parameters")
+  }
+  let comp = s.composition()?
+  let base = featurize_composition(comp, "")?
+  let atoms = crystal.expand(s, crystal.expand_options())?
+  let n = comp.total_atoms()
+  let volume = s.volume()
+  let factor = 4.0 * math.pi() / 3.0
+  let dr = rdf_r_max / rdf_n_bins.to_f64()
+  let mut counts = (0..<rdf_n_bins).map(fn(i: Int) { 0.0 }).collect()
+  let mut spheres = 0.0
+  let mut cn = 0.0
+  let mut nn = 0.0
+  let mut nn_weight = 0.0
+  for site in s.sites {
+    let r = elements.lookup_element_property(site.element)?.covalent_radius_angstrom
+    let mut weight = 0.0
+    for atom in atoms { if atom.label == site.label { weight += atom.occupancy } }
+    spheres += weight * factor * r * r * r
+    let near = crystal.neighbors(s, site.label, rdf_r_max.max(bond_cutoff))?
+    if !near.is_empty() { nn += near[0].distance * weight
+      nn_weight += weight
+    }
+    for other in near {
+      let mut w = 0.0
+      for b in s.sites { if b.label == other.label { w = b.occupancy
         break
       }
+      }
+      if other.distance <= bond_cutoff { cn += weight * w }
+      if other.distance < rdf_r_max {
+        let k = (other.distance / dr).floor().to_int().unwrap_or(0).min(rdf_n_bins - 1)
+        counts[k] = counts[k] + weight * w
+      }
     }
-    if !dominated { front = front.push(i) }
   }
-  Ok(front)
+  let number = crystal.space_group_number(s.space_group).ok_or("unknown space-group number")?
+  let centro = s.operations.iter().any(fn(op: crystal.Operation) { op.is_inversion_rotation() })
+  let mut names = base.names
+  let mut values = base.values
+  let descriptors = [("density_g_cm3", crystal.density_g_cm3(s)?), ("volume_per_atom_a3", volume / n), ("packing_fraction", spheres / volume), ("mean_coordination_number", cn / n), ("mean_nn_distance_a", if nn_weight > 0.0 { nn / nn_weight } else { 0.0 }), ("space_group_number", number.to_f64()), ("is_centrosymmetric", if centro { 1.0 } else { 0.0 })]
+  for entry in descriptors { names = names.push(entry.0)
+    values = values.push(entry.1)
+  }
+  for k in 0..<rdf_n_bins {
+    let a = dr * k.to_f64()
+    let b = dr * (k + 1).to_f64()
+    names = names.push("rdf_bin_" + k.to_string())
+    values = values.push(counts[k] * volume / (factor * n * n * (b * b * b - a * a * a)))
+  }
+  Ok(FeatureVector { label: base.label, names: names, values: values })
+}
+
+fn mixture(endmembers: Array[chem.Composition], weights: Array[F64]) -> Result[chem.Composition, String] {
+  if weights.len() != endmembers.len() || weights.len() < 2 {
+    return Err("expected a weight for each of two or more endmembers")
+  }
+  let mut entries: Array[(String, F64)] = []
+  let mut total = 0.0
+  for i in 0..<weights.len() {
+    if !(weights[i] >= 0.0 && weights[i].is_finite()) {
+      return Err("invalid mixing weights")
+    }
+    if weights[i] == 0.0 { continue }
+    total += weights[i]
+    for atom in endmembers[i].elements { entries = entries.push((atom, endmembers[i].atomic_fraction(atom) * weights[i])) }
+  }
+  if (total - 1.0).abs() > 1e-7 {
+    return Err("weights must sum to one")
+  }
+  chem.Composition.from_atomic_fractions(entries)
+}
+fn simplex_points(d: Int, count: Int, seed: Int) -> Result[Array[Array[F64]], String] {
+  if d < 2 {
+    return Err("expected at least two endmembers")
+  }
+  let bounds = (0..<d).map(fn(i: Int) { (0.0, 1.0) }).collect()
+  let mut points: Array[Array[F64]] = []
+  for x in bayes.latin_hypercube(count, bounds, seed)? {
+    let u = x.iter().map(fn(a: F64) { -a.max(1e-15).ln() }).collect()
+    let total = stats.mean(u)? * d.to_f64()
+    points = points.push(u.iter().map(fn(a: F64) { a / total }).collect())
+  }
+  Ok(points)
+}
+
+/// Kriging believer batch selection over a seeded candidate pool.
+pub fn suggest_batch_compositions(endmembers: Array[chem.Composition], observed_weights: Array[Array[F64]], observations: Array[F64], count: Int, maximize: Bool, xi: F64, seed: Int) -> Result[Array[(Array[F64], chem.Composition)], String] {
+  if count < 1 || observed_weights.len() != observations.len() || observations.len() < 2 || observations.len() + count > 256 {
+    return Err("invalid observation or batch count")
+  }
+  for w in observed_weights { if mixture(endmembers, w).is_err() {
+    return Err("invalid observed weights")
+  }
+  }
+  let mut candidates = simplex_points(endmembers.len(), (8 * count).max(64), seed)?
+  let mut x = observed_weights
+  let mut y = observations
+  let mut out: Array[(Array[F64], chem.Composition)] = []
+  for _ in 0..<count {
+    let labels = (0..<candidates.len()).map(fn(i: Int) { i.to_string() }).collect()
+    let result = suggest_next_candidate(x, y, candidates, labels, maximize, ExpectedImprovement(xi), 1e-6)?
+    let id = result.best_index
+    let w = candidates[id]
+    out = out.push((w, mixture(endmembers, w)?))
+    x = x.push(w)
+    y = y.push(result.predictions[id].mean)
+    let mut remaining: Array[Array[F64]] = []
+    for i in 0..<candidates.len() { if i != id { remaining = remaining.push(candidates[i]) } }
+    candidates = remaining
+  }
+  Ok(out)
+}
+
+pub struct ContinuousOptResult { pub best_x: Array[F64], pub best_y: F64, pub history_x: Array[Array[F64]], pub history_y: Array[F64] }
+pub struct ConstrainedCompositionResult {
+  pub best_weights: Array[F64], pub best_composition: chem.Composition, pub best_y: F64, pub best_feasible: Bool,
+  pub history_weights: Array[Array[F64]], pub history_y: Array[F64], pub history_constraints: Array[Array[F64]],
+}
+/// Inequality constraints are feasible at g(c) ≤ 0. Expected improvement is weighted by the probability of feasibility.
+pub fn optimize_composition_constrained(endmembers: Array[chem.Composition], objective: fn(chem.Composition) -> F64, constraints: Array[fn(chem.Composition) -> F64], n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[ConstrainedCompositionResult, String] {
+  if n_init < 2 || n_iter < 0 || n_init > 256 || n_iter > 256 - n_init {
+    return Err("expected 2 to 256 evaluations")
+  }
+  let initial = simplex_points(endmembers.len(), n_init, seed)?
+  let mut x: Array[Array[F64]] = []
+  let mut y: Array[F64] = []
+  let mut g: Array[Array[F64]] = []
+  let mut best = 0
+  let mut violation = 0.0
+  let sign = if maximize { -1.0 } else { 1.0 }
+  for i in 0..<(n_init + n_iter) {
+    let mut w = initial[0]
+    if i < n_init { w = initial[i] }
+    else {
+      let pool = simplex_points(endmembers.len(), 64, seed.wrapping_add(i))?
+      let predictions = predict(x, y, pool, 1e-6)?
+      let mut probability = (0..<pool.len()).map(fn(j: Int) { 1.0 }).collect()
+      for k in 0..<constraints.len() {
+        let gp = predict(x, g.iter().map(fn(row: Array[F64]) { row[k] }).collect(), pool, 1e-6)?
+        for j in 0..<pool.len() {
+          let (m, s) = gp[j]
+          let feasible = if s == 0.0 { if m <= 0.0 { 1.0 } else { 0.0 } } else { 0.5 * math.erfc(m / (s * 2.0.sqrt())) }
+          probability[j] = probability[j] * feasible
+        }
+      }
+      let mut top = -1.0
+      for j in 0..<pool.len() {
+        let (m, s) = predictions[j]
+        let score = if violation > 0.0 { probability[j] } else { probability[j] * bayes.expected_improvement(sign * m, s * s, sign * y[best], 0.0)? }
+        if score > top { w = pool[j]
+          top = score
+        }
+      }
+    }
+    let c = mixture(endmembers, w)?
+    let z = objective(c)
+    let mut row: Array[F64] = []
+    let mut penalty = 0.0
+    for constraint in constraints {
+      let value = constraint(c)
+      if !value.is_finite() {
+        return Err("invalid constraint value")
+      }
+      row = row.push(value)
+      penalty += value.max(0.0)
+    }
+    if !z.is_finite() {
+      return Err("nonfinite objective")
+    }
+    x = x.push(w)
+    y = y.push(z)
+    g = g.push(row)
+    if i == 0 || penalty < violation || (penalty == violation && sign * z < sign * y[best]) { best = i
+      violation = penalty
+    }
+  }
+  Ok(ConstrainedCompositionResult { best_weights: x[best], best_composition: mixture(endmembers, x[best])?, best_y: y[best], best_feasible: violation == 0.0, history_weights: x, history_y: y, history_constraints: g })
+}
+pub fn optimize_composition_simplex(endmembers: Array[chem.Composition], objective: fn(chem.Composition) -> F64, n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[(ContinuousOptResult, chem.Composition), String] {
+  let r = optimize_composition_constrained(endmembers, objective, [], n_init, n_iter, maximize, seed)?
+  Ok((ContinuousOptResult { best_x: r.best_weights, best_y: r.best_y, history_x: r.history_weights, history_y: r.history_y }, r.best_composition))
+}
+
+pub struct MultiObjectiveOptResult {
+  pub pareto_weights: Array[Array[F64]], pub pareto_compositions: Array[chem.Composition],
+  pub pareto_objectives: Array[Array[F64]], pub history_weights: Array[Array[F64]],
+  pub history_objectives: Array[Array[F64]], pub hypervolume: Option[F64],
+}
+/// Seeded random scalarization of standardized objectives, with expected improvement on a finite pool.
+pub fn optimize_composition_pareto(endmembers: Array[chem.Composition], objectives: fn(chem.Composition) -> Array[F64], maximize: Array[Bool], n_init: Int, n_iter: Int, reference: Array[F64], seed: Int) -> Result[MultiObjectiveOptResult, String] {
+  if n_init < 2 || n_iter < 0 || n_init > 256 || n_iter > 256 - n_init || maximize.len() < 2 || reference.len() != maximize.len() {
+    return Err("invalid multiobjective search dimensions")
+  }
+  let mut weights = simplex_points(endmembers.len(), n_init, seed)?
+  let coefficients = simplex_points(maximize.len(), n_iter.max(1), seed.wrapping_add(n_init))?
+  let mut y: Array[Array[F64]] = []
+  let mut labels: Array[String] = []
+  let ids = (0..<64).map(fn(i: Int) { i.to_string() }).collect()
+  for i in 0..<(n_init + n_iter) {
+    if i >= n_init {
+      let pool = simplex_points(endmembers.len(), 64, seed.wrapping_add(i + 1))?
+      let scaled = StandardScaler.fit(y)?.transform(y)?
+      let mut z: Array[F64] = []
+      for row in scaled {
+        let cost = orient(row, maximize)?
+        let mut loss = 0.0
+        for j in 0..<cost.len() { loss += cost[j] * coefficients[i - n_init][j] }
+        z = z.push(loss)
+      }
+      let proposal = suggest_next_candidate(weights, z, pool, ids, false, ExpectedImprovement(0.0), 1e-6)?
+      weights = weights.push(pool[proposal.best_index])
+    }
+    let row = objectives(mixture(endmembers, weights[i])?)
+    if row.len() != maximize.len() || !row.iter().all(fn(t: F64) { t.is_finite() }) {
+      return Err("invalid objective values")
+    }
+    y = y.push(row)
+    labels = labels.push(i.to_string())
+  }
+  let point = if maximize.len() == 2 { Some(reference) } else { None }
+  let front = extract_pareto_front(y, labels, maximize, point)?
+  let mut compositions: Array[chem.Composition] = []
+  for i in front.front_indices { compositions = compositions.push(mixture(endmembers, weights[i])?) }
+  Ok(MultiObjectiveOptResult { pareto_weights: front.front_indices.iter().map(fn(i: Int) { weights[i] }).collect(), pareto_compositions: compositions, pareto_objectives: front.front_objectives, history_weights: weights, history_objectives: y, hypervolume: front.hypervolume })
 }

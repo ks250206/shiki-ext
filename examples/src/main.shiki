@@ -10,7 +10,8 @@ fn main() -> Result[Unit, String] effects { Console } {
     xrd.Peak { two_theta_deg: 69.13, fwhm_deg: 0.38, instrument_deg: 0.10 },
   ]
   let result = xrd.williamson_hall(peaks, xrd.cu_ka1())?
-  let panels = diffraction.williamson_hall(result)?
-  println(plot.svg("Williamson–Hall", panels)?)
+  let figure = diffraction.williamson_hall_figure(result)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.NatureSingle, None)
+  println(plot.compose_figure_svg([figure], 1, style, 0.0)?)
   Ok(())
 }

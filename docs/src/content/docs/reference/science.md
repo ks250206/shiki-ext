@@ -186,6 +186,68 @@ first[i] = A[i+1,i], second[i] = A[i+2,i]. Reuse the three bands for L.
 pub fn solve_pentadiagonal(diagonal: Array[F64], first: Array[F64], second: Array[F64], rhs: Array[F64]) -> Result[Array[F64], String]
 ```
 
+## `science.bayes`
+
+### `SparseGaussianProcess`
+
+```shiki
+pub struct SparseGaussianProcess {
+  /* private fields */
+}
+```
+
+### `pareto_indices`
+
+Return indices in input order, retaining tied nondominated points.
+
+```shiki
+pub fn pareto_indices(values: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String]
+```
+
+### `pareto_front`
+
+```shiki
+pub fn pareto_front(x: Array[Array[F64]], y: Array[Array[F64]]) -> Result[(Array[Array[F64]], Array[Array[F64]]), String]
+```
+
+### `hypervolume_2d`
+
+Exact union of dominated rectangles for two minimized objectives.
+
+```shiki
+pub fn hypervolume_2d(values: Array[Array[F64]], reference: Array[F64]) -> Result[F64, String]
+```
+
+## `science.bayes.SparseGaussianProcess`
+
+### `fit`
+
+DTC approximation in whitened inducing coordinates. Noise is the observation variance.
+
+```shiki
+pub fn fit(x: Array[Array[F64]], y: Array[F64], inducing: Array[Array[F64]], kernel: std.gp.Kernel, noise: F64) -> Result[Self, String]
+```
+
+### `fit_kmeans`
+
+```shiki
+pub fn fit_kmeans(x: Array[Array[F64]], y: Array[F64], m: Int, kernel: std.gp.Kernel, noise: F64, seed: Int) -> Result[Self, String]
+```
+
+### `predict_one`
+
+Posterior mean and latent standard deviation.
+
+```shiki
+pub fn predict_one(self: Self, x: Array[F64]) -> Result[(F64, F64), String]
+```
+
+### `predict`
+
+```shiki
+pub fn predict(self: Self, x: Array[Array[F64]]) -> Result[(Array[F64], Array[F64]), String]
+```
+
 ## `science.complex`
 
 ### `zero`
@@ -867,6 +929,28 @@ pub fn apply(self: Self, f: fn(F64) -> F64) -> Result[F64, String]
 
 ```shiki
 pub fn interval(self: Self, f: fn(F64) -> F64, a: F64, b: F64) -> Result[F64, String]
+```
+
+## `science.interpolate`
+
+### `bspline_basis_row`
+
+Cox–de Boor basis on [0, 1] with open uniform knots.
+
+```shiki
+pub fn bspline_basis_row(u: F64, m: Int, degree: Int) -> Result[Array[F64], String]
+```
+
+### `bspline_basis_matrix`
+
+```shiki
+pub fn bspline_basis_matrix(x: Array[F64], m: Int, degree: Int) -> Result[linalg.Matrix, String]
+```
+
+### `interp1d_linear_array`
+
+```shiki
+pub fn interp1d_linear_array(x: Array[F64], y: Array[F64], points: Array[F64]) -> Result[Array[F64], String]
 ```
 
 ## `science.io`
@@ -1928,6 +2012,23 @@ pub enum Scaling { Standard, Robust, MinMax(F64, F64) }
 pub struct Scaler { pub center: Array[F64], pub scale: Array[F64], pub offset: F64 }
 ```
 
+### `PcaResult`
+
+```shiki
+pub struct PcaResult {
+  pub components: linalg.Matrix, pub explained_variance: Array[F64], pub explained_variance_ratio: Array[F64],
+  pub mean: Array[F64], pub transformed: linalg.Matrix,
+}
+```
+
+### `KMeansResult`
+
+```shiki
+pub struct KMeansResult {
+  pub centroids: Array[Array[F64]], pub labels: Array[Int], pub inertia: F64, pub n_iter: Int,
+}
+```
+
 ### `covariance`
 
 ```shiki
@@ -2016,6 +2117,22 @@ pub fn weibull_pdf(x: F64, shape: F64, scale: F64) -> Result[F64, String]
 pub fn weibull_ppf(p: F64, shape: F64, scale: F64) -> Result[F64, String]
 ```
 
+### `pca`
+
+Center columns and use the thin SVD. Components are rows in descending order of variance.
+
+```shiki
+pub fn pca(x: linalg.Matrix, n_components: Int) -> Result[PcaResult, String]
+```
+
+### `kmeans`
+
+Seeded k-means++ followed by Lloyd iterations. Tolerance applies to the largest centroid shift.
+
+```shiki
+pub fn kmeans(points: Array[Array[F64]], k: Int, max_iter: Int, tol: F64, seed: Int) -> Result[KMeansResult, String]
+```
+
 ## `science.stats.EmaTracker`
 
 ### `new`
@@ -2046,6 +2163,14 @@ pub fn variance(self: Self) -> Result[F64, String]
 
 ```shiki
 pub fn std(self: Self) -> Result[F64, String]
+```
+
+## `science.stats.KMeansResult`
+
+### `predict`
+
+```shiki
+pub fn predict(self: Self, points: Array[Array[F64]]) -> Result[Array[Int], String]
 ```
 
 ## `science.stats.OnlineLinRegress`
@@ -2158,6 +2283,20 @@ pub fn merge(self: Self, b: Self) -> Result[Self, String]
 
 ```shiki
 pub fn update(self: Self, x: F64) -> Result[Self, String]
+```
+
+## `science.stats.PcaResult`
+
+### `transform_row`
+
+```shiki
+pub fn transform_row(self: Self, row: Array[F64]) -> Result[Array[F64], String]
+```
+
+### `transform`
+
+```shiki
+pub fn transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String]
 ```
 
 ## `science.stats.Scaler`

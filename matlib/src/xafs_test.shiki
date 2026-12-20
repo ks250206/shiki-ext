@@ -1,0 +1,54 @@
+import xafs as x
+import xafs.plot as charts
+import std.math
+
+@test fn normalization_and_background() -> Result[Unit, String] {
+  let e = math.linspace(7000.0, 7600.0, 121)?
+  let incident = e.iter().map(fn(t: F64) { 1.0 }).collect()
+  let signal = e.iter().map(fn(t: F64) { 0.1 + 0.001 * (t - 7000.0) + (if t >= 7100.0 { 1.0 } else { 0.0 }) }).collect()
+  let s = x.XafsSpectrum.from_fluorescence(e, incident, signal)?
+  let tr = x.XafsSpectrum.from_transmission(e, incident, signal.iter().map(fn(v: F64) { (-v).exp() }).collect())?
+  assert (tr.mu[50] - s.mu[50]).abs() < 1e-10
+  assert (x.find_e0(s)? - 7100.0).abs() <= 5.0
+  let norm = x.normalize_xafs(s, Some(7100.0), (-90.0, -10.0), (20.0, 300.0), 2)?
+  assert (norm.edge_step - 1.0).abs() < 1e-9 && (norm.flat[30] - 1.0).abs() < 1e-9
+  let data = x.extract_exafs(norm, 1.0, 0.2, 1.0)?
+  for v in data.chi {
+    assert v.abs() < 1e-6
+  }
+  assert x.normalize_xafs(s, None, (-250.0, -200.0), (20.0, 300.0), 2).is_err()
+  Ok(())
+}
+@test fn transform_wave() -> Result[Unit, String] {
+  let k = math.linspace(0.0, 12.0, 121)?
+  let y = k.iter().map(fn(t: F64) { (4.0 * t).sin() }).collect()
+  let ft = x.forward_ft_exafs(k, y, 1.0, 11.0, 1.0, 0.0, x.Hanning, 4.0, 0.1)?
+  assert ft.chir_im[20] < -2.7 && ft.chir_mag[20] > ft.chir_mag[18]
+  assert x.eval_ft_window(6.0, 1.0, 11.0, 1000.0, x.KaiserBessel) == 1.0
+  Ok(())
+}
+
+@test fn mixtures() -> Result[Unit, String] {
+  let e = math.linspace(0.0, 1.0, 21)?
+  let b = e.iter().map(fn(t: F64) { t * t }).collect()
+  let refs = [x.XanesStandard.new("A", e, e)?, x.XanesStandard.new("B", e, b)?]
+  let y = e.iter().map(fn(t: F64) { 0.3 * t + 0.7 * t * t }).collect()
+  let fit = x.fit_xanes_lcf(e, y, refs, 0.0, 1.0, true, false)?
+  assert (fit.weights[0] - 0.3).abs() < 1e-5 && fit.r_factor < 1e-9
+  Ok(())
+}
+@test fn fit_shell() -> Result[Unit, String] {
+  let path = x.parse_feff_dat("-----\n2 6.0 2.10 nleg deg reff\nk real[2*phc] mag[feff]\n1.0 0.1 2.0 0.3 0.5 5.0 0.0\n12.0 0.2 2.0 0.5 0.5 6.0 0.0")?
+  assert path.eval_at(4.0).0 == 1.0 && path.degeneracy == 6.0
+  let shell = x.ExafsShell.from_feff_table("Fe-O", "Fe", "O", path, 0.004, 0.9, 0.0, 0.0)
+  let k = math.linspace(1.0, 12.0, 45)?
+  assert x.simulate_exafs_k(k, [shell])?[1].abs() > 0.0
+  let make = fn(r: F64) { x.ExafsShell.new("Fe-O", "Fe", "O", 6.0, r, 0.004, 0.9, 0.0, 0.0) }
+  let y = x.simulate_exafs_k(k, [make(2.1)])?
+  let flags = x.ExafsFitFlags { refine_coord_number: false, refine_distance_r: true, refine_sigma2: false, refine_delta_e0: false, refine_c3: false }
+  let a = x.fit_exafs_kspace(k, y, [make(2.07)], 2.0, 11.0, 2.0, flags, true)?
+  assert (a.shells[0].distance_r - 2.1).abs() < 1e-6 && charts.k_space(a).is_ok()
+  let b = x.fit_exafs_rspace(k, y, [make(2.09)], 2.0, 11.0, 1.0, 3.0, 2.0, x.Hanning, flags, true)?
+  assert (b.shells[0].distance_r - 2.1).abs() < 1e-6 && charts.r_space(b).is_ok()
+  Ok(())
+}

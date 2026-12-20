@@ -24,3 +24,8 @@ pub fn drt(result: eis.DrtResult) -> Result[graph.Panel, String] {
   let line = graph.line("Relaxation", result.tau_s.coordinates(), result.gamma.coordinates())
   graph.auto_panel("τ (s)", "γ (Ω)", [line], true, false)
 }
+
+/// Preserve impedance geometry by using the same number of points per ohm on each axis.
+pub fn nyquist_figure(s: eis.Spectrum) -> Result[graph.FigurePanel, String] {
+  graph.FigurePanel.new(nyquist(s)?)?.equal_aspect()
+}

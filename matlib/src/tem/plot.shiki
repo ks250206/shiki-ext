@@ -15,3 +15,10 @@ pub fn stereogram(p: tem.Stereogram) -> Result[graph.Panel, String] {
   let y = p.poles.iter().map(fn(s: tem.StereogramPole) { s.y }).collect()
   graph.panel(axis("x", 1.0), axis("y", 1.0), [graph.scatter(p.center_label, x.coordinates(), y.coordinates())])
 }
+
+pub fn saed_figure(pattern: tem.SaedPattern) -> Result[graph.FigurePanel, String] {
+  graph.FigurePanel.new(saed(pattern)?)?.equal_aspect()
+}
+pub fn stereogram_figure(p: tem.Stereogram) -> Result[graph.FigurePanel, String] {
+  graph.FigurePanel.new(stereogram(p)?)?.equal_aspect()
+}

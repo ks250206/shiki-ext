@@ -187,3 +187,35 @@ fn main() -> Result[Unit, String] effects { Console } {
 `electrochem.HalfCycle.new` には時間順に電圧（V）と比容量（mAh/g）を渡します。`compute_dqdv` は電圧を、`compute_dvdq` は容量を等間隔に補間して微分します。入力の軸が指定した許容幅を超えて反転したときはエラーです。`extract_monotonic_voltage_segment` で切り出す場合は、解析したい充放電区間と一致するか確認してください。
 
 `CvScan` は電流（A）と走査速度（V/s）を使います。Tafel と Butler–Volmer の電流密度は mA/cm² です。GITT で求める拡散係数の単位は cm²/s です。
+
+## 材料探索
+
+左の列をコスト、右を強度とします。目的ごとに最小化（`false`）と最大化（`true`）を指定します。C は A より高価で強度も低いため、パレート前線から外れます。2 目的なら基準点を渡すと支配領域の面積も求められます。図には `matlib.discovery.plot.pareto` を使います。
+
+```shiki
+import matlib.discovery
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let y = [[1.0, 2.0], [2.0, 3.0], [3.0, 1.0]]
+  let front = discovery.extract_pareto_front(y, ["A", "B", "C"], [false, true], Some([4.0, 0.0]))?
+  for label in front.front_labels { println(label) }
+  Ok(())
+}
+```
+
+```text
+A
+B
+```
+
+`discovery.featurize_structure` は組成の特徴量に密度、平均配位数など 7 個の指標と動径分布を加えます。距離は Å です。必要な元素物性が欠けているとエラーになります。
+
+組成探索は端成分を原子分率で混合します。乱数シードで各ステップの候補集合を再現できます。制約は g ≤ 0 で、実行可能解がなければ `best_feasible` が偽になります。多目的探索は標準化した各目的の重みを毎回変えて改善量の期待値で候補を選びます。有限の候補集合を使うので、大域最適性や前線の網羅性は保証しません。
+
+## X 線吸収分光
+
+`xafs.XafsSpectrum.from_transmission` はエネルギー（eV）、入射強度、透過強度から ln(I₀/I) を計算します。蛍光法の `from_fluorescence` は蛍光強度を入射強度で割ります。`find_e0` は 5 点の局所二次回帰で一次微分が最大になる位置を選びます。`normalize_xafs` の 2 区間は E₀ からの相対値です。指定範囲で回帰できない場合はエラーを返します。
+
+XANES の標準物質の混合比には `fit_xanes_lcf` を使います。EXAFS は `extract_exafs` で低 R 成分を最小にする 3 次 B スプライン背景を差し引き、`forward_ft_exafs` で χ(k) を変換します。k は Å⁻¹、R は Å です。位相補正前のピーク位置は結合距離と一致しないことがあります。
+
+`fit_exafs_kspace` と `fit_exafs_rspace` は散乱経路ごとの配位数、距離、σ²、ΔE₀、第 3 キュムラントを選んで精密化できます。内蔵の散乱近似は探索用です。定量解析には `parse_feff_dat` で経路ごとの計算結果を読み、`ExafsShell.from_feff_table` でモデルを組み立ててください。フィットの収束と残差を確認し、R 空間のサンプル数を独立な観測数とみなさないでください。`matlib.xafs.plot` に `normalized`、`k_space`、`r_space` があります。

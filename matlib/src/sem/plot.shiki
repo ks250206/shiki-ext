@@ -14,7 +14,8 @@ pub struct SemPlotConfig {
 impl SemPlotConfig {
   pub fn default() -> Self { SemPlotConfig { title: "SEM", show_scale_bar: true, particles_overlay: None } }
 }
-pub fn render_sem_svg(im: sem.SemImage, cfg: SemPlotConfig) -> Result[String, String] {
+pub fn render_sem_svg(im: sem.SemImage, cfg: SemPlotConfig) -> Result[String, String] { paper(im, cfg, graph.JournalPreset.NatureSingle) }
+pub fn paper(im: sem.SemImage, cfg: SemPlotConfig, preset: graph.JournalPreset) -> Result[String, String] {
   let mut markers: Array[raster.Marker] = []
   let mut caption = ""
   let scale = im.pixel_size_nm
@@ -28,5 +29,5 @@ pub fn render_sem_svg(im: sem.SemImage, cfg: SemPlotConfig) -> Result[String, St
     None => (),
   }
   let opts = raster.Options { title: cfg.title, palette: raster.ColorMap.Gray, scale: cfg.show_scale_bar, xy_unit: "nm", value_unit: "", caption: caption, markers: markers }
-  raster.svg(im.nx, im.ny, im.data, im.nx.to_f64() * scale, im.ny.to_f64() * scale, opts)
+  raster.paper(im.nx, im.ny, im.data, im.nx.to_f64() * scale, im.ny.to_f64() * scale, opts, preset)
 }

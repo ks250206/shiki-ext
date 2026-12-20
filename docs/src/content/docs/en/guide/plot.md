@@ -11,12 +11,66 @@ import plot
 
 fn main() -> Result[Unit, String] effects { Console } {
   let panels = plot.comparison("Time (s)", "Signal", [0.0, 1.0, 2.0], [1.0, 2.1, 2.9], [1.0, 2.0, 3.0])?
-  println(plot.svg("Response", panels)?)
+  println(plot.paper_fit(plot.JournalPreset.NatureSingle, panels)?)
   Ok(())
 }
 ```
 
 Use `plot.curve` for one panel or `comparison` for observations, model and signed residuals. Use `show` for interactive JSON and `svg` for an image. For fixed print dimensions, compose traces, axes and tiles with `publication`.
+
+## Prepare a figure for Nature or ACS
+
+`plot.paper` places panels on a page. `plot.paper_fit` aligns the residual Δ (observed minus fitted) below the fit. Both return SVG with editable text and vector strokes. These defaults reproduce the MoonBit presets. Check the target journal’s current dimensions and type requirements before submission.
+
+| `plot.JournalPreset` | Width × height | Ticks / axis titles | Panel letters |
+| --- | --- | --- | --- |
+| `NatureSingle` | 89 × 72 mm | 6.8 / 7.8 pt | a |
+| `NatureDouble` | 183 × 88 mm | 7.5 / 8.5 pt | a |
+| `AcsSingle` | 84.7 × 68 mm | 6.6 / 7.6 pt | (a) |
+| `AcsDouble` | 177.8 × 86 mm | 7.4 / 8.4 pt | (a) |
+
+Wrap a panel with `plot.FigurePanel.new(panel)?` to add annotations and uncertainty. The bounds here are illustrative. Define error bars and sample counts in your caption.
+
+```shiki
+import plot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = [1.0, 2.0, 3.0]
+  let y = [2.0, 3.5, 3.8]
+  let series = plot.scatter("Observed", x.coordinates(), y.coordinates())
+  let p = plot.auto_panel("Time (s)", "Signal (mV)", [series], false, false)?
+  let fig = plot.FigurePanel.new(p)?.uncertainty(0, [1.8, 3.3, 3.6], [2.2, 3.7, 4.0], false)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.AcsSingle, None)
+  println(plot.compose_figure_svg([fig], 1, style, 0.0)?)
+  Ok(())
+}
+```
+
+`uncertainty` accepts a zero-based series index and absolute lower and upper bounds. Set the last argument to `true` for a band on a monotone x grid. `annotate(x, y, text)` uses fractional coordinates from the top left. Write `*{I}_{D}` and `cm^{-1}` for italic, subscript and superscript spans.
+
+### Two panels at full width
+
+<img src="../../../raman.svg" alt="Raman D and G bands, fit residuals and crystallite size models for three laser wavelengths" />
+
+The [example](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/paper/src/main.shiki) fits two Lorentzian bands to a synthetic 532 nm Raman spectrum. The right panel uses the empirical low-defect model. Bands show sensitivity to ±8% changes in the D/G area ratio. They carry no statistical coverage guarantee.
+
+In `compose_figure_svg`, the second argument is the column count and the fourth is the gap in mm. Small frames return an error. Use `with_legend(false)` and direct annotations for long names. `Custom(width, height)` takes mm. Use `equal_aspect()?` for the same physical length per unit on both axes. The domain helpers include `matlib.eis.plot.nyquist_figure` and `matlib.tem.plot.saed_figure`.
+
+### Vector output and 600 dpi images
+
+SVG generation uses only Shiki. Conversion requires Python 3 and Inkscape 1.2 or later. Install Pillow for bitmap output. From the repository root run the following commands.
+
+```sh
+shiki run paper > raman.svg
+python3 plot/export.py raman.svg raman.pdf
+python3 plot/export.py raman.svg raman.eps
+python3 plot/export.py raman.svg raman.tiff --dpi 600
+python3 plot/export.py raman.svg raman.png --dpi 600
+```
+
+PDF retains text. Inspect the final-size rendering for collisions or clipping, especially if Arial is unavailable. EPS may rasterize transparent regions. AFM and SEM `paper` figures embed native pixels. Increasing the export dpi cannot recover spatial detail.
+
+For binary data from `plot.export`, grant the exact process and argument list in the [Shiki host policy](https://ks250206.github.io/shiki-lang/en/guide/async/). Stdin is limited to 64 KiB and output is subject to the receive limit. Use file conversion for large plots. With Poppler installed, `python3 scripts/check_print.py` checks physical dimensions, font embedding, text extraction, image density and PDF conversion from Shiki.
 
 ## Diffraction
 
@@ -34,8 +88,9 @@ fn main() -> Result[Unit, String] effects { Console } {
     xrd.Peak { two_theta_deg: 69.13, fwhm_deg: 0.38, instrument_deg: 0.10 },
   ]
   let result = xrd.williamson_hall(peaks, xrd.cu_ka1())?
-  let panels = diffraction.williamson_hall(result)?
-  println(plot.svg("Williamson–Hall", panels)?)
+  let figure = diffraction.williamson_hall_figure(result)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.NatureSingle, None)
+  println(plot.compose_figure_svg([figure], 1, style, 0.0)?)
   Ok(())
 }
 ```

@@ -12,12 +12,66 @@ import plot
 
 fn main() -> Result[Unit, String] effects { Console } {
   let panels = plot.comparison("Time (s)", "Signal", [0.0, 1.0, 2.0], [1.0, 2.1, 2.9], [1.0, 2.0, 3.0])?
-  println(plot.svg("Response", panels)?)
+  println(plot.paper_fit(plot.JournalPreset.NatureSingle, panels)?)
   Ok(())
 }
 ```
 
-`plot.curve` は 1 枚のパネル、`plot.comparison` は測定点とモデル、残差の 2 枚を返します。対話表示の JSON には `plot.show` を使います。印刷寸法を指定する場合は [式の論文用作図](https://ks250206.github.io/shiki-lang/guide/plot/) と同じく `trace`、`axes`、`tile` で組み立てて `publication` に渡します。
+`plot.curve` は 1 枚のパネル、`plot.comparison` は測定点とモデル、残差の 2 枚を返します。対話表示の JSON には `plot.show` を使います。[式標準の作図](https://ks250206.github.io/shiki-lang/guide/plot/) も利用できます。 `trace`、`axes`、`tile` で組み立てて `publication` に渡します。
+
+## Nature・ACS 向けの図を仕上げる
+
+`plot.paper` はパネルを並べ、`plot.paper_fit` は測定値とモデルの下に残差 Δ（測定値 − モデル）を配置します。どちらも編集可能な文字とベクトルの線を持つ SVG を返します。次の設定値は MoonBit 版の `JournalPreset` に合わせています。投稿先の最新の規定で幅と文字サイズを確認してください。
+
+| `plot.JournalPreset` | 仕上がり幅 × 高さ | 目盛り / 軸名 | パネル記号 |
+| --- | --- | --- | --- |
+| `NatureSingle` | 89 × 72 mm | 6.8 / 7.8 pt | a |
+| `NatureDouble` | 183 × 88 mm | 7.5 / 8.5 pt | a |
+| `AcsSingle` | 84.7 × 68 mm | 6.6 / 7.6 pt | (a) |
+| `AcsDouble` | 177.8 × 86 mm | 7.4 / 8.4 pt | (a) |
+
+`plot.FigurePanel.new(panel)?` で図に注記や不確かさを追加できます。次の上下限は説明用です。実測値では誤差棒の意味と試料数をキャプションに記してください。
+
+```shiki
+import plot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = [1.0, 2.0, 3.0]
+  let y = [2.0, 3.5, 3.8]
+  let series = plot.scatter("Observed", x.coordinates(), y.coordinates())
+  let p = plot.auto_panel("Time (s)", "Signal (mV)", [series], false, false)?
+  let fig = plot.FigurePanel.new(p)?.uncertainty(0, [1.8, 3.3, 3.6], [2.2, 3.7, 4.0], false)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.AcsSingle, None)
+  println(plot.compose_figure_svg([fig], 1, style, 0.0)?)
+  Ok(())
+}
+```
+
+`uncertainty` には 0 始まりの系列番号と縦軸上の下限・上限を渡します。最後の引数が `true` なら単調な横軸に沿って帯を塗ります。`annotate(x, y, text)` の座標は枠の左上を (0, 0)、右下を (1, 1) とします。文字列内では `*{I}_{D}`、`cm^{-1}` のように斜体、下付き、上付きを指定できます。
+
+### 2 枚のパネルを並べる
+
+<img src="../../raman.svg" alt="ラマン散乱の D・G バンドと残差、3 波長での結晶子サイズの推定曲線" />
+
+[作例のコード](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/paper/src/main.shiki) では、左は 532 nm での合成ラマンスペクトルをローレンツ関数 2 本でフィットした結果、右は低欠陥領域の経験式による推定です。帯は D/G 積分面積比を ±8% 変えた感度を示します。統計的な信頼区間としては使えません。
+
+`compose_figure_svg` の第 2 引数は列数、第 4 引数は間隔（mm）です。領域が小さすぎるとエラーになります。凡例が長い場合は `with_legend(false)` と直接注記を組み合わせます。`Custom(width, height)` は mm 単位です。印刷時に縦横の単位長を揃えるには `equal_aspect()?`、専用図には `matlib.eis.plot.nyquist_figure` や `matlib.tem.plot.saed_figure` を使います。
+
+### ベクトル形式と 600 dpi の画像
+
+SVG の生成は式だけで完結します。次の変換には Python 3 と Inkscape 1.2 以降、ビットマップには Pillow を使います。リポジトリのルートで実行します。
+
+```sh
+shiki run paper > raman.svg
+python3 plot/export.py raman.svg raman.pdf
+python3 plot/export.py raman.svg raman.eps
+python3 plot/export.py raman.svg raman.tiff --dpi 600
+python3 plot/export.py raman.svg raman.png --dpi 600
+```
+
+PDF では文字を保持します。Arial がない環境では代替フォントを使うため、最終寸法で文字の欠けや重なりを確認してください。EPS では半透明部分が画像化される場合があります。AFM・SEM の `paper` が埋め込む画像の解像度は取得時の画素数で決まります。出力 dpi を上げても測定の空間分解能は上がりません。
+
+`plot.export` からバイト列を取得する場合は、[式のホスト設定](https://ks250206.github.io/shiki-lang/guide/async/) で実行ファイルと引数を限定して許可します。標準入力は 64 KiB までで、出力にも受信量の制約があります。大きい図はファイル変換を使います。`python3 scripts/check_print.py` は Poppler も使い、作例の用紙寸法、フォント埋め込み、文字の抽出、画像の解像度、式からの PDF 変換を検査します。
 
 ## 回折幅から描く
 
@@ -40,8 +94,9 @@ fn main() -> Result[Unit, String] effects { Console } {
     xrd.Peak { two_theta_deg: 69.13, fwhm_deg: 0.38, instrument_deg: 0.10 },
   ]
   let result = xrd.williamson_hall(peaks, xrd.cu_ka1())?
-  let panels = diffraction.williamson_hall(result)?
-  println(plot.svg("Williamson–Hall", panels)?)
+  let figure = diffraction.williamson_hall_figure(result)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.NatureSingle, None)
+  println(plot.compose_figure_svg([figure], 1, style, 0.0)?)
   Ok(())
 }
 ```

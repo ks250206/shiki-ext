@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [science](docs/src/content/docs/guide/science.md) | 数値計算、自動微分、テンソル、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
 | [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
-| [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線、残差図、画像とカラーバー、標準の SVG・対話表示・論文図 | 式標準のみ |
+| [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
 
 ## 試す
 
@@ -21,6 +21,22 @@ shiki run examples > wh.svg
 [回折線 4 本の例](examples/src/main.shiki) では、装置幅を補正し、Williamson–Hall 法で結晶子サイズと微小ひずみを推定します。
 
 <img src="docs/public/wh.svg" alt="Williamson–Hall 直線と残差" width="620" />
+
+## 論文用の図
+
+[図のガイド](docs/src/content/docs/guide/plot.md) · [ラマンの作例](paper/src/main.shiki) · [SVG](docs/public/raman.svg)
+
+<img src="docs/public/raman.svg" alt="合成ラマンのピーク分離と残差、結晶子サイズの波長依存性" width="930" />
+
+`plot.paper` と `plot.paper_fit` は Nature（89 / 183 mm）と ACS（84.7 / 177.8 mm）のプリセットで文字を保持した SVG を作ります。寸法と書体は投稿先の最新の規定に合わせてください。PDF と EPS の変換には Python 3 と Inkscape、TIFF・PNG にはさらに Pillow が必要です。
+
+```sh
+shiki run paper > raman.svg
+python3 plot/export.py raman.svg raman.pdf
+python3 plot/export.py raman.svg raman.tiff --dpi 600
+```
+
+Poppler がある環境では `python3 scripts/check_print.py` で出力寸法とフォント埋め込みを検査できます。
 
 ## 自分のパッケージから使う
 

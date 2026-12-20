@@ -1,0 +1,49 @@
+import matlib.raman
+import matlib.raman.plot as spectra
+import std.math
+import plot
+
+// Synthetic D and G bands with deterministic perturbations.
+fn spectrum() -> Result[plot.FigurePanel, String] {
+  let peaks = [raman.RamanPeakSpec.lorentzian("D", 1350.0, 0.48, 51.0), raman.RamanPeakSpec.lorentzian("G", 1582.0, 1.0, 34.0)]
+  let x = math.linspace(1200.0, 1750.0, 111)?
+  let clean = raman.simulate_raman(x, peaks, 532.0)?
+  let y = (0..<x.len()).map(fn(i: Int) {
+    clean.intensity[i] + 0.012 * (x[i] * 0.3).sin() + 0.008 * (x[i] * 0.7).cos()
+  }).collect()
+  let signal = raman.RamanSpectrum.new(x, y, 532.0)?
+  let fit = raman.fit_raman(signal, peaks, false)?
+  if !fit.converged {
+    return Err("fit did not converge")
+  }
+  let panel = plot.FigurePanel.fit(spectra.fit(signal, fit)?)?
+  panel.annotate(0.29, 0.47, "D")?.annotate(0.60, 0.12, "G")?.annotate(0.07, 0.12, "532 nm")
+}
+
+// Sensitivity bands correspond to ±8% in the integrated area ratio.
+fn size_model() -> Result[plot.FigurePanel, String] {
+  let ratios = math.linspace(0.3, 1.8, 101)?
+  let mut data: Array[plot.Series] = []
+  let mut curves: Array[Array[F64]] = []
+  for wavelength in [633.0, 532.0, 488.0] {
+    let mut y: Array[F64] = []
+    for v in ratios { y = y.push(raman.graphene_defect_analysis(v, 1.0, wavelength)?.crystallite_size_la_nm) }
+    let name = wavelength.to_fixed(0).unwrap_or("") + " nm"
+    data = data.push(plot.line(name, ratios.coordinates(), y.coordinates()))
+    curves = curves.push(y)
+  }
+  let g = plot.auto_panel("Integrated area ratio, *{I}_{D}/*{I}_{G}", "Crystallite size, *{L}_{a} (nm)", data, false, false)?
+  let mut p = plot.FigurePanel.new(g)?
+  for i in 0..<curves.len() {
+    let lo = curves[i].iter().map(fn(y: F64) { y / 1.08 }).collect()
+    let hi = curves[i].iter().map(fn(y: F64) { y / 0.92 }).collect()
+    p = p.uncertainty(i, lo, hi, true)?
+  }
+  Ok(p)
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.AcsDouble, None)
+  println(plot.compose_figure_svg([spectrum()?, size_model()?], 2, style, 3.0)?)
+  Ok(())
+}

@@ -1560,3 +1560,20 @@ impl FormFactorCoeffs {
     Ok(sum)
   }
 }
+
+/// International number for a recognized Hermann–Mauguin symbol in the standard setting.
+pub fn space_group_number(symbol: String) -> Option[Int] {
+  let wanted = normalize_symbol(symbol)
+  for entry in group_table() {
+    let (n, short, long_name, _) = entry
+    if wanted == n.to_string() || wanted == normalize_symbol(short) || wanted == normalize_symbol(long_name) {
+      return Some(n)
+    }
+  }
+  None
+}
+impl Structure {
+  pub fn coordination_number(self: Self, label: String, cutoff: F64) -> Result[Int, String] {
+    Ok(neighbors(self, label, cutoff)?.len())
+  }
+}

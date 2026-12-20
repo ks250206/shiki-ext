@@ -5,7 +5,7 @@ if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b
   echo "Material models must be implemented by matlib" >&2
   exit 1
 fi
-for package in science plot matlib examples; do
+for package in science plot matlib examples paper; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
@@ -13,5 +13,6 @@ for package in science plot matlib examples; do
 done
 python3 scripts/check_guides.py
 shiki run examples | diff -u docs/public/wh.svg -
+shiki run paper | diff -u docs/public/raman.svg -
 python3 scripts/reference.py
 git diff --exit-code -- docs/src/content/docs/{reference,en/reference}

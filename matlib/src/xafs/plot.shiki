@@ -5,3 +5,16 @@ import plot as graph
 pub fn derivative(edge: xafs.Edge) -> Result[graph.Panel, String] {
   graph.curve("Energy (eV)", "dμ/dE", "Edge", edge.energy_ev, edge.derivative)
 }
+
+pub fn normalized(s: xafs.NormalizedXafs) -> Result[graph.Panel, String] {
+  graph.auto_panel("Energy (eV)", "Normalized absorption", [graph.line("Normalized", s.energy.coordinates(), s.norm.coordinates()), graph.line("Flattened", s.energy.coordinates(), s.flat.coordinates())], false, false)
+}
+pub fn k_space(f: xafs.ExafsFitResult) -> Result[graph.Panel, String] {
+  let w = f.ft_obs.k_weight
+  let obs = (0..<f.k.len()).map(fn(i: Int) { f.chi_obs[i] * f.k[i].pow(w) }).collect()
+  let calc = (0..<f.k.len()).map(fn(i: Int) { f.chi_calc[i] * f.k[i].pow(w) }).collect()
+  graph.auto_panel("k (Å⁻¹)", "k^{" + w.to_string() + "} χ(k)", [graph.scatter("Observed", f.k.coordinates(), obs.coordinates()), graph.line("Model", f.k.coordinates(), calc.coordinates())], false, false)
+}
+pub fn r_space(f: xafs.ExafsFitResult) -> Result[graph.Panel, String] {
+  graph.auto_panel("R (Å)", "|χ(R)|", [graph.scatter("Observed", f.ft_obs.r.coordinates(), f.ft_obs.chir_mag.coordinates()), graph.line("Model", f.ft_calc.r.coordinates(), f.ft_calc.chir_mag.coordinates())], false, false)
+}

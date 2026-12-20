@@ -106,3 +106,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `with_set` and `scatter_add` return updated arrays and preserve the original values. Likewise, each stateful draw in `science.random` returns a sample and the next generator. The generator comes from Shiki’s standard library, so matching seeds across Shiki and MoonBit need not produce identical streams.
+
+## Principal components and clustering
+
+Pass observations as rows and variables as columns to `science.stats.pca`. It centers columns and computes an SVD. To standardize the variables, fit a `Scaler` on the training set and reuse it for predictions. Both `stats.kmeans` and `bayes.SparseGaussianProcess.fit_kmeans` accept a seed. The latter uses cluster centers as inducing points in a DTC approximation. Its `predict_one` returns the mean and standard deviation. The standard `bayes.predict` returns the mean and variance.

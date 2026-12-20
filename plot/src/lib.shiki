@@ -1,3 +1,4 @@
+pub import journal.{JournalPreset, PlotStyle, Palette, FigurePanel, paper, paper_fit, compose_figure_svg}
 import std.plot as chart
 pub import std.plot.{Panel, Series, show, svg, auto_panel, line, scatter, bar, histogram, Axis, panel, publication, nature, nature_wide, tile, axes, trace, to_svg, panel_scaled, Style, Trace, Tile, Axes, layout, mm, inch, okabe_ito, viridis, band, error_bars, stroke, StrokeOptions, default_stroke_options}
 

@@ -32,3 +32,11 @@ pub fn stack(x: Array[F64], curves: Array[Array[F64]], labels: Array[String], of
   }
   graph.auto_panel("2θ (°)", "Intensity + offset", data, false, false)
 }
+
+/// Shared abscissa and measured-minus-fitted residuals, with the regression estimates in the frame.
+pub fn williamson_hall_figure(result: xrd.WilliamsonHall) -> Result[graph.FigurePanel, String] {
+  let panel = graph.FigurePanel.fit(williamson_hall(result)?)?
+  let size = result.size_nm.to_fixed(1).ok_or("invalid crystallite size")?
+  let strain = (result.microstrain * 100.0).to_fixed(3).ok_or("invalid microstrain")?
+  return panel.annotate(0.075, 0.14, "*{D} = " + size + " nm")?.annotate(0.075, 0.24, "ε = " + strain + "%")
+}

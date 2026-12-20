@@ -1,0 +1,14 @@
+import discovery
+import plot as graph
+
+fn points(rows: Array[Array[F64]], label: String) -> Result[graph.Series, String] {
+  if rows.is_empty() || !rows.iter().all(fn(row: Array[F64]) { row.len() == 2 }) {
+    return Err("expected two objectives per point")
+  }
+  let x = rows.iter().map(fn(row: Array[F64]) { row[0] }).collect()
+  let y = rows.iter().map(fn(row: Array[F64]) { row[1] }).collect()
+  Ok(graph.scatter(label, x.coordinates(), y.coordinates()))
+}
+pub fn pareto(values: Array[Array[F64]], front: discovery.ParetoResult, x_label: String, y_label: String) -> Result[graph.Panel, String] {
+  graph.auto_panel(x_label, y_label, [points(values, "Candidates")?, points(front.front_objectives, "Pareto")?], false, false)
+}

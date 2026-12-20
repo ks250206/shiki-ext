@@ -178,3 +178,35 @@ Use `split_isotherm_branches` to separate a combined adsorption and desorption r
 Pass voltage (V) and specific capacity (mAh/g) in acquisition order to `electrochem.HalfCycle.new`. The `compute_dqdv` and `compute_dvdq` functions resample on uniform voltage and capacity grids, respectively. A reversal beyond tolerance returns an error. When using `extract_monotonic_voltage_segment`, verify that the selected interval corresponds to the intended charge or discharge segment.
 
 `CvScan` uses current in A and scan rate in V/s. Tafel and Butler–Volmer fits take current density in mA/cm². GITT reports diffusivity in cm²/s.
+
+## Materials discovery
+
+Minimize cost in the first column (`false`) and maximize strength in the second (`true`). C costs more than A and is weaker, so it drops out. Pass a reference point for the dominated area in two dimensions. Plot the result with `matlib.discovery.plot.pareto`.
+
+```shiki
+import matlib.discovery
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let y = [[1.0, 2.0], [2.0, 3.0], [3.0, 1.0]]
+  let front = discovery.extract_pareto_front(y, ["A", "B", "C"], [false, true], Some([4.0, 0.0]))?
+  for label in front.front_labels { println(label) }
+  Ok(())
+}
+```
+
+```text
+A
+B
+```
+
+`discovery.featurize_structure` adds seven descriptors, including density and mean coordination, and a radial distribution to the composition features. Distances are in Å. Missing elemental properties return an error.
+
+Composition searches mix endmembers by atomic fraction. A seed reproduces the finite candidate pools. Constraints use g ≤ 0. Check `best_feasible` before interpreting the optimum. Multiobjective search varies the weights on standardized objectives and selects by expected improvement. This may miss the global optimum and portions of the front.
+
+## X-ray absorption spectroscopy
+
+`xafs.XafsSpectrum.from_transmission` takes energy in eV, incident and transmitted intensities to compute ln(I₀/I). `from_fluorescence` divides the fluorescence signal by incident intensity. `find_e0` maximizes the first derivative from local five-point quadratic fits. Both ranges in `normalize_xafs` are relative to E₀. Insufficient data in a specified range return an error.
+
+Use `fit_xanes_lcf` for linear combinations of reference spectra. For EXAFS, `extract_exafs` fits a cubic B-spline background by minimizing low-R Fourier components. Run `forward_ft_exafs` on χ(k). Units are Å⁻¹ for k and Å for R. Uncorrected peak positions may differ from interatomic distances.
+
+Select coordination number, distance, σ², ΔE₀ and the third cumulant in `fit_exafs_kspace` or `fit_exafs_rspace`. Built-in scattering approximations are exploratory. For quantitative work load calculated paths with `parse_feff_dat` and `ExafsShell.from_feff_table`. Inspect convergence and residuals. Fourier samples are correlated. See `normalized`, `k_space` and `r_space` in `matlib.xafs.plot`.

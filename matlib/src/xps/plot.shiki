@@ -39,13 +39,16 @@ fn bounds(series: Array[Array[F64]]) -> (F64, F64) {
 // SVG of the fit: counts, background, each line on top of the background and
 // the envelope above, residuals below, binding energy decreasing to the
 // right. Up to 8 line curves are drawn; long spectra are thinned to 1024
-// points.
-pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String] {
+// points by the quick preview.
+pub fn fit_panels(result: xps.XpsFit, max_points: Int) -> Result[Array[graph.Panel], String] {
   let n = result.energy.len()
   if n < 2 {
     return Err("fit has fewer than 2 points")
   }
-  let stride = (n + 1023) / 1024
+  if max_points < 2 || max_points > 65536 {
+    return Err("invalid XPS point limit")
+  }
+  let stride = (n + max_points - 1) / max_points
   let x = thin(result.energy, stride)
   let unit = "eV"
   let mut series = [graph.scatter("counts", (unit, x), ("", thin(result.counts, stride))), graph.line("background", (unit, x), ("", thin(result.background, stride)))]
@@ -66,5 +69,16 @@ pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String] {
   let rest = thin(result.residuals, stride)
   let (rlo, rhi) = bounds([rest, [0.0]])
   let bottom = graph.panel(graph.Axis { label: "Binding energy", low: left, high: right, intervals: 5 }, graph.Axis { label: "Residual", low: rlo, high: rhi, intervals: 2 }, [graph.line("residual", (unit, x), ("", rest))])?
-  graph.svg(s.label, [top, bottom])
+  Ok([top, bottom])
+}
+
+pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String] {
+  graph.svg(s.label, fit_panels(result, 1024)?)
+}
+/// Render all measured points up to the std.plot series limit.
+pub fn paper(result: xps.XpsFit, preset: graph.JournalPreset) -> Result[String, String] {
+  if result.energy.len() > 65536 {
+    return Err("crop the fitted energy window or choose an explicit sampling limit")
+  }
+  graph.paper_fit(preset, fit_panels(result, 65536)?)
 }

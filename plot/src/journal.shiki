@@ -1,0 +1,484 @@
+import std.plot as chart
+
+/// Physical dimensions and typographic scales follow moonMatlib/plot/core.mbt (MIT).
+pub const MM_TO_PT: F64 = 2.834645669291339
+pub enum JournalPreset { NatureSingle, NatureDouble, AcsSingle, AcsDouble, Presentation, Custom(F64, F64) }
+pub struct Palette {
+  pub background: String, pub frame: String, pub text: String, pub muted: String, pub obs: String, pub calc: String,
+  pub residual: String, pub baseline: String, pub series: Array[String],
+}
+impl Palette {
+  pub fn nature() -> Self {
+    Palette { background: "#FFFFFF", frame: "#1A1A1A", text: "#1A1A1A", muted: "#6B7280", obs: "#2B2D42", calc: "#E64B35", residual: "#3C5488", baseline: "#7A8288", series: ["#00A087", "#3C5488", "#F39B7F", "#8491B4", "#4DBBD5", "#7E6148", "#91D1C2", "#DC0000"] }
+  }
+  pub fn acs() -> Self {
+    Palette { background: "#FFFFFF", frame: "#111111", text: "#111111", muted: "#595959", obs: "#222222", calc: "#D55E00", residual: "#0072B2", baseline: "#7F7F7F", series: ["#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#D55E00", "#8C564B", "#332288"] }
+  }
+  pub fn series_color(self: Self, index: Int) -> String { if self.series.is_empty() { self.calc } else { self.series[index.max(0) % self.series.len()] } }
+}
+pub struct PlotStyle {
+  pub width_mm: F64, pub height_mm: F64, pub width_pt: F64, pub height_pt: F64, pub font_family: String,
+  pub tick_font_pt: F64, pub label_font_pt: F64, pub title_font_pt: F64, pub legend_font_pt: F64, pub annotation_font_pt: F64, pub panel_label_pt: F64,
+  pub frame_stroke_pt: F64, pub tick_major_len_pt: F64, pub tick_minor_len_pt: F64, pub data_stroke_pt: F64, pub palette: Palette, pub acs_panel_parens: Bool,
+}
+impl PlotStyle {
+  pub fn from_preset(preset: JournalPreset, palette: Option[Palette]) -> Self {
+    let (w, h, tick, label, title, legend, note, panel, acs) = match preset {
+      NatureSingle => (89.0, 72.0, 6.8, 7.8, 8.2, 6.4, 6.0, 9.5, false),
+      NatureDouble => (183.0, 88.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, false),
+      AcsSingle => (84.7, 68.0, 6.6, 7.6, 8.0, 6.2, 5.8, 9.0, true),
+      AcsDouble => (177.8, 86.0, 7.4, 8.4, 8.8, 6.9, 6.4, 10.0, true),
+      Presentation => (160.0, 105.0, 9.0, 10.5, 11.5, 8.5, 8.0, 12.0, false),
+      Custom(a, b) => (a, b, 7.2, 8.2, 8.8, 6.8, 6.2, 10.0, false),
+    }
+    let p = palette.unwrap_or(if acs { Palette.acs() } else { Palette.nature() })
+    PlotStyle { width_mm: w, height_mm: h, width_pt: w * MM_TO_PT, height_pt: h * MM_TO_PT, font_family: "Arial, Helvetica, Liberation Sans, sans-serif", tick_font_pt: tick, label_font_pt: label, title_font_pt: title, legend_font_pt: legend, annotation_font_pt: note, panel_label_pt: panel, frame_stroke_pt: 0.75, tick_major_len_pt: 3.4, tick_minor_len_pt: 1.8, data_stroke_pt: 1.0, palette: p, acs_panel_parens: acs }
+  }
+}
+pub fn xml_escape(s: String) -> String {
+  s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&apos;").replace("\"", "&quot;")
+}
+/// Editable SVG text with _{subscript}, ^{superscript} and *{italic} spans.
+pub fn render_sci_text(s: String) -> String {
+  let c = s.chars().collect()
+  let mut out = ""
+  let mut i = 0
+  while i < c.len() {
+    if i + 2 < c.len() && c[i + 1] == '{' && (c[i] == '_' || c[i] == '^' || c[i] == '*') {
+      let mut j = i + 2
+      let mut token = ""
+      while j < c.len() && c[j] != '}' { token = token + c[j].to_string()
+        j += 1
+      }
+      if j < c.len() {
+        let style = if c[i] == '*' { "font-style='italic'" } else if c[i] == '^' { "baseline-shift='super' font-size='72%'" } else { "baseline-shift='sub' font-size='72%'" }
+        out = out + "<tspan " + style + ">" + xml_escape(token) + "</tspan>"
+        i = j + 1
+        continue
+      }
+    }
+    out = out + xml_escape(c[i].to_string())
+    i += 1
+  }
+  out
+}
+pub fn fmt_fixed(x: F64, digits: Int) -> String { x.to_fixed(digits.max(0).min(12)).unwrap_or(x.to_string()) }
+fn f(x: F64) -> String { fmt_fixed(x, 3) }
+pub fn fmt_tick(x: F64, step: F64) -> String {
+  let mut p = step.abs()
+  let mut decimals = 0
+  while decimals < 10 && (p - p.round()).abs() > 1e-8 { p *= 10.0
+    decimals += 1
+  }
+  let v = if x.abs() < step.abs() * 1e-8 { 0.0 } else { x }
+  fmt_fixed(v, decimals).replace("-", "−")
+}
+pub fn choose_y_multiplier(magnitude: F64) -> (F64, Int) {
+  let e = (magnitude.abs().ln() / 10.0.ln() + 1e-10).floor().to_int().unwrap_or(0)
+  if e >= 4 || e <= -3 { (10.0.pow(e.to_f64()), e) } else { (1.0, 0) }
+}
+pub struct AxisTicks { pub major: Array[F64], pub minor: Array[F64], pub step: F64 }
+pub fn compute_nice_ticks(a: F64, b: F64, count: Int, subdivisions: Int) -> AxisTicks {
+  let lo = a.min(b)
+  let hi = a.max(b)
+  let raw = (hi - lo) / (count.min(32).max(2) - 1).to_f64()
+  if !(raw > lo.abs().max(hi.abs()) * 1e-14 && raw.is_finite()) {
+    return AxisTicks { major: [lo], minor: [], step: 1.0 }
+  }
+  let unit = 10.0.pow((raw.ln() / 10.0.ln()).floor())
+  let q = raw / unit
+  let scale = if q < 1.5 { 1.0 } else if q < 2.25 { 2.0 } else if q < 3.5 { 2.5 } else if q < 7.5 { 5.0 } else { 10.0 }
+  let step = scale * unit
+  let start = (lo / step).floor()
+  let n = subdivisions.max(1).min(10)
+  let mut major: Array[F64] = []
+  let mut minor: Array[F64] = []
+  for i in 0..<80 {
+    let v = (start + i.to_f64()) * step
+    if v > hi + step * 1e-9 { break }
+    if v >= lo - step * 1e-9 { major = major.push(v) }
+    for j in 1..<n {
+      let t = v + step * j.to_f64() / n.to_f64()
+      if t > lo && t < hi { minor = minor.push(t) }
+    }
+  }
+  AxisTicks { major: major, minor: minor, step: step }
+}
+
+// The stable std.plot.show JSON keeps domain code independent of this renderer.
+struct Data { name: String, kind: String, x: Array[F64], y: Array[F64], x_unit: String, y_unit: String, edges: Array[F64] }
+struct View { x: chart.Axis, y: chart.Axis, series: Array[Data], log_x: Bool, log_y: Bool }
+struct Document { shiki_plot: Int, title: String, panels: Array[View] }
+fn view(p: chart.Panel) -> Result[View, String] {
+  let decoded: Result[Document, String] = Json.decode(chart.show("", [p])?)
+  let doc = decoded?
+  if doc.shiki_plot != 1 || doc.panels.len() != 1 {
+    return Err("unsupported plot schema")
+  }
+  Ok(doc.panels[0])
+}
+pub struct FigurePanel {
+  equal: Bool, data: View, residual: Option[View], legend: Bool, notes: Array[(F64, F64, String)],
+  limits: Array[(Int, Array[F64], Array[F64], Bool)],
+}
+impl FigurePanel {
+  pub fn new(p: chart.Panel) -> Result[Self, String] {
+    Ok(FigurePanel { equal: false, data: view(p)?, residual: None, legend: true, notes: [], limits: [] })
+  }
+  pub fn fit(panels: Array[chart.Panel]) -> Result[Self, String] {
+    if panels.len() != 2 {
+      return Err("expected fit and residual panels")
+    }
+    let p = view(panels[0])?
+    let q = view(panels[1])?
+    if p.x.low != q.x.low || p.x.high != q.x.high || p.log_x != q.log_x || q.log_y {
+      return Err("fit and residual axes must agree")
+    }
+    Ok(FigurePanel { equal: false, data: p, residual: Some(q), legend: true, notes: [], limits: [] })
+  }
+  /// Equal physical lengths for equal changes on the two linear axes.
+  pub fn equal_aspect(self: Self) -> Result[Self, String] {
+    if self.data.log_x || self.data.log_y || self.residual.is_some() {
+      return Err("equal aspect requires a single linear panel")
+    }
+    Ok(FigurePanel { equal: true, data: self.data, residual: self.residual, legend: self.legend, notes: self.notes, limits: self.limits })
+  }
+  pub fn with_legend(self: Self, show: Bool) -> Self {
+    FigurePanel { equal: self.equal, data: self.data, residual: self.residual, legend: show, notes: self.notes, limits: self.limits }
+  }
+  /// Position a note by fractional coordinates measured from the top left of the data frame.
+  pub fn annotate(self: Self, x: F64, y: F64, text: String) -> Result[Self, String] {
+    if !(x >= 0.0 && y >= 0.0 && x <= 1.0 && y <= 1.0) {
+      return Err("annotation outside panel")
+    }
+    Ok(FigurePanel { equal: self.equal, data: self.data, residual: self.residual, legend: self.legend, notes: self.notes.push((x, y, text)), limits: self.limits })
+  }
+  /// Absolute limits for a trace. Set shaded to draw a continuous band instead of capped bars.
+  pub fn uncertainty(self: Self, series: Int, lower: Array[F64], upper: Array[F64], shaded: Bool) -> Result[Self, String] {
+    if series < 0 || series >= self.data.series.len() {
+      return Err("invalid trace index")
+    }
+    let data = self.data.series[series]
+    if lower.len() != data.x.len() || upper.len() != data.x.len() {
+      return Err("expected limits per observation")
+    }
+    for i in 0..<lower.len() {
+      if !(lower[i].is_finite() && upper[i].is_finite() && lower[i] <= data.y[i] && upper[i] >= data.y[i]) || (self.data.log_y && lower[i] <= 0.0) {
+        return Err("invalid uncertainty bounds")
+      }
+      if shaded && i > 0 && (data.x[i] - data.x[i - 1]) * (data.x[1] - data.x[0]) <= 0.0 {
+        return Err("band requires monotone coordinates")
+      }
+    }
+    Ok(FigurePanel { equal: self.equal, data: self.data, residual: self.residual, legend: self.legend, notes: self.notes, limits: self.limits.push((series, lower, upper, shaded)) })
+  }
+}
+
+fn label(x: F64, y: F64, size: F64, anchor: String, value: String) -> String {
+  "<text x='" + f(x) + "' y='" + f(y) + "' font-size='" + f(size) + "' text-anchor='" + anchor + "'>" + render_sci_text(value) + "</text>"
+}
+fn path(d: String, stroke: String, width: F64, dash: String) -> String {
+  let pattern = if dash.is_empty() { "" } else { " stroke-dasharray='" + dash + "'" }
+  "<path d='" + d + "' fill='none' stroke='" + xml_escape(stroke) + "' stroke-width='" + f(width) + "'" + pattern + "/>"
+}
+fn coord(x: F64, y: F64) -> String { f(x) + " " + f(y) }
+fn log10(x: F64) -> F64 { x.ln() / 10.0.ln() }
+fn scaled(x: F64, log: Bool) -> F64 { if log { log10(x) } else { x } }
+fn interval(low: F64, high: F64, log: Bool, pad: F64) -> chart.Axis {
+  let a = scaled(low, log)
+  let b = scaled(high, log)
+  let margin = (b - a) * pad
+  chart.Axis { low: a - margin, high: b + margin, label: "", intervals: 5 }
+}
+pub struct AxisMap { pub x: chart.Axis, pub y: chart.Axis, pub log_x: Bool, pub log_y: Bool, pub left: F64, pub top: F64, pub width: F64, pub height: F64 }
+impl AxisMap {
+  pub fn sx(self: Self, value: F64) -> F64 { self.left + self.width * (scaled(value, self.log_x) - self.x.low) / (self.x.high - self.x.low) }
+  pub fn sy(self: Self, value: F64) -> F64 { self.top + self.height * (self.y.high - scaled(value, self.log_y)) / (self.y.high - self.y.low) }
+}
+fn axis_ticks(axis: chart.Axis, log: Bool, target: Int) -> AxisTicks {
+  let a = axis.low.min(axis.high)
+  let b = axis.low.max(axis.high)
+  if !log || b - a < 1.0 {
+    let ticks = compute_nice_ticks(a, b, target, 4)
+    if ticks.major.len() < 2 {
+      return compute_nice_ticks(a, b, target + 2, 4)
+    }
+    return ticks
+  }
+  let mut major: Array[F64] = []
+  let mut minor: Array[F64] = []
+  let step = ((b - a) / target.to_f64()).ceil().max(1.0)
+  let mut i = a.floor()
+  while i <= b + 1e-9 {
+    if i >= a - 1e-9 && (i / step - (i / step).round()).abs() < 1e-8 { major = major.push(i) }
+    if step == 1.0 {
+      for j in 2..=9 {
+        let t = i + log10(j.to_f64())
+        if t > a && t < b { minor = minor.push(t) }
+      }
+    }
+    i += 1.0
+  }
+  AxisTicks { major: major, minor: minor, step: step }
+}
+fn axis_labels(map: AxisMap, s: PlotStyle, horizontal: Bool, show: Bool, name: String) -> String {
+  let a = if horizontal { map.x } else { map.y }
+  let log = if horizontal { map.log_x } else { map.log_y }
+  let length = if horizontal { map.width } else { map.height }
+  let count = if horizontal { (length / 34.0).floor().to_int().unwrap_or(5).min(8).max(3) } else { (length / 23.0).floor().to_int().unwrap_or(5).min(7).max(3) }
+  let ticks = axis_ticks(a, log, count)
+  let (factor, exponent) = if log { (1.0, 0) } else { choose_y_multiplier(a.low.abs().max(a.high.abs())) }
+  let left = map.left
+  let top = map.top
+  let bottom = top + map.height
+  let right = left + map.width
+  let size = s.tick_font_pt
+  let mut out = ""
+  let mut last = -1e8
+  for is_major in [true, false] {
+    let values = if is_major { ticks.major } else { ticks.minor }
+    let d = if is_major { s.tick_major_len_pt } else { s.tick_minor_len_pt }
+    let mut lines = ""
+    for t in values {
+      let offset = length * (t - a.low) / (a.high - a.low)
+      let x = left + offset
+      let y = bottom - offset
+      if horizontal { lines = lines + "M" + coord(x, bottom) + "v-" + f(d) + "M" + coord(x, top) + "v" + f(d) }
+      else { lines = lines + "M" + coord(left, y) + "h" + f(d) + "M" + coord(right, y) + "h-" + f(d) }
+      if !is_major || !show { continue }
+      let value = if log { "10^{" + fmt_tick(t, ticks.step) + "}" } else { fmt_tick(t / factor, ticks.step / factor) }
+      let space = if horizontal { size * (if log { 3.5 } else { 0.58 * value.chars().collect().len().to_f64() + 0.65 }) } else { size * 1.45 }
+      if (offset - last).abs() < space { continue }
+      last = offset
+      if horizontal { out = out + label(x, bottom + size + 2.4, size, "middle", value) }
+      else { out = out + label(left - 4.0, y + size * 0.35, size, "end", value) }
+    }
+    out = out + path(lines, s.palette.frame, if is_major { 0.65 } else { 0.45 }, "")
+  }
+  if !show {
+    return out
+  }
+  let title = if exponent == 0 { name } else { name + " (×10^{" + exponent.to_string().replace("-", "−") + "})" }
+  if horizontal {
+    return out + label(left + 0.5 * map.width, bottom + size + s.label_font_pt + 7.0, s.label_font_pt, "middle", title)
+  }
+  let x = left - 4.25 * size
+  let y = top + 0.5 * map.height
+  out + "<g transform='translate(" + coord(x, y) + ") rotate(-90)'>" + label(0.0, 0.0, s.label_font_pt, "middle", title) + "</g>"
+}
+pub fn draw_frame_and_ticks(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool) -> String {
+  let frame = "M" + coord(map.left, map.top) + "h" + f(map.width) + "v" + f(map.height) + "h-" + f(map.width) + "Z"
+  path(frame, s.palette.frame, s.frame_stroke_pt, "") + axis_labels(map, s, true, show_x, x_name) + axis_labels(map, s, false, true, y_name)
+}
+pub fn build_polyline_path(map: AxisMap, x: Array[F64], y: Array[F64]) -> Result[String, String] {
+  if x.is_empty() || x.len() != y.len() {
+    return Err("inconsistent polyline coordinates")
+  }
+  let mut parts: Array[String] = []
+  for i in 0..<x.len() {
+    if !(x[i].is_finite() && y[i].is_finite()) || (map.log_x && x[i] <= 0.0) || (map.log_y && y[i] <= 0.0) {
+      return Err("invalid polyline value")
+    }
+    parts = parts.push(coord(map.sx(x[i]), map.sy(y[i])))
+  }
+  Ok("M" + parts.join("L"))
+}
+pub fn build_band_path(map: AxisMap, x: Array[F64], low: Array[F64], high: Array[F64]) -> Result[String, String] {
+  let line = build_polyline_path(map, x, high)?
+  if x.len() != low.len() {
+    return Err("inconsistent band limits")
+  }
+  let mut parts: Array[String] = []
+  for j in 0..<x.len() {
+    let i = x.len() - 1 - j
+    if !(low[i].is_finite() && low[i] <= high[i]) || (map.log_y && low[i] <= 0.0) {
+      return Err("invalid band limits")
+    }
+    parts = parts.push(coord(map.sx(x[i]), map.sy(low[i])))
+  }
+  Ok(line + "L" + parts.join("L") + "Z")
+}
+fn circle(x: F64, y: F64, r: F64, color: String) -> String {
+  "<circle cx='" + f(x) + "' cy='" + f(y) + "' r='" + f(r) + "' stroke='" + xml_escape(color) + "' stroke-width='0.75' fill='white'/>"
+}
+pub fn draw_open_circles(map: AxisMap, x: Array[F64], y: Array[F64], radius: F64, color: String) -> Result[String, String] {
+  if x.len() != y.len() || radius <= 0.0 {
+    return Err("invalid marker dimensions")
+  }
+  let mut marks: Array[String] = []
+  for i in 0..<x.len() { marks = marks.push(circle(map.sx(x[i]), map.sy(y[i]), radius, color)) }
+  Ok(marks.join(""))
+}
+fn paint(p: Palette, series: Data, index: Int) -> (String, String) {
+  match series.name.to_lower() {
+    "observed" | "counts" | "data" => (p.obs, ""),
+    "model" | "calculated" | "envelope" | "fit" => (p.calc, ""),
+    "residual" | "residuals" => (p.residual, ""),
+    "background" | "baseline" => (p.baseline, "3 2"),
+    _ => (p.series_color(index), if index == 0 || series.kind != "line" { "" } else { ["", "4 2", "1 2", "5 1.5 1 1.5"][index % 4] }),
+  }
+}
+fn series_svg(map: AxisMap, d: Data, color: String, dash: String, width: F64) -> Result[String, String] {
+  if d.kind == "scatter" {
+    let r = if d.x.len() > 120 { 0.85 } else if d.x.len() > 30 { 1.35 } else { 2.0 }
+    return draw_open_circles(map, d.x, d.y, r, color)
+  }
+  if d.kind == "line" {
+    return Ok(path(build_polyline_path(map, d.x, d.y)?, color, width, dash))
+  }
+  let mut marks: Array[String] = []
+  let base = map.sy(0.0)
+  for i in 0..<d.x.len() {
+    let x = map.sx(d.x[i])
+    let y = map.sy(d.y[i])
+    let a = if d.kind == "histogram" { map.sx(d.edges[i]) } else { x - 0.65 }
+    let b = if d.kind == "histogram" { map.sx(d.edges[i + 1]) } else { x + 0.65 }
+    marks = marks.push("<rect x='" + f(a.min(b)) + "' y='" + f(y.min(base)) + "' height='" + f((y - base).abs()) + "' width='" + f((a - b).abs()) + "' fill='" + xml_escape(color) + "'/>")
+  }
+  Ok(marks.join(""))
+}
+
+fn legend_row(data: View, s: PlotStyle, x: F64, y: F64, width: F64) -> Result[(String, F64), String] {
+  let size = s.legend_font_pt
+  let mut row = 0
+  let mut cursor = 0.0
+  let mut out = ""
+  for i in 0..<data.series.len() {
+    let d = data.series[i]
+    if d.name.is_empty() { continue }
+    let item = 16.0 + 0.56 * size * d.name.chars().collect().len().to_f64()
+    if item > width {
+      return Err("legend too wide for panel")
+    }
+    if cursor + item > width { row += 1
+      cursor = 0.0
+    }
+    let u = x + cursor
+    let v = y + row.to_f64() * (size + 4.0)
+    let (color, dash) = paint(s.palette, d, i)
+    if d.kind == "scatter" { out = out + circle(u + 5.0, v, 1.65, color) }
+    else { out = out + path("M" + coord(u, v) + "h11", color, s.data_stroke_pt, dash) }
+    out = out + label(u + 14.5, v + 0.34 * size, size, "start", d.name)
+    cursor += item + 8.0
+  }
+  Ok((out, (row + 1).to_f64() * (size + 4.0)))
+}
+fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> Result[String, String] {
+  let d = p.data
+  let left = 5.65 * s.tick_font_pt
+  let width = w - left - 1.9 * s.tick_font_pt
+  let mut top = 6.0
+  let mut out = ""
+  if !letter.is_empty() {
+    out = out + "<g font-weight='bold'>" + label(2.0, s.panel_label_pt + 1.2, s.panel_label_pt, "start", letter) + "</g>"
+    top = s.panel_label_pt + 5.0
+  }
+  if p.legend && d.series.len() > 1 {
+    let (key, used) = legend_row(d, s, left, 0.86 * s.panel_label_pt, width)?
+    out = out + key
+    top = top.max(used + 7.0)
+  }
+  let available = h - top - s.tick_font_pt - s.label_font_pt - 12.0
+  let has_res = p.residual.is_some()
+  let rh = if has_res { (available * 0.23).max(32.0) } else { 0.0 }
+  let height = if has_res { available - rh - 7.0 } else { available }
+  if width < 78.0 || height < 44.0 {
+    return Err("panels too small at print size; use fewer panels or a larger preset")
+  }
+  let mut x = interval(d.x.low, d.x.high, d.log_x, 0.045)
+  let mut lo = d.y.low.min(d.y.high)
+  let mut hi = d.y.low.max(d.y.high)
+  for item in p.limits {
+    for v in item.1 { lo = lo.min(v) }
+    for v in item.2 { hi = hi.max(v) }
+  }
+  let mut yr = if d.y.low < d.y.high { interval(lo, hi, d.log_y, 0.085) } else { interval(hi, lo, d.log_y, 0.085) }
+  if p.equal {
+    let dx = (x.high - x.low).abs()
+    let dy = (yr.high - yr.low).abs()
+    let units = (dx / width).max(dy / height)
+    x = interval(x.low, x.high, false, (units * width / dx - 1.0) * 0.5)
+    yr = interval(yr.low, yr.high, false, (units * height / dy - 1.0) * 0.5)
+  }
+  let map = AxisMap { x: x, y: yr, log_x: d.log_x, log_y: d.log_y, left: left, top: top, width: width, height: height }
+  for item in p.limits {
+    let (i, lower, upper, shaded) = item
+    let trace = d.series[i]
+    let (color, _) = paint(s.palette, trace, i)
+    if shaded {
+      let shape = build_band_path(map, trace.x, lower, upper)?
+      out = out + "<path d='" + shape + "' fill='" + xml_escape(color) + "' fill-opacity='0.18'/>"
+    } else {
+      let mut bars: Array[String] = []
+      for k in 0..<trace.x.len() {
+        let u = map.sx(trace.x[k])
+        let a = map.sy(lower[k])
+        let b = map.sy(upper[k])
+        bars = bars.push("M" + coord(u - 2.0, a) + "h4M" + coord(u, a) + "V" + f(b) + "M" + coord(u - 2.0, b) + "h4")
+      }
+      out = out + path(bars.join(""), color, 0.65, "")
+    }
+  }
+  for scatter in [false, true] {
+    for i in 0..<d.series.len() {
+      let trace = d.series[i]
+      if (trace.kind == "scatter") != scatter { continue }
+      let (color, dash) = paint(s.palette, trace, i)
+      out = out + "<g><title>" + xml_escape(trace.name) + "</title>" + series_svg(map, trace, color, dash, s.data_stroke_pt)? + "</g>"
+    }
+  }
+  out = out + draw_frame_and_ticks(map, s, d.x.label, d.y.label, !has_res)
+  for note in p.notes {
+    let anchor = if note.0 > 0.65 { "end" } else if note.0 < 0.35 { "start" } else { "middle" }
+    out = out + label(left + width * note.0, top + height * note.1, s.annotation_font_pt, anchor, note.2)
+  }
+  if let Some(q) = p.residual {
+    let lim = q.y.low.abs().max(q.y.high.abs()) * 1.15
+    let r = AxisMap { x: x, y: interval(-lim, lim, false, 0.0), log_x: q.log_x, log_y: false, left: left, top: top + height + 7.0, width: width, height: rh }
+    out = out + path("M" + coord(left, r.sy(0.0)) + "h" + f(width), s.palette.baseline, 0.55, "3 2")
+    for trace in q.series {
+      out = out + series_svg(r, trace, s.palette.residual, "", 0.8)?
+      if trace.kind == "line" && trace.x.len() < 36 { out = out + draw_open_circles(r, trace.x, trace.y, 1.25, s.palette.residual)? }
+    }
+    out = out + draw_frame_and_ticks(r, s, q.x.label, "Δ", true)
+  }
+  Ok(out)
+}
+pub fn svg_begin(s: PlotStyle) -> String {
+  "<svg xmlns='http://www.w3.org/2000/svg' width='" + f(s.width_mm) + "mm' height='" + f(s.height_mm) + "mm' viewBox='0 0 " + coord(s.width_pt, s.height_pt) + "' font-family='" + xml_escape(s.font_family) + "' fill='" + xml_escape(s.palette.text) + "' stroke-linejoin='round' stroke-linecap='round'><rect width='100%' height='100%' fill='" + xml_escape(s.palette.background) + "'/>"
+}
+/// Each panel retains the preset type sizes even in a multi-column layout.
+pub fn compose_figure_svg(panels: Array[FigurePanel], columns: Int, style: PlotStyle, gap_mm: F64) -> Result[String, String] {
+  let n = panels.len()
+  if n == 0 || n > 26 || columns < 1 || columns > n || !(gap_mm >= 0.0 && gap_mm.is_finite() && style.width_pt.is_finite() && style.height_pt.is_finite()) {
+    return Err("invalid figure layout")
+  }
+  let rows = (n + columns - 1) / columns
+  let gap = gap_mm * MM_TO_PT
+  let w = (style.width_pt + gap) / columns.to_f64() - gap
+  let h = (style.height_pt + gap) / rows.to_f64() - gap
+  let letters = "abcdefghijklmnopqrstuvwxyz".chars().collect()
+  let mut out = svg_begin(style)
+  for i in 0..<n {
+    let x = (i % columns).to_f64() * (w + gap)
+    let y = (i / columns).to_f64() * (h + gap)
+    let letter = letters[i].to_string()
+    let panel_label = if n == 1 { "" } else if style.acs_panel_parens { "(" + letter + ")" } else { letter }
+    out = out + "<g id='panel-" + letter + "' transform='translate(" + coord(x, y) + ")'>" + draw_panel(panels[i], style, w, h, panel_label)? + "</g>"
+  }
+  Ok(out + "</svg>")
+}
+/// Convert std.plot and matlib panels to a print-size SVG without scaling text.
+pub fn paper(preset: JournalPreset, panels: Array[chart.Panel]) -> Result[String, String] {
+  let style = PlotStyle.from_preset(preset, None)
+  let mut figures: Array[FigurePanel] = []
+  for p in panels { figures = figures.push(FigurePanel.new(p)?) }
+  if figures.len() == 2 && figures[1].data.y.label.starts_with("Residual") {
+    return paper_fit(preset, panels)
+  }
+  let columns = if style.width_mm >= 150.0 && panels.len() > 1 { 2 } else { 1 }
+  compose_figure_svg(figures, columns, style, 3.0)
+}
+pub fn paper_fit(preset: JournalPreset, panels: Array[chart.Panel]) -> Result[String, String] {
+  compose_figure_svg([FigurePanel.fit(panels)?], 1, PlotStyle.from_preset(preset, None), 0.0)
+}

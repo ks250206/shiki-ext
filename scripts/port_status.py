@@ -43,7 +43,7 @@ moves = {
     "raman": "stokes_antistokes_temperature_k=temperature",
     "mechanics": "fit_hollomon=hollomon",
     "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum CircuitElement=Circuit",
-    "plot": "render_cv_svg=matlib.electrochem.plot.cv render_dqdv_svg=matlib.electrochem.plot.dqdv render_bjh_svg=matlib.sorption.plot.bjh render_isotherm_svg=matlib.sorption.plot.isotherm render_raman_svg=matlib.raman.plot.fit render_dsc_svg=matlib.thermal.plot.dsc render_tga_svg=matlib.thermal.plot.tga ColorMap=plot.raster.ColorMap AfmPlotConfig=matlib.afm.plot.AfmPlotConfig AfmPlotConfig.default=matlib.afm.plot.AfmPlotConfig.default SemPlotConfig=matlib.sem.plot.SemPlotConfig SemPlotConfig.default=matlib.sem.plot.SemPlotConfig.default render_afm_svg=matlib.afm.plot.render_afm_svg render_sem_svg=matlib.sem.plot.render_sem_svg render_sem_histogram_svg=matlib.sem.plot.histogram render_stress_strain_svg=matlib.mechanics.plot.stress_strain render_saed_svg=matlib.tem.plot.saed render_stereogram_svg=matlib.tem.plot.stereogram plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
+    "plot": "render_xafs_norm_svg=matlib.xafs.plot.normalized render_exafs_k_svg=matlib.xafs.plot.k_space render_exafs_r_svg=matlib.xafs.plot.r_space render_pareto_svg=matlib.discovery.plot.pareto render_cv_svg=matlib.electrochem.plot.cv render_dqdv_svg=matlib.electrochem.plot.dqdv render_bjh_svg=matlib.sorption.plot.bjh render_isotherm_svg=matlib.sorption.plot.isotherm render_raman_svg=matlib.raman.plot.fit render_dsc_svg=matlib.thermal.plot.dsc render_tga_svg=matlib.thermal.plot.tga ColorMap=plot.raster.ColorMap AfmPlotConfig=matlib.afm.plot.AfmPlotConfig AfmPlotConfig.default=matlib.afm.plot.AfmPlotConfig.default SemPlotConfig=matlib.sem.plot.SemPlotConfig SemPlotConfig.default=matlib.sem.plot.SemPlotConfig.default render_afm_svg=matlib.afm.plot.render_afm_svg render_sem_svg=matlib.sem.plot.render_sem_svg render_sem_histogram_svg=matlib.sem.plot.histogram render_stress_strain_svg=matlib.mechanics.plot.stress_strain render_saed_svg=matlib.tem.plot.saed render_stereogram_svg=matlib.tem.plot.stereogram plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
 }
 # Methods inherited through standard types, language operations, and fields.
 members = {
@@ -92,6 +92,11 @@ def lookup(pkg, module, original):
     if name in pairs(members,module):
         return "idiom", pairs(members,module)[name]
     target = pairs(moves,module).get(name,name)
+    if module == "plot" and target == name:
+        for sub in ("journal", "export", "raster"):
+            if f"plot.{sub}.{name}" in index:
+                target = f"plot.{sub}.{name}"
+                break
     if module == "complex":
         target = target.removeprefix("Complex.")
     if module == "random":
@@ -147,7 +152,7 @@ for pkg, repo in repos.items():
 - `idiom` は組み込み演算、値の代入、フィールド、標準型のメソッドなどへの読み替えです。
 - `open` は未移植または対応未確認です。
 
-この表は名前と用途から移植先を探す索引です。引数、戻り値、精度や全オプションの互換性は保証しません。例として描画は分野の `plot` モジュールでパネルを作り、`plot.svg` に渡します。関数の宣言は [science](docs/src/content/docs/reference/science.md)・[matlib](docs/src/content/docs/reference/matlib.md)・[plot](docs/src/content/docs/reference/plot.md) を参照してください。
+この表は名前と用途から移植先を探す索引です。引数、戻り値、精度や全オプションの互換性は保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。関数の宣言は [science](docs/src/content/docs/reference/science.md)・[matlib](docs/src/content/docs/reference/matlib.md)・[plot](docs/src/content/docs/reference/plot.md) を参照してください。
 
 | 参照元 | 関数計 | shiki | std | idiom | open |
 | --- | ---: | ---: | ---: | ---: | ---: |

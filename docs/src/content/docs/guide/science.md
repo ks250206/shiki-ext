@@ -110,3 +110,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `with_set` や `scatter_add` の戻り値は更新後の配列です。元の配列は変わりません。乱数にも同じ考え方を使い、`science.random` の分布から 1 回サンプリングするたびに、値と次の生成器を組で受け取ります。標準の生成器を使うため、同じシードから MoonBit 版と同一の乱数列が得られる保証はありません。
+
+## 主成分分析とクラスタリング
+
+`science.stats.pca` には行を試料、列を変数とする行列を渡します。各変数の平均を引いて特異値分解します。分散の尺度も揃える場合は、学習データで `Scaler.fit` を実行し、同じ変換を予測データにも適用します。`stats.kmeans` と `bayes.SparseGaussianProcess.fit_kmeans` は乱数シードを受け取ります。後者はクラスタ中心を誘導点とする DTC 近似です。`predict_one` は平均と標準偏差を返します。標準の `bayes.predict` の第 2 戻り値は分散です。
