@@ -1,0 +1,10 @@
+[package]
+name = "manual"
+version = "0.1.0"
+edition = "2026"
+license = "MIT"
+
+[dependencies]
+science = { path = "../science" }
+plot = { path = "../plot" }
+matlib = { path = "../matlib" }

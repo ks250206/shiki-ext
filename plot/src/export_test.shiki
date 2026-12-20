@@ -1,0 +1,88 @@
+import std.compress
+import export as ex
+import export.scene as scene
+import export.truetype as ttf
+import std.bytes
+import std.tiff
+import std.image
+import std.plot as chart
+import plate
+import journal as j
+
+fn sample() -> String {
+  "<svg width='25.4mm' height='12.7mm' viewBox='0 0 72 36'><rect width='100%' height='100%' fill='#fff'/><g transform='translate(4 3)' fill='#f00'><rect width='14' height='12' fill-opacity='0.5'/><circle cx='4' cy='4' r='2'/></g><text x='26' y='25' font-size='7'>O<tspan font-size='72%' baseline-shift='sub'>2</tspan> Δ</text></svg>"
+}
+
+@test fn native_publication_export() -> Result[Unit, String] {
+  let a = chart.Axis { label: "Time", low: 0.0, high: 4.0, intervals: 4 }
+  let b = chart.Axis { label: "σ_{ion}", low: 0.0, high: 8.0, intervals: 4 }
+  let trace = chart.line("Li^{+}", ("s", [0.5, 1.5, 2.5, 3.5]), ("S cm^{-1}", [1.0, 2.5, 4.0, 5.5]))
+  let axes = chart.axes(a, b, [chart.stroke(chart.trace(trace), 0.8, "circle", "dash")])
+  let svg = chart.to_svg(chart.publication("Ionic conductivity", chart.nature(), [chart.tile(axes)])?)?
+  let page = scene.parse(svg)?
+  assert (page.width * 25.4 / 72.0 - 89.0).abs() < 0.001
+  let data = ex.encode(page, ex.Pdf, 600)?
+  assert bytes.starts_with(data, bytes.utf8("%PDF-1.4")?)
+  for needle in ["/ToUnicode", "/FontFile2", "/CIDFontType2", "startxref", "%%EOF"] {
+    assert bytes.index_of(data, bytes.utf8(needle)?).is_some()
+  }
+  assert bytes.index_of(data, bytes.utf8("/Subtype /Image")?).is_none()
+  let eps = bytes.from_utf8(ex.export_eps(svg)?)?
+  assert eps.contains("%%HiResBoundingBox") && eps.contains("setdash") && eps.ends_with("%%EOF\n")
+  Ok(())
+}
+@test fn coverage_and_codecs() -> Result[Unit, String] {
+  let svg = sample()
+  let im = ex.rasterize_svg(svg, 144)?
+  assert im.width == 144 && im.height == 72
+  let pixel = fn(x: Int, y: Int) {
+    let k = (y * im.width + x) * 3
+    im.pixels.slice(k, k + 3).unwrap_or([])
+  }
+  assert pixel(0, 0) == [255, 255, 255]
+  assert pixel(16, 14) == [255, 0, 0]
+  assert pixel(30, 26) == [255, 128, 128]
+  let png = ex.export_png(svg, 144)?
+  assert image.decode(png)?.pixels == im.pixels
+  let phys = bytes.index_of(png, bytes.utf8("pHYs")?).ok_or("missing density")?
+  assert bytes.u32_from_be(bytes.slice(png, phys + 4, phys + 8)?)? == 5669
+  let page = tiff.decode(ex.export_tiff(svg, 144)?)?[0]
+  assert page.width == 144 && page.height == 72 && page.samples == 3 && page.compression == 8
+  assert page.data[(14 * 144 + 16) * 3] == 255.0 && page.data[(14 * 144 + 16) * 3 + 1] == 0.0
+  let bmp = ex.export_bmp(svg, 144)?
+  assert bytes.starts_with(bmp, [66, 77]) && bytes.u32_from_le(bytes.slice(bmp, 2, 6)?)? == bmp.len()
+  let jpeg = image.decode(ex.export_jpeg(svg, 144)?)?
+  assert jpeg.width == 144 && jpeg.height == 72 && jpeg.pixels[(14 * 144 + 16) * 3 + 1] < 32
+  Ok(())
+}
+@test fn custom_faces_and_validation() -> Result[Unit, String] {
+  let svg = sample()
+  let face = scene.bundled(false)?
+  let data = std_font(face)?
+  let f = ttf.load(data, svg)?
+  assert f.name == "PlateSans-Regular" && f.glyphs.len() > 2
+  let custom = ex.export_with_fonts(svg, ex.Png, 72, data, data)?
+  assert image.decode(custom)?.pixels != image.decode(ex.export_png(svg.replace("Δ", " "), 72)?)?.pixels
+  assert ttf.load([0, 1, 0, 0], svg).is_err()
+  assert ex.export_with_fonts(svg, ex.Pdf, 72, [1], data).is_err()
+  assert ex.export_pdf(svg.replace("Δ", "未")).is_err()
+  assert ex.format("test.bin").is_err()
+  for bad in ["<svg/>", svg.replace("25.4mm", "25px"), svg.replace("72 36", "0 36"), svg.replace("<rect ", "<rect style='fill:red' "), svg.replace("circle", "script"), svg.replace("0.5", "-1"), svg.replace("</svg>", "<image href='file:///not-allowed'/></svg>"), svg.replace("</svg>", "<path d='M1 2L'/></svg>")] {
+    assert ex.export_pdf(bad).is_err()
+  }
+  assert ex.export_png(svg, 71).is_err() && ex.export_png(svg, 2401).is_err()
+  Ok(())
+}
+fn std_font(face: scene.Face) -> Result[Array[Int], String] { compress.zlib_decompress(face.packed) }
+@test fn embedded_raster_and_grid() -> Result[Unit, String] {
+  let data = bytes.base64(image.png(image.rgb(2, 1, [0, 255, 0, 0, 0, 255])?)?)?
+  let svg = sample().replace("</svg>", "<image x='6' y='4' width='10' height='5' preserveAspectRatio='none' href='data:image/png;base64," + data + "'/></svg>")
+  let im = ex.rasterize_svg(svg, 72)?
+  assert im.pixels[(5 * 72 + 7) * 3 + 1] == 255 && im.pixels[(5 * 72 + 14) * 3 + 2] == 255
+  assert ex.export_pdf(svg).is_ok() && ex.export_eps(svg).is_ok()
+  let panel = fn(slot: plate.Slot) -> Result[String, String] { Ok(plate.title(slot, "β_{1}")) }
+  let grid = plate.compose(j.AcsDouble, 2, [panel, panel])?
+  assert grid.contains(">(a)<") && grid.contains(">(b)<") && scene.parse(grid)?.marks.len() >= 6
+  assert plate.compose(j.NatureSingle, 3, [panel, panel]).is_err()
+  Ok(())
+}

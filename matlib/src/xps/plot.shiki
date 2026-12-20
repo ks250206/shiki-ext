@@ -1,3 +1,5 @@
+import plot.plate as p
+import plot.journal as j
 import xps
 import plot as graph
 
@@ -98,4 +100,35 @@ pub fn plot_xps_svg(result: xps.XpsFit, cfg: XpsPlotConfig) -> Result[String, St
   let mut fig = graph.FigurePanel.fit(fit_panels(result, cfg.max_points)?)?.with_legend(cfg.show_legend)
   if cfg.show_stats { fig = fig.annotate(0.06, 0.12, "*{R}^{2} = " + result.r_squared.to_fixed(4).ok_or("invalid fit statistic")?)? }
   graph.compose_figure_svg([fig], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}
+
+pub struct PeakLayer { pub label: String, pub center: F64, pub area: F64, pub component: Array[F64] }
+/// Components are intensities above the supplied background on the acquisition grid.
+pub fn component_panel(slot: p.Slot, title: String, raw: p.Profile, peaks: Array[PeakLayer], r2: F64, method: String) -> Result[String, String] {
+  let a = raw.scaled(0.001)?
+  let pal = slot.style.palette
+  let (xmin, xmax) = p.extent(a.x)?
+  let low = p.extent(a.observed)?.0.min(p.extent(a.background)?.0)
+  let high = p.extent(a.observed)?.1.max(p.extent(a.model)?.1)
+  let span = high - low
+  let total = peaks.iter().map(fn(v: PeakLayer) { v.area }).sum()
+  if xmax <= xmin || span <= 0.0 || total <= 0.0 {
+    return Err("invalid XPS data")
+  }
+  let m = p.frame(39.5, 8.0, slot.width - 9.0, slot.height * 0.78 - 17.0, xmax, xmin, low - 0.05 * span, high + 0.25 * span)
+  let step = j.compute_nice_ticks(xmin, xmax, 4, 4).step
+  let mut out = p.axes(slot, m, step, j.compute_nice_ticks(low, high, 4, 4).step, "", "Intensity (×10^{3} cps)") + p.text(45.0, 21.5, 9.0, "start", title, pal.text, true) + p.text(45.0, 31.0, 6.5, "start", "*{R}^{2} = " + j.fmt_fixed(r2, 4) + " (" + method + ")", pal.muted, false)
+  let mut labels = ""
+  for i in 0..<peaks.len() {
+    let item = peaks[i]
+    if item.component.len() != a.x.len() {
+      return Err("inconsistent peak")
+    }
+    let top = (0..<a.x.len()).map(fn(k: Int) { a.background[k] + 0.001 * item.component[k] }).collect()
+    let ink = pal.series_color(i)
+    let y = 41.5 + i.to_f64() * 9.1
+    out = out + p.band(m, a.x, a.background, top, ink)? + p.rect(45.0, y - 4.6, 5.3, 4.6, ink) + p.text(53.0, y, 6.9, "start", item.label + " (" + j.fmt_fixed(item.center, 1) + " eV, " + j.fmt_fixed(100.0 * item.area / total, 1) + "%)", pal.text, false)
+    labels = labels + p.peak_label(m, a.x, a.model, item.center, p.extent(top)?.1, item.label, 29.0, ink)?
+  }
+  Ok(out + p.trace(m, a.x, a.background, pal.baseline, 0.75, "2 2")? + p.comparison(slot, m, a.x, a.observed, a.model, 1.0)? + labels + a.residual(slot, m, step, "Binding Energy (eV)", "Residual")?)
 }

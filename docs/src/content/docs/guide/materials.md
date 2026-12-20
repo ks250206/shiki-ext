@@ -251,14 +251,14 @@ fn main() -> Result[Unit, String] effects { Console } {
   let s = c.Structure.new(cell, g, [sr, ti, oxygen.with_aniso_u(u, cell)?])?
   let cfg = view.CrystalPlotConfig {
     preset: plot.JournalPreset.NatureSingle, title: "",
-    view_along: vec.Vec3.new(1.0, 2.4, 0.85), up_along: vec.Vec3.unit_z(),
+    view_along: vec.Vec3.new(0.87, 2.4, 0.76), up_along: vec.Vec3.unit_z(),
     bounds: view.FractionalBounds.uniform(0.0, 1.0),
     show_unit_cell: true, unit_cell_box: view.SingleUnitCell,
-    show_axes_triad: true, show_legend: true, atom_radius_scale: 0.42,
+    show_axes_triad: true, show_legend: true, atom_radius_scale: 0.22,
     show_ellipsoids: true, ellipsoid_probability: 0.5,
-    colors: [("Sr", "#006C54"), ("Ti", "#134E86"), ("O", "#C74724")],
+    colors: [("Sr", "#006C54"), ("Ti", "#134E86"), ("O", "#DC3229")],
     bond_cutoff: 2.0, hetero_bonds_only: true,
-    polyhedra: [view.PolyhedronSpec.new("Ti", "O", 2.0, "#337AB3", 0.45)?],
+    polyhedra: [view.PolyhedronSpec.new("Ti", "O", 2.0, "#458BC0", 0.42)?],
   }
   println(view.render_crystal_structure_svg(s, cfg)?)
   Ok(())

@@ -1,3 +1,5 @@
+import plot.plate as p
+import plot.journal as j
 import plot as graph
 import xrr
 
@@ -27,4 +29,23 @@ pub fn render_xrr_svg(f: xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Resul
   let title = if cfg.porod_q4 { "*{R}*{q}_{z}^{4} (Å^{−4})" } else { "Reflectivity" }
   let p = graph.auto_panel("*{q}_{z} (Å^{−1})", title, [graph.scatter("Observed", q.coordinates(), y.coordinates()), graph.line("Model", q.coordinates(), z.coordinates())], false, true)?
   graph.paper(cfg.preset, [p])
+}
+
+pub fn reflectivity_panel(slot: p.Slot, title: String, q: Array[F64], obs: Array[F64], model: Array[F64], z: Array[F64], sld: Array[F64]) -> Result[String, String] {
+  let log = fn(v: F64) { v.ln() / 10.0.ln() }
+  let (a, b) = p.extent(q)?
+  let y = obs.iter().map(log).collect()
+  let (lo, hi) = p.extent(y)?
+  let (u, v) = p.extent(z)?
+  let (s, t) = p.extent(sld)?
+  if a >= b || u >= v || s >= t {
+    return Err("invalid XRR limits")
+  }
+  let m = p.frame(36.0, 18.0, slot.width - 10.0, slot.height - 26.0, a, b, (lo - 0.3).floor(), hi + 0.4)
+  let mut out = p.title(slot, title) + p.axes(slot, m, j.compute_nice_ticks(a, b, 4, 4).step, 2.0, "*{q}_{z} (Å^{-1})", "log_{10} *{R}")
+  out = out + p.comparison(slot, m, q, y, model.iter().map(log).collect(), 0.9)?
+  let x = slot.width - 63.0
+  let ink = slot.style.palette.residual
+  let inset = p.frame(x + 4.0, 35.0, x + 42.0, 59.0, u, v, s, t)
+  Ok(out + p.rect(x, 24.0, 46.0, 43.0, "#FFFFFF") + p.path("M" + j.coord(x, 24.0) + "h46v43h-46Z", ink, 0.45, "") + p.text(x + 23.0, 31.0, 5.7, "middle", "SLD(*{z}) (10^{-6} Å^{-2})", slot.style.palette.text, false) + p.trace(inset, z, sld, ink, 0.85, "")?)
 }

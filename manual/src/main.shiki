@@ -1,0 +1,99 @@
+import matlib.xafs.plot as absorption
+import matlib.eis.plot as impedance
+import matlib.xrr.plot as reflect
+import matlib.afm.plot as topo
+import matlib.afm as afm
+import matlib.raman.plot as vib
+import plot
+import plot.plate as p
+import plot.journal as j
+import matlib.crystal as c
+import matlib.crystal.plot as cp
+import science.vector as v
+import matlib.tem as tem
+import matlib.tem.plot as tp
+import matlib.xrd as xrd
+import matlib.xrd.plot as xp
+import matlib.xps.plot as photo
+import data as d
+
+fn indices(h: Array[F64], k: Array[F64], l: Array[F64]) -> Array[String] {
+  (0..<h.len()).map(fn(i: Int) { "(" + j.fmt_fixed(h[i], 0) + j.fmt_fixed(k[i], 0) + j.fmt_fixed(l[i], 0) + ")" }).collect()
+}
+fn diffraction(slot: p.Slot) -> Result[String, String] {
+  let stats = d.xrd_stats()
+  let fit = p.Profile { x: d.xrd_angles(), observed: d.xrd_obs(), model: d.xrd_calc(), background: d.xrd_bg() }
+  let a = xp.BraggRow { name: "Anatase", mass_pct: d.mass_0()[0], angles: d.bragg_0_two_theta(), intensities: d.bragg_0_intensity(), labels: indices(d.bragg_0_h(), d.bragg_0_k(), d.bragg_0_l()) }
+  let b = xp.BraggRow { name: "Rutile", mass_pct: d.mass_1()[0], angles: d.bragg_1_two_theta(), intensities: d.bragg_1_intensity(), labels: indices(d.bragg_1_h(), d.bragg_1_k(), d.bragg_1_l()) }
+  xp.rietveld_panel(slot, "P25 TiO_{2} (Cu Kα)", fit, [a, b], stats[3], stats[0], stats[1], stats[2])
+}
+fn xps(slot: p.Slot) -> Result[String, String] {
+  let values = [d.ti_0(), d.ti_1(), d.ti_2(), d.ti_3()]
+  let params = [d.ti_params_0(), d.ti_params_1(), d.ti_params_2(), d.ti_params_3()]
+  let names = ["Ti^{4+} 2p_{3/2}", "Ti^{4+} 2p_{1/2}", "Ti^{3+} 2p_{3/2}", "Ti^{3+} 2p_{1/2}"]
+  let peaks = (0..<4).map(fn(i: Int) { photo.PeakLayer { label: names[i], center: params[i][0], area: params[i][1], component: values[i] } }).collect()
+  photo.component_panel(slot, "Ti 2p", p.Profile { x: d.xps_energy(), observed: d.xps_obs(), model: d.xps_calc(), background: d.xps_bg() }, peaks, d.xps_r2()[0], "Shirley")
+}
+fn oxide(anatase: Bool) -> Result[c.Structure, String] {
+  let (lat, group, ti, o) = if anatase { (c.Lattice.tetragonal(3.7845, 9.5143)?, 141, v.Vec3.new(0.0, 0.75, 0.125), v.Vec3.new(0.0, 0.75, 0.3331)) } else { (c.Lattice.tetragonal(4.5937, 2.9587)?, 136, v.Vec3.zero(), v.Vec3.new(0.3048, 0.3048, 0.0)) }
+  c.Structure.new(lat, c.SpaceGroup.from_number(group)?, [c.Site.single("Ti1", "Ti4+", ti, 1.0, 0.5)?, c.Site.single("O1", "O2-", o, 1.0, 0.7)?])
+}
+fn crystal(slot: p.Slot) -> Result[String, String] {
+  let s = oxide(true)?
+  let (view, up) = cp.camera(s, 24.0, 14.0)?
+  let cfg = cp.CrystalPlotConfig { preset: plot.JournalPreset.NatureSingle, title: "Anatase TiO_{2} (*{I}4_{1}/*{amd})", unit_cell_box: cp.SingleUnitCell, show_axes_triad: true, show_unit_cell: true, show_legend: true, atom_radius_scale: 0.36, bond_cutoff: 2.35, hetero_bonds_only: true, show_ellipsoids: false, ellipsoid_probability: 0.5, colors: [], bounds: cp.FractionalBounds.uniform(0.0, 1.0), view_along: view, up_along: up, polyhedra: [cp.PolyhedronSpec.new("Ti", "O", 2.2, "#4C8EC9", 0.56)?] }
+  cp.structure_panel(s, cfg, slot)
+}
+fn silicon(slot: p.Slot) -> Result[String, String] {
+  let s = c.Structure.new(c.Lattice.cubic(5.431)?, c.SpaceGroup.from_number(227)?, [c.Site.single("Si1", "Si", v.Vec3.new(0.125, 0.125, 0.125), 1.0, 0.45)?])?
+  let pattern = tem.simulate_saed(s, (1, 1, 0), tem.SaedConfig { voltage_kv: 200.0, g_max: 0.95, max_excitation_error: 0.025, foil_thickness_angstrom: 120.0, max_laue_zone: 0, x_ref_hkl: Some((0, 0, 2)), min_rel_intensity: 0.2 })?
+  tp.diffraction_panel(slot, "Si [110] SAED", pattern, 8)
+}
+fn poles(slot: p.Slot) -> Result[String, String] {
+  tp.pole_panel(slot, "Anatase [001] Stereogram", tem.stereographic_projection(c.Lattice.tetragonal(3.7845, 9.5143)?, (0, 0, 1), tem.Direction, tem.PlaneNormal, 2, None)?)
+}
+fn pair_distribution(slot: p.Slot) -> Result[String, String] {
+  let pattern = xrd.simulate_pdf(oxide(false)?, xrd.PdfConfig { r_min: 1.2, r_max: 7.0, r_step: 0.025, q_max: 26.0, q_damp: 0.035, delta1: 0.0, delta2: 0.0 })?
+  xp.pdf_panel(slot, "Rutile TiO_{2} X-ray PDF", pattern, 26.0, [(1.96, "Ti-O"), (2.96, "Ti-Ti")])
+}
+async fn main() -> Result[Unit, String] effects { Async, Console } {
+  let args = await Cli.args()?
+  let svg = match args.get(0).unwrap_or("rietveld_xps") {
+    "rietveld_xps" => p.compose(plot.JournalPreset.NatureDouble, 2, [diffraction, xps])?,
+    "crystal_tem_pdf" => p.compose(plot.JournalPreset.Custom(183.0, 152.0), 2, [crystal, silicon, poles, pair_distribution])?,
+    "characterization_suite" => p.compose(plot.JournalPreset.Custom(183.0, 122.0), 3, [exafs, xrr, strain, terraces, eis, raman])?,
+    _ => return Err("expected rietveld_xps, crystal_tem_pdf or characterization_suite"),
+  }
+  println(svg)
+  Ok(())
+}
+fn exafs(slot: p.Slot) -> Result[String, String] {
+  absorption.radial_panel(slot, "Fe K-edge EXAFS", d.exafs_r(), d.exafs_obs(), d.exafs_calc(), d.exafs_re(), d.exafs_factor()[0])
+}
+fn xrr(slot: p.Slot) -> Result[String, String] {
+  reflect.reflectivity_panel(slot, "TiO_{2}/Si XRR", d.qz(), d.xrr_obs(), d.xrr_calc(), d.sld_z(), d.sld())
+}
+fn strain(slot: p.Slot) -> Result[String, String] {
+  let sub = xrd.EpitaxialPeakSpec.from_lattice("STO", 3.905, 3.905, 1, 0, 3, 1e5, 90.0, 0.008, 0.012, 0.0, 0.3)?
+  let film = xrd.EpitaxialPeakSpec.from_lattice("BTO", 3.941, 4.055, 1, 0, 3, 3.5e4, 90.0, 0.018, 0.025, 0.25, 0.3)?
+  let m = xrd.simulate_epitaxial_rsm(xrd.rsm_q_grid(1.52, 1.65, 52)?, xrd.rsm_q_grid(4.55, 4.92, 56)?, [sub, film], 1.5406, 600.0, 0.0)?
+  let a = xrd.analyze_rsm_peak(m, 1.58, 1.64, 4.78, 4.88, 1, 0, 3, 90.0)?
+  let b = xrd.analyze_rsm_peak(m, 1.56, 1.62, 4.60, 4.72, 1, 0, 3, 90.0)?
+  xp.strain_panel(slot, "BTO/STO (103) RSM", m, xrd.epitaxial_relaxation(b, a, 3.992, 4.036, 90.0)?)
+}
+fn terraces(slot: p.Slot) -> Result[String, String] {
+  let z = (0..<2304).map(fn(i: Int) {
+    let x = (i % 48).to_f64()
+    let y = (i / 48).to_f64()
+    let peak = fn(u: F64, v: F64, w: F64) { (-((x - u) * (x - u) + (y - v) * (y - v)) / w).exp() }
+    let level = if x > 32.0 { 0.78 } else if x > 16.0 { 0.39 } else { 0.0 }
+    level + 1.4 * peak(10.0, 16.0, 18.0) + 1.6 * peak(26.0, 30.0, 22.0) + 1.2 * peak(38.0, 14.0, 15.0) + 0.05 * (x * 0.6).sin() * (y * 0.5).cos()
+  }).collect()
+  topo.height_panel(slot, "SrTiO_{3} AFM", afm.AfmImage.new(48, 48, 600.0, 600.0, z)?)
+}
+fn eis(slot: p.Slot) -> Result[String, String] {
+  impedance.nyquist_panel(slot, "Randles EIS", d.eis_x(), d.eis_y(), d.eis_u(), d.eis_v())
+}
+fn raman(slot: p.Slot) -> Result[String, String] {
+  vib.component_panel(slot, "Graphene Raman", d.raman_x(), d.raman_obs(), d.raman_calc(), [("D", d.raman_center_0()[0], d.raman_0()), ("G", d.raman_center_1()[0], d.raman_1()), ("D′", d.raman_center_2()[0], d.raman_2())])
+}

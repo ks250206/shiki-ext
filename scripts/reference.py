@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-aliases = {"chart":"std.plot", "journal":"plot.journal", "spl":"science.interpolate", "st":"science.stats", "gp":"std.gp", "raster":"plot.raster", "rngs":"std.random", "np":"std.numpy", "graph":"plot", "spec":"spectroscopy", "vec":"science.vector", "mat":"science.matrix",
+aliases = {"image":"std.image","s":"plot.export.scene","p":"plot.plate","j":"plot.journal","scene":"plot.export.scene","chart":"std.plot", "journal":"plot.journal", "spl":"science.interpolate", "st":"science.stats", "gp":"std.gp", "raster":"plot.raster", "rngs":"std.random", "np":"std.numpy", "graph":"plot", "spec":"spectroscopy", "vec":"science.vector", "mat":"science.matrix",
            "la":"std.linalg", "geom":"std.geometry", "chem":"composition", "cx":"science.complex"}
 
 

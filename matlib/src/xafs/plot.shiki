@@ -1,3 +1,5 @@
+import plot.plate as p
+import plot.journal as j
 import xafs
 import plot as graph
 
@@ -38,4 +40,17 @@ pub fn render_exafs_k_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result
   }
   let win = graph.curve("k (Å⁻¹)", "Window", "Taper", f.ft_obs.k, f.ft_obs.k_window)?
   graph.paper(cfg.preset, [p, win])
+}
+
+pub fn radial_panel(slot: p.Slot, title: String, r: Array[F64], obs: Array[F64], model: Array[F64], real: Array[F64], factor: F64) -> Result[String, String] {
+  let (x0, x1) = p.extent(r)?
+  let hi = p.extent(obs)?.1 * 1.18
+  let lo = p.extent(real)?.0.min(0.0) * 1.15
+  if hi <= lo || x0 >= x1 {
+    return Err("invalid EXAFS limits")
+  }
+  let m = p.frame(36.0, 18.0, slot.width - 10.0, slot.height - 26.0, x0, x1, lo, hi)
+  let mut out = p.title(slot, title) + p.axes(slot, m, j.compute_nice_ticks(x0, x1, 4, 4).step, j.compute_nice_ticks(lo, hi, 5, 4).step, "*{R} + Δ*{R} (Å)", "|χ(*{R})| (Å^{-3})")
+  out = out + p.line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), "#B6C0D1", 0.4, "2 2") + p.trace(m, r, real, "#95A7C5", 0.56, "")?
+  Ok(out + p.comparison(slot, m, r, obs, model, 0.87)? + p.text(slot.width - 14.0, 29.0, 6.2, "end", "*{R}-factor = " + j.fmt_fixed(factor, 5), slot.style.palette.text, false))
 }

@@ -10,6 +10,18 @@
 2. 本体では標準モジュール名と登録を追加します。移設した項目を `science/src` の元モジュールと `lib.shiki` から再公開し、型を二重定義しません。単体の import パスも維持します。
 3. `science/src/core_test.shiki` の数値ケースを本体でも実行します。特に桁落ち、大きな RMS、非正定値、重みの不一致、非収束を確認します。拡張側では `examples/src/imports_test.shiki` でパッケージをまたぐ型を検査します。
 
+## 描画を std に移すとき
+
+`plot` の依存は式標準だけです。`science` とは別に移設できます。
+
+1. `plot.journal` と `plot.plate` は寸法、配色、軸、残差、凡例、パネル配置を扱います。`matlib` の型、結晶投影、分野ごとの軸や物理量の選択は `matlib.<分野>.plot` に残します。
+2. `plot.export.scene` は mm で指定された用紙と pt 座標の SVG を読み、図形・文字列・画像を描画順に並べます。汎用の SVG ブラウザーを目的とせず、式が書き出す要素に限定します。`plot.export.truetype` はホストが選んだ静的 TTF のバイト列を受け取り、必要な文字の字幅と輪郭を読みます。付属の Plate Sans は同じ字体を再現するために使う OFL 1.1 のフォントです。[ライセンス](plot/FONT-LICENSE.txt) も一緒に移します。
+3. `plot.export.vector` は PDF の文字、Unicode 対応表、透明度、相互参照表と、EPS のパスを出力します。`plot.export.bitmap` は形状を RGB に描画し、PNG・TIFF・JPEG・BMP に符号化します。`plot.raster` は取得データを画像やカラーバーとして図に配置する側です。
+4. 本体 CLI に組み込むときは、既存の `publication` の検証を通した表示データを `std.plot.to_svg` に渡し、その結果を `plot.export.export_image` に渡せます。中間の SVG を省く場合も同じ座標系の `Scene` を作り、`encode` を呼びます。入力を処理する式プログラムの権限、保存先と上書きの制御、OS 書体の選択はホストの役目です。付属の `render` は `render/work/` 内での読み取りと新規作成に限定した利用例です。
+5. `plot/src/export_test.shiki` は `std.plot.publication` の実出力、異常入力、書体の読み込み、物理寸法、画像形式の再読込を検査します。`scripts/check.sh` では材料の作例を含む掲載 SVG を再生成して比較します。CLI の移行時にもこの境界をテストできます。
+
+このリポジトリでは本体の `shiki plot` の実装を変更していません。0.6.0 のホストは外部変換に依存するため、ここでは `shiki run render` を使用します。
+
 ## 採用した実装
 
 | 対象 | 判断の根拠 |

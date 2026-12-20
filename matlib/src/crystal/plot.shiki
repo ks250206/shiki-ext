@@ -1,3 +1,5 @@
+import std.bytes
+import plot.plate as plate
 import science.spatial
 import std.stats
 import std.math
@@ -27,10 +29,11 @@ impl PolyhedronSpec {
 }
 /// Orthographic projections of the three principal sections and the silhouette.
 /// The chi-square quantile is three-dimensional even for the projected outline.
-fn ellipsoid(axes: Array[(F64, vec.Vec3)], right: vec.Vec3, up: vec.Vec3, x: F64, y: F64, scale: F64, color: String) -> String {
+fn ellipsoid(axes: Array[(F64, vec.Vec3)], right: vec.Vec3, up: vec.Vec3, x: F64, y: F64, scale: F64, color: String, paint: String, occ: F64) -> String {
   let mut xx = 0.0
   let mut xy = 0.0
   let mut yy = 0.0
+  let forward = right.cross(up)
   let mut rings = ""
   let mut points: Array[(F64, F64)] = []
   for pair in axes {
@@ -45,17 +48,25 @@ fn ellipsoid(axes: Array[(F64, vec.Vec3)], right: vec.Vec3, up: vec.Vec3, x: F64
     let a = points[i]
     let b = points[(i + 1) % 3]
     let mut path: Array[String] = []
-    for k in 0..<72 {
-      let angle = math.tau() * k.to_f64() / 72.0
+    // Keep the half of the principal section whose surface normal
+    // points toward the viewer. The normal uses inverse semiaxes.
+    let other = (i + 1) % 3
+    let ca = forward.dot(axes[i].1) / axes[i].0.sqrt()
+    let cb = forward.dot(axes[other].1) / axes[other].0.sqrt()
+    if ca.hypot(cb) < 1e-10 { continue }
+    let start = cb.atan2(ca) - math.pi() * 0.5
+    for k in 0..=48 {
+      let angle = start + math.pi() * k.to_f64() / 48.0
       path = path.push(j.coord(x + a.0 * angle.cos() + b.0 * angle.sin(), y + a.1 * angle.cos() + b.1 * angle.sin()))
     }
-    rings = rings + "M" + path.join("L") + "Z"
+    rings = rings + "M" + path.join("L")
   }
   let d = (xx - yy).hypot(2.0 * xy)
   let angle = 0.5 * math.rad_to_deg((2.0 * xy).atan2(xx - yy))
   let rx = (0.5 * (xx + yy + d)).sqrt()
   let ry = (0.5 * (xx + yy - d)).max(0.0).sqrt()
-  "<g stroke='" + j.xml_escape(color) + "' fill='none'><ellipse transform='translate(" + j.coord(x, y) + ") rotate(" + j.fmt_fixed(angle, 4) + ")' rx='" + j.fmt_fixed(rx, 4) + "' ry='" + j.fmt_fixed(ry, 4) + "' stroke-width='0.65'/><path d='" + rings + "' stroke-width='0.4'/></g>"
+  let outline = tint(color, 0.46)
+  "<g class='adp' opacity='" + plate.num(occ) + "' stroke='" + outline + "'><ellipse transform='translate(" + j.coord(x, y) + ") rotate(" + j.fmt_fixed(angle, 4) + ")' rx='" + j.fmt_fixed(rx, 4) + "' ry='" + j.fmt_fixed(ry, 4) + "' fill='url(#" + paint + ")' stroke-width='0.46'/><path d='" + rings + "' fill='none' stroke-width='0.32' stroke-opacity='0.68'/></g>"
 }
 
 pub enum UnitCellBox { SingleUnitCell, SupercellBox, Both, Hidden }
@@ -69,7 +80,7 @@ pub struct CrystalPlotConfig {
 }
 impl CrystalPlotConfig {
   pub fn default() -> Self {
-    CrystalPlotConfig { title: "", unit_cell_box: SingleUnitCell, show_axes_triad: false, show_ellipsoids: false, ellipsoid_probability: 0.5, colors: [], polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 1.0, show_unit_cell: true, show_legend: true }
+    CrystalPlotConfig { title: "", unit_cell_box: SingleUnitCell, show_axes_triad: false, show_ellipsoids: false, ellipsoid_probability: 0.5, colors: [], polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 0.36, show_unit_cell: true, show_legend: true }
   }
 }
 /// Convert an azimuth/elevation in the laboratory frame to a lattice direction and up vector.
@@ -80,7 +91,7 @@ pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Res
   let u = vec.Vec3.new(-e.sin() * a.cos(), -e.sin() * a.sin(), e.cos())
   Ok((s.lattice.cart_to_frac(v)?, s.lattice.cart_to_frac(u)?))
 }
-struct Face { points: Array[vec.Vec3], color: String, opacity: F64, z: F64 }
+struct Face { shade: F64, points: Array[vec.Vec3], color: String, opacity: F64, z: F64 }
 fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], String] {
   if points.len() < 3 {
     return Ok([])
@@ -91,15 +102,15 @@ fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], S
   let mut out: Array[Face] = []
   match spatial.convex_hull_3d(points) {
     Ok(hull) => {
-      let light = vec.Vec3.new(-0.48, 0.64, 0.6)
+      let light = vec.Vec3.new(-0.42, 0.52, 0.74).normalize()?
       for f in hull.faces {
         let a = points[f.0]
         let b = points[f.1]
         let c = points[f.2]
         let n = b.sub(a).cross(c.sub(a)).normalize()?
-        if n.z <= 1e-9 { continue }
-        let opacity = spec.opacity * (0.55 + 0.45 * n.dot(light).max(0.0))
-        out = out.push(Face { points: [a, b, c], color: spec.color, opacity: opacity, z: (a.z + b.z + c.z) / 3.0 })
+        if n.z.abs() < 1e-9 { continue }
+        let shade = 0.58 + 0.52 * n.dot(light).abs()
+        out = out.push(Face { shade: shade, points: [a, b, c], color: spec.color, opacity: spec.opacity, z: (a.z + b.z + c.z) / 3.0 })
       }
     },
     Err(_) => {
@@ -107,7 +118,7 @@ fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], S
       let hull = spatial.convex_hull_2d(points.iter().map(fn(v: vec.Vec3) { vec.Vec2.new(v.x, v.y) }).collect())
       if hull.len() >= 3 {
         let poly = hull.iter().map(fn(i: Int) { points[i] }).collect()
-        out = out.push(Face { points: poly, color: spec.color, opacity: spec.opacity, z: poly[0].z })
+        out = out.push(Face { shade: 1.0, points: poly, color: spec.color, opacity: spec.opacity, z: poly[0].z })
       }
     },
   }
@@ -115,12 +126,114 @@ fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], S
 }
 struct Projected { index: Int, axes: Array[(F64, vec.Vec3)], position: vec.Vec3, element: String, occupancy: F64 }
 fn valid(a: F64, b: F64) -> Bool { a >= -20.0 && b <= 20.0 && a < b && b - a <= 12.0 }
-fn ball(x: F64, y: F64, r: F64, color: String, occ: F64) -> String {
-  "<circle cx='" + j.fmt_fixed(x, 3) + "' cy='" + j.fmt_fixed(y, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='" + j.xml_escape(color) + "' fill-opacity='" + j.fmt_fixed(occ, 4) + "' stroke='#292929' stroke-width='0.55'/>"
+fn radius(symbol: String) -> F64 {
+  match symbol {
+    "H" => 0.46,
+    "Li" => 1.15,
+    "C" => 0.77,
+    "N" => 0.75,
+    "O" => 0.73,
+    "F" => 0.71,
+    "Na" => 1.38,
+    "Mg" => 1.25,
+    "Al" => 1.15,
+    "Si" => 1.11,
+    "P" => 1.06,
+    "S" => 1.02,
+    "Cl" => 0.99,
+    "K" => 1.55,
+    "Ca" => 1.45,
+    "Ti" => 1.25,
+    "Fe" => 1.22,
+    "Mn" => 1.22,
+    "Co" => 1.20,
+    "Ni" => 1.18,
+    "Cu" => 1.22,
+    "Zn" => 1.18,
+    "Sr" => 1.55,
+    "Zr" => 1.38,
+    "Ba" => 1.65,
+    "La" => 1.58,
+    "Pb" => 1.45,
+    _ => 1.15,
+  }
+}
+fn element_color(symbol: String) -> String {
+  match symbol {
+    "H" => "#F0F0F0",
+    "Li" => "#7CC750",
+    "C" => "#4B5563",
+    "N" => "#3B82F6",
+    "O" => "#E03131",
+    "F" => "#69DB7C",
+    "Na" => "#AB5CF2",
+    "Mg" => "#2FB344",
+    "Al" => "#74A8D8",
+    "Si" => "#D99B52",
+    "P" => "#F76707",
+    "S" => "#FCC419",
+    "Cl" => "#2B8A3E",
+    "K" => "#8F40D4",
+    "Ca" => "#40C057",
+    "Ti" => "#4C8EC9",
+    "V" => "#868E96",
+    "Cr" => "#6B86C4",
+    "Mn" => "#9C7AC7",
+    "Fe" => "#D96B27",
+    "Co" => "#E86F9A",
+    "Ni" => "#40A860",
+    "Cu" => "#C87533",
+    "Zn" => "#7D80B0",
+    "Ga" => "#C28F8F",
+    "Ge" => "#668F8F",
+    "As" => "#BD80E3",
+    "Sr" => "#20C997",
+    "Y" => "#5CC8D7",
+    "Zr" => "#56B4B8",
+    "Nb" => "#4EA8C4",
+    "Sn" => "#668080",
+    "Ba" => "#1B9E4B",
+    "La" => "#45B8D8",
+    "Ce" => "#E6C77A",
+    "Pb" => "#575961",
+    "Bi" => "#9E4FB5",
+    _ => "#6C7A89",
+  }
+}
+fn tint(color: String, factor: F64) -> String {
+  if !color.starts_with("#") || color.len() != 7 {
+    return j.xml_escape(color)
+  }
+  let rgb = bytes.from_hex(color.substring(1, 7).unwrap_or("")).unwrap_or([])
+  if rgb.len() != 3 {
+    return j.xml_escape(color)
+  }
+  let values = rgb.iter().map(fn(c: Int) {
+    let x = c.to_f64()
+    let v = if factor > 1.0 { x + (255.0 - x) * (factor - 1.0) } else { factor * x }
+    v.round().to_int().unwrap_or(0).max(0).min(255)
+  }).collect()
+  "#" + bytes.hex(values).unwrap_or("000000")
+}
+fn pigment(id: String, color: String) -> String {
+  let mut svg = "<radialGradient id='" + id + "' cx='33%' cy='29%' r='74%'>"
+  for stop in [(0, 1.81), (17, 1.39), (52, 1.0), (87, 0.80), (100, 0.64)] {
+    let ink = if stop.1 == 1.0 { j.xml_escape(color) } else { tint(color, stop.1) }
+    svg = svg + "<stop offset='" + stop.0.to_string() + "%' stop-color='" + ink + "'/>"
+  }
+  svg + "</radialGradient>"
+}
+fn ball(x: F64, y: F64, r: F64, color: String, paint: String, occ: F64) -> String {
+  "<circle cx='" + plate.num(x) + "' cy='" + plate.num(y) + "' r='" + plate.num(r) + "' fill='url(#" + paint + ")' opacity='" + plate.num(occ) + "' stroke='" + tint(color, 0.42) + "' stroke-width='0.48'/>"
 }
 /// Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.
 pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String] {
   let style = graph.PlotStyle.from_preset(cfg.preset, None)
+  Ok(j.svg_begin(style) + structure_panel(s, cfg, plate.Slot.single(style))? + "</svg>")
+}
+/// Draw into a journal grid. The enclosing slot controls typography and size.
+pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate.Slot) -> Result[String, String] {
+  let style = slot.style
   let b = cfg.bounds
   if !valid(b.x_min, b.x_max) || !valid(b.y_min, b.y_max) || !valid(b.z_min, b.z_max) || !(cfg.atom_radius_scale > 0.0 && cfg.atom_radius_scale <= 3.0 && cfg.bond_cutoff >= 0.0 && cfg.bond_cutoff.is_finite()) {
     return Err("invalid structure bounds or radius")
@@ -154,10 +267,10 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
   let mut y1 = y0
   let show_unit = match cfg.unit_cell_box { SingleUnitCell => true, Both => true, _ => false }
   let corners = if cfg.show_unit_cell && show_unit { vertices.concat(unit) } else { vertices }
-  for v in corners { x0 = x0.min(v.x)
-    x1 = x1.max(v.x)
-    y0 = y0.min(v.y)
-    y1 = y1.max(v.y)
+  for v in corners { x0 = x0.min(v.x - 0.35)
+    x1 = x1.max(v.x + 0.35)
+    y0 = y0.min(v.y - 0.35)
+    y1 = y1.max(v.y + 0.35)
   }
   let mut atoms: Array[Projected] = []
   let mut symbols: Array[String] = []
@@ -166,7 +279,6 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
     let k = (end - t + 1e-7).floor().to_int().unwrap_or(-1)
     (i..=k).map(fn(n: Int) { n.to_f64() + t }).collect()
   }
-  let mut padding = 0.0
   let mut index = -1
   for atom in crystal.expand(s, crystal.expand_options())? {
     if atom.component == 0 { index += 1 }
@@ -175,14 +287,19 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
       Some(u) if cfg.show_ellipsoids => u.principal_axes(s.lattice)?,
       _ => [],
     }
-    if axes.len() == 3 { padding = padding.max(sigma * axes[2].0.sqrt()) }
+    let pad = if axes.len() == 3 { sigma * axes[2].0.sqrt() } else { 1.15 * cfg.atom_radius_scale * radius(atom.element) }
     for x in shifts(b.x_min, b.x_max, p.x) {
       for y in shifts(b.y_min, b.y_max, p.y) {
         for z in shifts(b.z_min, b.z_max, p.z) {
           if atoms.len() >= 4096 {
             return Err("crop structure to at most 4096 atoms")
           }
-          atoms = atoms.push(Projected { index: index, axes: axes, position: project(vec.Vec3.new(x, y, z)), element: atom.element, occupancy: atom.occupancy })
+          let v = project(vec.Vec3.new(x, y, z))
+          x0 = x0.min(v.x - pad)
+          x1 = x1.max(v.x + pad)
+          y0 = y0.min(v.y - pad)
+          y1 = y1.max(v.y + pad)
+          atoms = atoms.push(Projected { index: index, axes: axes, position: v, element: atom.element, occupancy: atom.occupancy })
           if !symbols.contains(atom.element) { symbols = symbols.push(atom.element) }
         }
       }
@@ -191,9 +308,7 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
   if atoms.is_empty() {
     return Err("no atoms in selected bounds")
   }
-  if symbols.len() > style.palette.series.len() {
-    return Err("too many elements for this palette")
-  }
+
   // Build the complete coordination shell before fitting the projection.
   let mut surfaces: Array[Face] = []
   for spec in cfg.polyhedra {
@@ -205,86 +320,122 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
         let v = nb.displacement_cart
         let p = center.position.add(vec.Vec3.new(v.dot(right), v.dot(up), v.dot(normal)))
         points = points.push(p)
-        x0 = x0.min(p.x)
-        x1 = x1.max(p.x)
-        y0 = y0.min(p.y)
-        y1 = y1.max(p.y)
+        x0 = x0.min(p.x - 0.25)
+        x1 = x1.max(p.x + 0.25)
+        y0 = y0.min(p.y - 0.25)
+        y1 = y1.max(p.y + 0.25)
       }
       surfaces = surfaces.concat(faces(points, spec)?)
     }
   }
-  x0 -= padding
-  y0 -= padding
-  x1 += padding
-  y1 += padding
-  let color = fn(i: Int) {
-    let mut value = style.palette.series_color(i)
-    for item in cfg.colors { if item.0 == symbols[i] { value = item.1 } }
-    value
+  let color = fn(symbol: String) {
+    for item in cfg.colors { if item.0 == symbol {
+      return item.1
+    }
+    }
+    element_color(symbol)
   }
-  let r = cfg.atom_radius_scale * (0.125 * style.height_pt / (x1 - x0).max(y1 - y0)).min(8.0).max(1.5)
-  let margin = 2.0 * r + 12.0
-  let title = if cfg.title.is_empty() { 0.0 } else { 15.0 }
-  let legend = title + if cfg.show_legend { 16.0 } else { 0.0 }
-  let scale = ((style.width_pt - margin) / (x1 - x0)).min((style.height_pt - legend - margin) / (y1 - y0))
+  let paint = fn(symbol: String) { slot.id + "-atom-" + j.xml_escape(symbol) }
+  let top = if cfg.title.is_empty() { 10.0 } else { 20.0 }
+  let bot = if cfg.show_legend { 18.0 } else { 10.0 }
+  let scale = ((slot.width - 24.0) / (x1 - x0)).min((slot.height - top - bot) / (y1 - y0))
   if !(scale > 0.0 && scale.is_finite()) {
     return Err("invalid projection")
   }
-  let sx = fn(p: vec.Vec3) { 0.5 * style.width_pt + scale * (p.x - 0.5 * (x0 + x1)) }
-  let sy = fn(p: vec.Vec3) { 0.5 * (style.height_pt + legend) - scale * (p.y - 0.5 * (y0 + y1)) }
+  let sx = fn(p: vec.Vec3) { 0.5 * slot.width + scale * (p.x - 0.5 * (x0 + x1)) }
+  let sy = fn(p: vec.Vec3) { 0.5 * (slot.height + top - bot) - scale * (p.y - 0.5 * (y0 + y1)) }
   let line = fn(p: vec.Vec3, q: vec.Vec3) { "M" + j.coord(sx(p), sy(p)) + "L" + j.coord(sx(q), sy(q)) }
-  let mut svg = j.svg_begin(style)
-  if title > 0.0 { svg = svg + j.label(style.width_pt * 0.5, 10.0, style.label_font_pt, "middle", cfg.title) }
-  for facet in surfaces.sort_by_key(fn(v: Face) { v.z }) {
+  // A cell edge can have a higher mean depth than its far endpoint.
+  // Trim it to the projected sphere instead of drawing through the atom.
+  let trim = fn(p: vec.Vec3, q: vec.Vec3) {
+    let d = q.sub(p)
+    let length = d.x.hypot(d.y)
+    let mut offset = 0.0
+    for a in atoms {
+      if a.position.distance(p) < 1e-6 && a.axes.is_empty() {
+        offset = offset.max((cfg.atom_radius_scale * radius(a.element)).max(2.2 / scale))
+      }
+    }
+    p.add(d.scale((offset / length.max(1e-10)).min(0.5)))
+  }
+  let mut svg = "<defs>"
+  for symbol in symbols { svg = svg + pigment(paint(symbol), color(symbol)) }
+  svg = svg + "</defs>"
+  if !cfg.title.is_empty() { svg = svg + plate.title(slot, cfg.title) }
+  let mut layers: Array[(F64, String)] = []
+  for facet in surfaces {
     let coords = facet.points.iter().map(fn(p: vec.Vec3) { j.coord(sx(p), sy(p)) }).collect()
-    let ink = j.xml_escape(facet.color)
-    svg = svg + "<path d='M" + coords.join("L") + "Z' stroke='" + ink + "' stroke-width='0.5' fill='" + ink + "' fill-opacity='" + j.fmt_fixed(facet.opacity, 3) + "'/>"
+    let ink = tint(facet.color, facet.shade)
+    layers = layers.push((facet.z, "<path class='facet' data-color='" + j.xml_escape(facet.color) + "' d='M" + coords.join("L") + "Z' stroke='" + tint(facet.color, 0.48) + "' stroke-width='0.42' fill='" + ink + "' fill-opacity='" + plate.num(facet.opacity) + "'/>"))
   }
   if cfg.show_unit_cell {
     for outer in [false, true] {
       let draw = match cfg.unit_cell_box { SingleUnitCell => !outer, SupercellBox => outer, Both => true, Hidden => false }
       if !draw { continue }
       let v = if outer { vertices } else { unit }
-      let mut box = ""
+      let mut back = 0
+      for k in 1..<8 { if v[k].z < v[back].z { back = k } }
       for i in 0..<8 {
-        for step in [1, 2, 4] { if (i / step) % 2 == 0 { box = box + line(v[i], v[i + step]) } }
+        for step in [1, 2, 4] {
+          if (i / step) % 2 != 0 { continue }
+          let k = i + step
+          let hidden = i == back || k == back || (outer && cfg.unit_cell_box == Both)
+          let stroke = if hidden { " stroke='#94A3B8' stroke-dasharray='2.5,2'" } else { " stroke='#334155'" }
+          layers = layers.push(((v[i].z + v[k].z) / 2.0, "<path d='" + line(trim(v[i], v[k]), trim(v[k], v[i])) + "' fill='none' stroke-width='0.65'" + stroke + "/>"))
+        }
       }
-      let dash = match cfg.unit_cell_box { Both if outer => " stroke-dasharray='3,2'", _ => "" }
-      svg = svg + "<path d='" + box + "' fill='none' stroke='#555' stroke-width='0.6'" + dash + "/>"
-    }
-  }
-  if cfg.show_axes_triad {
-    let origin = style.height_pt - 29.0
-    for pair in [(unit[4], "a"), (unit[2], "b"), (unit[1], "c")] {
-      let v = pair.0.normalize()?
-      if v.x.hypot(v.y) < 0.05 { continue }
-      svg = svg + "<path d='M" + j.coord(29.0, origin) + "L" + j.coord(29.0 + 14.0 * v.x, origin - 14.0 * v.y) + "' stroke='#222' stroke-width='0.8'/>" + j.label(29.0 + 24.0 * v.x, origin + 2.0 - 24.0 * v.y, style.label_font_pt, "middle", pair.1)
     }
   }
   if cfg.bond_cutoff > 0.0 {
-    let mut bonds: Array[String] = []
+    let width = plate.num((0.09 * scale).max(1.1).min(2.6))
     for i in 0..<atoms.len() {
       for k in (i + 1)..<atoms.len() {
         let a = atoms[i]
         let c = atoms[k]
         if cfg.hetero_bonds_only && a.element == c.element { continue }
         let distance = a.position.distance(c.position)
-        if distance > 1e-6 && distance <= cfg.bond_cutoff { bonds = bonds.push(line(a.position, c.position)) }
+        if distance <= 1e-6 || distance > cfg.bond_cutoff { continue }
+        let mid = a.position.add(c.position).scale(0.5)
+        for end in [a, c] {
+          let z = end.position.z.min(mid.z) - 0.02
+          layers = layers.push((z, "<path d='" + line(end.position, mid) + "' stroke='" + tint(color(end.element), 0.87) + "' stroke-width='" + width + "'/>"))
+        }
       }
     }
-    svg = svg + "<path d='" + bonds.join("") + "' fill='none' stroke='#93979B' stroke-width='1.35'/>"
   }
-  for a in atoms.sort_by_key(fn(item: Projected) { item.position.z }) {
-    let mut index = 0
-    while symbols[index] != a.element { index += 1 }
-    if !a.axes.is_empty() { svg = svg + ellipsoid(a.axes, right, up, sx(a.position), sy(a.position), sigma * scale, color(index)) }
-    svg = svg + ball(sx(a.position), sy(a.position), r, color(index), a.occupancy)
+  for a in atoms {
+    let r = (cfg.atom_radius_scale * radius(a.element) * scale).max(2.2)
+    let p = a.position
+    let ink = color(a.element)
+    let id = paint(a.element)
+    let node = if a.axes.is_empty() { ball(sx(p), sy(p), r, ink, id, a.occupancy) } else {
+      ellipsoid(a.axes, right, up, sx(p), sy(p), sigma * scale, ink, id, a.occupancy)
+    }
+    let mut depth = p.z
+    if !a.axes.is_empty() {
+      // A face terminates at the ligand. Its outline must not cut
+      // through the interior of that ligand's probability surface.
+      for face in surfaces {
+        if face.points.iter().any(fn(v: vec.Vec3) { p.distance(v) < 1e-6 }) { depth = depth.max(face.z + 1e-6) }
+      }
+    }
+    layers = layers.push((depth, node))
   }
-  if cfg.show_legend {
-    for i in 0..<symbols.len() {
-      let x = style.width_pt * 0.5 + (i.to_f64() - symbols.len().to_f64() * 0.5) * 25.0 + 4.0
-      svg = svg + ball(x, title + 8.0, 3.0, color(i), 1.0) + j.label(x + 6.0, title + 10.5, style.label_font_pt, "start", symbols[i])
+  svg = svg + layers.sort_by_key(fn(item: (F64, String)) { item.0 }).iter().map(fn(item: (F64, String)) { item.1 }).collect().join("")
+  if cfg.show_axes_triad {
+    let origin = slot.height - 24.0
+    for pair in [(unit[4], "a", "#DC2626"), (unit[2], "b", "#16A34A"), (unit[1], "c", "#2563EB")] {
+      let v = pair.0.normalize()?
+      if v.x.hypot(v.y) < 0.05 { continue }
+      svg = svg + "<path d='M" + j.coord(22.0, origin) + "L" + j.coord(22.0 + 14.0 * v.x, origin - 14.0 * v.y) + "' stroke='" + pair.2 + "' stroke-width='1.1'/>" + plate.text(22.0 + 21.0 * v.x, origin + 2.0 - 21.0 * v.y, style.annotation_font_pt, "middle", "*{" + pair.1 + "}", style.palette.text, true)
     }
   }
-  Ok(svg + "</svg>")
+  if cfg.show_legend {
+    let y = slot.height - 10.0
+    for i in 0..<symbols.len() {
+      let x = slot.width * 0.5 + (i.to_f64() - symbols.len().to_f64() * 0.5) * 25.0 + 4.0
+      svg = svg + ball(x, y, 3.2, color(symbols[i]), paint(symbols[i]), 1.0) + j.label(x + 6.0, y + 2.5, style.legend_font_pt, "start", symbols[i])
+    }
+  }
+  Ok(svg)
 }

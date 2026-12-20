@@ -1,0 +1,29 @@
+# moonMatlib の論文図を式で再現する
+
+リポジトリのルートで実行します。式 CLI 0.6.0 だけを使います。出力先のファイルは新規作成です。
+
+```sh
+shiki run manual -- rietveld_xps > render/work/p25.svg
+shiki run manual -- crystal_tem_pdf > render/work/crystal.svg
+shiki run manual -- characterization_suite > render/work/suite.svg
+shiki run render --policy render/files.json -- p25.svg p25.pdf
+shiki run render --policy render/files.json -- crystal.svg crystal.png --dpi 600
+shiki run render --policy render/files.json -- suite.svg suite.tiff --dpi 600
+```
+
+| 図 | 実寸 | パネル |
+| --- | --- | --- |
+| [rietveld_xps](../docs/public/rietveld_xps.svg) | 183 × 88 mm | P25 の二相 Rietveld 解析、Ti 2p の XPS |
+| [crystal_tem_pdf](../docs/public/crystal_tem_pdf.svg) | 183 × 152 mm | アナターゼ、Si の制限視野電子回折、ステレオ投影、ルチルの原子対分布 |
+| [characterization_suite](../docs/public/characterization_suite.svg) | 183 × 122 mm | EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン |
+
+## 数値の由来
+
+すべて合成データです。参照は [moonMatlib 0.4.0 の examples/pub_figure](https://github.com/ks250206/moonMatlib/blob/0aaf477ba168da736c3f9a8d1c69daa60fda5dad/examples/pub_figure/main.mbt)（MIT、© 2026 ks250206）です。
+
+- XRD、XPS、EXAFS、XRR、EIS、ラマンは描画を同じ条件で比較するため、参照例で計算した観測値、モデル、ピーク、統計量を [data.shiki](src/data.shiki) に固定しました。元の図の座標や画像は読み込みません。これら6件のフィットの再実行やソルバー精度の比較は行いません。
+- XRD の統計量の順は Rwp、Rp、χ²、ゼロ点シフトです。XPS の成分は背景を除いた強度、パラメーターは結合エネルギーと面積です。EIS の縦軸は負の虚部です。EXAFS の振幅は上記コミットで得られた値を使い、旧マニュアルの目盛りに合わせる再規格化は行っていません。
+- 結晶、電子回折、ステレオ投影、原子対分布、逆格子マップ、AFM は [main.shiki](src/main.shiki) の構造や計算条件から式で生成します。原子対分布では Ti⁴⁺ と O²⁻ の散乱因子を使います。
+- 全パネルを式で描画します。暗視野の注記は白に近い色で表示し、ピーク名が曲線に重なる場合はラベルの位置を動かします。画像としての完全一致を目的とするテストは、式が生成した SVG と掲載版の間で行います。
+
+変換とフォント指定の詳細は[図のガイド](../docs/src/content/docs/guide/plot.md)にあります。

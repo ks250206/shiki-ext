@@ -685,7 +685,7 @@ pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPatter
   let mut sum = 0.0
   for site in s.sites {
     let mut power = 0.0
-    for component in site.occupancies { power += crystal.lookup_form_factor(component.species.element.symbol)?.eval(0.0)? * component.occupancy }
+    for component in site.occupancies { power += crystal.species_form_factor(component.species)?.eval(0.0)? * component.occupancy }
     let displacement = crystal.b_iso_to_u_iso(site.b_iso)
     let mut mult = 0.0
     for atom in atoms { if atom.label == site.label && atom.component == 0 { mult += 1.0 } }

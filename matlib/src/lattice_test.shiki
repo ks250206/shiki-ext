@@ -77,6 +77,8 @@ import tem.plot as diffraction
   let cfg = structure.CrystalPlotConfig { title: "C", unit_cell_box: structure.Both, show_axes_triad: true, show_ellipsoids: true, ellipsoid_probability: 0.5, colors: [], polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: structure.FractionalBounds.repeat(2, 1, 1), view_along: vec.Vec3.unit_z(), up_along: vec.Vec3.unit_y(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 0.36, show_unit_cell: true, show_legend: true }
   let svg = structure.render_crystal_structure_svg(s, cfg)?
   assert svg.split("<ellipse").len() == 3 && svg.contains("stroke-dasharray")
+  assert svg.split("class='adp'").len() == 3 && svg.contains("fill='url(#single-atom-C)")
+  assert svg.split("<circle").len() == 2
   Ok(())
 }
 
@@ -150,5 +152,13 @@ import tem.plot as diffraction
     sites += positions.len()
   }
   assert sites == 3467 && operations == 7388
+  Ok(())
+}
+
+@test fn ionic_pdf_weights() -> Result[Unit, String] {
+  let ti = cell.species_form_factor(cell.Species.parse("Ti4+")?)?
+  let o = cell.species_form_factor(cell.Species.parse("O2-")?)?
+  assert (ti.eval(0.0)? - 18.0).abs() < 0.05 && (o.eval(0.0)? - 10.0).abs() < 0.05
+  assert (cell.lookup_form_factor("Ti")?.eval(0.0)? - 22.0).abs() < 0.05
   Ok(())
 }

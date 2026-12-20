@@ -1,3 +1,5 @@
+import plot.plate as p
+import plot.journal as j
 import plot.raster
 import plot as graph
 import xrd
@@ -115,4 +117,104 @@ pub fn plot_xrd_stack_svg(scans: Array[XrdStackSeries], offset: F64, cfg: XrdPlo
   }
   let p = graph.FigurePanel.new(graph.auto_panel("2θ (°)", "Intensity + offset", data, false, false)?)?.with_legend(cfg.show_legend)
   graph.compose_figure_svg([p], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}
+
+pub struct BraggRow {
+  pub name: String, pub mass_pct: F64, pub angles: Array[F64], pub intensities: Array[F64], pub labels: Array[String],
+}
+/// Plot counts, phase markers, strongest separated reflections and signed residual.
+pub fn rietveld_panel(slot: p.Slot, title: String, raw: p.Profile, rows: Array[BraggRow], shift: F64, rwp: F64, rp: F64, chi2: F64) -> Result[String, String] {
+  let a = raw.scaled(0.001)?
+  let pal = slot.style.palette
+  let (xmin, xmax) = p.extent(a.x)?
+  let ymax = p.extent(a.observed)?.1.max(p.extent(a.model)?.1) * 1.17
+  let bottom = slot.height * 0.78 - 17.0
+  let b = bottom - 3.6 - 7.0 * rows.len().to_f64()
+  if xmax <= xmin || ymax <= 0.0 || b < 75.0 {
+    return Err("invalid Rietveld dimensions")
+  }
+  let m = p.frame(39.5, 8.0, slot.width - 9.0, b, xmin, xmax, 0.0, ymax)
+  let x = slot.width - 27.0
+  let dx = j.compute_nice_ticks(xmin, xmax, 4, 4).step
+  let mut out = p.axes(slot, m, dx, j.compute_nice_ticks(0.0, ymax, 6, 4).step, "", "Intensity (×10^{3} counts)") + p.text(45.0, 21.5, 9.0, "start", title, pal.text, true)
+  out = out + p.trace(m, a.x, a.background, pal.baseline, 0.8, "2 2")? + p.comparison(slot, m, a.x, a.observed, a.model, 0.94)?
+  out = out + a.residual(slot, m, dx, "2θ (degrees)", "Y_{obs} − Y_{calc}")? + p.line(m.left, b, m.left, bottom, pal.frame, 0.75, "") + p.line(m.left + m.width, b, m.left + m.width, bottom, pal.frame, 0.75, "")
+  let mut yy = 19.5
+  for name in ["*{Y}_{obs}", "*{Y}_{calc}", "Background"] {
+    out = out + p.text(x, yy, 7.0, "end", name, pal.text, false)
+    if yy < 20.0 { out = out + "<circle cx='" + p.num(x + 8.0) + "' cy='" + p.num(yy - 2.0) + "' r='1.35' stroke='" + pal.obs + "' stroke-width='0.6' fill='none'/>" }
+    else { out = out + p.line(x + 3.0, yy - 2.0, x + 13.0, yy - 2.0, if yy < 30.0 { pal.calc } else { pal.baseline }, 0.95, if yy < 30.0 { "" } else { "2 2" }) }
+    yy += 9.4
+  }
+  let mut peaks: Array[(F64, F64, String, String)] = []
+  for i in 0..<rows.len() {
+    let row = rows[i]
+    let ink = pal.series_color(i)
+    let y = b + 3.0 + 7.0 * i.to_f64()
+    out = out + p.text(x, yy, 7.0, "end", row.name + " (" + j.fmt_fixed(row.mass_pct, 1) + " wt.%)", ink, true)
+    for d in [6.0, 10.0] { out = out + p.line(x + d, yy - 4.5, x + d, yy + 0.5, ink, 0.85, "") }
+    yy += 9.4
+    if row.angles.len() != row.intensities.len() || row.angles.len() != row.labels.len() {
+      return Err("inconsistent Bragg row")
+    }
+    for k in 0..<row.angles.len() {
+      let angle = row.angles[k] + shift
+      if angle < xmin || angle > xmax { continue }
+      let u = m.sx(angle)
+      out = out + p.line(u, y, u, y + 4.5, ink, 0.72, "")
+      peaks = peaks.push((angle, row.intensities[k], row.labels[k], ink))
+    }
+  }
+  out = out + p.text(x + 12.0, yy, 6.5, "end", "*{R}_{wp} = " + j.fmt_fixed(rwp, 2) + "%, *{R}_{p} = " + j.fmt_fixed(rp, 2) + "%", pal.muted, false) + p.text(x + 12.0, yy + 8.0, 6.5, "end", "χ^{2} = " + j.fmt_fixed(chi2, 2), pal.muted, false)
+  let mut used: Array[F64] = []
+  for peak in peaks.sort_by_key(fn(v: (F64, F64, String, String)) { -v.1 }) {
+    let u = m.sx(peak.0)
+    let mut skip = u < m.left + 15.0 || u > m.left + m.width - 15.0
+    for last in used { if (u - last).abs() < 15.0 { skip = true } }
+    if skip { continue }
+    let mut v = b
+    for i in 0..<a.x.len() { if (a.x[i] - peak.0).abs() < 0.26 { v = v.min(m.sy(a.model[i])) } }
+    out = out + p.text(if v < 32.0 { u + 11.0 } else { u }, if v < 32.0 { v + 10.0 } else { v - 3.5 }, 6.35, "middle", peak.2, peak.3, true)
+    used = used.push(u)
+    if used.len() == 6 { break }
+  }
+  Ok(out)
+}
+pub fn pdf_panel(slot: p.Slot, title: String, pattern: xrd.PdfPattern, qmax: F64, distances: Array[(F64, String)]) -> Result[String, String] {
+  let pal = slot.style.palette
+  let (lo, hi) = p.extent(pattern.g_of_r)?
+  let (a, b) = p.extent(pattern.r)?
+  if hi <= lo || b <= a {
+    return Err("degenerate PDF")
+  }
+  let m = p.frame(36.0, 18.0, slot.width - 10.0, slot.height - 26.0, a, b, lo - 0.12 * (hi - lo), hi + 0.16 * (hi - lo))
+  let mut out = p.title(slot, title) + p.axes(slot, m, j.compute_nice_ticks(a, b, 4, 4).step, j.compute_nice_ticks(m.y.low, m.y.high, 4, 4).step, "*{r} (Å)", "*{G}(*{r}) (Å^{-2})")
+  if lo < 0.0 && hi > 0.0 { out = out + p.line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), "#C9D3DF", 0.55, "3 3") }
+  for pair in distances {
+    let x = m.sx(pair.0)
+    out = out + p.line(x, m.top, x, m.top + m.height, "#EE9382", 0.6, "2 2") + p.text(x + 2.0, 29.0, 6.4, "start", pair.1, pal.text, false)
+  }
+  Ok(out + p.text(slot.width - 15.0, 29.0, 6.4, "end", "*{Q}_{max} = " + j.fmt_fixed(qmax, 0) + " Å^{-1}", pal.text, false) + p.trace(m, pattern.r, pattern.g_of_r, pal.residual, 0.95, "")?)
+}
+
+pub fn strain_panel(slot: p.Slot, title: String, data: xrd.RsmMap, strain: xrd.EpitaxialStrainResult) -> Result[String, String] {
+  let (x0, x1) = p.extent(data.qx)?
+  let (z0, z1) = p.extent(data.qz)?
+  if x0 >= x1 || z0 >= z1 || data.intensity.len() != data.nx() * data.nz() {
+    return Err("invalid reciprocal grid")
+  }
+  let mut logs: Array[F64] = []
+  for i in 0..<data.nz() {
+    for k in 0..<data.nx() { logs = logs.push(data.intensity[(data.nz() - 1 - i) * data.nx() + k].max(1e-12).ln() / 10.0.ln()) }
+  }
+  let (lo, hi) = p.extent(logs)?
+  let stops = ["000004", "210C4A", "5A126E", "932667", "CC4148", "F57D15", "FCCB4E", "FCFFA4"]
+  let m = p.frame(36.0, 18.0, slot.width - 34.0, slot.height - 26.0, x0, x1, z0, z1)
+  let mut out = p.title(slot, title) + raster.cells(data.nx(), data.nz(), logs, m.rect(), stops, lo, hi)?
+  out = out + raster.scale_bar(m.left + m.width + 5.0, m.top, m.height, stops, j.fmt_fixed(lo, 1), j.fmt_fixed(hi, 1))?
+  for item in [(strain.pseudomorphic_line, "#FFEAC0"), (strain.relaxed_line, "#46BFF3")] {
+    let (a, b) = item.0
+    out = out + p.line(m.sx(a.0), m.sy(a.1), m.sx(b.0), m.sy(b.1), item.1, 0.8, "2 2")
+  }
+  Ok(out + p.axes(slot, m, j.compute_nice_ticks(x0, x1, 4, 4).step, j.compute_nice_ticks(z0, z1, 5, 4).step, "*{Q}_{x} (Å^{-1})", "*{Q}_{z} (Å^{-1})"))
 }

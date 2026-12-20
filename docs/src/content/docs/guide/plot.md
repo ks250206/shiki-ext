@@ -59,19 +59,67 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ### ベクトル形式と 600 dpi の画像
 
-SVG の生成は式だけで完結します。次の変換には Python 3 と Inkscape 1.2 以降、ビットマップには Pillow を使います。リポジトリのルートで実行します。
+`plot.export` は SVG から PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列を式だけで作ります。次の例ではリポジトリのルートで実行します。`render/files.json` は `render/work/` 内での読み取りと新規作成だけを許可します。既存ファイルを上書きする場合は、保存先を変えるか、以前のファイルを退避してください。
 
 ```sh
-shiki run paper > raman.svg
-python3 plot/export.py raman.svg raman.pdf
-python3 plot/export.py raman.svg raman.eps
-python3 plot/export.py raman.svg raman.tiff --dpi 600
-python3 plot/export.py raman.svg raman.png --dpi 600
+shiki run paper > render/work/raman.svg
+shiki run render --policy render/files.json -- raman.svg raman.pdf
+shiki run render --policy render/files.json -- raman.svg raman.eps
+shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
+shiki run render --policy render/files.json -- raman.svg raman.png --dpi 600
 ```
 
-PDF では文字を保持します。Arial がない環境では代替フォントを使うため、最終寸法で文字の欠けや重なりを確認してください。EPS では半透明部分が画像化される場合があります。AFM・SEM の `paper` が埋め込む画像の解像度は取得時の画素数で決まります。出力 dpi を上げても測定の空間分解能は上がりません。
+```shiki
+import plot
+import plot.export as ex
 
-`plot.export` からバイト列を取得する場合は、[式のホスト設定](https://ks250206.github.io/shiki-lang/guide/async/) で実行ファイルと引数を限定して許可します。標準入力は 64 KiB までで、出力にも受信量の制約があります。大きい図はファイル変換を使います。`python3 scripts/check_print.py` は Poppler も使い、作例の用紙寸法、フォント埋め込み、文字の抽出、画像の解像度、式からの PDF 変換を検査します。
+fn main() -> Result[Unit, String] effects { Console } {
+  let panel = plot.curve("Time (s)", "Signal", "Fit", [0.0, 1.0], [1.0, 2.0])?
+  let svg = plot.paper(plot.JournalPreset.NatureSingle, [panel])?
+  let pdf = ex.export_pdf(svg)?
+  println(pdf.slice(0, 4).unwrap_or([]))
+  Ok(())
+}
+```
+```text
+[37, 80, 68, 70]
+```
+
+### 投稿先に合わせて書体を指定する
+
+PDF は文字と Unicode 対応表を保持し、既定で Plate Sans の通常体・太字を埋め込みます。Liberation Sans をもとにした [OFL 1.1 のサブセット](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/plot/FONT-LICENSE.txt) です。SVG の `font_family` は閲覧時の指定です。変換時の書体は次の方法で選べます。
+
+OS にある埋め込み可能な静的 TrueType フォントを `render/work/Regular.ttf` と `render/work/Bold.ttf` に用意します。通常体だけなら `--bold` を省略すると両方に同じ書体を使います。
+
+```sh
+shiki run render --policy render/files.json -- raman.svg font.pdf --font Regular.ttf --bold Bold.ttf
+```
+
+アプリで選んだフォントは `ex.export_with_fonts(svg, ex.Pdf, 600, regular, bold)?` にバイト列で渡せます。指定したフォントは PDF に全体を埋め込むので、利用条件を確認してください。対応範囲は単体の静的 TTF、Unicode の基本多言語面、横書きの単純な文字配置です。TTC・CFF・可変フォントや複雑な文字組みは未対応です。必要な字形がなければエラーになります。既定書体は日本語を含まないため、日本語ラベルには対応する TTF を指定してください。
+
+### 変換できる図
+
+`paper`、`plate.compose`、`std.plot.to_svg(publication_json)` が出力する、幅と高さが mm、原点がゼロで座標が pt の SVG に対応します。直線・折れ線、楕円、結晶の陰影、注記、上下付き文字、埋め込み PNG を扱います。外部画像、スクリプト、CSS、汎用 SVG エディターの任意のパスや変形には対応しません。自分で生成した信頼できる図と書体を使ってください。
+
+- PDF は線と文字をベクターで保存し、透明度を保持します。EPS は文字を輪郭に変換し、透明色を白地に合成します。重なった半透明面は PDF を推奨します。
+- PNG・TIFF は RGB の可逆圧縮です。既定は 600 dpi で、72〜2400 dpi、最大 2400 万画素です。入力 SVG は 8 MiB、付属のファイル設定では各出力は 16 MiB までです。非圧縮 BMP は特にサイズに注意してください。測定画像を拡大しても元の空間分解能は上がりません。
+- 旧 `Renderer` と外部変換用スクリプトは廃止しました。バイト列の生成にはプロセス起動権限や `await` は不要です。
+
+## moonMatlib の図を再現する
+
+[作例のコードと数値の出典](https://github.com/ks250206/shiki-ext/tree/codex/scientific-libraries/manual) に従い、3図を 183 mm 幅で組版しました。すべて合成データです。XRD、XPS、EXAFS、XRR、EIS、ラマンは描画を比較するために参照例の数値を固定し、残りの6パネルは式で計算しています。EXAFS は参照コード 0aaf477 の振幅を採用しており、旧掲載図と縦軸の値が異なります。
+
+```sh
+shiki run manual -- rietveld_xps > render/work/p25.svg
+shiki run manual -- crystal_tem_pdf > render/work/crystal.svg
+shiki run manual -- characterization_suite > render/work/suite.svg
+```
+
+<img src="../../rietveld_xps.svg" alt="P25 Rietveld refinement and Ti 2p XPS" />
+
+<img src="../../crystal_tem_pdf.svg" alt="Anatase, Si SAED, stereogram and rutile pair distribution" />
+
+<img src="../../characterization_suite.svg" alt="EXAFS, XRR, RSM, AFM, EIS and Raman" />
 
 ## 回折幅から描く
 

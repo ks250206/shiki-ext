@@ -251,6 +251,12 @@ pub fn paper(im: afm.AfmImage, cfg: AfmPlotConfig, preset: plot.JournalPreset) -
 pub fn line_profile(line: afm.LineProfile) -> Result[plot.Panel, String]
 ```
 
+### `height_panel`
+
+```shiki
+pub fn height_panel(slot: plot.plate.Slot, title: String, im: afm.AfmImage) -> Result[String, String]
+```
+
 ## `matlib.afm.plot.AfmPlotConfig`
 
 ### `default`
@@ -1055,6 +1061,15 @@ shifts and the conventional-cell conversion of common cubic primitives.
 pub fn detect_space_group(s: Structure, tol: F64) -> Result[SymmetryDataset, String]
 ```
 
+### `species_form_factor`
+
+Prefer tabulated ionic scattering factors, falling back to the neutral
+atom only if the table lacks this charge state.
+
+```shiki
+pub fn species_form_factor(species: Species) -> Result[FormFactorCoeffs, String]
+```
+
 ## `matlib.crystal.Amplitude`
 
 ### `intensity`
@@ -1685,6 +1700,14 @@ Orthographic projection along a direct-lattice direction. Bonds use a geometric 
 pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String]
 ```
 
+### `structure_panel`
+
+Draw into a journal grid. The enclosing slot controls typography and size.
+
+```shiki
+pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate.Slot) -> Result[String, String]
+```
+
 ## `matlib.crystal.plot.CrystalPlotConfig`
 
 ### `default`
@@ -2295,6 +2318,14 @@ pub fn nyquist_figure(s: eis.Spectrum) -> Result[plot.FigurePanel, String]
 
 ```shiki
 pub fn render_eis_nyquist_svg(s: eis.Spectrum, model: Option[eis.Spectrum], cfg: EisPlotConfig) -> Result[String, String]
+```
+
+### `nyquist_panel`
+
+Equal scales preserve the shape of the impedance arcs. Supply −Im(Z) on y.
+
+```shiki
+pub fn nyquist_panel(slot: plot.plate.Slot, title: String, x: Array[F64], y: Array[F64], u: Array[F64], v: Array[F64]) -> Result[String, String]
 ```
 
 ## `matlib.eis.plot.EisPlotConfig`
@@ -3403,6 +3434,12 @@ pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array
 pub fn render_raman_svg(s: raman.RamanSpectrum, result: raman.RamanFitResult, cfg: RamanPlotConfig) -> Result[String, String]
 ```
 
+### `component_panel`
+
+```shiki
+pub fn component_panel(slot: plot.plate.Slot, title: String, x: Array[F64], obs: Array[F64], fit: Array[F64], components: Array[(String, F64, Array[F64])]) -> Result[String, String]
+```
+
 ## `matlib.raman.plot.RamanPlotConfig`
 
 ### `default`
@@ -4387,6 +4424,18 @@ pub fn render_saed_svg(pattern: tem.SaedPattern, cfg: SaedPlotConfig) -> Result[
 pub fn render_stereogram_svg(p: tem.Stereogram, cfg: StereogramPlotConfig) -> Result[String, String]
 ```
 
+### `diffraction_panel`
+
+```shiki
+pub fn diffraction_panel(slot: plot.plate.Slot, title: String, pattern: tem.SaedPattern, limit: Int) -> Result[String, String]
+```
+
+### `pole_panel`
+
+```shiki
+pub fn pole_panel(slot: plot.plate.Slot, title: String, projection: tem.Stereogram) -> Result[String, String]
+```
+
 ## `matlib.tem.plot.SaedPlotConfig`
 
 ### `default`
@@ -5315,6 +5364,12 @@ pub fn render_exafs_r_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result
 pub fn render_exafs_k_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
 ```
 
+### `radial_panel`
+
+```shiki
+pub fn radial_panel(slot: plot.plate.Slot, title: String, r: Array[F64], obs: Array[F64], model: Array[F64], real: Array[F64], factor: F64) -> Result[String, String]
+```
+
 ## `matlib.xafs.plot.XafsPlotConfig`
 
 ### `default`
@@ -5740,6 +5795,12 @@ pub fn photon_energy_ev(self: Self) -> F64
 pub struct XpsPlotConfig { pub preset: plot.JournalPreset, pub show_legend: Bool, pub show_stats: Bool, pub max_points: Int }
 ```
 
+### `PeakLayer`
+
+```shiki
+pub struct PeakLayer { pub label: String, pub center: F64, pub area: F64, pub component: Array[F64] }
+```
+
 ### `spectrum`
 
 Reverse the binding energy axis regardless of acquisition order.
@@ -5772,6 +5833,14 @@ pub fn paper(result: xps.XpsFit, preset: plot.JournalPreset) -> Result[String, S
 
 ```shiki
 pub fn plot_xps_svg(result: xps.XpsFit, cfg: XpsPlotConfig) -> Result[String, String]
+```
+
+### `component_panel`
+
+Components are intensities above the supplied background on the acquisition grid.
+
+```shiki
+pub fn component_panel(slot: plot.plate.Slot, title: String, raw: plot.plate.Profile, peaks: Array[PeakLayer], r2: F64, method: String) -> Result[String, String]
 ```
 
 ## `matlib.xps.plot.XpsPlotConfig`
@@ -6650,6 +6719,14 @@ pub struct XrdPlotConfig { pub preset: plot.JournalPreset, pub show_legend: Bool
 pub struct XrdStackSeries { pub name: String, pub x: Array[F64], pub y: Array[F64] }
 ```
 
+### `BraggRow`
+
+```shiki
+pub struct BraggRow {
+  pub name: String, pub mass_pct: F64, pub angles: Array[F64], pub intensities: Array[F64], pub labels: Array[String],
+}
+```
+
 ### `williamson_hall`
 
 Plot the fitted data and signed residuals in the regression coordinates.
@@ -6716,6 +6793,26 @@ pub fn plot_rietveld_svg(result: xrd.RietveldResult, cfg: XrdPlotConfig) -> Resu
 
 ```shiki
 pub fn plot_xrd_stack_svg(scans: Array[XrdStackSeries], offset: F64, cfg: XrdPlotConfig) -> Result[String, String]
+```
+
+### `rietveld_panel`
+
+Plot counts, phase markers, strongest separated reflections and signed residual.
+
+```shiki
+pub fn rietveld_panel(slot: plot.plate.Slot, title: String, raw: plot.plate.Profile, rows: Array[BraggRow], shift: F64, rwp: F64, rp: F64, chi2: F64) -> Result[String, String]
+```
+
+### `pdf_panel`
+
+```shiki
+pub fn pdf_panel(slot: plot.plate.Slot, title: String, pattern: xrd.PdfPattern, qmax: F64, distances: Array[(F64, String)]) -> Result[String, String]
+```
+
+### `strain_panel`
+
+```shiki
+pub fn strain_panel(slot: plot.plate.Slot, title: String, data: xrd.RsmMap, strain: xrd.EpitaxialStrainResult) -> Result[String, String]
 ```
 
 ## `matlib.xrd.plot.PdfBondMarker`
@@ -7012,6 +7109,12 @@ pub fn profile(s: xrr.SldProfile) -> Result[plot.Panel, String]
 
 ```shiki
 pub fn render_xrr_svg(f: xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Result[String, String]
+```
+
+### `reflectivity_panel`
+
+```shiki
+pub fn reflectivity_panel(slot: plot.plate.Slot, title: String, q: Array[F64], obs: Array[F64], model: Array[F64], z: Array[F64], sld: Array[F64]) -> Result[String, String]
 ```
 
 ## `matlib.xrr.plot.XrrPlotConfig`

@@ -13,62 +13,287 @@ description: plot · 公開定数・型・関数のシグネチャ。
 pub enum ExportFormat { Svg, Pdf, Eps, Png, Tiff, Jpeg, Bmp }
 ```
 
-### `Renderer`
-
-Absolute paths to Python and the bundled plot/export.py. Requires an exact host policy grant.
+### `format`
 
 ```shiki
-pub struct Renderer { pub python: String, pub helper: String }
+pub fn format(path: String) -> Result[ExportFormat, String]
+```
+
+### `encode`
+
+```shiki
+pub fn encode(page: plot.export.scene.Scene, kind: ExportFormat, dpi: Int) -> Result[Array[Int], String]
 ```
 
 ### `export_image`
 
-Binary export through Inkscape. For SVGs over the host's stdin limit use the file CLI.
+Export trusted SVG from plot.paper, plot.plate or std.plot.publication using only Shiki.
 
 ```shiki
-pub async fn export_image(renderer: Renderer, svg: String, format: ExportFormat, dpi: Int) -> Result[Array[Int], String] effects { Async, Process }
-```
-
-### `export_pdf`
-
-```shiki
-pub async fn export_pdf(renderer: Renderer, svg: String) -> Result[Array[Int], String] effects { Async, Process }
-```
-
-### `export_eps`
-
-```shiki
-pub async fn export_eps(renderer: Renderer, svg: String) -> Result[Array[Int], String] effects { Async, Process }
-```
-
-### `export_png`
-
-```shiki
-pub async fn export_png(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process }
-```
-
-### `export_tiff`
-
-```shiki
-pub async fn export_tiff(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process }
-```
-
-### `export_jpeg`
-
-```shiki
-pub async fn export_jpeg(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process }
-```
-
-### `export_bmp`
-
-```shiki
-pub async fn export_bmp(renderer: Renderer, svg: String, dpi: Int) -> Result[Array[Int], String] effects { Async, Process }
+pub fn export_image(svg: String, kind: ExportFormat, dpi: Int) -> Result[Array[Int], String]
 ```
 
 ### `rasterize_svg`
 
 ```shiki
-pub async fn rasterize_svg(renderer: Renderer, svg: String, dpi: Int) -> Result[image.Image, String] effects { Async, Process }
+pub fn rasterize_svg(svg: String, dpi: Int) -> Result[std.image.Image, String]
+```
+
+### `export_pdf`
+
+```shiki
+pub fn export_pdf(svg: String) -> Result[Array[Int], String]
+```
+
+### `export_eps`
+
+```shiki
+pub fn export_eps(svg: String) -> Result[Array[Int], String]
+```
+
+### `export_png`
+
+```shiki
+pub fn export_png(svg: String, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `export_tiff`
+
+```shiki
+pub fn export_tiff(svg: String, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `export_jpeg`
+
+```shiki
+pub fn export_jpeg(svg: String, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `export_bmp`
+
+```shiki
+pub fn export_bmp(svg: String, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `export_with_fonts`
+
+Supply both font weights explicitly. Pass the same bytes twice for a
+single-weight family. No lookup in an OS-dependent font registry.
+
+```shiki
+pub fn export_with_fonts(svg: String, kind: ExportFormat, dpi: Int, regular: Array[Int], bold: Array[Int]) -> Result[Array[Int], String]
+```
+
+## `plot.export.bitmap`
+
+### `rasterize`
+
+Distance coverage for round strokes. Polygon fills use a non-zero winding
+scanline with fractional end pixels and four vertical samples per row.
+
+```shiki
+pub fn rasterize(page: plot.export.scene.Scene, dpi: Int) -> Result[std.image.Image, String]
+```
+
+### `png`
+
+```shiki
+pub fn png(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `tiff`
+
+Baseline interleaved RGB, independent lossless Deflate strips and explicit
+inch resolution. A strip remains below the std.compress input limit.
+
+```shiki
+pub fn tiff(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `bmp`
+
+```shiki
+pub fn bmp(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
+```
+
+### `jpeg`
+
+Encode 8-row MCU strips with the standard RGB encoder and restart DC
+prediction between strips. Validate the encoder's JFIF and sampling mode.
+
+```shiki
+pub fn jpeg(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
+```
+
+## `plot.export.bold`
+
+### `font`
+
+```shiki
+pub fn font() -> String
+```
+
+### `glyphs`
+
+```shiki
+pub fn glyphs() -> String
+```
+
+## `plot.export.regular`
+
+### `font`
+
+```shiki
+pub fn font() -> String
+```
+
+### `glyphs`
+
+```shiki
+pub fn glyphs() -> String
+```
+
+## `plot.export.scene`
+
+### `Point`
+
+Device-independent geometry in pt. A repeated first point closes a contour.
+
+```shiki
+pub struct Point { pub x: F64, pub y: F64 }
+```
+
+### `Matrix`
+
+```shiki
+pub struct Matrix { pub x: F64, pub y: F64, pub a: F64, pub b: F64 }
+```
+
+### `Ink`
+
+```shiki
+pub struct Ink { pub r: F64, pub g: F64, pub b: F64, pub alpha: F64 }
+```
+
+### `Glyph`
+
+```shiki
+pub struct Glyph { pub code: Int, pub id: Int, pub width: F64, pub contours: String }
+```
+
+### `Run`
+
+```shiki
+pub struct Run { pub transform: Matrix, pub size: F64, pub bold: Bool, pub italic: Bool, pub glyphs: Array[Glyph], pub ink: Ink }
+```
+
+### `Shape`
+
+```shiki
+pub struct Shape { pub contours: Array[Array[Point]], pub ink: Ink, pub width: F64, pub dash: Array[F64] }
+```
+
+### `Tile`
+
+```shiki
+pub struct Tile { pub x: F64, pub y: F64, pub w: F64, pub h: F64, pub image: std.image.Image }
+```
+
+### `Mark`
+
+```shiki
+pub enum Mark { Draw(Shape), Label(Run), Bitmap(Tile) }
+```
+
+### `Scene`
+
+```shiki
+pub struct Scene { pub width: F64, pub height: F64, pub marks: Array[Mark], pub faces: Array[Face] }
+```
+
+### `Face`
+
+```shiki
+pub struct Face { pub name: String, pub packed: Array[Int], pub length: Int, pub glyphs: Array[Glyph], pub bounds: String, pub ascent: F64, pub descent: F64 }
+```
+
+### `alphabet`
+
+```shiki
+pub fn alphabet(strong: Bool) -> Result[Array[Glyph], String]
+```
+
+### `outline`
+
+```shiki
+pub fn outline(run: Run) -> Array[Shape]
+```
+
+### `parse`
+
+Parse the physical-size SVG dialect of plot.paper and std.plot.publication.
+Parse one tag or text block at a time to keep large microscopy grids out of
+the XML DOM. External references, scripts and CSS are never evaluated.
+
+```shiki
+pub fn parse(svg: String) -> Result[Scene, String]
+```
+
+### `parse_with`
+
+```shiki
+pub fn parse_with(svg: String, fonts: Array[Face]) -> Result[Scene, String]
+```
+
+### `bundled`
+
+```shiki
+pub fn bundled(strong: Bool) -> Result[Face, String]
+```
+
+## `plot.export.scene.Matrix`
+
+### `apply`
+
+```shiki
+pub fn apply(self: Self, x: F64, y: F64) -> Point
+```
+
+### `shift`
+
+```shiki
+pub fn shift(self: Self, x: F64, y: F64) -> Self
+```
+
+## `plot.export.truetype`
+
+### `load`
+
+Load a trusted embeddable static TrueType face. Read only the outlines
+needed by this SVG. PDF embeds the complete original font program.
+
+```shiki
+pub fn load(data: Array[Int], svg: String) -> Result[plot.export.scene.Face, String]
+```
+
+## `plot.export.vector`
+
+### `eps`
+
+PostScript has no alpha channel. Translucent colors are matted against
+white. Text uses the same outlines as the bitmap renderer.
+
+```shiki
+pub fn eps(page: plot.export.scene.Scene) -> Result[Array[Int], String]
+```
+
+### `pdf`
+
+PDF 1.4 with embedded CID TrueType fonts, Unicode maps, transparency and
+point coordinates. Xref offsets count bytes including binary streams.
+
+```shiki
+pub fn pdf(page: plot.export.scene.Scene) -> Result[Array[Int], String]
 ```
 
 ## `plot.journal`
@@ -354,6 +579,136 @@ Version of the Shiki package.
 pub fn version() -> String
 ```
 
+## `plot.plate`
+
+### `Slot`
+
+Dimensions are in printer's points. Namespacing definitions lets panels
+with gradients and clipping paths coexist in the same editable SVG.
+
+```shiki
+pub struct Slot {
+  pub width: F64, pub height: F64, pub style: plot.journal.PlotStyle, pub id: String,
+}
+```
+
+### `Profile`
+
+```shiki
+pub struct Profile { pub x: Array[F64], pub observed: Array[F64], pub model: Array[F64], pub background: Array[F64] }
+```
+
+### `num`
+
+```shiki
+pub fn num(x: F64) -> String
+```
+
+### `text`
+
+```shiki
+pub fn text(x: F64, y: F64, size: F64, anchor: String, value: String, color: String, bold: Bool) -> String
+```
+
+### `title`
+
+```shiki
+pub fn title(slot: Slot, name: String) -> String
+```
+
+### `compose`
+
+Lay out heterogeneous panels at final size. No rescaling of strokes or text.
+
+```shiki
+pub fn compose(preset: plot.journal.JournalPreset, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String]
+```
+
+### `frame`
+
+```shiki
+pub fn frame(left: F64, top: F64, right: F64, bottom: F64, x0: F64, x1: F64, y0: F64, y1: F64) -> plot.journal.AxisMap
+```
+
+### `extent`
+
+```shiki
+pub fn extent(v: Array[F64]) -> Result[(F64, F64), String]
+```
+
+### `path`
+
+```shiki
+pub fn path(d: String, color: String, width: F64, dash: String) -> String
+```
+
+### `line`
+
+```shiki
+pub fn line(x: F64, y: F64, u: F64, v: F64, color: String, width: F64, dash: String) -> String
+```
+
+### `rect`
+
+```shiki
+pub fn rect(x: F64, y: F64, w: F64, h: F64, color: String) -> String
+```
+
+### `axes`
+
+```shiki
+pub fn axes(slot: Slot, m: plot.journal.AxisMap, dx: F64, dy: F64, xlabel: String, ylabel: String) -> String
+```
+
+### `trace`
+
+```shiki
+pub fn trace(m: plot.journal.AxisMap, x: Array[F64], y: Array[F64], color: String, w: F64, dash: String) -> Result[String, String]
+```
+
+### `band`
+
+```shiki
+pub fn band(m: plot.journal.AxisMap, x: Array[F64], base: Array[F64], top: Array[F64], color: String) -> Result[String, String]
+```
+
+### `comparison`
+
+```shiki
+pub fn comparison(slot: Slot, m: plot.journal.AxisMap, x: Array[F64], obs: Array[F64], fit: Array[F64], r: F64) -> Result[String, String]
+```
+
+### `peak_label`
+
+Keep an annotation above the envelope and away from neighbouring peaks.
+Try side placements before raising the label. Use a leader for offsets.
+
+```shiki
+pub fn peak_label(m: plot.journal.AxisMap, x: Array[F64], fit: Array[F64], center: F64, height: F64, label: String, width: F64, ink: String) -> Result[String, String]
+```
+
+## `plot.plate.Profile`
+
+### `scaled`
+
+```shiki
+pub fn scaled(self: Self, factor: F64) -> Result[Self, String]
+```
+
+### `residual`
+
+```shiki
+pub fn residual(self: Self, slot: Slot, m: plot.journal.AxisMap, step: F64, label: String, name: String) -> Result[String, String]
+```
+
+## `plot.plate.Slot`
+
+### `single`
+
+```shiki
+pub fn single(style: plot.journal.PlotStyle) -> Self
+```
+
 ## `plot.raster`
 
 ### `ColorMap`
@@ -406,6 +761,21 @@ Rectangular map, first row at the bottom. Coordinates are pixel centers on unifo
 
 ```shiki
 pub fn field_svg(x: Array[F64], y: Array[F64], values: Array[F64], x_label: String, y_label: String, scale_label: String, preset: plot.journal.JournalPreset) -> Result[String, String]
+```
+
+### `cells`
+
+One vector cell per measurement, no interpolation between sites. The first
+row is at the top. A vertical scale uses exactly the same lookup table.
+
+```shiki
+pub fn cells(nx: Int, ny: Int, data: Array[F64], box: plot.journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String]
+```
+
+### `scale_bar`
+
+```shiki
+pub fn scale_bar(x: F64, y: F64, h: F64, stops: Array[String], low: String, high: String) -> Result[String, String]
 ```
 
 ## 再公開

@@ -49,4 +49,4 @@ async fn main() -> Result[Unit, String] effects { Async, Process, Console } {
 - 配列の要素は `c.item`、ペアは `c.first`・`c.second`、辞書は `c.key` で参照します。テープや最適化器の内部状態は式に戻さず `c.bind` で同じ計算内で共有します。更新には `c.then` を使います。
 - コールバックは `c.unary`、`c.binary`、`c.ternary` と `compat.ops` などで式を構成します。任意の式のクロージャーを別プロセスで実行することはできません。参照版の汎用シャッフル・FFT シフトの互換呼び出しは実数配列向けです。
 - `compat.cpu` は参照版の数値計算を CPU に固定しています。デバイス管理や WGSL のコンパイル・実行は提供しません。GPU 実行は [式本体の開発](https://github.com/ks250206/shiki-lang/issues/550) に合わせます。
-- 大きなデータ・投稿図ではホストの入出力上限に注意してください。大きな SVG はファイルに保存して `plot/export.py` で変換できます。互換実行ではプロセス間の転送にも時間がかかります。
+- 大きなデータ・投稿図ではホストの入出力上限に注意してください。大きな SVG はファイルに保存して `render`（[式だけで図を変換](../docs/src/content/docs/guide/plot.md)） で変換できます。互換実行ではプロセス間の転送にも時間がかかります。

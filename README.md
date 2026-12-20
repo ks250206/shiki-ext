@@ -30,15 +30,21 @@ shiki run examples > wh.svg
 
 <img src="docs/public/raman.svg" alt="合成ラマンのピーク分離と残差、結晶子サイズの波長依存性" width="930" />
 
-`plot.paper` と `plot.paper_fit` は Nature（89 / 183 mm）と ACS（84.7 / 177.8 mm）のプリセットで文字を保持した SVG を作ります。寸法と書体は投稿先の最新の規定に合わせてください。PDF と EPS の変換には Python 3 と Inkscape、TIFF・PNG にはさらに Pillow が必要です。
+`plot.paper` と `plot.paper_fit` は Nature（89 / 183 mm）と ACS（84.7 / 177.8 mm）のプリセットで文字を保持した SVG を作ります。寸法と書体は投稿先の最新の規定に合わせてください。SVG の生成から PDF・EPS・PNG・TIFF・JPEG・BMP の書き出しまで式だけで実行できます。
 
 ```sh
-shiki run paper > raman.svg
-python3 plot/export.py raman.svg raman.pdf
-python3 plot/export.py raman.svg raman.tiff --dpi 600
+shiki run paper > render/work/raman.svg
+shiki run render --policy render/files.json -- raman.svg raman.pdf
+shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 ```
 
-Poppler がある環境では `python3 scripts/check_print.py` で出力寸法とフォント埋め込みを検査できます。
+出力先は `render/work/` です。PDF は文字と書体を埋め込みます。[OS にある通常体と太字の指定方法](docs/src/content/docs/guide/plot.md#投稿先に合わせて書体を指定する) と [moonMatlib の論文図3点を再現する例](manual/README.md) を用意しました。
+
+<img src="docs/public/rietveld_xps.svg" alt="P25 の Rietveld 解析と Ti 2p XPS" width="930" />
+
+<img src="docs/public/crystal_tem_pdf.svg" alt="アナターゼの構造とステレオ投影、Si の電子回折、ルチルの原子対分布" width="930" />
+
+<img src="docs/public/characterization_suite.svg" alt="EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン" width="930" />
 
 [熱振動楕円体の作例](docs/src/content/docs/guide/materials.md#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
 
