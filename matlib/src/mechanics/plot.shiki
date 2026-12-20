@@ -6,3 +6,9 @@ pub fn hollomon(result: mechanics.Hollomon) -> Result[Array[graph.Panel], String
   let f = result.fit
   graph.comparison("ln plastic strain", "ln true stress (MPa)", f.x, f.y, f.predicted)
 }
+
+pub fn stress_strain(curve: mechanics.StressStrainCurve, props: mechanics.TensileProperties) -> Result[graph.Panel, String] {
+  let data = graph.line("Engineering", curve.strain.coordinates(), curve.stress_mpa.coordinates())
+  let points = graph.scatter("Proof stress and UTS", [props.yield_strain, props.uniform_elongation].coordinates(), [props.yield_strength_mpa, props.uts_mpa].coordinates())
+  graph.auto_panel("Strain", "Stress (MPa)", [data, points], false, false)
+}

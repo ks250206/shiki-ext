@@ -42,3 +42,17 @@ import std.math
   assert linalg.pinv_complex(z, 1.0e-12)?.sub(inv)?.frobenius_norm() < 1.0e-10
   Ok(())
 }
+
+@test fn matrix_views_and_buffers() -> Result[Unit, String] {
+  let a = matrix.from_fn(3, 4, fn(i: Int, j: Int) { (4 * i + j + 1).to_f64() })?
+  let v = matrix.view(a, 1, 1, 2, 3)?
+  assert v.subview(0, 1, 2, 2)?.to_matrix()?.to_flat() == [7.0, 8.0, 11.0, 12.0]
+  assert v.get(2, 0) == None && v.subview(1, 1, 2, 1).is_err()
+  assert matrix.norm_1(a) == 24.0 && matrix.norm_inf(a) == 42.0
+  let b = matrix.with_set(matrix.ones(2, 2)?, 0, 1, -1.0)?
+  assert !matrix.is_symmetric(b, 0.0, 0.0)?
+  let c = matrix.dgemm_pure_offset(2, 1, 2, 2.0, b.to_flat(), 0, [0.0, 1.0, 2.0], 1, -1.0, [6.0, 4.0, 3.0, 7.0], 1)?
+  assert c == [6.0, -6.0, 3.0, 7.0]
+  assert matrix.dgemm_raw(1, 2, 1, 1.0, [], [], 0.0, []).is_err()
+  Ok(())
+}

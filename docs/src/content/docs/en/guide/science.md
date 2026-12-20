@@ -85,3 +85,24 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `ad.hessian` returns a matrix of second derivatives. For correlated measurements, pass the same function and inputs along with the covariance matrix to `science.uncertainty.propagate_correlated` for a first-order estimate of standard uncertainty.
+
+## Arrays with dynamic shapes
+
+`science.tensor` uses `std.numpy.NDArray` with F64 elements, up to 16 axes and 1,048,576 elements. To compute inner products between rows, specify the output indices after `->` and sum over the omitted index j.
+
+```shiki
+import science.tensor
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = tensor.array([1.0, 2.0, 3.0, 4.0], [2, 2])?
+  let gram = tensor.einsum("ij,kj->ik", [x, x])?
+  println(gram.at([0, 1])?.to_fixed(1).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+11.0
+```
+
+`with_set` and `scatter_add` return updated arrays and preserve the original values. Likewise, each stateful draw in `science.random` returns a sample and the next generator. The generator comes from Shiki’s standard library, so matching seeds across Shiki and MoonBit need not produce identical streams.

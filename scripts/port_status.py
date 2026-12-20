@@ -14,6 +14,9 @@ repos = {"science": "moonScienceCore", "matlib": "moonMatlib"}
 # Shiki idioms and deliberate module moves. Use qualified destinations when
 # the implementation belongs to another module.
 moves = {
+    "tensor": "Tensor=NDArray Tensor.new=array Tensor.from_fixed=array Tensor.get=at Tensor.broadcast_zip=zip_with Tensor.mul=multiply Tensor.div=divide Tensor.sub=subtract Tensor.transpose=permute Tensor.slice_axis=slice Tensor.set_in_place=with_set",
+    "control": "PidController=PidState PidController.new=pid StateSpace.new=state_space KalmanFilter.new=kalman_filter",
+    "sparse": "CsrMatrix=CSR CsrMatrix.mat_vec=mul CsrMatrix.mat_vec_into=mul sparse_cholesky=cholesky sparse_cholesky_solve=cholesky_solve sparse_lu=lu sparse_lu_solve=lu_solve SparseCholeskyFactor.solve=cholesky_solve SparseLuFactor.solve=lu_solve",
     "fft": "fft_in_place=fft ifft_in_place=ifft FftPlan.fft_into=FftPlan.forward FftPlan.ifft_into=FftPlan.inverse FftPlan.transform_split_in_place=FftPlan.transform_split",
     "uncertainty": "UFloat=Uncertain UFloat.new=new UFloat.exact=exact",
     "numeric": "neumaier_sum=compensated_sum",
@@ -21,16 +24,16 @@ moves = {
     "graph": "Graph.add_edge=add_edge Graph.new=directed ShortestPathResult.reconstruct_path=reconstruct_path",
     "linalg": "lstsq=least_squares eigh=jacobi_eigen eig_values=eigvals solve_vector=solve solve_symmetric_pentadiagonal=science.banded.solve_pentadiagonal solve_tridiagonal=science.sparse.tridiagonal_solve",
     "geometry": "Quaternion.new=quaternion Quaternion.from_axis_angle=quaternion_from_axis_angle Quaternion.identity=identity Quaternion.inv=inv Quaternion.slerp=slerp Quaternion.from_euler_zyx=from_euler_zyx Quaternion.from_rotation_matrix=from_rotation_matrix Quaternion.to_rotation_matrix=to_rotation_matrix",
-    "matrix": "ComplexMatrix.set=ComplexMatrix.with_set ComplexMatrix.unsafe_get_im=ComplexMatrix.get ComplexMatrix.unsafe_get_re=ComplexMatrix.get ComplexMatrix.unsafe_set_parts=ComplexMatrix.with_set Matrix.new=from_flat Matrix.from_fixed=from_flat Matrix.from_rows=from_rows Matrix.identity=identity Matrix.diag=diagonal Matrix.zeros=zeros",
+    "matrix": "ComplexMatrix.set=ComplexMatrix.with_set ComplexMatrix.unsafe_get_im=ComplexMatrix.get ComplexMatrix.unsafe_get_re=ComplexMatrix.get ComplexMatrix.unsafe_set_parts=ComplexMatrix.with_set Matrix.from_fn=from_fn Matrix.with_set=with_set Matrix.set_in_place=with_set Matrix.unsafe_set=with_set Matrix.view=view Matrix.approx_eq=approx_eq Matrix.is_symmetric=is_symmetric Matrix.shape=shape Matrix.ones=ones Matrix.norm_inf=norm_inf Matrix.norm_1=norm_1 Matrix.new=from_flat Matrix.from_fixed=from_flat Matrix.from_rows=from_rows Matrix.identity=identity Matrix.diag=diagonal Matrix.zeros=zeros",
     "signal": "baseline_als=asls baseline_snip=snip butter_lowpass=butterworth_lowpass butter_highpass=butterworth_highpass butter_bandpass=butterworth_bandpass median_filter1d=median_filter savgol_filter=savitzky_golay welch=welch_psd",
     "special": "betainc=regularized_incomplete_beta gammainc=regularized_incomplete_gamma_p",
     "stats": "adjust_pvalues_bh=benjamini_hochberg adjust_pvalues_holm=holm chi2_test=chi2_gof kde_1d=kde logsumexp=log_sum_exp mae_score=mae r2_score=r2 rmse_score=rmse std_dev=std spearman_r=spearman pearson_r=pearson student_t_cdf=t_cdf",
-    "bayes": "bayesian_optimize=minimize",
+    "bayes": "bayesian_optimize=minimize GaussianProcess=GpModel GaussianProcess.fit=fit GaussianProcess.fit_auto=fit_tuned GaussianProcess.predict=predict_many GaussianProcess.predict_one=predict",
     "roots": "brentq=brent poly_fit=fit poly_roots=complex_roots",
     "random": "Rng.new=rng Rng.shuffle=next_shuffle",
     "optimize": "l_bfgs_b=lbfgsb",
     "ode": "rk45_events=rk45_solve",
-    "interpolate": "interp1d_linear=interpolate",
+    "interpolate": "interp1d_linear=interpolate PchipInterpolator.new=pchip Akima1DInterpolator.new=akima BilinearInterpolator.new=grid2d BicubicInterpolator.new=grid2d",
     "crystal": "SymOp.apply_frac=Operation.apply SpaceGroup.is_systematically_absent=Structure.is_systematically_absent SpaceGroup.equivalent_hkls=Structure.equivalent_hkls SpaceGroup.multiplicity_hkl=Structure.multiplicity_hkl CrystalStructure.unit_cell_composition=Structure.composition parse_cif=from_cif parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SpaceGroup.from_hm=space_group SpaceGroup.from_number=space_group SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
     "xps": "XpsSpectrum=Spectrum XpsSpectrum.length=Spectrum.len XpsSpectrum.shift_energy=Spectrum.shift XpsSpectrum.slice=Spectrum.crop parse_vamas=from_vamas fit_xps=fit shirley_background=shirley XpsFitOptions.default=fit_options XpsFitOptions=FitOptions",
     "xrd": "FormFactorCoeffs.eval=matlib.crystal.FormFactorCoeffs.eval generate_reflection_indices=reflections generate_reflections=matlib.crystal.pattern scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
@@ -41,14 +44,17 @@ moves = {
     "electrochem": "fit_tafel=tafel",
     "mechanics": "fit_hollomon=hollomon",
     "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum CircuitElement=Circuit",
-    "plot": "render_saed_svg=matlib.tem.plot.saed render_stereogram_svg=matlib.tem.plot.stereogram plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
+    "plot": "render_stress_strain_svg=matlib.mechanics.plot.stress_strain render_saed_svg=matlib.tem.plot.saed render_stereogram_svg=matlib.tem.plot.stereogram plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
 }
 # Methods inherited through standard types, language operations, and fields.
 members = {
+    "tensor": "Tensor.ndim=science.tensor.NDArray.ndim Tensor.size=science.tensor.NDArray.size",
+    "control": "PidController.integral=science.control.PidState.integral",
     "complex": "Complex=builtin.Complex Complex.new=builtin.Complex Complex.norm=builtin.Complex.abs Complex.arg=builtin.Complex.arg Complex.is_finite=builtin.Complex.is_finite Complex.conj=builtin.Complex.conj",
     "vector": "Vector.copy=assignment",
+    "interpolate": "PchipInterpolator.eval=science.interpolate.Pchip.eval Akima1DInterpolator.eval=science.interpolate.Akima.eval BilinearInterpolator.eval=science.interpolate.Grid2D.eval_bilinear BicubicInterpolator.eval=science.interpolate.Grid2D.eval_bicubic",
     "geometry": "Quaternion.norm=science.geometry.Quaternion.norm Quaternion.normalize=science.geometry.Quaternion.normalize Quaternion.rotate_vec3=science.geometry.Quaternion.rotate_vec3 Quaternion.conj=science.geometry.Quaternion.conjugate",
-    "matrix": "Matrix.copy=assignment ComplexMatrix.copy=assignment",
+    "matrix": "Matrix.copy=assignment ComplexMatrix.copy=assignment Matrix.mat_mul_into=science.matrix.Matrix.matmul",
     "composition": "Composition.elements=matlib.composition.Composition.elements Composition.atomic_fractions=matlib.composition.Composition.atomic_fractions",
     "xps": "XpsSpectrum.new=matlib.xps.Spectrum.try_from",
     "uncertainty": "UFloat.ln=science.uncertainty.Uncertain.ln UFloat.exp=science.uncertainty.Uncertain.exp UFloat.sqrt=science.uncertainty.Uncertain.sqrt UFloat.pow=science.uncertainty.Uncertain.pow",
@@ -56,13 +62,15 @@ members = {
 }
 for module, owner, entries in [
     ("matrix", "Matrix", "add cols:col_count rows:row_count frobenius_norm get get_col:col get_row:row is_square mat_mul:matmul mat_vec:mul_vec mul_vector:mul_vec raw_data:to_flat scale sub to_rows trace transpose unsafe_get:get"),
-    ("random", "Rng", "bernoulli:next_bernoulli exponential:next_exponential int_range:next_range next_u64 normal:next_normal normal_array:fill_normal poisson:next_poisson uniform:next_f64 uniform_array:fill_uniform"),
+    ("control","PidState","step reset"),
+    ("control","KalmanFilter","predict update state:x covariance:p"),
+    ("random", "Rng", "bernoulli:next_bernoulli exponential:next_exponential int_range:next_int uniform_range:next_range next_u64 normal:next_normal normal_array:fill_normal poisson:next_poisson uniform:next_f64 uniform_array:fill_uniform"),
     ("roots", "Polynomial", "poly_add:add poly_deriv:deriv poly_eval:eval poly_integ:integrate poly_div:divmod poly_mul:mul"),
 ]:
     for entry in entries.split():
         old, new = (entry.split(":") + [entry])[:2]
         prefix = "" if module == "roots" else owner + "."
-        key = prefix + old
+        key = prefix.replace("PidState.", "PidController.") + old
         members[module] = members.get(module, "") + f" {key}=science.{module}.{owner}.{new}"
 for dist, cls in [("normal","Normal"),("lognormal","LogNormal"),("beta","Beta"),("gamma","Gamma"),("chi2","Chi2"),("binomial","Binomial"),("poisson","Poisson"),("f","FDist")]:
     for method in ("pdf", "pmf", "cdf", "ppf"):
@@ -87,6 +95,10 @@ def lookup(pkg, module, original):
     target = pairs(moves,module).get(name,name)
     if module == "complex":
         target = target.removeprefix("Complex.")
+    if module == "random":
+        target = target.removeprefix("Rng.")
+    if module == "tensor":
+        target = target.removeprefix("Tensor.")
     if module == "units":
         target = target.replace("Quantity","DynamicQuantity")
     if not target.startswith(("science.","matlib.","plot.")):

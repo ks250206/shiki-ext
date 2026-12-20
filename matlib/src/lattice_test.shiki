@@ -1,3 +1,4 @@
+import mechanics
 import crystal as cell
 import science.vector as vec
 import tem
@@ -26,6 +27,8 @@ import tem.plot as diffraction
   assert iron.is_systematically_absent(1, 0, 0) && !iron.is_systematically_absent(1, 1, 0)
   assert iron.multiplicity_hkl(1, 1, 0, true) == 12
   assert (iron.unit_cell_molar_mass()? - 111.69).abs() < 1e-6
+  let sound = mechanics.ElasticTensor.cubic(243.0, 146.0, 116.0)?.acoustic_debye_from_structure(iron)?
+  assert sound.debye_temp_k > 440.0 && sound.debye_temp_k < 500.0
   assert (tem.electron_wavelength_angstrom(200.0)? - 0.02508).abs() < 1e-5
   let fe = cell.Element.from_symbol("Fe")?
   assert (tem.electron_form_factor(fe, 0.0)? - tem.electron_form_factor(fe, 1e-7)?).abs() < 1e-9

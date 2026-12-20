@@ -89,3 +89,24 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `ad.hessian` は二階偏微分を行列で返します。測定値に相関があるときは、同じ関数と入力に共分散行列を添えて `science.uncertainty.propagate_correlated` に渡すと、一次近似で標準不確かさを求められます。
+
+## 動的な形状の配列
+
+`science.tensor` の基礎型は `std.numpy.NDArray` です。要素は F64、階数は最大 16、要素数は最大 1,048,576 です。次の例は観測行どうしの内積を求めます。出力の添字を `->` の後に指定し、右辺にない添字 j について和を取ります。
+
+```shiki
+import science.tensor
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = tensor.array([1.0, 2.0, 3.0, 4.0], [2, 2])?
+  let gram = tensor.einsum("ij,kj->ik", [x, x])?
+  println(gram.at([0, 1])?.to_fixed(1).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+11.0
+```
+
+`with_set` や `scatter_add` の戻り値は更新後の配列です。元の配列は変わりません。乱数にも同じ考え方を使い、`science.random` の分布から 1 回サンプリングするたびに、値と次の生成器を組で受け取ります。標準の生成器を使うため、同じシードから MoonBit 版と同一の乱数列が得られる保証はありません。

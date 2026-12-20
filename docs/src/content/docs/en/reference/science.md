@@ -1039,6 +1039,96 @@ pub struct ComplexMatrix {
 }
 ```
 
+### `MatrixView`
+
+A rectangular window into a value. Subviews share the same source matrix.
+
+```shiki
+pub struct MatrixView { /* private fields */ }
+```
+
+### `shape`
+
+```shiki
+pub fn shape(a: linalg.Matrix) -> (Int, Int)
+```
+
+### `from_fn`
+
+```shiki
+pub fn from_fn(rows: Int, cols: Int, f: fn(Int, Int) -> F64) -> Result[linalg.Matrix, String]
+```
+
+### `ones`
+
+```shiki
+pub fn ones(rows: Int, cols: Int) -> Result[linalg.Matrix, String]
+```
+
+### `with_set`
+
+```shiki
+pub fn with_set(a: linalg.Matrix, i: Int, j: Int, v: F64) -> Result[linalg.Matrix, String]
+```
+
+### `approx_eq`
+
+```shiki
+pub fn approx_eq(a: linalg.Matrix, b: linalg.Matrix, rtol: F64, atol: F64) -> Bool
+```
+
+### `is_symmetric`
+
+```shiki
+pub fn is_symmetric(a: linalg.Matrix, rtol: F64, atol: F64) -> Result[Bool, String]
+```
+
+### `norm_inf`
+
+```shiki
+pub fn norm_inf(a: linalg.Matrix) -> F64
+```
+
+### `norm_1`
+
+```shiki
+pub fn norm_1(a: linalg.Matrix) -> F64
+```
+
+### `view`
+
+```shiki
+pub fn view(a: linalg.Matrix, i: Int, j: Int, rows: Int, cols: Int) -> Result[MatrixView, String]
+```
+
+### `dgemm`
+
+Compute α A B + β C, returning a new value.
+
+```shiki
+pub fn dgemm(alpha: F64, a: linalg.Matrix, b: linalg.Matrix, beta: F64, c: linalg.Matrix) -> Result[linalg.Matrix, String]
+```
+
+### `dgemm_pure_offset`
+
+Row-major buffers. Offsets count elements. Values outside the output block are retained.
+
+```shiki
+pub fn dgemm_pure_offset(m: Int, n: Int, k: Int, alpha: F64, a: Array[F64], ia: Int, b: Array[F64], ib: Int, beta: F64, c: Array[F64], ic: Int) -> Result[Array[F64], String]
+```
+
+### `dgemm_raw`
+
+```shiki
+pub fn dgemm_raw(m: Int, n: Int, k: Int, alpha: F64, a: Array[F64], b: Array[F64], beta: F64, c: Array[F64]) -> Result[Array[F64], String]
+```
+
+### `mat_mul_accum_raw`
+
+```shiki
+pub fn mat_mul_accum_raw(a: Array[F64], b: Array[F64], c: Array[F64], m: Int, k: Int, n: Int) -> Result[Array[F64], String]
+```
+
 ## `science.matrix.ComplexMatrix`
 
 ### `from_rows`
@@ -1307,6 +1397,38 @@ pub fn solve(self: Self, v: vector.Vec3) -> Result[vector.Vec3, String]
 pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
 ```
 
+## `science.matrix.MatrixView`
+
+### `rows`
+
+```shiki
+pub fn rows(self: Self) -> Int
+```
+
+### `cols`
+
+```shiki
+pub fn cols(self: Self) -> Int
+```
+
+### `get`
+
+```shiki
+pub fn get(self: Self, r: Int, c: Int) -> Option[F64]
+```
+
+### `subview`
+
+```shiki
+pub fn subview(self: Self, r: Int, c: Int, rows: Int, cols: Int) -> Result[Self, String]
+```
+
+### `to_matrix`
+
+```shiki
+pub fn to_matrix(self: Self) -> Result[linalg.Matrix, String]
+```
+
 ## `science.numeric`
 
 ### `CBRT_EPS`
@@ -1501,6 +1623,78 @@ pub fn numerical_jacobian(f: fn(Array[F64]) -> Array[F64], x: Array[F64], rel_st
 
 ```shiki
 pub fn numerical_gradient(f: fn(Array[F64]) -> F64, x: Array[F64], rel_step: F64) -> Result[Array[F64], String]
+```
+
+## `science.random`
+
+### `SobolSeq`
+
+32-bit Gray-code sequence using moonScienceCore's ten direction-number sets.
+
+```shiki
+pub struct SobolSeq { /* private fields */ }
+```
+
+### `gamma`
+
+Marsaglia–Tsang sampling. Return each variate with the subsequent generator state.
+
+```shiki
+pub fn gamma(state: std.random.Rng, shape: F64, scale: F64) -> Result[(F64, std.random.Rng), String]
+```
+
+### `dirichlet`
+
+```shiki
+pub fn dirichlet(state: std.random.Rng, alpha: Array[F64]) -> Result[(Array[F64], std.random.Rng), String]
+```
+
+### `beta`
+
+```shiki
+pub fn beta(state: std.random.Rng, a: F64, b: F64) -> Result[(F64, std.random.Rng), String]
+```
+
+### `mvnormal_from_chol`
+
+```shiki
+pub fn mvnormal_from_chol(state: std.random.Rng, mean: Array[F64], lower: std.linalg.Matrix) -> Result[(Array[F64], std.random.Rng), String]
+```
+
+### `mvnormal`
+
+```shiki
+pub fn mvnormal(state: std.random.Rng, mean: Array[F64], cov: std.linalg.Matrix) -> Result[(Array[F64], std.random.Rng), String]
+```
+
+### `wishart`
+
+Bartlett decomposition for real degrees of freedom above dimension minus one.
+
+```shiki
+pub fn wishart(state: std.random.Rng, df: F64, scale: std.linalg.Matrix) -> Result[(std.linalg.Matrix, std.random.Rng), String]
+```
+
+## `science.random.SobolSeq`
+
+### `new`
+
+```shiki
+pub fn new(dim: Int) -> Result[Self, String]
+```
+
+### `next`
+
+```shiki
+pub fn next(self: Self) -> Result[(Array[F64], Self), String]
+```
+
+### `take`
+
+Skip the origin if called on a fresh sequence.
+
+```shiki
+pub fn take(self: Self, n: Int) -> Result[(Array[Array[F64]], Self), String]
 ```
 
 ## `science.signal`
@@ -1916,6 +2110,260 @@ pub fn transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String]
 
 ```shiki
 pub fn inverse_transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String]
+```
+
+## `science.tensor`
+
+### `full`
+
+```shiki
+pub fn full(shape: Array[Int], v: F64) -> Result[std.numpy.NDArray, String]
+```
+
+### `zeros`
+
+```shiki
+pub fn zeros(shape: Array[Int]) -> Result[std.numpy.NDArray, String]
+```
+
+### `ones`
+
+```shiki
+pub fn ones(shape: Array[Int]) -> Result[std.numpy.NDArray, String]
+```
+
+### `from_matrix`
+
+```shiki
+pub fn from_matrix(m: linalg.Matrix) -> Result[std.numpy.NDArray, String]
+```
+
+### `to_matrix`
+
+```shiki
+pub fn to_matrix(x: std.numpy.NDArray) -> Result[linalg.Matrix, String]
+```
+
+### `approx_eq`
+
+```shiki
+pub fn approx_eq(a: std.numpy.NDArray, b: std.numpy.NDArray, rtol: F64, atol: F64) -> Bool
+```
+
+### `with_set`
+
+```shiki
+pub fn with_set(a: std.numpy.NDArray, index: Array[Int], v: F64) -> Result[std.numpy.NDArray, String]
+```
+
+### `squeeze`
+
+```shiki
+pub fn squeeze(a: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `unsqueeze`
+
+```shiki
+pub fn unsqueeze(a: std.numpy.NDArray, axis: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `gather`
+
+```shiki
+pub fn gather(a: std.numpy.NDArray, axis: Int, indices: Array[Int]) -> Result[std.numpy.NDArray, String]
+```
+
+### `scatter_add`
+
+Repeated indices accumulate, including when the array view is strided.
+
+```shiki
+pub fn scatter_add(a: std.numpy.NDArray, axis: Int, indices: Array[Int], updates: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `concat`
+
+```shiki
+pub fn concat(arrays: Array[std.numpy.NDArray], axis: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `stack`
+
+```shiki
+pub fn stack(arrays: Array[std.numpy.NDArray], axis: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `where_select`
+
+```shiki
+pub fn where_select(mask: Array[Bool], a: std.numpy.NDArray, b: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `clip`
+
+```shiki
+pub fn clip(a: std.numpy.NDArray, lo: F64, hi: F64) -> Result[std.numpy.NDArray, String]
+```
+
+### `leaky_relu`
+
+```shiki
+pub fn leaky_relu(a: std.numpy.NDArray, slope: F64) -> Result[std.numpy.NDArray, String]
+```
+
+### `relu`
+
+```shiki
+pub fn relu(a: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `sigmoid`
+
+```shiki
+pub fn sigmoid(a: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `tanh`
+
+```shiki
+pub fn tanh(a: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `silu`
+
+```shiki
+pub fn silu(a: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `gelu`
+
+```shiki
+pub fn gelu(a: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `softplus`
+
+```shiki
+pub fn softplus(a: std.numpy.NDArray, beta: F64) -> Result[std.numpy.NDArray, String]
+```
+
+### `softmax`
+
+```shiki
+pub fn softmax(a: std.numpy.NDArray, axis: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `log_softmax`
+
+```shiki
+pub fn log_softmax(a: std.numpy.NDArray, axis: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `layer_norm`
+
+```shiki
+pub fn layer_norm(a: std.numpy.NDArray, axis: Int, eps: F64) -> Result[std.numpy.NDArray, String]
+```
+
+### `sum_axis`
+
+```shiki
+pub fn sum_axis(a: std.numpy.NDArray, axis: Int, keepdims: Bool) -> Result[std.numpy.NDArray, String]
+```
+
+### `mean_axis`
+
+```shiki
+pub fn mean_axis(a: std.numpy.NDArray, axis: Int, keepdims: Bool) -> Result[std.numpy.NDArray, String]
+```
+
+### `logsumexp`
+
+```shiki
+pub fn logsumexp(a: std.numpy.NDArray, axis: Int, keepdims: Bool) -> Result[std.numpy.NDArray, String]
+```
+
+### `max_argmin_axis`
+
+```shiki
+pub fn max_argmin_axis(a: std.numpy.NDArray, axis: Int, find_min: Bool) -> Result[(std.numpy.NDArray, Array[Int]), String]
+```
+
+### `mse_loss`
+
+```shiki
+pub fn mse_loss(pred: std.numpy.NDArray, target: std.numpy.NDArray) -> Result[F64, String]
+```
+
+### `huber_loss`
+
+```shiki
+pub fn huber_loss(pred: std.numpy.NDArray, target: std.numpy.NDArray, delta: F64) -> Result[F64, String]
+```
+
+### `cross_entropy_loss`
+
+```shiki
+pub fn cross_entropy_loss(logits: std.numpy.NDArray, labels: Array[Int]) -> Result[F64, String]
+```
+
+### `kl_divergence`
+
+Inputs are log probabilities. The sum extends over every element.
+
+```shiki
+pub fn kl_divergence(log_p: std.numpy.NDArray, log_q: std.numpy.NDArray) -> Result[F64, String]
+```
+
+### `tensordot`
+
+Move contracted dimensions next to each other and dispatch the product to std.numpy.
+
+```shiki
+pub fn tensordot(a: std.numpy.NDArray, b: std.numpy.NDArray, axes_a: Array[Int], axes_b: Array[Int]) -> Result[std.numpy.NDArray, String]
+```
+
+### `outer`
+
+```shiki
+pub fn outer(a: std.numpy.NDArray, b: std.numpy.NDArray) -> Result[std.numpy.NDArray, String]
+```
+
+### `einsum`
+
+Explicit-output Einstein summation, including diagonal and repeated indices.
+
+```shiki
+pub fn einsum(subscripts: String, operands: Array[std.numpy.NDArray]) -> Result[std.numpy.NDArray, String]
+```
+
+### `conv1d`
+
+Cross-correlate [N,C,L] signals with [O,C,K] kernels using zero padding.
+
+```shiki
+pub fn conv1d(x: std.numpy.NDArray, weight: std.numpy.NDArray, bias: Option[std.numpy.NDArray], stride: Int, padding: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `conv2d`
+
+Cross-correlate [N,C,H,W] images with [O,C,KH,KW] kernels.
+
+```shiki
+pub fn conv2d(x: std.numpy.NDArray, weight: std.numpy.NDArray, bias: Option[std.numpy.NDArray], stride: Int, padding: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `max_pool2d`
+
+```shiki
+pub fn max_pool2d(x: std.numpy.NDArray, kernel_size: Int, stride: Int) -> Result[std.numpy.NDArray, String]
+```
+
+### `avg_pool2d`
+
+```shiki
+pub fn avg_pool2d(x: std.numpy.NDArray, kernel_size: Int, stride: Int) -> Result[std.numpy.NDArray, String]
 ```
 
 ## `science.uncertainty`

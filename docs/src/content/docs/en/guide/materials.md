@@ -110,3 +110,28 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `tem.simulate_saed(structure, (0, 0, 1), tem.SaedConfig.default())` computes selected-area diffraction along [001] at 200 kV. Reciprocal vectors are in Å⁻¹ without 2π, thickness is in Å, and the strongest spot has intensity 100. This kinematic model includes isotropic thermal motion and finite thickness. It omits multiple scattering. Use `matlib.tem.plot.saed` to plot spot positions.
+
+## Crystal elasticity and tensile tests
+
+Compute Young’s modulus and Poisson’s ratio for an isotropic solid with bulk modulus 100 GPa and shear modulus 60 GPa.
+
+```shiki
+import matlib.mechanics
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let tensor = mechanics.ElasticTensor.isotropic(100.0, 60.0)?
+  let result = tensor.polycrystalline_moduli()?
+  println(result.young_hill_gpa.to_fixed(1).unwrap_or("?") + " GPa")
+  println(result.poisson_hill.to_fixed(2).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+150.0 GPa
+0.25
+```
+
+Pass a symmetric 6 by 6 stiffness matrix in GPa to `ElasticTensor.from_matrix`. Use Voigt order xx, yy, zz, yz, xz, xy with engineering shear strains. The `is_born_stable` method checks positive definiteness at zero applied stress. The extrema from `young_extrema_gpa` are estimates from sampling directions on a sphere.
+
+`mechanics.analyze_tensile(curve, 0.001, 0.002)` fits the elastic line through 0.1% strain and shifts it right by 0.2% to determine proof stress. Supply stress in MPa and strain as a fraction. A missing intersection within the measured range returns an error.

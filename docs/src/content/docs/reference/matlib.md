@@ -1196,6 +1196,66 @@ pub struct Hollomon {
 }
 ```
 
+### `ElasticTensor`
+
+Voigt order xx, yy, zz, yz, xz, xy. Stiffness in GPa, engineering shear strains.
+
+```shiki
+pub struct ElasticTensor { /* private fields */ }
+```
+
+### `ElasticModuli`
+
+```shiki
+pub struct ElasticModuli {
+  pub bulk_voigt_gpa: F64, pub bulk_reuss_gpa: F64, pub bulk_hill_gpa: F64,
+  pub shear_voigt_gpa: F64, pub shear_reuss_gpa: F64, pub shear_hill_gpa: F64,
+  pub young_hill_gpa: F64, pub poisson_hill: F64, pub pugh_ratio: F64,
+  pub universal_anisotropy: F64, pub zener_anisotropy: F64,
+}
+```
+
+### `VickersHardness`
+
+```shiki
+pub struct VickersHardness { pub chen_gpa: F64, pub tian_gpa: F64, pub pugh_k: F64 }
+```
+
+### `AcousticProperties`
+
+```shiki
+pub struct AcousticProperties {
+  pub v_longitudinal_m_s: F64, pub v_transverse_m_s: F64, pub v_mean_m_s: F64, pub debye_temp_k: F64,
+}
+```
+
+### `YoungExtrema`
+
+```shiki
+pub struct YoungExtrema {
+  pub e_min_gpa: F64, pub dir_min: science.vector.Vec3, pub e_max_gpa: F64, pub dir_max: science.vector.Vec3, pub anisotropy_ratio: F64,
+}
+```
+
+### `StressStrainCurve`
+
+```shiki
+pub struct StressStrainCurve {
+  pub strain: Array[F64], pub stress_mpa: Array[F64],
+  invariant strain.len() == stress_mpa.len() && strain.len() >= 2
+}
+```
+
+### `TensileProperties`
+
+```shiki
+pub struct TensileProperties {
+  pub young_modulus_gpa: F64, pub yield_strength_mpa: F64, pub yield_strain: F64,
+  pub uts_mpa: F64, pub uniform_elongation: F64, pub fracture_elongation: F64,
+  pub toughness_mj_m3: F64, pub resilience_mj_m3: F64, pub elastic_r_squared: F64,
+}
+```
+
 ### `engineering_to_true`
 
 Uniform deformation, constant specimen volume, before necking.
@@ -1212,6 +1272,150 @@ Fit true stress in MPa against positive true plastic strain in log space.
 pub fn hollomon(plastic_strain: Array[F64], true_stress_mpa: Array[F64]) -> Result[Hollomon, String]
 ```
 
+### `analyze_tensile`
+
+Use fractional strain (0.002 for a 0.2% proof stress). Integrate the measured curve by trapezoids.
+
+```shiki
+pub fn analyze_tensile(curve: StressStrainCurve, elastic_max_strain: F64, offset_strain: F64) -> Result[TensileProperties, String]
+```
+
+## `matlib.mechanics.ElasticModuli`
+
+### `vickers_hardness_gpa`
+
+Empirical Chen and Tian predictions from the Hill averages.
+
+```shiki
+pub fn vickers_hardness_gpa(self: Self) -> VickersHardness
+```
+
+## `matlib.mechanics.ElasticTensor`
+
+### `from_matrix`
+
+```shiki
+pub fn from_matrix(rows: Array[Array[F64]]) -> Result[Self, String]
+```
+
+### `monoclinic`
+
+```shiki
+pub fn monoclinic(c11: F64, c22: F64, c33: F64, c12: F64, c13: F64, c23: F64, c44: F64, c55: F64, c66: F64, c15: F64, c25: F64, c35: F64, c46: F64) -> Result[Self, String]
+```
+
+### `orthorhombic`
+
+```shiki
+pub fn orthorhombic(c11: F64, c22: F64, c33: F64, c12: F64, c13: F64, c23: F64, c44: F64, c55: F64, c66: F64) -> Result[Self, String]
+```
+
+### `tetragonal_high`
+
+```shiki
+pub fn tetragonal_high(c11: F64, c12: F64, c13: F64, c33: F64, c44: F64, c66: F64) -> Result[Self, String]
+```
+
+### `hexagonal`
+
+```shiki
+pub fn hexagonal(c11: F64, c12: F64, c13: F64, c33: F64, c44: F64) -> Result[Self, String]
+```
+
+### `cubic`
+
+```shiki
+pub fn cubic(c11: F64, c12: F64, c44: F64) -> Result[Self, String]
+```
+
+### `isotropic`
+
+```shiki
+pub fn isotropic(bulk: F64, shear: F64) -> Result[Self, String]
+```
+
+### `get`
+
+```shiki
+pub fn get(self: Self, i: Int, j: Int) -> Option[F64]
+```
+
+### `eigenvalues`
+
+```shiki
+pub fn eigenvalues(self: Self) -> Result[Array[F64], String]
+```
+
+### `is_born_stable`
+
+```shiki
+pub fn is_born_stable(self: Self) -> Bool
+```
+
+### `compliance`
+
+```shiki
+pub fn compliance(self: Self) -> Result[std.linalg.Matrix, String]
+```
+
+### `polycrystalline_moduli`
+
+```shiki
+pub fn polycrystalline_moduli(self: Self) -> Result[ElasticModuli, String]
+```
+
+### `acoustic_debye`
+
+```shiki
+pub fn acoustic_debye(self: Self, density_g_cm3: F64, avg_atomic_mass_g_mol: F64) -> Result[AcousticProperties, String]
+```
+
+### `acoustic_debye_from_structure`
+
+```shiki
+pub fn acoustic_debye_from_structure(self: Self, s: crystal.Structure) -> Result[AcousticProperties, String]
+```
+
+### `directional_young_gpa`
+
+```shiki
+pub fn directional_young_gpa(self: Self, n: science.vector.Vec3) -> Result[F64, String]
+```
+
+### `directional_shear_gpa`
+
+```shiki
+pub fn directional_shear_gpa(self: Self, axis: science.vector.Vec3, transverse: science.vector.Vec3) -> Result[F64, String]
+```
+
+### `directional_compressibility_tpa1`
+
+```shiki
+pub fn directional_compressibility_tpa1(self: Self, n: science.vector.Vec3) -> Result[F64, String]
+```
+
+### `young_polar_slice`
+
+```shiki
+pub fn young_polar_slice(self: Self, u: science.vector.Vec3, v: science.vector.Vec3, n_angles: Int) -> Result[(Array[F64], Array[F64]), String]
+```
+
+### `young_extrema_gpa`
+
+Approximate extrema on a Fibonacci sphere including the three coordinate axes.
+
+```shiki
+pub fn young_extrema_gpa(self: Self, n_samples: Int) -> Result[YoungExtrema, String]
+```
+
+## `matlib.mechanics.StressStrainCurve`
+
+### `new`
+
+```shiki
+pub fn new(strain: Array[F64], stress_mpa: Array[F64]) -> Result[Self, String]
+```
+
 ## `matlib.mechanics.plot`
 
 ### `hollomon`
@@ -1220,6 +1424,12 @@ Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
 pub fn hollomon(result: mechanics.Hollomon) -> Result[Array[plot.Panel], String]
+```
+
+### `stress_strain`
+
+```shiki
+pub fn stress_strain(curve: mechanics.StressStrainCurve, props: mechanics.TensileProperties) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.optics`

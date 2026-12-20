@@ -119,3 +119,28 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 `tem.simulate_saed(structure, (0, 0, 1), tem.SaedConfig.default())` は 200 kV で [001] 方向から見た制限視野電子回折を計算します。逆格子ベクトルは 2π を含まない Å⁻¹、厚さは Å、強度は最強点を 100 とした相対値です。等方性温度因子と有限厚さを使った運動学的近似で、多重散乱は扱いません。`matlib.tem.plot.saed` は点の位置を描きます。
+
+## 結晶弾性と引張試験
+
+等方体の体積弾性率を 100 GPa、せん断弾性率を 60 GPa として、ヤング率とポアソン比を求めます。
+
+```shiki
+import matlib.mechanics
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let tensor = mechanics.ElasticTensor.isotropic(100.0, 60.0)?
+  let result = tensor.polycrystalline_moduli()?
+  println(result.young_hill_gpa.to_fixed(1).unwrap_or("?") + " GPa")
+  println(result.poisson_hill.to_fixed(2).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+150.0 GPa
+0.25
+```
+
+任意の弾性行列は `ElasticTensor.from_matrix` に 6 行 6 列の対称行列を渡します。成分順は xx, yy, zz, yz, xz, xy、せん断は工学ひずみ、剛性の単位は GPa です。`is_born_stable` は無応力状態で剛性が正定値かを検査します。`young_extrema_gpa` は球面上でのサンプリングによる近似値です。
+
+`mechanics.analyze_tensile(curve, 0.001, 0.002)` は 0.1% 以下のひずみから直線を求め、これを 0.2% だけ右へ平行移動して耐力を算出します。応力は MPa、ひずみは無次元の比で入力します。測定範囲で交点が得られないときはエラーになります。

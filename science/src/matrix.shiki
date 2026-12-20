@@ -1,3 +1,4 @@
+import numeric
 pub import std.linalg.{Matrix, from_rows, from_flat, identity, diagonal, zeros}
 import std.linalg
 import vector
@@ -167,4 +168,115 @@ impl ComplexMatrix {
     for i in 0..<t.m { cols = cols.push(self.mat_vec(t.data.slice(i * t.n, (i + 1) * t.n).unwrap_or([]))?) }
     Ok(ComplexMatrix.from_rows(cols)?.transpose())
   }
+}
+
+pub fn shape(a: linalg.Matrix) -> (Int, Int) { (a.row_count(), a.col_count()) }
+
+pub fn from_fn(rows: Int, cols: Int, f: fn(Int, Int) -> F64) -> Result[linalg.Matrix, String] {
+  if rows <= 0 || cols <= 0 || rows > 65536 / cols {
+    return Err("invalid matrix shape")
+  }
+  let mut data: Array[F64] = []
+  for r in 0..<rows {
+    for c in 0..<cols { data = data.push(f(r, c)) }
+  }
+  linalg.from_flat(rows, cols, data)
+}
+pub fn ones(rows: Int, cols: Int) -> Result[linalg.Matrix, String] { from_fn(rows, cols, fn(i: Int, j: Int) { 1.0 }) }
+
+pub fn with_set(a: linalg.Matrix, i: Int, j: Int, v: F64) -> Result[linalg.Matrix, String] {
+  if a.get(i, j) == None {
+    return Err("index outside matrix")
+  }
+  let mut data = a.to_flat()
+  data[i * a.col_count() + j] = v
+  linalg.from_flat(a.row_count(), a.col_count(), data)
+}
+
+pub fn approx_eq(a: linalg.Matrix, b: linalg.Matrix, rtol: F64, atol: F64) -> Bool {
+  shape(a) == shape(b) && numeric.all_close(a.to_flat(), b.to_flat(), rtol, atol)
+}
+pub fn is_symmetric(a: linalg.Matrix, rtol: F64, atol: F64) -> Result[Bool, String] {
+  Ok(a.is_square() && approx_eq(a, a.transpose()?, rtol, atol))
+}
+pub fn norm_inf(a: linalg.Matrix) -> F64 {
+  let mut peak = 0.0
+  for i in 0..<a.row_count() {
+    let mut total = 0.0
+    for v in a.row(i).unwrap_or([]) { total += v.abs() }
+    peak = peak.max(total)
+  }
+  peak
+}
+pub fn norm_1(a: linalg.Matrix) -> F64 {
+  let mut peak = 0.0
+  for j in 0..<a.col_count() {
+    let mut total = 0.0
+    for v in a.col(j).unwrap_or([]) { total += v.abs() }
+    peak = peak.max(total)
+  }
+  peak
+}
+
+/// A rectangular window into a value. Subviews share the same source matrix.
+pub struct MatrixView { source: linalg.Matrix, i: Int, j: Int, height: Int, width: Int }
+pub fn view(a: linalg.Matrix, i: Int, j: Int, rows: Int, cols: Int) -> Result[MatrixView, String] {
+  if i < 0 || j < 0 || rows <= 0 || cols <= 0 || rows > a.row_count() - i || cols > a.col_count() - j {
+    return Err("view outside matrix")
+  }
+  Ok(MatrixView { source: a, i: i, j: j, height: rows, width: cols })
+}
+impl MatrixView {
+  pub fn rows(self: Self) -> Int { self.height }
+  pub fn cols(self: Self) -> Int { self.width }
+  pub fn get(self: Self, r: Int, c: Int) -> Option[F64] {
+    if r < 0 || r >= self.height || c < 0 || c >= self.width {
+      return None
+    }
+    self.source.get(self.i + r, self.j + c)
+  }
+  pub fn subview(self: Self, r: Int, c: Int, rows: Int, cols: Int) -> Result[Self, String] {
+    if r < 0 || c < 0 || r >= self.height || c >= self.width || rows > self.height - r || cols > self.width - c {
+      return Err("subview outside view")
+    }
+    view(self.source, self.i + r, self.j + c, rows, cols)
+  }
+  pub fn to_matrix(self: Self) -> Result[linalg.Matrix, String] {
+    from_fn(self.height, self.width, fn(i: Int, j: Int) { self.get(i, j).unwrap_or(0.0) })
+  }
+}
+
+/// Compute α A B + β C, returning a new value.
+pub fn dgemm(alpha: F64, a: linalg.Matrix, b: linalg.Matrix, beta: F64, c: linalg.Matrix) -> Result[linalg.Matrix, String] {
+  if shape(c) != (a.row_count(), b.col_count()) || a.col_count() != b.row_count() {
+    return Err("incompatible GEMM shapes")
+  }
+  if alpha == 0.0 {
+    return c.scale(beta)
+  }
+  let product = a.matmul(b)?.scale(alpha)?
+  if beta == 0.0 {
+    return Ok(product)
+  }
+  product.add(c.scale(beta)?)
+}
+
+fn block(data: Array[F64], offset: Int, m: Int, n: Int) -> Result[linalg.Matrix, String] {
+  if offset < 0 || offset > data.len() || m <= 0 || n <= 0 || m > (data.len() - offset) / n {
+    return Err("invalid row-major buffer or offset")
+  }
+  linalg.from_flat(m, n, data.slice(offset, offset + m * n).unwrap_or([]))
+}
+/// Row-major buffers. Offsets count elements. Values outside the output block are retained.
+pub fn dgemm_pure_offset(m: Int, n: Int, k: Int, alpha: F64, a: Array[F64], ia: Int, b: Array[F64], ib: Int, beta: F64, c: Array[F64], ic: Int) -> Result[Array[F64], String] {
+  let values = dgemm(alpha, block(a, ia, m, k)?, block(b, ib, k, n)?, beta, block(c, ic, m, n)?)?.to_flat()
+  let mut out = c
+  for i in 0..<values.len() { out[ic + i] = values[i] }
+  Ok(out)
+}
+pub fn dgemm_raw(m: Int, n: Int, k: Int, alpha: F64, a: Array[F64], b: Array[F64], beta: F64, c: Array[F64]) -> Result[Array[F64], String] {
+  dgemm_pure_offset(m, n, k, alpha, a, 0, b, 0, beta, c, 0)
+}
+pub fn mat_mul_accum_raw(a: Array[F64], b: Array[F64], c: Array[F64], m: Int, k: Int, n: Int) -> Result[Array[F64], String] {
+  dgemm_raw(m, n, k, 1.0, a, b, 1.0, c)
 }
