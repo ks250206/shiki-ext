@@ -10,6 +10,8 @@
 | [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
 | [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
 
+[参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 3 パッケージは MoonBit なしで動きます。
+
 ## 試す
 
 式 CLI 0.6.0 で、リポジトリのルートから実行します。
@@ -38,6 +40,10 @@ python3 plot/export.py raman.svg raman.tiff --dpi 600
 
 Poppler がある環境では `python3 scripts/check_print.py` で出力寸法とフォント埋め込みを検査できます。
 
+[熱振動楕円体の作例](docs/src/content/docs/guide/materials.md#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
+
+<img src="docs/public/ellipsoid.svg" alt="ペロブスカイト型 SrTiO₃ の TiO₆ 八面体。酸素の楕円体は対称操作で回転する" width="540" />
+
 ## 自分のパッケージから使う
 
 アプリと `shiki-ext` を隣に置き、アプリ側で使うパッケージだけを登録します。
@@ -63,7 +69,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 `src/main.shiki` に保存して `shiki run` を実行すると `35.9 nm` と表示します。材料固有の型は `matlib` で定義しています。結晶は `matlib.crystal.Structure`、XPS は `matlib.xps.Spectrum`、回路は `matlib.eis.Circuit` を使ってください。[標準ライブラリからの移行](DESIGN.md#材料モデルの移行) に import の変更例があります。
 
-MoonBit 版の API 移植は進行中です。[移植一覧](PORTING.md) で分野ごとの対応先と未対応項目を確認できます。
+[移植一覧](PORTING.md) で、式の実装、標準ライブラリ経由、参照版を呼び出す機能、CPU のみの計算、GPU 実行系に残る項目を区別しています。
 
 ## 開発と検証
 

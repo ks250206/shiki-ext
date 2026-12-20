@@ -215,5 +215,83 @@ Select coordination number, distance, σ², ΔE₀ and the third cumulant in `fi
 
 - `xrd.analyze_rsm_peak` selects the brightest pixel in a region and interpolates its two cuts with local log-quadratics. Widen the region if a half-maximum crossing lies outside. Pass film and substrate peaks of the same asymmetric reflection to `epitaxial_relaxation`. See the [reciprocal-space example](../plot/#map-reciprocal-space).
 - `xrd.simulate_pdf` computes the pair distribution function G(r) using isotropic displacements, with 0.004 Å² for missing or nearly zero values. A finite Q cutoff applies a sinc convolution. `matlib.xrd.plot.render_pdf_svg` returns SVG.
-- `matlib.crystal.plot.render_crystal_structure_svg` projects along a direct-lattice direction. Both boundary faces include atoms. A distance cutoff in Å enables bonds. Marker radii are illustrative. Coordination polyhedra use the projected convex hull of visible ligands. Thermal ellipsoids are pending.
+- `matlib.crystal.plot.render_crystal_structure_svg` projects along a direct-lattice direction. Both boundary faces include atoms. A distance cutoff in Å enables bonds. Marker radii are illustrative. Coordination polyhedra use a 3D convex hull including periodic images outside the viewing bounds.
 - `matlib.mechanics.plot.render_elastic_polar_svg` takes the angles in degrees and moduli in GPa from `young_polar_slice`. `matlib.thermo.plot.render_ternary_phase_svg` places compositions at atomic fractions and joins stable phases sharing a supporting plane of the lower hull. On degenerate facets the connections may be nonunique.
+
+## Thermal ellipsoids and site symmetry
+
+This example uses a synthetic oxygen displacement tensor for cubic SrTiO₃. It rotates the tensor at symmetry-equivalent sites before projection into the image plane. The blue faces outline a TiO₆ octahedron. At 50% probability the ellipsoid semi-axes are approximately 1.538 times the square roots of the principal Cartesian displacements.
+
+<img src="../../../ellipsoid.svg" alt="TiO₆ octahedron with oxygen displacement ellipsoids" />
+
+Use `parse_cif` for data blocks and `parse_cif_structures` for structures. Anisotropic U and B records are matched by site label and enter X-ray and electron diffraction. Select one of 530 settings using `SpaceGroup.from_hm("Fd-3m:1")` or `SpaceGroup.from_hall_number(525)`. The tolerance for `wyckoff_labels` is in fractional coordinates. Use `Site.single` for a single species and `Site.mixed` for partial substitution.
+
+```shiki
+import matlib.crystal as c
+import matlib.crystal.plot as view
+import plot
+import science.vector as vec
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cell = c.Lattice.cubic(3.905)?
+  let sr = c.Site.single("Sr1", "Sr", vec.Vec3.zero(), 1.0, 0.4)?
+  let ti = c.Site.single("Ti1", "Ti", vec.Vec3.new(0.5, 0.5, 0.5), 1.0, 0.3)?
+  let oxygen = c.Site.single("O1", "O", vec.Vec3.new(0.5, 0.5, 0.0), 1.0, 0.0)?
+  let u = c.AnisoU.new(0.019, 0.019, 0.005, 0.0, 0.0, 0.0)
+  let g = c.SpaceGroup.from_number(221)?
+  let s = c.Structure.new(cell, g, [sr, ti, oxygen.with_aniso_u(u, cell)?])?
+  let cfg = view.CrystalPlotConfig {
+    preset: plot.JournalPreset.NatureSingle, title: "",
+    view_along: vec.Vec3.new(1.0, 2.4, 0.85), up_along: vec.Vec3.unit_z(),
+    bounds: view.FractionalBounds.uniform(0.0, 1.0),
+    show_unit_cell: true, unit_cell_box: view.SingleUnitCell,
+    show_axes_triad: true, show_legend: true, atom_radius_scale: 0.42,
+    show_ellipsoids: true, ellipsoid_probability: 0.5,
+    colors: [("Sr", "#006C54"), ("Ti", "#134E86"), ("O", "#C74724")],
+    bond_cutoff: 2.0, hetero_bonds_only: true,
+    polyhedra: [view.PolyhedronSpec.new("Ti", "O", 2.0, "#337AB3", 0.45)?],
+  }
+  println(view.render_crystal_structure_svg(s, cfg)?)
+  Ok(())
+}
+```
+
+## From a simulation cell to a space group
+
+`Structure.from_poscar` takes an array of symbols for VASP 4 and accepts `[]` for VASP 5. Use `from_extxyz` for the first XYZ frame and `from_qe_output` for the final ATOMIC_POSITIONS block. These readers initially assign P1. A plain XYZ frame receives 5 Å of padding on each side.
+
+This example starts from a primitive face-centred cubic cell with one Cu atom. The tolerance is in Å. The conventional POSCAR contains four atoms.
+
+```shiki
+import matlib.crystal as cell
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let input = "&SYSTEM ibrav=2, A=4, nat=1 /\nATOMIC_POSITIONS crystal\nCu 0 0 0"
+  let primitive = cell.Structure.from_qe_input(input)?
+  let d = cell.detect_space_group(primitive, 1e-5)?
+  println(d.number)
+  println(d.point_group)
+  let model = primitive.symmetrize(1e-5)?
+  let full = cell.Structure.from_poscar(model.to_poscar(false)?, [])?
+  println(full.num_sites())
+  Ok(())
+}
+```
+
+```text
+225
+m-3m
+4
+```
+
+`detect_space_group` matches the 530 Hall settings, accounting for origin shifts in the supplied axes. It can also convert common cubic primitive cells. For general changes of basis, highly skewed cells or other nonstandard settings, use `compat.crystal.detect_space_group`. Verify the setting, site multiplicities and tolerances before interpreting a result. The equivalent-atom indices refer to the expanded conventional model. Use `niggli_reduce` for a reduced lattice and `find_primitive_cell` for a primitive model.
+
+POSCAR, extended XYZ and QE export require an ordered cell with unit occupancies. They preserve the geometry and species, omitting displacement tensors, charges and symmetry metadata. Use CIF to retain crystallographic information. Replace the .UPF names in the QE template with your pseudopotentials.
+
+## Doublets and intensity extraction
+
+`xrd.parse_xrdml(text, xrd.XrdmlRadiation.FollowIntended)` reads the first scan and the intended source. The `radiation` field is optional. For a Kα doublet, set `DiffractionConfig.radiation` to `Source.CuKa`. Pass `generate_reflections` to `PhaseSpec.from_reflections` for line weights, anomalous dispersion and March–Dollase texture corrections.
+
+- `refine_lebail` extracts integrated intensities from the lattice and space group alone. Each doublet shares one squared structure amplitude. The Shiki implementation fixes the lattice, background, profile and zero point. Use `compat.xrd.refine_lebail_with` for the outer refinement cycles.
+- `refine_structure` adjusts a single phase. Select variables in `RefinementFlags.vary`. `Refine.Lattice` varies independent metric components and `Refine.Position(0)` respects the first site's stabilizer. Site numbering starts at zero. Refining a mixed occupancy keeps the species ratio fixed. Allow margin in the angular window because candidates are enumerated on the initial cell.
+- Check `result.fit.converged`, `result.metrics.r_wp` and the difference plot. An apparent agreement with a powder trace alone does not validate a crystal model.

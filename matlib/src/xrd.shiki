@@ -1,4 +1,6 @@
 import science
+import std.xml
+import science.signal
 import science.io
 import science.optimize
 import crystal
@@ -120,7 +122,7 @@ pub fn two_theta_grid(start: F64, stop: F64, step: F64) -> Result[Array[F64], St
   Ok((0..=n).map(fn(i: Int) { start + step * i.to_f64() }).collect())
 }
 
-pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]] }
+pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]], pub radiation: Option[Source] }
 pub fn parse_xrd_xy(text: String) -> Result[ObservedPattern, String] {
   let cols = io.parse_numeric_columns(text, 2)?
   if cols[0].len() < 2 {
@@ -128,7 +130,7 @@ pub fn parse_xrd_xy(text: String) -> Result[ObservedPattern, String] {
   }
   let order = (0..<cols[0].len()).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { cols[0][i] })
   let sorted = fn(j: Int) { order.iter().map(fn(i: Int) { cols[j][i] }).collect() }
-  Ok(ObservedPattern { two_theta: sorted(0), intensity: sorted(1), sigma: if cols.len() > 2 { Some(sorted(2)) } else { None } })
+  Ok(ObservedPattern { radiation: None, two_theta: sorted(0), intensity: sorted(1), sigma: if cols.len() > 2 { Some(sorted(2)) } else { None } })
 }
 pub fn lorentz_polarization(two_theta: F64, monochromator: Option[F64]) -> Result[F64, String] {
   if !(two_theta > 0.0 && two_theta < 180.0) {
@@ -682,10 +684,11 @@ pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPatter
   let mut count = 0.0
   let mut sum = 0.0
   for site in s.sites {
-    let power = crystal.lookup_form_factor(site.element)?.eval(0.0)? * site.occupancy
+    let mut power = 0.0
+    for component in site.occupancies { power += crystal.lookup_form_factor(component.species.element.symbol)?.eval(0.0)? * component.occupancy }
     let displacement = crystal.b_iso_to_u_iso(site.b_iso)
     let mut mult = 0.0
-    for atom in atoms { if atom.label == site.label { mult += 1.0 } }
+    for atom in atoms { if atom.label == site.label && atom.component == 0 { mult += 1.0 } }
     powers = powers.push(power)
     u = u.push(if displacement > 1e-5 { displacement } else { 0.004 })
     multiplicity = multiplicity.push(mult)
@@ -742,4 +745,618 @@ pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPatter
     result = result.push(g * (-0.5 * damp * damp).exp())
   }
   Ok(PdfPattern { r: r, g_of_r: result, rdf_of_r: raw, rho0: rho })
+}
+
+impl Peak {
+  pub fn new(two_theta_deg: F64, width: F64, instrument: F64) -> Self {
+    Peak { two_theta_deg: two_theta_deg, fwhm_deg: width, instrument_deg: instrument }
+  }
+}
+pub struct ProfileMicrostructure {
+  pub gaussian_strain_pct: F64, pub apparent_size_nm: F64,
+}
+pub fn microstructure_from_profile(profile: ProfileParams, r: Radiation, u_inst: F64, w_inst: F64, angle: F64) -> Result[ProfileMicrostructure, String] {
+  if !u_inst.is_finite() || !w_inst.is_finite() || angle <= 0.0 || angle >= 180.0 {
+    return Err("invalid profile reference")
+  }
+  let strain = math.deg_to_rad((profile.u - u_inst).max(0.0).sqrt()) / (4.0 * (2.0 * math.ln2()).sqrt())
+  let g = (profile.w - w_inst).max(0.0).sqrt()
+  let l = match profile.model {
+    ProfileModel.ThompsonCoxHastings => profile.eta1.max(0.0) / math.deg_to_rad(angle / 2.0).cos(),
+    ProfileModel.PseudoVoigt => 0.0,
+  }
+  let width = if l > 0.0 { tch_fwhm_eta(g, l).0 } else { g }
+  Ok(ProfileMicrostructure { gaussian_strain_pct: 100.0 * strain, apparent_size_nm: scherrer_nm(Peak.new(angle, width, 0.0), r)? })
+}
+
+pub fn estimate_background_snip(x: Array[F64], y: Array[F64], half_window: Int, decreasing: Bool, count_transform: Bool) -> Result[Array[F64], String] {
+  if x.len() != y.len() || (count_transform && y.iter().any(fn(v: F64) { v < 0.0 })) {
+    return Err("invalid XRD counts")
+  }
+  Ok(signal.snip_with(y, half_window, decreasing, count_transform)?.background)
+}
+
+/// Characteristic radiation or a custom source in angstroms. The third
+/// doublet argument is the integrated intensity ratio of line 2 to line 1.
+pub enum Source { CuKa1, CuKa2, CuKa, MoKa1, MoKa, CoKa1, FeKa1, Custom(F64), Doublet(F64, F64, F64) }
+impl Source {
+  pub fn wavelength_angstrom(self: Self) -> F64 {
+    match self {
+      Source.CuKa1 => 1.540598, Source.CuKa2 => 1.544426, Source.CuKa => 1.540598,
+      Source.MoKa1 => 0.709300, Source.MoKa => 0.709300, Source.CoKa1 => 1.788965, Source.FeKa1 => 1.936042,
+      Source.Custom(x) => x, Source.Doublet(x, _, _) => x,
+    }
+  }
+  pub fn components(self: Self) -> Result[Array[(F64, F64)], String] {
+    let first = self.wavelength_angstrom()
+    if !(first > 0.0 && first.is_finite()) {
+      return Err("expected a finite positive wavelength")
+    }
+    match self {
+      Source.CuKa => Source.Doublet(first, 1.544426, 0.5).components(),
+      Source.MoKa => Source.Doublet(first, 0.713590, 0.5).components(),
+      Source.Doublet(_, second, ratio) => {
+        if !(second > 0.0 && second.is_finite() && ratio >= 0.0 && ratio.is_finite()) {
+          return Err("invalid doublet")
+        }
+        Ok([(first, 1.0 / (1.0 + ratio)), (second, ratio / (1.0 + ratio))])
+      },
+      _ => Ok([(first, 1.0)]),
+    }
+  }
+}
+
+pub enum XrdmlRadiation { FollowIntended, ForceMonochromatic, ForceDoublet }
+
+fn xml_find(el: xml.Element, name: String) -> Option[xml.Element] {
+  if el.name == name || el.name.ends_with(":" + name) {
+    return Some(el)
+  }
+  for child in el.children {
+    match child {
+      xml.Node.El(c) => {
+        let found = xml_find(c, name)
+        if found.is_some() {
+          return found
+        }
+      },
+      _ => (),
+    }
+  }
+  None
+}
+fn xml_number(el: xml.Element, name: String) -> Option[F64] {
+  let v = xml_find(el, name)?.text_content().trim().to_f64()?
+  if v.is_finite() { Some(v) } else { None }
+}
+fn xml_values(el: xml.Element) -> Result[Array[F64], String] {
+  let mut out: Array[F64] = []
+  for field in el.text_content().split_whitespace() {
+    match field.to_f64() {
+      Some(v) if v.is_finite() => { out = out.push(v) },
+      _ => return Err("invalid number in XRDML"),
+    }
+  }
+  Ok(out)
+}
+fn source_from_xml(root: xml.Element, mode: XrdmlRadiation) -> Option[Source] {
+  let wl = xml_find(root, "usedWavelength").unwrap_or(root)
+  let key = match mode {
+    XrdmlRadiation.ForceMonochromatic => "kalpha1",
+    XrdmlRadiation.ForceDoublet => "doublet",
+    XrdmlRadiation.FollowIntended => wl.attr("intended").unwrap_or("").to_lower().replace("-", "").replace(" ", "").replace("_", ""),
+  }
+  let a = xml_number(wl, "kAlpha1")
+  let b = xml_number(wl, "kAlpha2")
+  if key == "kbeta" {
+    if let Some(beta) = xml_number(wl, "kBeta") {
+      return Some(Source.Custom(beta))
+    }
+    return Some(Source.Custom(a?))
+  }
+  if key == "kalpha2" && b.is_some() {
+    return Some(Source.Custom(b?))
+  }
+  let first = a?
+  let r = xml_number(wl, "ratioKAlpha2KAlpha1").unwrap_or(0.5)
+  if key != "kalpha1" && b.is_some() && r > 0.0 {
+    return Some(Source.Doublet(first, b?, r))
+  }
+  Some(Source.Custom(first))
+}
+
+/// First scan of a PANalytical XRDML document. Counts are corrected for
+/// counting time (rates only) and optional beam attenuation.
+pub fn parse_xrdml(text: String, mode: XrdmlRadiation) -> Result[ObservedPattern, String] {
+  let root = xml.parse(text)?
+  let data = match xml_find(root, "dataPoints") { Some(d) => d, None => return Err("missing dataPoints") }
+  let mut y = match xml_find(data, "counts") {
+    Some(c) => xml_values(c)?,
+    None => {
+      let el = match xml_find(data, "intensities") { Some(d) => d, None => return Err("missing intensities") }
+      let duration = if el.attr("unit").unwrap_or("") == "counts" { 1.0 } else { xml_number(data, "commonCountingTime").unwrap_or(1.0) }
+      if duration <= 0.0 {
+        return Err("invalid counting time")
+      }
+      xml_values(el)?.iter().map(fn(v: F64) { v * duration }).collect()
+    },
+  }
+  let n = y.len()
+  if n < 2 {
+    return Err("too few counts")
+  }
+  if let Some(el) = xml_find(data, "beamAttenuationFactors") {
+    let factors = xml_values(el)?
+    if factors.len() != 1 && factors.len() != n {
+      return Err("invalid number of attenuation factors")
+    }
+    for i in 0..<n { y[i] *= factors[i % factors.len()] }
+  }
+  let mut pos = xml_find(data, "positions")
+  for child in data.children {
+    match child {
+      xml.Node.El(c) if c.name.ends_with("positions") && c.attr("axis").unwrap_or("") == "2Theta" => { pos = Some(c) },
+      _ => (),
+    }
+  }
+  let p = match pos { Some(el) => el, None => return Err("missing scan positions") }
+  let x = match xml_find(p, "listPositions") {
+    Some(el) => xml_values(el)?,
+    None => {
+      let a = match xml_number(p, "startPosition") { Some(v) => v, None => return Err("missing startPosition") }
+      let b = match xml_number(p, "endPosition") { Some(v) => v, None => return Err("missing endPosition") }
+      (0..<n).map(fn(i: Int) { a + (b - a) * i.to_f64() / (n - 1).to_f64() }).collect()
+    },
+  }
+  if x.len() != n || !y.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("invalid XRDML grid or counts")
+  }
+  let source = source_from_xml(root, mode)
+  if let Some(src) = source {
+    let _ = src.components()?
+  }
+  let order = (0..<n).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { x[i] })
+  let counts = y
+  Ok(ObservedPattern { two_theta: order.iter().map(fn(i: Int) { x[i] }).collect(), intensity: order.iter().map(fn(i: Int) { counts[i] }).collect(), sigma: None, radiation: source })
+}
+
+pub struct AnomalousDispersion { pub f_prime: F64, pub f_double_prime: F64 }
+impl AnomalousDispersion {
+  pub fn new(fp: F64, fpp: F64) -> Self { AnomalousDispersion { f_prime: fp, f_double_prime: fpp } }
+  pub fn zero() -> Self { Self.new(0.0, 0.0) }
+}
+pub struct PreferredOrientation { pub h: Int, pub k: Int, pub l: Int, pub r: F64 }
+impl PreferredOrientation {
+  pub fn new(h: Int, k: Int, l: Int, r: F64) -> Result[Self, String] {
+    if (h == 0 && k == 0 && l == 0) || !r.is_finite() || r <= 0.0 {
+      return Err("invalid March-Dollase axis or ratio")
+    }
+    Ok(PreferredOrientation { h: h, k: k, l: l, r: r })
+  }
+}
+pub struct DiffractionConfig {
+  pub radiation: Source, pub two_theta_min: F64, pub two_theta_max: F64,
+  pub monochromator_2theta: Option[F64], pub preferred_orientation: Option[PreferredOrientation],
+  pub anomalous: Array[(String, AnomalousDispersion)], pub min_f_sq: F64,
+}
+impl DiffractionConfig {
+  pub fn default() -> Self {
+    DiffractionConfig { radiation: Source.CuKa1, two_theta_min: 5.0, two_theta_max: 90.0, monochromator_2theta: None, preferred_orientation: None, anomalous: [], min_f_sq: 1.0e-8 }
+  }
+}
+pub struct Reflection {
+  pub index: crystal.Reflection, pub wavelength: F64, pub weight: F64,
+  pub f_re: F64, pub f_im: F64, pub f_sq: F64,
+  pub lp_factor: F64, pub pref_orient: F64, pub intensity: F64,
+}
+fn march(s: crystal.Structure, index: crystal.Reflection, p: PreferredOrientation) -> Result[F64, String] {
+  if !(p.r > 0.0 && p.r.is_finite()) {
+    return Err("invalid preferred orientation")
+  }
+  let m = s.lattice.basis().transpose()
+  let axis = m.solve(crystal.Vec3.new(p.h.to_f64(), p.k.to_f64(), p.l.to_f64()))?.normalize()?
+  let orbit = s.equivalent_hkls(index.h, index.k, index.l, false)
+  let mut sum = 0.0
+  for v in orbit {
+    let q = m.solve(crystal.Vec3.new(v.0.to_f64(), v.1.to_f64(), v.2.to_f64()))?.normalize()?
+    let c = axis.dot(q).abs().min(1.0)
+    sum += (p.r * p.r * c * c + (1.0 - c * c) / p.r).pow(-1.5)
+  }
+  Ok(sum / orbit.len().to_f64())
+}
+
+fn components(cfg: DiffractionConfig) -> Result[Array[(F64, F64)], String] {
+  if !(cfg.two_theta_min >= 0.0 && cfg.two_theta_max > cfg.two_theta_min && cfg.two_theta_max < 180.0 && cfg.min_f_sq >= 0.0 && cfg.min_f_sq.is_finite()) {
+    return Err("invalid diffraction limits")
+  }
+  cfg.radiation.components()
+}
+
+fn scattering_index(index: crystal.Reflection, d: F64, wavelength: F64, cfg: DiffractionConfig) -> Option[crystal.Reflection] {
+  let u = 0.5 * wavelength / d
+  if !(u > 0.0 && u < 1.0) {
+    return None
+  }
+  let angle = 2.0 * math.rad_to_deg(u.asin())
+  if angle < cfg.two_theta_min || angle > cfg.two_theta_max {
+    return None
+  }
+  Some(crystal.Reflection { h: index.h, k: index.k, l: index.l, multiplicity: index.multiplicity, d: d, two_theta: angle })
+}
+
+/// Recompute spacings for a new cell and retain the same Miller indices.
+/// The powder intensity uses the average of the two Bijvoet mates.
+pub fn evaluate_reflections(s: crystal.Structure, indices: Array[crystal.Reflection], cfg: DiffractionConfig) -> Result[Array[Reflection], String] {
+  let lines = components(cfg)?
+  let atoms = crystal.expand(s, crystal.expand_options())?
+  let mut scatterers: Array[(crystal.Atom, crystal.FormFactorCoeffs, AnomalousDispersion)] = []
+  for atom in atoms {
+    let mut corr = AnomalousDispersion.zero()
+    for entry in cfg.anomalous {
+      if entry.0 == atom.species.label() {
+        corr = entry.1
+        break
+      }
+      if entry.0 == atom.element { corr = entry.1 }
+    }
+    scatterers = scatterers.push((atom, crystal.lookup_form_factor(atom.element)?, corr))
+  }
+  let mut result: Array[Reflection] = []
+  for index in indices {
+    let h = index.h
+    let k = index.k
+    let l = index.l
+    let d = s.lattice.d_spacing(h, k, l)?
+    let q = 0.5 / d
+    if !lines.iter().any(fn(line: (F64, F64)) { scattering_index(index, d, line.0, cfg).is_some() }) { continue }
+    let mut rc = 0.0
+    let mut rs = 0.0
+    let mut ic = 0.0
+    let mut isine = 0.0
+    for row in scatterers {
+      let atom = row.0
+      let amp = atom.occupancy * atom.attenuation(s.lattice, h, k, l, q * q)
+      let angle = math.tau() * (h.to_f64() * atom.position.x + k.to_f64() * atom.position.y + l.to_f64() * atom.position.z)
+      let re = amp * (row.1.eval(q)? + row.2.f_prime)
+      let im = amp * row.2.f_double_prime
+      rc += re * angle.cos()
+      rs += re * angle.sin()
+      ic += im * angle.cos()
+      isine += im * angle.sin()
+    }
+    let power = rc * rc + rs * rs + ic * ic + isine * isine
+    if power < cfg.min_f_sq { continue }
+    let po = match cfg.preferred_orientation { Some(p) => march(s, index, p)?, None => 1.0 }
+    for line in lines {
+      if line.1 == 0.0 { continue }
+      if let Some(r) = scattering_index(index, d, line.0, cfg) {
+        let lp = lorentz_polarization(r.two_theta, cfg.monochromator_2theta)?
+        let intensity = r.multiplicity.to_f64() * lp * po * power * line.1
+        if !intensity.is_finite() {
+          return Err("non-finite reflection intensity")
+        }
+        result = result.push(Reflection { index: r, wavelength: line.0, weight: line.1, f_re: rc - isine, f_im: rs + ic, f_sq: power, lp_factor: lp, pref_orient: po, intensity: intensity })
+      }
+    }
+  }
+  Ok(result.sort_by_key(fn(row: Reflection) { row.index.two_theta }))
+}
+fn index_set(s: crystal.Structure, cfg: DiffractionConfig) -> Result[Array[crystal.Reflection], String] {
+  let lines = components(cfg)?
+  let mut wavelength = lines[0].0
+  for line in lines { if line.1 > 0.0 { wavelength = wavelength.min(line.0) } }
+  crystal.reflections(s, crystal.DiffractionOptions { wavelength: wavelength, max_two_theta: cfg.two_theta_max })
+}
+pub fn generate_reflections(s: crystal.Structure, cfg: DiffractionConfig) -> Result[Array[Reflection], String] {
+  evaluate_reflections(s, index_set(s, cfg)?, cfg)
+}
+impl PhaseSpec {
+  /// Cache the line weights and texture correction for repeated profile fits.
+  pub fn from_reflections(name: String, rows: Array[Reflection], profile: ProfileParams, scale: F64) -> Result[Self, String] {
+    if scale < 0.0 || !scale.is_finite() || !(profile.cutoff_fwhm > 0.0) {
+      return Err("invalid phase")
+    }
+    let mut peaks: Array[crystal.PatternPeak] = []
+    for r in rows {
+      peaks = peaks.push(crystal.PatternPeak { reflection: r.index, f_squared: r.f_sq, lorentz_polarization: 2.0 * r.lp_factor * r.pref_orient * r.weight, intensity: r.intensity })
+    }
+    Ok(PhaseSpec { name: name, peaks: peaks, profile: profile, scale: scale })
+  }
+}
+
+pub struct LeBailReflection {
+  pub index: crystal.Reflection, pub extracted_intensity: F64, pub extracted_f_sq: F64,
+}
+pub struct LeBailResult {
+  pub reflections: Array[LeBailReflection], pub two_theta: Array[F64], pub observed: Array[F64],
+  pub calculated: Array[F64], pub background: Array[F64], pub residual: Array[F64],
+  pub iterations: Int, pub converged: Bool, pub metrics: RietveldMetrics,
+}
+
+// Sample each orbit only over the support of its line profiles. All
+// wavelengths in a doublet contribute to one shared unknown |F|².
+struct OrbitProfile {
+  index: crystal.Reflection, values: Array[(Int, F64)], area: F64, mass: F64,
+}
+fn orbit_profiles(lattice: crystal.Lattice, group: crystal.SpaceGroup, x: Array[F64], cfg: DiffractionConfig, profile: ProfileParams, shift: F64) -> Result[Array[OrbitProfile], String] {
+  let lines = components(cfg)?
+  let mut lambda = lines[0].0
+  for line in lines { if line.1 > 0.0 { lambda = lambda.min(line.0) } }
+  let indices = crystal.reflection_indices(lattice, group, crystal.DiffractionOptions { wavelength: lambda, max_two_theta: cfg.two_theta_max })?
+  let mut out: Array[OrbitProfile] = []
+  for index in indices {
+    let mut values: Array[(Int, F64)] = []
+    let mut area = 0.0
+    let mut mass = 0.0
+    let mut first = index
+    for line in lines {
+      if line.1 == 0.0 { continue }
+      if let Some(r) = scattering_index(index, index.d, line.0, cfg) {
+        if values.is_empty() { first = r }
+        let scale = line.1 * r.multiplicity.to_f64() * lorentz_polarization(r.two_theta, cfg.monochromator_2theta)?
+        let center = r.two_theta + shift
+        let cutoff = profile.fwhm_and_eta(center).0 * profile.cutoff_fwhm
+        let mut i = lower_bound(x, center - cutoff)
+        while i < x.len() && x[i] <= center + cutoff {
+          let value = scale * profile.eval_at(x[i], center)?
+          values = values.push((i, value))
+          mass += value
+          i += 1
+        }
+        area += scale
+      }
+    }
+    if mass > 0.0 { out = out.push(OrbitProfile { index: first, values: values, area: area, mass: mass }) }
+  }
+  if out.is_empty() {
+    return Err("no sampled powder lines in the scan")
+  }
+  Ok(out)
+}
+
+fn synthesize(orbits: Array[OrbitProfile], f2: Array[F64], base: Array[F64]) -> Array[F64] {
+  let mut y = base
+  for k in 0..<orbits.len() {
+    for pair in orbits[k].values { y[pair.0] = y[pair.0] + pair.1 * f2[k] }
+  }
+  y
+}
+
+/// Le Bail intensity extraction for a fixed lattice, zero point, background
+/// and peak profile. No site model or scattering coefficients are required.
+pub fn refine_lebail(lattice: crystal.Lattice, group: crystal.SpaceGroup, x: Array[F64], observed: Array[F64], cfg: DiffractionConfig, profile: ProfileParams, bg: BackgroundParams, shift: F64, max_iterations: Int) -> Result[LeBailResult, String] {
+  let (lo, hi) = grid_limits(x)?
+  if observed.len() != x.len() || max_iterations < 1 || !shift.is_finite() || !(profile.cutoff_fwhm > 0.0) || !observed.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("invalid Le Bail data or settings")
+  }
+  if cfg.preferred_orientation.is_some() || !cfg.anomalous.is_empty() {
+    return Err("Le Bail extraction estimates effective intensities without atomic or texture corrections")
+  }
+  let orbits = orbit_profiles(lattice, group, x, cfg, profile, shift)?
+  let base = x.iter().map(fn(v: F64) { bg.eval(v, lo, hi) }).collect()
+  let zero = x.iter().map(fn(_v: F64) { 0.0 }).collect()
+  let mut f2 = orbits.iter().map(fn(_p: OrbitProfile) { 1.0 }).collect()
+  let mut iterations = 0
+  let mut converged = false
+  for k in 0..<max_iterations {
+    let model = synthesize(orbits, f2, zero)
+    let mut change = 0.0
+    let mut total = 0.0
+    for j in 0..<orbits.len() {
+      let row = orbits[j]
+      let mut sum = 0.0
+      for pair in row.values {
+        let i = pair.0
+        if model[i] > 0.0 { sum += (observed[i] - base[i]).max(0.0) * (pair.1 * f2[j] / model[i]) }
+      }
+      change += (sum - row.mass * f2[j]).abs()
+      total += sum
+      f2[j] = sum / row.mass
+    }
+    iterations = k + 1
+    if change <= 1.0e-9 * total {
+      converged = true
+      break
+    }
+  }
+  let y = synthesize(orbits, f2, base)
+  let weights = observed.iter().map(fn(v: F64) { 1.0 / v.max(1.0) }).collect()
+  let metrics = compute_rietveld_metrics(observed, y, weights, orbits.len())?
+  let mut rows: Array[LeBailReflection] = []
+  for i in 0..<orbits.len() {
+    rows = rows.push(LeBailReflection { index: orbits[i].index, extracted_intensity: f2[i] * orbits[i].area, extracted_f_sq: f2[i] })
+  }
+  let residual = (0..<x.len()).map(fn(i: Int) { observed[i] - y[i] }).collect()
+  Ok(LeBailResult { reflections: rows, two_theta: x, observed: observed, calculated: y, background: base, residual: residual, iterations: iterations, converged: converged, metrics: metrics })
+}
+
+/// Select independent parameters. Site indices start at zero. A mixed
+/// site's occupancy varies as a whole, preserving the species proportions.
+pub enum Refine {
+  Scale, ZeroShift, Background, Lattice, U, V, W, Eta0, Eta1, Asymmetry,
+  Position(Int), BIso(Int), AnisoU(Int), Occupancy(Int),
+}
+pub struct RefinementFlags { pub vary: Array[Refine] }
+impl RefinementFlags {
+  pub fn basic() -> Self {
+    RefinementFlags { vary: [Refine.Scale, Refine.ZeroShift, Refine.Background, Refine.Lattice, Refine.W, Refine.Eta0] }
+  }
+}
+pub struct RietveldOptions {
+  pub max_iterations: Int, pub max_evaluations: Int, pub weights: Option[Array[F64]],
+}
+impl RietveldOptions {
+  pub fn default() -> Self { RietveldOptions { max_iterations: 60, max_evaluations: 2000, weights: None } }
+}
+pub struct RefinedPhase {
+  pub structure: crystal.Structure, pub profile: ProfileParams, pub scale: F64, pub background: BackgroundParams, pub zero_shift: F64,
+}
+pub struct StructureFit { pub phase: RefinedPhase, pub result: RietveldResult }
+
+struct Variation { kind: Refine, param: optimize.Parameter, direction: Array[F64] }
+fn shift_param(kind: Refine, bound: F64, direction: Array[F64]) -> Result[Variation, String] {
+  Ok(Variation { kind: kind, param: optimize.Parameter.try_from(0.0, -bound, bound)?, direction: direction })
+}
+fn variables(p: RefinedPhase, flags: RefinementFlags) -> Result[Array[Variation], String] {
+  let s = p.structure
+  let g = crystal.SpaceGroup { hall_number: 0, number: 0, hall: "", hm_symbol: s.space_group, choice: "", centering: crystal.Centering.Primitive, operations: s.operations }
+  let mut out: Array[Variation] = []
+  let mut seen: Array[Refine] = []
+  for item in flags.vary {
+    if seen.contains(item) {
+      return Err("duplicate refinement flag")
+    }
+    seen = seen.push(item)
+    let site = match item {
+      Refine.Position(i) => Some(i), Refine.BIso(i) => Some(i), Refine.AnisoU(i) => Some(i), Refine.Occupancy(i) => Some(i), _ => None,
+    }
+    if let Some(i) = site {
+      if i < 0 || i >= s.sites.len() {
+        return Err("site index out of bounds")
+      }
+    }
+    let bounds = match item {
+      Refine.Scale => Some((p.scale, 0.0, 1.0e15)),
+      Refine.ZeroShift => Some((p.zero_shift, -10.0, 10.0)),
+      Refine.U => Some((p.profile.u, -100.0, 100.0)),
+      Refine.V => Some((p.profile.v, -100.0, 100.0)),
+      Refine.W => Some((p.profile.w, 1.0e-8, 100.0)),
+      Refine.Eta0 => Some((p.profile.eta0, 0.0, if p.profile.model == ProfileModel.PseudoVoigt { 1.0 } else { 100.0 })),
+      Refine.Eta1 => Some((p.profile.eta1, -100.0, 100.0)),
+      Refine.Asymmetry => Some((p.profile.asymmetry, -100.0, 100.0)),
+      Refine.BIso(i) => {
+        if s.sites[i].aniso_u.is_some() {
+          return Err("use AnisoU for an anisotropic site")
+        }
+        Some((s.sites[i].b_iso, 0.0, 100.0))
+      },
+      Refine.Occupancy(i) => Some((s.sites[i].occupancy, 1.0e-10, 1.0)),
+      _ => None,
+    }
+    if let Some(b) = bounds {
+      out = out.push(Variation { kind: item, param: optimize.Parameter.try_from(b.0, b.1, b.2)?, direction: [] })
+      continue
+    }
+    match item {
+      Refine.Background => {
+        for c in p.background.coeffs {
+          out = out.push(Variation { kind: item, param: optimize.Parameter.try_from(c, -1.0e15, 1.0e15)?, direction: [] })
+        }
+      },
+      Refine.Lattice => {
+        let length = s.lattice.a.min(s.lattice.b).min(s.lattice.c)
+        for dir in s.metric_directions()? {
+          let scaled = dir.iter().map(fn(v: F64) { 2.0 * v * length }).collect()
+          out = out.push(shift_param(item, 0.1 * length, scaled)?)
+        }
+      },
+      Refine.Position(i) => {
+        for dir in g.site_position_constraint(s.sites[i].position, 1e-6)?.free_directions {
+          out = out.push(shift_param(item, 0.2, dir.to_array())?)
+        }
+      },
+      Refine.AnisoU(i) => {
+        if s.sites[i].aniso_u.is_none() {
+          return Err("missing anisotropic tensor")
+        }
+        for dir in g.site_adp_constraint(s.sites[i].position, 1e-6)?.beta_basis {
+          out = out.push(shift_param(item, 1.0, dir)?)
+        }
+      },
+      _ => return Err("unsupported parameter"),
+    }
+  }
+  Ok(out)
+}
+fn updated_phase(p: RefinedPhase, vars: Array[Variation], x: Array[F64]) -> Result[RefinedPhase, String] {
+  let s = p.structure
+  let r = p.profile
+  let mut scale = p.scale
+  let mut shift = p.zero_shift
+  let mut bg = p.background.coeffs
+  let mut j = 0
+  let mut profile = [r.u, r.v, r.w, r.eta0, r.eta1, r.asymmetry]
+  let m = s.lattice.basis().transpose().mul(s.lattice.basis())
+  let mut metric = [m.a.x, m.b.y, m.c.z, m.a.y, m.a.z, m.b.z]
+  let mut vary_cell = false
+  let mut pos = s.sites.iter().map(fn(a: crystal.Site) { a.position }).collect()
+  let mut occ = s.sites.iter().map(fn(a: crystal.Site) { a.occupancy }).collect()
+  let mut iso = s.sites.iter().map(fn(a: crystal.Site) { a.b_iso }).collect()
+  let mut beta = s.sites.iter().map(fn(a: crystal.Site) {
+    match a.aniso_u { Some(u) => u.to_beta(s.lattice), None => [] }
+  }).collect()
+  for k in 0..<x.len() {
+    let v = x[k]
+    let d = vars[k].direction
+    match vars[k].kind {
+      Refine.Scale => { scale = v },
+      Refine.ZeroShift => { shift = v },
+      Refine.Background => {
+        bg[j] = v
+        j += 1
+      },
+      Refine.Lattice => {
+        vary_cell = true
+        for a in 0..<6 { metric[a] = metric[a] + v * d[a] }
+      },
+      Refine.U => { profile[0] = v },
+      Refine.V => { profile[1] = v },
+      Refine.W => { profile[2] = v },
+      Refine.Eta0 => { profile[3] = v },
+      Refine.Eta1 => { profile[4] = v },
+      Refine.Asymmetry => { profile[5] = v },
+      Refine.Position(i) => { pos[i] = pos[i].add(crystal.Vec3.new(d[0], d[1], d[2]).scale(v)) },
+      Refine.Occupancy(i) => { occ[i] = v },
+      Refine.BIso(i) => { iso[i] = v },
+      Refine.AnisoU(i) => {
+        let mut row = beta[i]
+        for a in 0..<6 { row[a] = row[a] + v * d[a] }
+        beta[i] = row
+      },
+    }
+  }
+  let l = if vary_cell {
+    let a = metric[0].sqrt()
+    let b = metric[1].sqrt()
+    let c = metric[2].sqrt()
+    crystal.Lattice.from_parameters(a, b, c, math.rad_to_deg((metric[5] / (b * c)).acos()), math.rad_to_deg((metric[4] / (a * c)).acos()), math.rad_to_deg((metric[3] / (a * b)).acos()))?
+  } else { s.lattice }
+  let mut sites: Array[crystal.Site] = []
+  for i in 0..<s.sites.len() {
+    let old = s.sites[i]
+    let mut parts: Array[crystal.SiteOccupancy] = []
+    for component in old.occupancies { parts = parts.push(crystal.SiteOccupancy.new(component.species, component.occupancy * (occ[i] / old.occupancy))?) }
+    let site = crystal.Site.mixed(old.label, parts, crystal.wrap_unit(pos[i]), iso[i])?
+    sites = sites.push(if beta[i].is_empty() { site } else { site.with_aniso_u(crystal.AnisoU.from_beta(beta[i], l)?, l)? })
+  }
+  let structure = crystal.Structure.try_from(l, sites, s.operations, s.space_group)?
+  let shape = ProfileParams { model: r.model, u: profile[0], v: profile[1], w: profile[2], eta0: profile[3], eta1: profile[4], asymmetry: profile[5], cutoff_fwhm: r.cutoff_fwhm }
+  Ok(RefinedPhase { structure: structure, profile: shape, scale: scale, background: BackgroundParams.chebyshev(bg), zero_shift: shift })
+}
+
+/// Symmetry-constrained single-phase refinement. Re-evaluate the structure
+/// factors for every trial, using a fixed list of candidate Miller indices.
+pub fn refine_structure(initial: RefinedPhase, cfg: DiffractionConfig, x: Array[F64], observed: Array[F64], flags: RefinementFlags, options: RietveldOptions) -> Result[StructureFit, String] {
+  let vars = variables(initial, flags)?
+  let indices = index_set(initial.structure, cfg)?
+  let weights = options.weights.unwrap_or(observed.iter().map(fn(y: F64) { 1.0 / y.max(1.0) }).collect())
+  if x.len() != observed.len() || x.len() != weights.len() || !weights.iter().all(fn(v: F64) { v > 0.0 && v.is_finite() }) {
+    return Err("invalid scan or weights")
+  }
+  let model = fn(p: RefinedPhase) -> Result[PhaseSpec, String] {
+    PhaseSpec.from_reflections("phase", evaluate_reflections(p.structure, indices, cfg)?, p.profile, p.scale)
+  }
+  let residual = fn(v: Array[F64]) -> Result[Array[F64], String] {
+    let p = updated_phase(initial, vars, v)?
+    let y = simulate_pattern(model(p)?, x, p.background, p.zero_shift)?
+    Ok((0..<x.len()).map(fn(i: Int) { weights[i].sqrt() * (observed[i] - y[i]) }).collect())
+  }
+  let params = vars.iter().map(fn(v: Variation) { v.param }).collect()
+  let fit = optimize.levenberg_marquardt(residual, params, options.max_iterations, options.max_evaluations)?
+  let p = updated_phase(initial, vars, fit.values)?
+  let phase = model(p)?
+  let y = simulate_pattern(phase, x, p.background, p.zero_shift)?
+  let metrics = compute_rietveld_metrics(observed, y, weights, vars.len())?
+  let result = RietveldResult { phases: [phase], background: p.background, zero_shift: p.zero_shift, two_theta: x, observed: observed, calculated: y, metrics: metrics, fit: fit }
+  Ok(StructureFit { phase: p, result: result })
 }

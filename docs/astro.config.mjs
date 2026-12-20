@@ -19,7 +19,7 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/science', 'guide/materials', 'guide/plot'] },
+          items: ['guide/start', 'guide/science', 'guide/materials', 'guide/plot', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
           items: ['reference/science', 'reference/matlib', 'reference/plot'] },
       ],

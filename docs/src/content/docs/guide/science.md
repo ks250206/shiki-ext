@@ -114,3 +114,26 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 主成分分析とクラスタリング
 
 `science.stats.pca` には行を試料、列を変数とする行列を渡します。各変数の平均を引いて特異値分解します。分散の尺度も揃える場合は、学習データで `Scaler.fit` を実行し、同じ変換を予測データにも適用します。`stats.kmeans` と `bayes.SparseGaussianProcess.fit_kmeans` は乱数シードを受け取ります。後者はクラスタ中心を誘導点とする DTC 近似です。`predict_one` は平均と標準偏差を返します。標準の `bayes.predict` の第 2 戻り値は分散です。
+
+## 物理で使う特殊関数
+
+`science.special` は円筒・球ベッセル関数、直交多項式、Fermi–Dirac 積分、Debye 関数、Boys 関数、角運動量の結合係数を式だけで計算します。Fermi–Dirac 積分は Γ(j + 1) で割った値です。球面調和関数は極角 θ、方位角 φ の順にラジアンで渡します。複素球面調和関数は Condon–Shortley 位相を含みます。
+
+Wigner 3j 記号は、正負の項の相殺による桁落ちを避けるため、規格化前の交代和を整数で求めます。上段の j を 3 個、下段の m を 3 個の順に指定します。選択則を満たさない場合は 0、0.3 のように整数でも半整数でもない引数にはエラーを返します。
+
+```shiki
+import science.special as s
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let w = s.wigner_3j(40.0, 35.0, 25.0, 7.0, -3.0, -4.0)?
+  assert (w - 0.011186176174346554).abs() < 1e-15
+  let a = s.fermi_dirac(0.5, 0.0)?
+  assert (a - 0.765147024625408).abs() < 1e-12
+  println("OK")
+  Ok(())
+}
+```
+
+```text
+OK
+```

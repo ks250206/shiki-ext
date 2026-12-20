@@ -98,8 +98,40 @@ impl PeakSpec {
   }
 }
 pub fn add_spin_orbit_doublet(peaks: Array[PeakSpec], main: PeakSpec, splitting: F64, ratio: F64) -> Result[Array[PeakSpec], String] {
-  if !(splitting > 0.0 && ratio > 0.0 && (splitting + ratio).is_finite()) {
-    return Err("invalid doublet")
+  let both = peaks.push(main)
+  let link = DoubletLink { parent_index: peaks.len(), delta_be: splitting, area_ratio: ratio, fwhm_ratio: 1.0 }
+  Ok(both.push(link.partner(both)?))
+}
+
+pub struct ParamBound {
+  pub initial: F64, pub lower: Option[F64], pub upper: Option[F64], pub fixed: Bool,
+}
+impl ParamBound {
+  pub fn free(value: F64) -> Self { ParamBound { initial: value, lower: None, upper: None, fixed: false } }
+  pub fn fixed(value: F64) -> Self { ParamBound { initial: value, lower: None, upper: None, fixed: true } }
+  pub fn bounded(value: F64, lo: F64, hi: F64) -> Result[Self, String] {
+    if !(lo.is_finite() && hi.is_finite() && lo <= value && value <= hi) {
+      return Err("initial value outside the bounds")
+    }
+    Ok(ParamBound { initial: value, lower: Some(lo), upper: Some(hi), fixed: lo == hi })
   }
-  Ok(peaks.push(main).push(PeakSpec.singlet(main.label + " partner", main.center + splitting, main.area * ratio, main.width, main.shape, main.mixing, main.asymmetry)))
+  pub fn project(self: Self, v: F64) -> F64 {
+    if self.fixed {
+      return self.initial
+    }
+    let x = v.max(self.lower.unwrap_or(v))
+    x.min(self.upper.unwrap_or(x))
+  }
+}
+pub struct DoubletLink {
+  pub parent_index: Int, pub delta_be: F64, pub area_ratio: F64, pub fwhm_ratio: F64,
+}
+impl DoubletLink {
+  pub fn partner(self: Self, peaks: Array[PeakSpec]) -> Result[PeakSpec, String] {
+    if !(self.delta_be > 0.0 && self.area_ratio > 0.0 && self.fwhm_ratio > 0.0 && (self.delta_be + self.area_ratio + self.fwhm_ratio).is_finite()) {
+      return Err("invalid doublet")
+    }
+    let parent = peaks.get(self.parent_index).ok_or("missing doublet parent")?
+    Ok(PeakSpec.singlet(parent.label + " partner", parent.center + self.delta_be, parent.area * self.area_ratio, parent.width * self.fwhm_ratio, parent.shape, parent.mixing, parent.asymmetry))
+  }
 }

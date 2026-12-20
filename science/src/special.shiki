@@ -1,3 +1,4 @@
+import std.numeric as calculus
 import complex
 pub import std.math.{lgamma, gamma, lbeta, beta, erf, erfc, regularized_incomplete_gamma_p, regularized_incomplete_beta, factorial, binomial}
 import std.math
@@ -104,4 +105,784 @@ pub fn erfcinv(y: F64) -> Result[F64, String] {
     if math.erfc(x) > p { low = x } else { high = x }
   }
   Ok(if y > 1.0 { -low } else { low })
+}
+
+// Cylindrical Bessel functions. Piecewise Chebyshev coefficients from
+// moonScienceCore 0.6.0 special/special.mbt, evaluated with Clenshaw recurrence.
+fn cheb_eval(c: Array[F64], u: F64) -> F64 {
+  let mut a = 0.0
+  let mut b = 0.0
+  for i in 1..<c.len() {
+    let next = 2.0 * u * a - b + c[c.len() - i]
+    b = a
+    a = next
+  }
+  u * a - b + 0.5 * c[0]
+}
+
+fn ch_j0_a() -> Array[F64] { [1.00254161968939104e-01, -6.65223007764405128e-01, 2.48983703498281250e-01, -3.32527231700357195e-02, 2.31141793046928242e-03, -9.91127741993840135e-05, 2.89167086435368958e-06, -6.12108585684376094e-08, 9.83864945107914765e-10, -1.24237347026798922e-11, 1.26408866013560939e-13, -8.13138076836972257e-16, -2.41234983378024737e-17] }
+fn ch_j0_b() -> Array[F64] { [6.74561680397157970e-02, 3.19140889776101055e-01, -1.71387866226127561e-01, -2.95972169514387186e-02, 2.43165668954113019e-02, -5.09791789318435589e-03, 5.91202733686400895e-04, -4.53408338432088526e-05, 2.50770849838594448e-06, -1.05502511838211511e-07, 3.50342101382576827e-09, -9.43809017755776331e-11, 2.10741114907127616e-12, -3.90504956929854652e-14, 1.38571879665372322e-15, 4.16141357755406976e-16, 4.32894822419149783e-16] }
+fn ch_j1_a() -> Array[F64] { [3.82738584866672116e-01, -2.53615218307906398e-01, 5.01270809844695450e-02, -4.63151480962504993e-03, 2.47996229415856269e-04, -8.67894868626204386e-06, 2.14293917128853686e-07, -3.93609304700994096e-09, 5.59117759576239072e-11, -6.32893234957872426e-13, 5.75397951399318763e-15, 9.29576307964231907e-17, 7.03037346221069281e-18] }
+fn ch_j1_b() -> Array[F64] { [-3.40902188429396749e-02, 4.03236919568351684e-02, 1.90999294530770740e-02, -1.68055967852073530e-02, 4.30132097735780750e-03, -5.94552188266659894e-04, 5.30560663705723019e-05, -3.34945458031424399e-06, 1.58426886541660156e-07, -5.84325015471140333e-09, 1.73117752912563760e-10, -4.21600594198304549e-12, 8.59847115790247571e-14, -1.44018132109628022e-15, 7.62600703071991681e-17, 1.14931994788804691e-16, 1.19499408198636692e-16] }
+fn ch_r0_a() -> Array[F64] { [6.94482886219498385e-01, 1.65198517546482682e-01, -2.14248185697088783e-01, 3.83362182506313751e-02, -3.11035381228595221e-03, 1.47711066775575516e-04, -4.64575823566019258e-06, 1.04304431716202442e-07, -1.75912805603175605e-09, 2.31302862673259287e-11, -2.43940867397478278e-13, 2.06136648549237744e-15, 3.98173247845301503e-17, -3.85637160225937858e-17] }
+fn ch_r0_b() -> Array[F64] { [-2.79495706953601653e-01, -1.45483959049815176e-01, 3.27209389844654031e-01, -2.96437891609154791e-02, -2.16694996464541177e-02, 6.41844684469775571e-03, -8.63426462218661820e-04, 7.26155509095706837e-05, -4.29188647266914543e-06, 1.90139427195934040e-07, -6.58601602341300513e-09, 1.83851048646358492e-10, -4.23405647497518238e-12, 7.99919187488497448e-14, -3.25505274860818372e-15, -1.76092051096948810e-15, -1.62992178347892702e-15, -8.62347302940658089e-17] }
+fn ch_r1_a() -> Array[F64] { [6.20844776753860517e-02, 1.69102101343425931e-01, -5.17966743481077171e-02, 5.83380933783064510e-03, -3.52918238798295670e-04, 1.34641269333632803e-05, -3.55108410873545936e-07, 6.87712890311577003e-09, -1.02079599547527655e-10, 1.19872755249611149e-12, -1.07461528418189081e-14, -5.96216327176934957e-16, 6.45984595025808628e-16, -5.67241024117259851e-16] }
+fn ch_r1_b() -> Array[F64] { [7.70162591424385506e-02, -1.14793232032694523e-01, 1.92062492842842887e-02, 1.27199499142349234e-02, -5.02978187641084373e-03, 8.28244113242246642e-04, -8.20920968797942796e-05, 5.57976331796526789e-06, -2.79275533106572937e-07, 1.07814120238743463e-08, -3.31836152909451444e-10, 8.34963340330154014e-12, -1.75472915752285068e-13, 2.75298582758445876e-15, -2.62212601349724739e-16, -5.75948522815034059e-17, -8.75561016917825174e-17, 2.82163615389352529e-17] }
+fn ch_p0() -> Array[F64] { [1.99892069869503697e+00, -5.36522046812966478e-04, 3.07518478733512582e-06, -5.17059454059089207e-08, 1.63064632586681912e-09, -7.86408837355478951e-11, 5.16824907523250054e-12, -4.30431623503479965e-13, 4.31842062109666358e-14, -5.42708239459344099e-15, 6.55942314353730183e-16] }
+fn ch_q0() -> Array[F64] { [-3.11117092106740177e-02, 6.83851994261155174e-05, -7.41449841104394340e-07, 1.79724572469626339e-08, -7.27191592281761692e-10, 4.22012212993044681e-11, -3.20674707965438836e-12, 3.00612933187122643e-13, -3.33628253062351332e-14, 4.26188693169148036e-15, -6.10016187953602018e-16] }
+fn ch_p1() -> Array[F64] { [2.00180608172002694e+00, 8.98989833085986367e-04, -3.98728430049720764e-06, 6.17763396130229653e-08, -1.87189104928348060e-09, 8.81690113713889945e-11, -5.70488968565374677e-12, 4.69941143291241481e-13, -4.69390151747184348e-14, 5.08902815721246071e-15, -9.32413868337533813e-16] }
+fn ch_q1() -> Array[F64] { [9.35555741390706463e-02, -9.62772354915654839e-05, 9.13861525795564610e-07, -2.09597813834348713e-08, 8.22919328979845183e-10, -4.68636376517559024e-11, 3.51521875572701620e-12, -3.26434917237352490e-13, 3.59651002555805288e-14, -4.58177739455153943e-15, 6.51307350066354651e-16] }
+fn ch_i1_a() -> Array[F64] { [2.66638354729608373e+00, 9.59608847889243166e-01, 1.36257943965548162e-01, 1.03089207162412200e-02, 4.83073193425615464e-04, 1.53694677106179511e-05, 3.53322620580344589e-07, 6.13895081541223145e-09, 8.34118837368669208e-11, 9.10023412962340794e-13, 8.12078269213367676e-15, 1.91144843009194432e-16, 7.78457159844592184e-17] }
+fn ch_i1_b() -> Array[F64] { [7.47669012928897203e-01, -1.59189297724607291e-02, -3.83269010378388137e-04, -3.01797067681653384e-05, -1.33768436341328775e-06, 7.40599928664305816e-07, 1.79659349800126780e-07, -2.27260159327237130e-08, -1.10047282410839775e-08, 1.77801095629362069e-09, 6.07518712311509723e-10, -2.00648568452529291e-10, -1.40258646710855750e-11, 1.83110675060216277e-11, -2.88893757006969398e-12, -8.05809737512708235e-13, 4.61701857301655139e-13, -6.44782079291250643e-14, -2.06093822563424567e-14, 1.26305758386957567e-14] }
+fn ch_i1_c() -> Array[F64] { [7.88390602362533444e-01, -4.77153188918253736e-03, -2.49218292633878987e-05, -3.78447331784938137e-07, -9.62129802304506621e-09, -3.50205022967009505e-10, -1.69699408605200608e-11, -1.05261058116340456e-12, -8.19197140677907498e-14, -8.07063834165622218e-15, -1.02131844648134518e-15, 1.66425033476524931e-17, 4.22838847269346729e-17, -1.24845880161705836e-16] }
+fn ch_k0_a() -> Array[F64] { [-5.35327393233902438e-01, 3.44289899924628107e-01, 3.59799365153619100e-02, 1.26461541144646844e-03, 2.28621210316607668e-05, 2.53479107487135326e-07, 1.90451677575153222e-09, 1.03493347043876784e-11, 4.29498423588567380e-14, 2.85687272449930418e-17, 4.14253321315977141e-16] }
+fn ch_k0_b() -> Array[F64] { [2.42356052096672059e+00, -2.23565260569981092e-02, 7.73418115469267069e-04, -4.28100668886538006e-05, 3.08170017363938384e-06, -2.63936722280167305e-07, 2.56371302561741315e-08, -2.74270556569963797e-09, 3.16942938907716076e-10, -3.90239263429667527e-11, 5.06803084741880294e-12, -6.88503616098901094e-13, 9.76801105279090365e-14, -1.45418616384618282e-14] }
+fn ch_k0_c() -> Array[F64] { [2.48798130173692389e+00, -9.17485269102560723e-03, 1.44455093177586020e-04, -4.01361417529978726e-06, 1.56783180930118726e-07, -7.77011061536218156e-09, 4.61118200480864493e-10, -3.15858927554812929e-11, 2.43501920016431228e-12, -2.07826919736142646e-13, 1.91730312182336604e-14, -1.67899548431105217e-15] }
+fn ch_k1_a() -> Array[F64] { [1.52530022733894799e+00, -3.53155960776545208e-01, -1.22611180822656735e-01, -6.97572385964013823e-03, -1.73028895751148369e-04, -2.43340614184745689e-06, -2.21338761433736986e-08, -1.41148932521423590e-10, -6.66618019465325951e-13, -2.90292421177562598e-15, -3.44776290850390410e-17] }
+fn ch_k1_b() -> Array[F64] { [2.77443134069738750e+00, 7.57198995319934426e-02, -1.44105155647554582e-03, 6.65011695514207066e-05, -4.36998470957489227e-06, 3.54027749804993949e-07, -3.31116376864858120e-08, 3.44597779478039712e-09, -3.89893298202714789e-10, 4.72078322613644907e-11, -6.04815243027134741e-12, 8.13152279885431817e-13, -1.13646071719930575e-13, 1.60507458019099047e-14] }
+fn ch_k1_c() -> Array[F64] { [2.56379308343738987e+00, 2.83288781304972467e-02, -2.47537067390537742e-04, 5.77197245167887073e-06, -2.06893921997179653e-07, 9.73998324224970013e-09, -5.58533548187731266e-10, 3.73300940940263226e-11, -2.82499110909606443e-12, 2.36860661292914720e-13, -2.18414696051549839e-14, 2.39619522141021335e-15] }
+
+pub fn bessel_j0(x: F64) -> F64 {
+  let ax = x.abs()
+  if ax.is_nan() {
+    return ax
+  }
+  if ax <= 4.0 {
+    return cheb_eval(ch_j0_a(), ax * ax * 0.125 - 1.0)
+  }
+  if ax <= 8.0 {
+    return cheb_eval(ch_j0_b(), (ax * ax - 40.0) / 24.0)
+  }
+  if !ax.is_finite() {
+    return 0.0
+  }
+  let z = 8.0 / ax
+  let u = 2.0 * z * z - 1.0
+  let p = cheb_eval(ch_p0(), u)
+  let q = z * cheb_eval(ch_q0(), u)
+  let chi = ax - 0.25 * math.pi()
+  ((2.0 / math.pi()) / ax).sqrt() * (p * chi.cos() - q * chi.sin())
+}
+
+pub fn bessel_j1(x: F64) -> F64 {
+  let ax = x.abs()
+  if ax.is_nan() {
+    return ax
+  }
+  let mag = if ax <= 4.0 {
+    ax * cheb_eval(ch_j1_a(), ax * ax * 0.125 - 1.0)
+  } else if ax <= 8.0 {
+    ax * cheb_eval(ch_j1_b(), (ax * ax - 40.0) / 24.0)
+  } else if !ax.is_finite() {
+    0.0
+  } else {
+    let z = 8.0 / ax
+    let u = 2.0 * z * z - 1.0
+    let p = cheb_eval(ch_p1(), u)
+    let q = z * cheb_eval(ch_q1(), u)
+    let chi = ax - 0.75 * math.pi()
+    ((2.0 / math.pi()) / ax).sqrt() * (p * chi.cos() - q * chi.sin())
+  }
+  if x < 0.0 { -mag } else { mag }
+}
+
+pub fn bessel_jn(n: Int, x: F64) -> F64 {
+  if n < 0 {
+    let val = bessel_jn(-n, x)
+    return if (-n) % 2 == 1 { -val } else { val }
+  }
+  if n == 0 {
+    return bessel_j0(x)
+  }
+  if n == 1 {
+    return bessel_j1(x)
+  }
+  let ax = x.abs()
+  if ax == 0.0 {
+    return 0.0
+  }
+  let ans = if ax > n.to_f64() {
+    let tox = 2.0 / ax
+    let mut bjm = bessel_j0(ax)
+    let mut bj = bessel_j1(ax)
+    for j in 1..<n {
+      let bjp = j.to_f64() * tox * bj - bjm
+      bjm = bj
+      bj = bjp
+    }
+    bj
+  } else {
+    let tox = 2.0 / ax
+    let m = 2 * ((n + (100.0 * n.to_f64()).sqrt().to_int().unwrap_or(0)) / 2) + 2
+    let mut bjp = 0.0
+    let mut bj = 1.0
+    let mut sum = 0.0
+    let mut target = 0.0
+    for step in 0..<m {
+      let j = m - step
+      if j == n {
+        target = bj
+      }
+      if j % 2 == 0 {
+        sum += 2.0 * bj
+      }
+      let bjm = j.to_f64() * tox * bj - bjp
+      bjp = bj
+      bj = bjm
+      if bj.abs() > 1.0e10 {
+        bj *= 1.0e-10
+        bjp *= 1.0e-10
+        target *= 1.0e-10
+        sum *= 1.0e-10
+      }
+    }
+    sum += bj
+    target / sum
+  }
+  if x < 0.0 && n % 2 == 1 { -ans } else { ans }
+}
+
+pub fn bessel_y0(x: F64) -> Result[F64, String] {
+  if x <= 0.0 || x.is_nan() {
+    return Err("bessel_y0: requires x > 0")
+  }
+  if x <= 4.0 {
+    let u = x * x * 0.125 - 1.0
+    return Ok(cheb_eval(ch_r0_a(), u) + (2.0 / math.pi()) * x.ln() * cheb_eval(ch_j0_a(), u))
+  }
+  if x <= 8.0 {
+    let u = (x * x - 40.0) / 24.0
+    return Ok(cheb_eval(ch_r0_b(), u) + (2.0 / math.pi()) * x.ln() * cheb_eval(ch_j0_b(), u))
+  }
+  if !x.is_finite() {
+    return Ok(0.0)
+  }
+  let z = 8.0 / x
+  let u = 2.0 * z * z - 1.0
+  let p = cheb_eval(ch_p0(), u)
+  let q = z * cheb_eval(ch_q0(), u)
+  let chi = x - 0.25 * math.pi()
+  Ok(((2.0 / math.pi()) / x).sqrt() * (p * chi.sin() + q * chi.cos()))
+}
+
+pub fn bessel_y1(x: F64) -> Result[F64, String] {
+  if x <= 0.0 || x.is_nan() {
+    return Err("bessel_y1: requires x > 0")
+  }
+  if x <= 4.0 {
+    let u = x * x * 0.125 - 1.0
+    return Ok(x * (cheb_eval(ch_r1_a(), u) + (2.0 / math.pi()) * x.ln() * cheb_eval(ch_j1_a(), u)) - (2.0 / math.pi()) / x)
+  }
+  if x <= 8.0 {
+    let u = (x * x - 40.0) / 24.0
+    return Ok(x * (cheb_eval(ch_r1_b(), u) + (2.0 / math.pi()) * x.ln() * cheb_eval(ch_j1_b(), u)) - (2.0 / math.pi()) / x)
+  }
+  if !x.is_finite() {
+    return Ok(0.0)
+  }
+  let z = 8.0 / x
+  let u = 2.0 * z * z - 1.0
+  let p = cheb_eval(ch_p1(), u)
+  let q = z * cheb_eval(ch_q1(), u)
+  let chi = x - 0.75 * math.pi()
+  Ok(((2.0 / math.pi()) / x).sqrt() * (p * chi.sin() + q * chi.cos()))
+}
+
+pub fn bessel_i1(x: F64) -> F64 {
+  let ax = x.abs()
+  if ax.is_nan() {
+    return ax
+  }
+  if ax == 0.0 {
+    return 0.0
+  }
+  let ans = if ax <= 4.0 {
+    ax * cheb_eval(ch_i1_a(), ax * ax * 0.125 - 1.0)
+  } else if ax <= 16.0 {
+    let z = 4.0 / ax
+    let val = cheb_eval(ch_i1_b(), (8.0 * z - 5.0) / 3.0)
+    ax.exp() * val / ax.sqrt()
+  } else {
+    let z = 16.0 / ax
+    let val = cheb_eval(ch_i1_c(), 2.0 * z - 1.0)
+    let half_e = (0.5 * ax).exp()
+    (half_e / ax.sqrt()) * (half_e * val)
+  }
+  if x < 0.0 { -ans } else { ans }
+}
+
+pub fn bessel_yn(n: Int, x: F64) -> Result[F64, String] {
+  if x <= 0.0 {
+    return Err("bessel_yn: requires x > 0")
+  }
+  if n < 0 {
+    let val = bessel_yn(-n, x)?
+    return Ok(if (-n) % 2 == 1 { -val } else { val })
+  }
+  if n == 0 {
+    return bessel_y0(x)
+  }
+  if n == 1 {
+    return bessel_y1(x)
+  }
+  let tox = 2.0 / x
+  let mut bym = bessel_y0(x)?
+  let mut by = bessel_y1(x)?
+  for j in 1..<n {
+    let byp = j.to_f64() * tox * by - bym
+    bym = by
+    by = byp
+  }
+  Ok(by)
+}
+
+pub fn bessel_k0(x: F64) -> Result[F64, String] {
+  if x <= 0.0 || x.is_nan() {
+    return Err("bessel_k0: requires x > 0")
+  }
+  if x <= 2.0 {
+    let x2 = x * x
+    let i0 = bessel_i0(x)
+    return Ok(cheb_eval(ch_k0_a(), 0.5 * x2 - 1.0) - (0.5 * x).ln() * i0)
+  }
+  if x > 745.0 {
+    return Ok(0.0)
+  }
+  let val = if x <= 8.0 {
+    let z = 2.0 / x
+    cheb_eval(ch_k0_b(), (8.0 * z - 5.0) / 3.0)
+  } else {
+    let z = 8.0 / x
+    cheb_eval(ch_k0_c(), 2.0 * z - 1.0)
+  }
+  Ok(if x > 700.0 {
+    let half_e = (-0.5 * x).exp()
+    (half_e / x.sqrt()) * (half_e * val)
+  } else {
+    (-x).exp() * val / x.sqrt()
+  })
+}
+
+pub fn bessel_k1(x: F64) -> Result[F64, String] {
+  if x <= 0.0 || x.is_nan() {
+    return Err("bessel_k1: requires x > 0")
+  }
+  if x <= 2.0 {
+    let x2 = x * x
+    let i1 = x * cheb_eval(ch_i1_a(), x2 * 0.125 - 1.0)
+    return Ok(cheb_eval(ch_k1_a(), 0.5 * x2 - 1.0) / x + (0.5 * x).ln() * i1)
+  }
+  if x > 745.0 {
+    return Ok(0.0)
+  }
+  let val = if x <= 8.0 {
+    let z = 2.0 / x
+    cheb_eval(ch_k1_b(), (8.0 * z - 5.0) / 3.0)
+  } else {
+    let z = 8.0 / x
+    cheb_eval(ch_k1_c(), 2.0 * z - 1.0)
+  }
+  Ok(if x > 700.0 {
+    let half_e = (-0.5 * x).exp()
+    (half_e / x.sqrt()) * (half_e * val)
+  } else {
+    (-x).exp() * val / x.sqrt()
+  })
+}
+
+pub fn bessel_in(n: Int, x: F64) -> F64 {
+  if x.is_nan() {
+    return x
+  }
+  let an = if n < 0 { -n } else { n }
+  if an == 0 {
+    return bessel_i0(x)
+  }
+  if an == 1 {
+    return bessel_i1(x)
+  }
+  let ax = x.abs()
+  if ax == 0.0 {
+    return 0.0
+  }
+  // Miller's downward recurrence: I_{k-1}(x) = (2k / x) * I_k(x) + I_{k+1}(x)
+  // Must start well above max(n, x) so K_k contamination is below machine epsilon!
+  let tox = 2.0 / ax
+  let base = if an.to_f64() > ax { an.to_f64() } else { ax }
+  let m_start = 2 * (((base + (40.0 * base).sqrt()).to_int().unwrap_or(0) + 18) / 2 + 2)
+  let mut bip = 0.0
+  let mut bi = 1.0
+  let mut ans = 0.0
+  for step in 0..<m_start {
+    let j = m_start - step
+    let bim = bip + j.to_f64() * tox * bi
+    bip = bi
+    bi = bim
+    if bi.abs() > 1.0e100 {
+      ans *= 1.0e-100
+      bi *= 1.0e-100
+      bip *= 1.0e-100
+    }
+    if j == an {
+      ans = bip
+    }
+  }
+  let res = (ans / bi) * bessel_i0(ax)
+  if x < 0.0 && an % 2 == 1 { -res } else { res }
+}
+
+pub fn bessel_kn(n: Int, x: F64) -> Result[F64, String] {
+  if x <= 0.0 || x.is_nan() {
+    return Err("bessel_kn: requires x > 0")
+  }
+  let an = if n < 0 { -n } else { n }
+  if an == 0 {
+    return bessel_k0(x)
+  }
+  if an == 1 {
+    return bessel_k1(x)
+  }
+  let tox = 2.0 / x
+  let mut bkm = bessel_k0(x)?
+  let mut bk = bessel_k1(x)?
+  for j in 1..<an {
+    let bkp = bkm + j.to_f64() * tox * bk
+    bkm = bk
+    bk = bkp
+  }
+  Ok(bk)
+}
+
+pub fn erf_array(xs: Array[F64]) -> Array[F64] {
+  xs.iter().map(fn(x: F64) { math.erf(x) }).collect()
+}
+
+pub fn ln_factorial(n: Int) -> Result[F64, String] {
+  if n < 0 {
+    return Err("factorial requires a nonnegative argument")
+  }
+  math.lgamma(n.to_f64() + 1.0)
+}
+
+/// Logarithmic derivative of Gamma. Reflect to positive arguments first.
+pub fn digamma(x: F64) -> Result[F64, String] {
+  if !x.is_finite() || (x <= 0.0 && x == x.round()) {
+    return Err("digamma pole or non-finite input")
+  }
+  if x < 0.0 {
+    let t = math.pi() * (x - x.round())
+    return Ok(digamma(1.0 - x)? - math.pi() * t.cos() / t.sin())
+  }
+  let mut a = x
+  let mut acc = 0.0
+  while a < 12.0 {
+    acc -= 1.0 / a
+    a += 1.0
+  }
+  let u = 1.0 / (a * a)
+  Ok(acc + a.ln() - 0.5 / a - u * (1.0 / 12.0 - u * (1.0 / 120.0 - u * (1.0 / 252.0 - u * (1.0 / 240.0 - u * (1.0 / 132.0 - u * 691.0 / 32760.0))))))
+}
+
+/// Regularized upper incomplete gamma. Compute the tail directly for large x.
+pub fn gammaincc(a: F64, x: F64) -> Result[F64, String] {
+  if !(a > 0.0 && a.is_finite() && x >= 0.0) {
+    return Err("gammaincc requires a > 0 and x >= 0")
+  }
+  if !x.is_finite() {
+    return Ok(0.0)
+  }
+  if x < a + 1.0 {
+    return Ok(1.0 - math.regularized_incomplete_gamma_p(a, x)?)
+  }
+  let mut b = x - a + 1.0
+  let mut c = 1.0e300
+  let mut d = 1.0 / b
+  let mut h = d
+  for k in 1..=10000 {
+    let i = k.to_f64()
+    let term = i * (a - i)
+    b += 2.0
+    d = 1.0 / (b + term * d).max(1.0e-300)
+    c = (b + term / c).max(1.0e-300)
+    let ratio = c * d
+    h *= ratio
+    if (ratio - 1.0).abs() < 5.0e-16 {
+      return Ok(h * (a * x.ln() - x - math.lgamma(a)?).exp())
+    }
+  }
+  Err("gamma continued fraction did not converge")
+}
+
+fn lambert(x: F64, lower: Bool) -> Result[F64, String] {
+  let branch = -0.36787944117144233
+  if !x.is_finite() || x < branch || (lower && x >= 0.0) {
+    return Err("outside real Lambert W branch")
+  }
+  if x == branch {
+    return Ok(-1.0)
+  }
+  if !lower && x.abs() < 1.0e-16 {
+    return Ok(x)
+  }
+  let target = x.abs().ln()
+  let mut w = if x < -0.25 {
+    let q = ((x - branch) - 1.2428753672788363e-17) * 5.43656365691809
+    let p = if lower { -q.sqrt() } else { q.sqrt() }
+    let seed = -1.0 + p * (1.0 + p * (-1.0 / 3.0 + p * (11.0 / 72.0 - 43.0 * p / 540.0)))
+    if q < 1.0e-7 {
+      return Ok(seed)
+    }
+    seed
+  } else if lower { target - (-target).ln() } else if x > 2.0 { target } else { x }
+  // Solving w + log |w| = log |x| also works near the limits of F64.
+  for _ in 0..<50 {
+    let residual = w + w.abs().ln() - target
+    let d = 1.0 + w
+    let step = residual * w * d / (d * d + 0.5 * residual)
+    w -= step
+    if step.abs() <= 2.0e-15 * w.abs() {
+      return Ok(w)
+    }
+  }
+  Err("Lambert W did not converge")
+}
+
+pub fn lambert_w0(x: F64) -> Result[F64, String] { lambert(x, false) }
+pub fn lambert_wm1(x: F64) -> Result[F64, String] { lambert(x, true) }
+
+/// Boys integral from 0 to 1 of u^(2m) exp(-t u²).
+pub fn boys_fn(m: Int, t: F64) -> Result[F64, String] {
+  if m < 0 || !(t >= 0.0 && t.is_finite()) {
+    return Err("Boys arguments must be nonnegative and finite")
+  }
+  let a = m.to_f64() + 0.5
+  if t >= a + 1.0 {
+    return Ok(0.5 * (math.lgamma(a)? - a * t.ln()).exp() * math.regularized_incomplete_gamma_p(a, t)?)
+  }
+  let mut term = 0.5 / a
+  let mut sum = term
+  for k in 1..=10000 {
+    term *= t / (a + k.to_f64())
+    sum += term
+    if term < F64.EPSILON * sum {
+      return Ok(sum * (-t).exp())
+    }
+  }
+  Err("Boys series did not converge")
+}
+
+/// Debye function normalized to one at zero.
+pub fn debye(n: Int, x: F64) -> Result[F64, String] {
+  if n < 1 || !(x >= 0.0 && x.is_finite()) {
+    return Err("Debye requires n >= 1, finite x >= 0")
+  }
+  if x == 0.0 {
+    return Ok(1.0)
+  }
+  let a = n.to_f64()
+  let end = x.min(a + 14.0 * a.sqrt() + 50.0)
+  let integral = calculus.quad(fn(u: F64) {
+    let t = end * u
+    let ratio = if t == 0.0 { 1.0 } else if t > 50.0 { t * (-t).exp() } else { t / math.expm1(t).unwrap_or(t) }
+    a * u.pow(a - 1.0) * ratio
+  }, 0.0, 1.0, 1.0e-14)?
+  Ok((end / x).pow(a) * integral)
+}
+
+/// Complete Fermi–Dirac integral divided by Gamma(j + 1).
+pub fn fermi_dirac(j: F64, eta: F64) -> Result[F64, String] {
+  if !(j > -1.0 && j.is_finite() && eta.is_finite()) {
+    return Err("Fermi-Dirac requires finite j > -1 and eta")
+  }
+  if eta < -36.0 {
+    return Ok(eta.exp())
+  }
+  if j == 0.0 {
+    return Ok(eta.max(0.0) + math.ln_1p((-eta.abs()).exp())?)
+  }
+  let a = j + 1.0
+  if eta > 1.0e6 * a.max(1.0) {
+    return Ok((a * eta.ln() - math.lgamma(a + 1.0)?).exp() * (1.0 + math.pi() * math.pi() * a * j / (6.0 * eta * eta)))
+  }
+  // u = (t / end)^a removes the integrable endpoint singularity.
+  let end = eta.max(0.0) + a + 14.0 * a.sqrt() + 50.0
+  let scale = (a * end.ln() - math.lgamma(a + 1.0)? + eta.min(0.0)).exp()
+  let mut sum = 0.0
+  let mut left = 0.0
+  for split in [eta - 40.0, eta, eta + 40.0, end] {
+    let right = (split.max(0.0) / end).pow(a)
+    if right > left {
+      sum += calculus.quad(fn(u: F64) {
+        let t = end * u.pow(1.0 / a)
+        if eta < 0.0 { (-t).exp() / (1.0 + (eta - t).exp()) } else if t > eta { 1.0 - 1.0 / (1.0 + (eta - t).exp()) } else { 1.0 / (1.0 + (t - eta).exp()) }
+      }, left, right, 1.0e-14)?
+      left = right
+    }
+  }
+  Ok(scale * sum)
+}
+
+fn parity(n: Int) -> F64 { if n % 2 == 0 { 1.0 } else { -1.0 } }
+
+/// Three-term recurrences, optionally retaining every degree for quadrature.
+fn polynomial(n: Int, x: F64, p1: F64, step: fn(F64, F64, F64) -> F64, keep: Bool) -> Result[Array[F64], String] {
+  if n < 0 || !x.is_finite() || !p1.is_finite() {
+    return Err("invalid polynomial degree or argument")
+  }
+  if n == 0 {
+    return Ok([1.0])
+  }
+  let mut prev = 1.0
+  let mut value = p1
+  let mut out = [prev, value]
+  for i in 1..<n {
+    let next = step(i.to_f64(), value, prev)
+    prev = value
+    value = next
+    if keep { out = out.push(next) }
+  }
+  Ok(if keep { out } else { [value] })
+}
+fn legendre(n: Int, x: F64, keep: Bool) -> Result[Array[F64], String] {
+  polynomial(n, x, x, fn(k: F64, p: F64, q: F64) { ((2.0 * k + 1.0) * x * p - k * q) / (k + 1.0) }, keep)
+}
+pub fn legendre_p(n: Int, x: F64) -> Result[F64, String] {
+  let values = legendre(n, x, false)?
+  Ok(values[0])
+}
+pub fn legendre_p_all(n: Int, x: F64) -> Result[Array[F64], String] { legendre(n, x, true) }
+pub fn chebyshev_t(n: Int, x: F64) -> Result[F64, String] {
+  let v = polynomial(n, x, x, fn(_k: F64, p: F64, q: F64) { 2.0 * x * p - q }, false)?
+  Ok(v[0])
+}
+/// Physicists' Hermite polynomial.
+pub fn hermite_h(n: Int, x: F64) -> Result[F64, String] {
+  let v = polynomial(n, x, 2.0 * x, fn(k: F64, p: F64, q: F64) { 2.0 * (x * p - k * q) }, false)?
+  Ok(v[0])
+}
+pub fn assoc_laguerre_l(n: Int, alpha: F64, x: F64) -> Result[F64, String] {
+  let v = polynomial(n, x, 1.0 + alpha - x, fn(k: F64, p: F64, q: F64) { ((2.0 * k + 1.0 + alpha - x) * p - (k + alpha) * q) / (k + 1.0) }, false)?
+  Ok(v[0])
+}
+
+pub fn assoc_legendre_p(l: Int, m: Int, x: F64) -> Result[F64, String] {
+  if m < 0 || m > l || !(x.abs() <= 1.0) {
+    return Err("requires 0 <= m <= l and |x| <= 1")
+  }
+  let s = ((1.0 - x) * (1.0 + x)).sqrt()
+  let mut p = 1.0
+  for k in 1..=m { p *= -(2 * k - 1).to_f64() * s }
+  let mut q = 0.0
+  for k in (m + 1)..=l {
+    let next = ((2 * k - 1).to_f64() * x * p - (k + m - 1).to_f64() * q) / (k - m).to_f64()
+    q = p
+    p = next
+  }
+  Ok(p)
+}
+
+// Normalized recurrence avoids factorials and the large intermediate P_m^m.
+fn harmonic_amp(l: Int, m: Int, theta: F64, phi: F64) -> Result[F64, String] {
+  if m < 0 || m > l || !theta.is_finite() || !phi.is_finite() {
+    return Err("requires |m| <= l and finite angles")
+  }
+  let x = theta.cos()
+  let s = theta.sin().abs()
+  let mut p = 0.5 / math.pi().sqrt()
+  for i in 1..=m {
+    p *= (1.0 + 0.5 / i.to_f64()).sqrt() * s
+  }
+  let mut q = 0.0
+  let mut prev = 0.0
+  for i in (m + 1)..=l {
+    let k = i.to_f64()
+    let b = ((i + m).to_f64() * (i - m).to_f64() / (4.0 * k * k - 1.0)).sqrt()
+    let next = (x * p - prev * q) / b
+    prev = b
+    q = p
+    p = next
+  }
+  Ok(p)
+}
+
+/// Polar theta, azimuth phi, in radians. Includes the Condon–Shortley phase.
+pub fn spherical_harmonic(l: Int, m: Int, theta: F64, phi: F64) -> Result[Complex[F64], String] {
+  let mag = harmonic_amp(l, m.abs(), theta, phi)?
+  Ok(complex.from_polar(if m > 0 { parity(m) * mag } else { mag }, m.to_f64() * phi))
+}
+pub fn real_spherical_harmonic(l: Int, m: Int, theta: F64, phi: F64) -> Result[F64, String] {
+  let mag = harmonic_amp(l, m.abs(), theta, phi)?
+  let phase = m.abs().to_f64() * phi
+  Ok(if m == 0 { mag } else if m > 0 { math.sqrt2() * mag * phase.cos() } else { math.sqrt2() * mag * phase.sin() })
+}
+
+fn spherical_up(n: Int, x: F64, y0: F64, y1: F64) -> F64 {
+  if n == 0 {
+    return y0
+  }
+  let mut p = y1
+  let mut q = y0
+  for i in 1..<n {
+    let next = (2 * i + 1).to_f64() / x * p - q
+    q = p
+    p = next
+  }
+  p
+}
+pub fn spherical_yn(n: Int, x: F64) -> Result[F64, String] {
+  if n < 0 || x <= 0.0 || !x.is_finite() {
+    return Err("requires n >= 0 and finite x > 0")
+  }
+  let y0 = -x.cos() / x
+  Ok(spherical_up(n, x, y0, (y0 - x.sin()) / x))
+}
+pub fn spherical_jn(n: Int, x: F64) -> Result[F64, String] {
+  if n < 0 || !x.is_finite() {
+    return Err("requires n >= 0 and finite x")
+  }
+  let t = x.abs()
+  if t < 0.5 {
+    let mut term = 1.0
+    for k in 1..=n { term *= x / (2 * k + 1).to_f64() }
+    let mut sum = term
+    for k in 1..=20 {
+      term *= -0.5 * t * t / (k.to_f64() * (2 * n + 2 * k + 1).to_f64())
+      sum += term
+      if term.abs() <= F64.EPSILON * sum.abs() { break }
+    }
+    return Ok(sum)
+  }
+  let j0 = t.sin() / t
+  let j1 = (j0 - t.cos()) / t
+  let sign = if x < 0.0 { parity(n) } else { 1.0 }
+  if t >= n.to_f64() {
+    return Ok(sign * spherical_up(n, t, j0, j1))
+  }
+  // Downward recurrence, normalized using the larger of j0 and j1.
+  let start = n + 32 + (80.0 * t).sqrt().to_int().unwrap_or(0)
+  let mut p = 1.0
+  let mut q = 0.0
+  let mut value = 0.0
+  for k in 0..<start {
+    let i = start - k
+    if i == n { value = p }
+    let next = (2 * i + 1).to_f64() / t * p - q
+    q = p
+    p = next
+    if p.abs() > 1.0e100 {
+      p *= 1.0e-100
+      q *= 1.0e-100
+      value *= 1.0e-100
+    }
+  }
+  Ok(sign * value * (if j0.abs() > j1.abs() { j0 / p } else { j1 / q }))
+}
+
+// Racah's alternating sum can lose every significant digit in F64.
+// Use signed, balanced base-10^6 limbs until the final square root.
+fn limb_step(a: Array[Int], factor: Int, b: Array[Int]) -> Array[Int] {
+  let mut out: Array[Int] = []
+  let mut carry = 0
+  for k in 0..<a.len().max(b.len()) {
+    let v = carry + (if k < a.len() { factor * a[k] } else { 0 }) + (if k < b.len() { b[k] } else { 0 })
+    carry = (v + (if v < 0 { -500000 } else { 500000 })) / 1000000
+    out = out.push(v - carry * 1000000)
+  }
+  if carry != 0 { out = out.push(carry) }
+  out
+}
+
+fn twice(x: F64) -> Result[Int, String] {
+  let t = 2.0 * x
+  if !t.is_finite() || (t - t.round()).abs() > 1.0e-10 || t.abs() > 100000.0 {
+    return Err("expected a small integer or half-integer quantum number")
+  }
+  Ok(t.round().to_int().unwrap_or(0))
+}
+
+/// Wigner 3j symbol, with j1,j2,j3 in the first row and m1,m2,m3 in the second.
+pub fn wigner_3j(j1: F64, j2: F64, j3: F64, m1: F64, m2: F64, m3: F64) -> Result[F64, String] {
+  let u = twice(j1)?
+  let v = twice(j2)?
+  let w = twice(j3)?
+  let r = twice(m1)?
+  let s = twice(m2)?
+  let t = twice(m3)?
+  if u < 0 || v < 0 || w < 0 {
+    return Err("angular momenta must be nonnegative")
+  }
+  if r + s + t != 0 || r.abs() > u || s.abs() > v || t.abs() > w || (u + r) % 2 != 0 || (v + s) % 2 != 0 || (w + t) % 2 != 0 || (u - v).abs() > w || u + v < w {
+    return Ok(0.0)
+  }
+  let h = (u + v + w) / 2
+  let a = h - w
+  let b = (u - r) / 2
+  let c = (v + s) / 2
+  let d = (w - v + r) / 2
+  let e = (w - u - s) / 2
+  let lo = 0.max(-d).max(-e)
+  let hi = a.min(b).min(c)
+  if lo > hi {
+    return Ok(0.0)
+  }
+  // Backward Horner evaluation with a shared integer denominator.
+  let mut sum = [1]
+  let mut den = [1]
+  for k in 0..<(hi - lo) {
+    let i = hi - k
+    for factor in [i, d + i, e + i] { den = limb_step(den, factor, []) }
+    sum = limb_step(sum, a - i + 1, [])
+    sum = limb_step(sum, b - i + 1, [])
+    sum = limb_step(sum, -(c - i + 1), den)
+  }
+  let mut n = sum.len()
+  while n > 0 && sum[n - 1] == 0 { n -= 1 }
+  if n == 0 {
+    return Ok(0.0)
+  }
+  let mut mantissa = 0.0
+  for i in (n - 4).max(0)..<n { mantissa = mantissa / 1.0e6 + sum[i].to_f64() }
+  // Combine all factorials before taking the root. Scale by an even power
+  // of the limb base to keep intermediate products representable.
+  let top = [a, h - u, h - v, b, u - b, c, v - c, (w + t) / 2, (w - t) / 2]
+  let bottom = [hi, a - lo, b - lo, c - lo, d + hi, e + hi]
+  let mut exponent = n - 1
+  let mut scale = 1.0
+  for i in 2..=(h + 1) {
+    let mut power = -1
+    for limit in top { if i <= limit { power += 1 } }
+    for limit in bottom { if i <= limit { power -= 2 } }
+    if power != 0 { scale *= i.to_f64().pow(power.to_f64()) }
+    while scale < 1.0e-60 {
+      exponent -= 1
+      scale *= 1.0e12
+    }
+    while scale > 1.0e60 {
+      exponent += 1
+      scale *= 1.0e-12
+    }
+  }
+  let mut value = parity((u - v - t) / 2 + lo) * mantissa * scale.sqrt()
+  for _ in 0..<exponent.abs() {
+    value *= (if exponent < 0 { 1.0e-6 } else { 1.0e6 })
+  }
+  Ok(value)
+}
+
+pub fn clebsch_gordan(j1: F64, m1: F64, j2: F64, m2: F64, j: F64, m: F64) -> Result[F64, String] {
+  let value = wigner_3j(j1, j2, j, m1, m2, -m)?
+  Ok(parity((twice(j1)? - twice(j2)? + twice(m)?) / 2) * (2.0 * j + 1.0).sqrt() * value)
+}
+
+/// Integral of three complex spherical harmonics over the unit sphere.
+pub fn gaunt_coeff(l1: Int, m1: Int, l2: Int, m2: Int, l3: Int, m3: Int) -> Result[F64, String] {
+  let a = l1.to_f64()
+  let b = l2.to_f64()
+  let c = l3.to_f64()
+  let factor = wigner_3j(a, b, c, 0.0, 0.0, 0.0)?
+  if factor == 0.0 {
+    return Ok(0.0)
+  }
+  let norm = ((2.0 * a + 1.0) * (2.0 * b + 1.0) * (2.0 * c + 1.0) / (4.0 * math.pi())).sqrt()
+  Ok(norm * factor * wigner_3j(a, b, c, m1.to_f64(), m2.to_f64(), m3.to_f64())?)
 }

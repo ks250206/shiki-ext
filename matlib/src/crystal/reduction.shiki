@@ -1,0 +1,170 @@
+import science.matrix as mat
+import science.vector as vec
+import spectroscopy as spec
+
+fn multiply(p: Array[Int], r: Array[Int]) -> Array[Int] {
+  (0..<9).map(fn(k: Int) {
+    let i = k / 3 * 3
+    let j = k % 3
+    p[i] * r[j] + p[i + 1] * r[j + 3] + p[i + 2] * r[j + 6]
+  }).collect()
+}
+
+fn matrix(p: Array[Int]) -> mat.Mat3 {
+  let v = p.iter().map(fn(x: Int) { x.to_f64() }).collect()
+  mat.Mat3.new(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8])
+}
+
+/// Niggli reduction, column basis A' = A P. P is stored in row-major order.
+/// Follows the eight steps used by moonMatlib/crystal/symmetry_finder.mbt.
+pub fn niggli_reduce(lattice: spec.Lattice, eps_rel: F64) -> Result[(spec.Lattice, Array[Int]), String] {
+  if !(eps_rel > 0.0 && eps_rel.is_finite()) {
+    return Err("invalid reduction tolerance")
+  }
+  let basis = lattice.basis()
+  let eps = eps_rel * basis.det().abs().pow(2.0 / 3.0)
+  let mut p = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  for _ in 0..<500 {
+    let m = basis.mul(matrix(p))
+    let g = m.transpose().mul(m)
+    let a = g.a.x
+    let b = g.b.y
+    let c = g.c.z
+    let xi = 2.0 * g.b.z
+    let eta = 2.0 * g.a.z
+    let zeta = 2.0 * g.a.y
+    if a > b + eps || ((a - b).abs() <= eps && xi.abs() > eta.abs() + eps) {
+      p = multiply(p, [0, -1, 0, -1, 0, 0, 0, 0, -1])
+      continue
+    }
+    // Step 2: B > C, or (B == C and |eta| > |zeta|)
+    if b > c + eps || ((b - c).abs() <= eps && eta.abs() > zeta.abs() + eps) {
+      p = multiply(p, [-1, 0, 0, 0, 0, -1, 0, -1, 0])
+      continue
+    }
+    // Step 3 & 4: Normalize signs of (xi, eta, zeta)
+    let mut n_pos = 0
+    let mut n_neg = 0
+    if xi > eps {
+      n_pos += 1
+    } else if xi < -eps {
+      n_neg += 1
+    }
+    if eta > eps {
+      n_pos += 1
+    } else if eta < -eps {
+      n_neg += 1
+    }
+    if zeta > eps {
+      n_pos += 1
+    } else if zeta < -eps {
+      n_neg += 1
+    }
+    let is_type1 = n_pos == 3 || (n_pos == 1 && n_neg == 2)
+    if is_type1 {
+      // Type I: want xi > 0, eta > 0, zeta > 0
+      let i = if xi < -eps { -1 } else { 1 }
+      let j = if eta < -eps { -1 } else { 1 }
+      let k = if zeta < -eps { -1 } else { 1 }
+      if i != 1 || j != 1 || k != 1 {
+        p = multiply(p, [i, 0, 0, 0, j, 0, 0, 0, k])
+        continue
+      }
+    } else {
+      // Type II: want xi <= 0, eta <= 0, zeta <= 0
+      let mut i = if xi > eps { -1 } else { 1 }
+      let mut j = if eta > eps { -1 } else { 1 }
+      let mut k = if zeta > eps { -1 } else { 1 }
+      if i * j * k == -1 {
+        if xi.abs() <= eps {
+          i = -i
+        } else if eta.abs() <= eps {
+          j = -j
+        } else {
+          k = -k
+        }
+      }
+      if i != 1 || j != 1 || k != 1 {
+        p = multiply(p, [i, 0, 0, 0, j, 0, 0, 0, k])
+        continue
+      }
+    }
+    // Step 5: |xi| > B, or (xi == B and 2*eta < zeta), or (xi == -B and zeta < 0)
+    if xi.abs() > b + eps || ((xi - b).abs() <= eps && 2.0 * eta < zeta - eps) || ((xi + b).abs() <= eps && zeta < -eps) {
+      let s = if xi > 0.0 { 1 } else { -1 }
+      p = multiply(p, [1, 0, 0, 0, 1, -s, 0, 0, 1])
+      continue
+    }
+    // Step 6: |eta| > A, or (eta == A and 2*xi < zeta), or (eta == -A and zeta < 0)
+    if eta.abs() > a + eps || ((eta - a).abs() <= eps && 2.0 * xi < zeta - eps) || ((eta + a).abs() <= eps && zeta < -eps) {
+      let s = if eta > 0.0 { 1 } else { -1 }
+      p = multiply(p, [1, 0, -s, 0, 1, 0, 0, 0, 1])
+      continue
+    }
+    // Step 7: |zeta| > A, or (zeta == A and 2*xi < eta), or (zeta == -A and eta < 0)
+    if zeta.abs() > a + eps || ((zeta - a).abs() <= eps && 2.0 * xi < eta - eps) || ((zeta + a).abs() <= eps && eta < -eps) {
+      let s = if zeta > 0.0 { 1 } else { -1 }
+      p = multiply(p, [1, -s, 0, 0, 1, 0, 0, 0, 1])
+      continue
+    }
+    // Step 8: xi + eta + zeta + A + B < 0, or (== 0 and 2*(A + eta) + zeta > 0)
+    let s8 = xi + eta + zeta + a + b
+    if s8 < -eps || (s8.abs() <= eps && 2.0 * (a + eta) + zeta > eps) {
+      p = multiply(p, [1, 0, 1, 0, 1, 1, 0, 0, 1])
+      continue
+    }
+    let t = m.transpose()
+    return Ok((spec.Lattice.from_vectors(t.a, t.b, t.c)?, p))
+  }
+  Err("Niggli reduction did not converge")
+}
+
+/// Test integer column triples in a Niggli basis, then conjugate each
+/// unimodular rotation back to the supplied coordinate frame.
+pub fn find_lattice_point_group(lattice: spec.Lattice, tol: F64) -> Result[Array[Array[Int]], String] {
+  if !(tol > 0.0 && tol.is_finite()) {
+    return Err("invalid symmetry tolerance")
+  }
+  let (reduced, transform) = niggli_reduce(lattice, 1e-9)?
+  let p = matrix(transform)
+  let inv = p.inv()?
+  let basis = reduced.basis()
+  let a = reduced.a_vec()
+  let b = reduced.b_vec()
+  let c = reduced.c_vec()
+  let mut axes: Array[Array[(vec.Vec3, vec.Vec3)]] = []
+  for length in [reduced.a, reduced.b, reduced.c] {
+    let mut matches: Array[(vec.Vec3, vec.Vec3)] = []
+    for i in -1..=1 {
+      for j in -1..=1 {
+        for k in -1..=1 {
+          let v = vec.Vec3.new(i.to_f64(), j.to_f64(), k.to_f64())
+          let u = basis.mul_vec3(v)
+          if (u.norm() - length).abs() <= tol { matches = matches.push((v, u)) }
+        }
+      }
+    }
+    axes = axes.push(matches)
+  }
+  let mut rotations: Array[Array[Int]] = []
+  for x in axes[0] {
+    for y in axes[1] {
+      if (x.1.dot(y.1) - a.dot(b)).abs() > tol * (reduced.a + reduced.b + tol) { continue }
+      for z in axes[2] {
+        if (z.1.dot(y.1) - c.dot(b)).abs() > tol * (reduced.b + reduced.c + tol) || (x.1.dot(z.1) - a.dot(c)).abs() > tol * (reduced.a + reduced.c + tol) { continue }
+        let op = mat.Mat3.from_cols(x.0, y.0, z.0)
+        if op.det().abs() != 1.0 { continue }
+        let m = p.mul(op).mul(inv)
+        let mut rotation: Array[Int] = []
+        for row in [m.a, m.b, m.c] {
+          for value in row.to_array() { rotation = rotation.push(value.round().to_int().ok_or("rotation overflow")?) }
+        }
+        rotations = rotations.push(rotation)
+      }
+    }
+  }
+  if rotations.is_empty() || rotations.len() > 48 {
+    return Err("ambiguous lattice symmetry")
+  }
+  Ok(rotations)
+}

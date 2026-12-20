@@ -19,3 +19,9 @@ pub fn mixing_gibbs(x: F64, temperature: Quantity[F64, Kelvin], omega: Quantity[
   }
   Ok(Quantity[F64, Joule / Mole](g))
 }
+
+pub const EV_TO_KJ_MOL: F64 = 96.4853321233
+
+pub const FARADAY_C_MOL: F64 = 96485.33212331001
+
+pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324

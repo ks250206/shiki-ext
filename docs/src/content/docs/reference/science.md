@@ -1818,6 +1818,14 @@ Decreasing-window SNIP for evenly spaced samples, without the LLS transform.
 pub fn snip(y: Array[F64], half_window: Int) -> Result[Baseline, String]
 ```
 
+### `snip_with`
+
+SNIP with selectable window order and log-log-square-root count transform.
+
+```shiki
+pub fn snip_with(y: Array[F64], half_window: Int, decreasing: Bool, lls: Bool) -> Result[Baseline, String]
+```
+
 ### `fwhm`
 
 First half-height crossings on each side of a baseline-corrected maximum.
@@ -1905,6 +1913,14 @@ pub fn savgol_filter_xy(x: Array[F64], y: Array[F64], window: Int, degree: Int, 
 
 ## `science.spatial`
 
+### `ConvexHull3D`
+
+```shiki
+pub struct ConvexHull3D {
+  pub vertices: Array[Int], pub faces: Array[(Int, Int, Int)], pub area: F64, pub volume: F64,
+}
+```
+
 ### `lower_hull`
 
 Original indices of the lower convex envelope of y(x), in increasing x.
@@ -1912,6 +1928,22 @@ For coincident abscissae keep the lowest ordinate.
 
 ```shiki
 pub fn lower_hull(x: Array[F64], y: Array[F64]) -> Result[Array[Int], String]
+```
+
+### `convex_hull_2d`
+
+Andrew monotone chain. Indices are counterclockwise without a repeated endpoint.
+
+```shiki
+pub fn convex_hull_2d(points: Array[science.vector.Vec2]) -> Array[Int]
+```
+
+### `convex_hull_3d`
+
+Incremental hull. The initial tetrahedron's centroid stays inside every update.
+
+```shiki
+pub fn convex_hull_3d(points: Array[science.vector.Vec3]) -> Result[ConvexHull3D, String]
 ```
 
 ## `science.special`
@@ -1968,6 +2000,222 @@ pub fn erfinv(y: F64) -> Result[F64, String]
 
 ```shiki
 pub fn erfcinv(y: F64) -> Result[F64, String]
+```
+
+### `bessel_j0`
+
+```shiki
+pub fn bessel_j0(x: F64) -> F64
+```
+
+### `bessel_j1`
+
+```shiki
+pub fn bessel_j1(x: F64) -> F64
+```
+
+### `bessel_jn`
+
+```shiki
+pub fn bessel_jn(n: Int, x: F64) -> F64
+```
+
+### `bessel_y0`
+
+```shiki
+pub fn bessel_y0(x: F64) -> Result[F64, String]
+```
+
+### `bessel_y1`
+
+```shiki
+pub fn bessel_y1(x: F64) -> Result[F64, String]
+```
+
+### `bessel_i1`
+
+```shiki
+pub fn bessel_i1(x: F64) -> F64
+```
+
+### `bessel_yn`
+
+```shiki
+pub fn bessel_yn(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `bessel_k0`
+
+```shiki
+pub fn bessel_k0(x: F64) -> Result[F64, String]
+```
+
+### `bessel_k1`
+
+```shiki
+pub fn bessel_k1(x: F64) -> Result[F64, String]
+```
+
+### `bessel_in`
+
+```shiki
+pub fn bessel_in(n: Int, x: F64) -> F64
+```
+
+### `bessel_kn`
+
+```shiki
+pub fn bessel_kn(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `erf_array`
+
+```shiki
+pub fn erf_array(xs: Array[F64]) -> Array[F64]
+```
+
+### `ln_factorial`
+
+```shiki
+pub fn ln_factorial(n: Int) -> Result[F64, String]
+```
+
+### `digamma`
+
+Logarithmic derivative of Gamma. Reflect to positive arguments first.
+
+```shiki
+pub fn digamma(x: F64) -> Result[F64, String]
+```
+
+### `gammaincc`
+
+Regularized upper incomplete gamma. Compute the tail directly for large x.
+
+```shiki
+pub fn gammaincc(a: F64, x: F64) -> Result[F64, String]
+```
+
+### `lambert_w0`
+
+```shiki
+pub fn lambert_w0(x: F64) -> Result[F64, String]
+```
+
+### `lambert_wm1`
+
+```shiki
+pub fn lambert_wm1(x: F64) -> Result[F64, String]
+```
+
+### `boys_fn`
+
+Boys integral from 0 to 1 of u^(2m) exp(-t u²).
+
+```shiki
+pub fn boys_fn(m: Int, t: F64) -> Result[F64, String]
+```
+
+### `debye`
+
+Debye function normalized to one at zero.
+
+```shiki
+pub fn debye(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `fermi_dirac`
+
+Complete Fermi–Dirac integral divided by Gamma(j + 1).
+
+```shiki
+pub fn fermi_dirac(j: F64, eta: F64) -> Result[F64, String]
+```
+
+### `legendre_p`
+
+```shiki
+pub fn legendre_p(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `legendre_p_all`
+
+```shiki
+pub fn legendre_p_all(n: Int, x: F64) -> Result[Array[F64], String]
+```
+
+### `chebyshev_t`
+
+```shiki
+pub fn chebyshev_t(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `hermite_h`
+
+Physicists' Hermite polynomial.
+
+```shiki
+pub fn hermite_h(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `assoc_laguerre_l`
+
+```shiki
+pub fn assoc_laguerre_l(n: Int, alpha: F64, x: F64) -> Result[F64, String]
+```
+
+### `assoc_legendre_p`
+
+```shiki
+pub fn assoc_legendre_p(l: Int, m: Int, x: F64) -> Result[F64, String]
+```
+
+### `spherical_harmonic`
+
+Polar theta, azimuth phi, in radians. Includes the Condon–Shortley phase.
+
+```shiki
+pub fn spherical_harmonic(l: Int, m: Int, theta: F64, phi: F64) -> Result[Complex[F64], String]
+```
+
+### `real_spherical_harmonic`
+
+```shiki
+pub fn real_spherical_harmonic(l: Int, m: Int, theta: F64, phi: F64) -> Result[F64, String]
+```
+
+### `spherical_yn`
+
+```shiki
+pub fn spherical_yn(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `spherical_jn`
+
+```shiki
+pub fn spherical_jn(n: Int, x: F64) -> Result[F64, String]
+```
+
+### `wigner_3j`
+
+Wigner 3j symbol, with j1,j2,j3 in the first row and m1,m2,m3 in the second.
+
+```shiki
+pub fn wigner_3j(j1: F64, j2: F64, j3: F64, m1: F64, m2: F64, m3: F64) -> Result[F64, String]
+```
+
+### `clebsch_gordan`
+
+```shiki
+pub fn clebsch_gordan(j1: F64, m1: F64, j2: F64, m2: F64, j: F64, m: F64) -> Result[F64, String]
+```
+
+### `gaunt_coeff`
+
+Integral of three complex spherical harmonics over the unit sphere.
+
+```shiki
+pub fn gaunt_coeff(l1: Int, m1: Int, l2: Int, m2: Int, l3: Int, m3: Int) -> Result[F64, String]
 ```
 
 ## `science.stats`

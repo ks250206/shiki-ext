@@ -126,6 +126,14 @@ pub struct FigurePanel {
 pub struct AxisMap { pub x: std.plot.Axis, pub y: std.plot.Axis, pub log_x: Bool, pub log_y: Bool, pub left: F64, pub top: F64, pub width: F64, pub height: F64 }
 ```
 
+### `PlotRect`
+
+Plot region in points, measured from the upper-left corner of the figure.
+
+```shiki
+pub struct PlotRect { pub x: F64, pub y: F64, pub w: F64, pub h: F64 }
+```
+
 ### `xml_escape`
 
 ```shiki
@@ -240,6 +248,12 @@ pub fn sx(self: Self, value: F64) -> F64
 
 ```shiki
 pub fn sy(self: Self, value: F64) -> F64
+```
+
+### `rect`
+
+```shiki
+pub fn rect(self: Self) -> PlotRect
 ```
 
 ## `plot.journal.FigurePanel`

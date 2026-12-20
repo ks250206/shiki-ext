@@ -322,3 +322,7 @@ pub fn bjh_pore_distribution(iso: Isotherm, p_min: F64, p_max: F64, model: Thick
   let average = if area > 0.0 { 4000.0 * total / area } else { 0.0 }
   Ok(BjhResult { pore_diameter_nm: diam, dv_dd_cm3_g_nm: dd, dv_dlogd_cm3_g: dl, cumulative_volume_cm3_g: volumes, total_pore_volume_cm3_g: total, mean_pore_diameter_nm: average, total_pore_area_m2_g: area })
 }
+
+pub const AVOGADRO: F64 = 6.02214076e23
+
+pub const GAS_CONSTANT: F64 = 8.31446261815324

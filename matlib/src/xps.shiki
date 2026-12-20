@@ -793,3 +793,9 @@ pub fn tougaard_cross_section(loss: F64, params: TougaardParams) -> F64 {
   let v = if params.d > 0.0 { params.c - t2 } else { params.c + t2 }
   params.b * loss / (v * v + params.d * t2)
 }
+
+pub const DOUBLET_RATIO_D: F64 = 0.6666666666666666
+
+pub const DOUBLET_RATIO_F: F64 = 0.75
+
+pub const DOUBLET_RATIO_P: F64 = 0.5

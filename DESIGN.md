@@ -44,3 +44,11 @@
 - [shiki-lang 0.6.0](https://github.com/ks250206/shiki-lang/tree/915f2b52c0f5a5f794b0ea5e8cff17bfa5cd17db) の標準ライブラリ、ドキュメント構成、構文定義、テーマとマーク
 
 いずれも MIT、Copyright (c) 2026 ks250206。ライセンスは [LICENSE](LICENSE) に収録しています。関数・型・定数の対応状況は [移植一覧](PORTING.md) を参照してください。
+
+## 結晶データと計算の境界
+
+`matlib.crystal` の 530 設定と 3,467 個の Wyckoff 位置は、`moonMatlib/crystal` の表を [scripts/settings.py](scripts/settings.py) で生成します。設定ごとに対称操作の数を検査します。Wyckoff データは spglib に由来します。再配布時は [BSD 3-Clause 表示](LICENSES/spglib.txt) を同梱してください。
+
+`Site` に化学種別の占有率と異方性変位を追加しました。従来の 5 引数の `Site.try_from` は `Site.single` に変更します。`Site.mixed` は同じ位置の複数成分を束ね、幾何の計算では 1 点、散乱振幅では各成分の占有率付きの和として扱います。独自の `CrystalPlotConfig` を組み立てる例は[材料ガイド](docs/src/content/docs/guide/materials.md#熱振動楕円体とサイト対称性)にあります。
+
+`compat` の型はプロセス境界の転送用です。本体移設用のコアには含めません。互換パッケージの入力は固定した `moonScienceCore` と `moonMatlib` の公開インターフェースです。標準に直接移す候補は引き続き `science` の実装だけです。GPU デバイスとカーネル実行は [shiki-lang #550](https://github.com/ks250206/shiki-lang/issues/550) の本体側で扱います。

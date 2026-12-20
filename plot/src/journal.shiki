@@ -482,3 +482,9 @@ pub fn paper(preset: JournalPreset, panels: Array[chart.Panel]) -> Result[String
 pub fn paper_fit(preset: JournalPreset, panels: Array[chart.Panel]) -> Result[String, String] {
   compose_figure_svg([FigurePanel.fit(panels)?], 1, PlotStyle.from_preset(preset, None), 0.0)
 }
+
+/// Plot region in points, measured from the upper-left corner of the figure.
+pub struct PlotRect { pub x: F64, pub y: F64, pub w: F64, pub h: F64 }
+impl AxisMap {
+  pub fn rect(self: Self) -> PlotRect { PlotRect { x: self.left, y: self.top, w: self.width, h: self.height } }
+}

@@ -31,7 +31,7 @@ def check_figure(folder, name, width, height):
             fonts = output("pdffonts", dst).splitlines()[2:]
             assert fonts and all(line.split()[-5] == "yes" for line in fonts), fonts
             assert len(output("pdfimages", "-list", dst).strip().splitlines()) == 2
-            assert "Observed" in output("pdftotext", dst, "-")
+            assert ("Sr" if name == "ellipsoid" else "Observed") in output("pdftotext", dst, "-")
         elif kind == "eps":
             assert b"%%BoundingBox:" in dst.read_bytes()[:1024]
         else:
@@ -69,5 +69,6 @@ async fn main() -> Result[Unit, String] effects { Async, Process } {
 with tempfile.TemporaryDirectory(dir=root) as tmp:
     folder = Path(tmp)
     check_figure(folder, "wh", 89, 72)
+    check_figure(folder, "ellipsoid", 89, 72)
     check_figure(folder, "raman", 177.8, 86)
     check_shiki(folder)

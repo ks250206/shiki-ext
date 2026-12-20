@@ -340,3 +340,5 @@ pub fn analyze_dsc_peak(curve: DscCurve, lo: F64, hi: F64, sigmoidal: Bool) -> R
   let center = if up != down { 0.5 * (t[p - 1] + t[p]) - 0.5 * up * (t[p + 1] - t[p - 1]) / (down - up) } else { t[p] }
   Ok(DscPeakResult { onset_c: left, peak_c: center, endset_c: right, enthalpy_j_g: area, is_endothermic: area > 0.0, baseline: baseline })
 }
+
+pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324

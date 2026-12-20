@@ -34,9 +34,9 @@ moves = {
     "optimize": "l_bfgs_b=lbfgsb",
     "ode": "rk45_events=rk45_solve",
     "interpolate": "interp1d_linear=interpolate PchipInterpolator.new=pchip Akima1DInterpolator.new=akima BilinearInterpolator.new=grid2d BicubicInterpolator.new=grid2d",
-    "crystal": "SymOp.apply_frac=Operation.apply SpaceGroup.is_systematically_absent=Structure.is_systematically_absent SpaceGroup.equivalent_hkls=Structure.equivalent_hkls SpaceGroup.multiplicity_hkl=Structure.multiplicity_hkl CrystalStructure.unit_cell_composition=Structure.composition parse_cif=from_cif parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SpaceGroup.from_hm=space_group SpaceGroup.from_number=space_group SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
+    "crystal": "NeighborSite=Neighbor SymOp.apply_frac=Operation.apply CrystalStructure.unit_cell_composition=Structure.composition parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
     "xps": "XpsSpectrum=Spectrum XpsSpectrum.length=Spectrum.len XpsSpectrum.shift_energy=Spectrum.shift XpsSpectrum.slice=Spectrum.crop parse_vamas=from_vamas fit_xps=fit shirley_background=shirley XpsFitOptions.default=fit_options XpsFitOptions=FitOptions",
-    "xrd": "FormFactorCoeffs.eval=matlib.crystal.FormFactorCoeffs.eval generate_reflection_indices=reflections generate_reflections=matlib.crystal.pattern scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
+    "xrd": "PeakWidthInput.new=Peak.new Radiation=Source Radiation.wavelength_angstrom=Source.wavelength_angstrom Radiation.components=Source.components BroadeningSubtraction=Broadening ReflectionIndex=matlib.crystal.Reflection FormFactorCoeffs.eval=matlib.crystal.FormFactorCoeffs.eval generate_reflection_indices=matlib.crystal.reflection_indices scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
     "xrr": "two_theta_to_qz=qz",
     "optics": "fit_tauc_bandgap=tauc ev_to_wavelength_nm=science.units.ev_to_wavelength_nm",
     "thermal": "kissinger_analysis=kissinger",
@@ -155,12 +155,19 @@ def pairs(table, module):
     return dict(pair.split("=") for pair in table.get(module, "").split())
 
 index = {}
-for pkg in (*repos, "plot"):
+for pkg in (*repos, "plot", "compat"):
     api = json.loads(subprocess.check_output(["shiki","doc",pkg,"--format","json"],cwd=root))
     for kind in ("constants","types","functions","reexports"):
         for item in api[kind]:
             dest = pkg+"."+item["name"].removeprefix("lib.")
             index[dest] = "std" if item.get("from","").startswith("std.") else "shiki"
+
+bindings = {}
+for row in (root/"compat/bindings.tsv").read_text().splitlines()[1:]:
+    namespace, symbol, dest = row.split("\t")
+    if dest not in index:
+        raise ValueError(f"Missing typed binding {dest}")
+    bindings.setdefault((namespace, symbol), []).append(dest)
 
 def lookup(pkg, module, original):
     name = original.replace("::",".")
@@ -198,11 +205,18 @@ def lookup(pkg, module, original):
             if nested in index:
                 target = nested
                 break
-    return (index[target],target) if target in index else ("open","")
+    if target in index:
+        return index[target],target
+    if (module,original) in bindings:
+        return ("cpu" if module=="gpu" or original=="gaussian_blur_gpu" else "compat"), " / ".join(bindings[module,original])
+    if module=="gpu":
+        return "runtime",""
+    return "open",""
 
 decl = re.compile(r"^pub(?:\(all\))? (fn|struct|enum|suberror|const|let)(?:\[.*?\])? ([\w:]+)",re.M)
 rows = ["source\tkind\tsymbol\tstatus\tdestination"]
 summary = []
+categories = ('shiki','std','idiom','compat','cpu','runtime','open')
 total = Counter()
 for pkg, repo in repos.items():
     folder = root.parent/repo
@@ -211,28 +225,31 @@ for pkg, repo in repos.items():
         counts = Counter()
         for kind, symbol in decl.findall(path.read_text()):
             state, dest = lookup(pkg,module,symbol)
+            if kind=="suberror":
+                state,dest="idiom","Result[T, String]"
             source = "/".join(filter(None,(repo,module)))
             rows.append("\t".join([source,kind,symbol,state,dest or "-"]))
             if kind == "fn":
                 counts[state] += 1
         total.update(counts)
-        summary.append(f"| {source} | {counts.total()} | {counts['shiki']} | {counts['std']} | {counts['idiom']} | {counts['open']} |")
+        summary.append(f"| {source} | {counts.total()} | "+ " | ".join(str(counts[k]) for k in categories)+" |")
+native=total["shiki"]+total["std"]+total["idiom"]
 (root/"api-map.tsv").write_text("\n".join(rows)+"\n")
 (root/"PORTING.md").write_text(f"""# MoonBit 版からの API 移植状況
 
-[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の `pkg.generated.mbti` を基にしています。公開関数・メソッド {total.total():,} 件のうち {total['open']:,} 件に対応先がありません。型・定数・公開値は TSV に併記し、下表の件数からは除いています。
+[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の公開宣言 {len(rows)-1:,} 件を収録します。下表はそのうち関数・メソッド {total.total():,} 件を集計したものです。型・定数・公開値・エラー型も TSV で検索できます。
 
-- `shiki` は式で実装した同名 API または移植先候補です。
-- `std` は拡張パッケージから再公開した標準の機能です。
-- `idiom` は組み込み演算、値の代入、フィールド、標準型のメソッドなどへの読み替えです。
-- `open` は未移植または対応未確認です。
+- 式のパッケージで対応先を確認したものは **{native:,} 件**です。式の実装を `shiki`、標準の再公開を `std`、言語機能・フィールド・標準型のメソッド等を `idiom` に分類します。例外は `Result[T, String]` で扱います。
+- **{total["compat"]:,} 件**は [互換パッケージ](compat/README.md) 経由です。式に独立実装した件数には含めません。式に対応先がある場合でも、参照版のオプションを指定するには [互換 API 一覧](compat/bindings.tsv) で同じ記号を検索し、オプション付きの `_with` を使えます。
+- **{total["cpu"]} 件**の `cpu` は GPU 関連計算の CPU 実行に限ります。`runtime` **{total["runtime"]} 件**は GPU の低水準操作などで、拡張側では提供していません。実行系は [式本体 #550](https://github.com/ks250206/shiki-lang/issues/550) に合わせます。この Issue は MoonBit の全シンボルとの互換性を約束するものではありません。
+- それ以外の未対応または対応未確認は `open` **{total["open"]} 件**です。
 
-この表は名前と用途から移植先を探す索引です。引数、戻り値、精度や全オプションの互換性は保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。関数の宣言は [science](docs/src/content/docs/reference/science.md)・[matlib](docs/src/content/docs/reference/matlib.md)・[plot](docs/src/content/docs/reference/plot.md) を参照してください。
+これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [science](docs/src/content/docs/reference/science.md)・[matlib](docs/src/content/docs/reference/matlib.md)・[plot](docs/src/content/docs/reference/plot.md) を参照してください。
 
-| 参照元 | 関数計 | shiki | std | idiom | open |
-| --- | ---: | ---: | ---: | ---: | ---: |
+| 参照元 | 関数計 | {" | ".join(categories)} |
+| --- | ---: | {" | ".join(["---:"]*len(categories))} |
 {chr(10).join(summary)}
-| 計 | {total.total()} | {total['shiki']} | {total['std']} | {total['idiom']} | {total['open']} |
+| 計 | {total.total()} | {" | ".join(str(total[k]) for k in categories)} |
 
-更新時は参照版の `moonScienceCore` と `moonMatlib` をこのリポジトリの隣に置き、`python3 scripts/port_status.py` を実行します。
+更新時は参照版の `moonScienceCore` と `moonMatlib` をこのリポジトリの隣に置き、`python3 scripts/port_status.py` を実行します。互換パッケージの対応先は式 CLI の型付きドキュメントに存在することを検査します。
 """)

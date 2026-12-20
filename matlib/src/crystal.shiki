@@ -1,3 +1,8 @@
+import crystal.reduction as reduction
+pub import crystal.reduction.{niggli_reduce, find_lattice_point_group}
+import crystal.tables as tables
+import science.matrix as mat
+import std.linalg as la
 import composition as chem
 pub import elements.{Element}
 // Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
@@ -230,27 +235,7 @@ fn normalize_symbol(symbol: String) -> String {
 // looked up by its number ("225"), short symbol ("Fm-3m", "P 21/c") or full
 // symbol ("P 1 21/c 1"). None for an unknown symbol.
 pub fn space_group(symbol: String) -> Option[Array[Operation]] {
-  let wanted = normalize_symbol(symbol)
-  if wanted.is_empty() {
-    return None
-  }
-  for entry in group_table() {
-    let (number, short, full, generators) = entry
-    if wanted == number.to_string() || wanted == normalize_symbol(short) || wanted == normalize_symbol(full) {
-      let ops = if generators.is_empty() { [] } else { generators.split(";").iter().map(fn(g: String) { parse_operation(g) }).collect() }
-      let mut parsed: Array[Operation] = []
-      for o in ops {
-        match o {
-          Ok(op) => { parsed = parsed.push(op) },
-          Err(_) => {
-            return None
-          },
-        }
-      }
-      return close_group(parsed).ok()
-    }
-  }
-  None
+  Some(SpaceGroup.from_hm(symbol).ok()?.operations)
 }
 
 // --- Sites and structures ---
@@ -263,7 +248,9 @@ pub struct Site {
   pub position: Vec3,
   pub occupancy: F64,
   pub b_iso: F64,
-  invariant !label.is_empty() && !element.is_empty() && finite(position) && occupancy > 0.0 && occupancy <= 1.0 && b_iso >= 0.0 && b_iso.is_finite()
+  pub aniso_u: Option[AnisoU],
+  pub occupancies: Array[SiteOccupancy],
+  invariant !occupancies.is_empty() && !label.is_empty() && !element.is_empty() && finite(position) && occupancy > 0.0 && occupancy <= 1.0 && b_iso >= 0.0 && b_iso.is_finite()
 }
 
 pub struct Structure {
@@ -332,11 +319,13 @@ pub fn expand_options() -> ExpandOptions {
 
 // An atom in the unit cell, with its fractional position reduced to [0, 1).
 pub struct Atom {
+  pub species: Species, pub component: Int,
   pub label: String,
   pub element: String,
   pub position: Vec3,
   pub occupancy: F64,
   pub b_iso: F64,
+  pub aniso_u: Option[AnisoU],
 }
 
 fn periodic_distance_sq(m: Array[F64], a: Vec3, b: Vec3) -> F64 {
@@ -391,7 +380,11 @@ fn expand_with(s: Structure, tolerance: F64) -> Array[Atom] {
       }
       if !dup {
         seen = seen.push(p)
-        atoms = atoms.push(Atom { label: site.label, element: site.element, position: p, occupancy: site.occupancy, b_iso: site.b_iso })
+        let u = site.aniso_u.map(fn(v: AnisoU) { v.transform(op, s.lattice) })
+        for j in 0..<site.occupancies.len() {
+          let part = site.occupancies[j]
+          atoms = atoms.push(Atom { label: site.label, element: part.species.element.symbol, position: p, occupancy: part.occupancy, b_iso: site.b_iso, aniso_u: u, species: part.species, component: j })
+        }
       }
     }
   }
@@ -408,6 +401,7 @@ pub fn expand(s: Structure, options: ExpandOptions) -> Result[Array[Atom], Strin
 }
 
 pub struct Neighbor {
+  pub site_index: Int, pub displacement_cart: Vec3, pub image_shift: (Int, Int, Int),
   pub label: String,
   pub element: String,
   pub distance: F64,
@@ -434,6 +428,12 @@ pub fn periodic_neighbors(s: Structure, label: String, cutoff: F64) -> Result[Ar
     if center.is_none() && site.label == label { center = Some(site.position) }
   }
   let site_position = center.ok_or("no site labelled " + label)?
+  around(s, geometric_sites(s), site_position, cutoff)
+}
+fn around(s: Structure, atoms: Array[Atom], site_position: Vec3, cutoff: F64) -> Result[Array[Neighbor], String] {
+  if !(cutoff > 0.0 && cutoff <= 50.0) {
+    return Err("expected cutoff in (0,50] Å")
+  }
   let origin = wrap3(site_position)
   let offset = sub(site_position, origin)
   let m = metric(s.lattice)
@@ -442,7 +442,11 @@ pub fn periodic_neighbors(s: Structure, label: String, cutoff: F64) -> Result[Ar
   let nb = reach(0, 1, 0)
   let nc = reach(0, 0, 1)
   let mut found: Array[Neighbor] = []
-  for a in expand_with(s, 0.01) {
+  if na > 256 || nb > 256 || nc > 256 || (2 * na + 1) * (2 * nb + 1) * (2 * nc + 1) * atoms.len() > 20000000 {
+    return Err("periodic search too large")
+  }
+  for idx in 0..<atoms.len() {
+    let a = atoms[idx]
     for i in -na..=na {
       for j in -nb..=nb {
         for k in -nc..=nc {
@@ -452,7 +456,7 @@ pub fn periodic_neighbors(s: Structure, label: String, cutoff: F64) -> Result[Ar
             if found.len() >= 10000 {
               return Err("more than 10000 neighbors within the cutoff")
             }
-            found = found.push(Neighbor { label: a.label, element: a.element, distance: d, position: add(p, offset) })
+            found = found.push(Neighbor { site_index: idx, image_shift: (i, j, k), displacement_cart: cartesian(m, sub(p, origin)), label: a.label, element: a.element, distance: d, position: add(p, offset) })
           }
         }
       }
@@ -513,11 +517,22 @@ fn greater(a: Array[Int], b: Array[Int]) -> Bool {
 // operations; extinctions caused by special positions remain and show up as
 // a zero structure factor.
 pub fn reflections(s: Structure, options: DiffractionOptions) -> Result[Array[Reflection], String] {
+  enumerate_indices(s.lattice, s.operations, options)
+}
+
+/// Enumerate allowed powder lines without requiring an atomic model.
+pub fn reflection_indices(lattice: Lattice, group: SpaceGroup, options: DiffractionOptions) -> Result[Array[Reflection], String] {
+  if group.operations.is_empty() {
+    return Err("empty space group")
+  }
+  enumerate_indices(lattice, group.operations, options)
+}
+
+fn enumerate_indices(lat: Lattice, operations: Array[Operation], options: DiffractionOptions) -> Result[Array[Reflection], String] {
   if !(options.wavelength > 0.0) || !options.wavelength.is_finite() || !(options.max_two_theta > 0.0) || !(options.max_two_theta < 180.0) {
     return Err("wavelength must be positive and max_two_theta in (0, 180) degrees")
   }
   let d_min = options.wavelength / (2.0 * math.deg_to_rad(0.5 * options.max_two_theta).sin())
-  let lat = s.lattice
   // Reject oversized ranges before integer conversion and multiplication.
   let bound = fn(length: F64) { (length / d_min).floor().to_int().unwrap_or(200000) }
   let hm = bound(lat.a)
@@ -552,8 +567,8 @@ pub fn reflections(s: Structure, options: DiffractionOptions) -> Result[Array[Re
   let mut all_tz: Array[F64] = []
   let mut uniq_r: Array[Int] = []
   let mut uniq_count = 0
-  let num_ops = s.operations.len()
-  for op in s.operations {
+  let num_ops = operations.len()
+  for op in operations {
     let r = op.rotation
     for idx in 0..<9 { all_r = all_r.push(r[idx]) }
     all_tx = all_tx.push(op.translation.x)
@@ -689,7 +704,7 @@ impl Amplitude {
   pub fn intensity(self: Self) -> F64 { self.re * self.re + self.im * self.im }
 }
 
-fn amplitude(atoms: Array[Atom], factors: Array[(String, F64)], h: Int, k: Int, l: Int, s: F64) -> Amplitude {
+fn amplitude(lattice: Lattice, atoms: Array[Atom], factors: Array[(String, F64)], h: Int, k: Int, l: Int, s: F64) -> Amplitude {
   let mut re = 0.0
   let mut im = 0.0
   for a in atoms {
@@ -697,7 +712,7 @@ fn amplitude(atoms: Array[Atom], factors: Array[(String, F64)], h: Int, k: Int, 
     for pair in factors {
       if pair.0 == a.element { f = pair.1 }
     }
-    let weight = a.occupancy * f * (-a.b_iso * s * s).exp()
+    let weight = a.occupancy * f * a.attenuation(lattice, h, k, l, s * s)
     let phase = 2.0 * math.pi() * (h.to_f64() * a.position.x + k.to_f64() * a.position.y + l.to_f64() * a.position.z)
     re += weight * phase.cos()
     im += weight * phase.sin()
@@ -723,7 +738,7 @@ pub fn structure_factor(s: Structure, h: Int, k: Int, l: Int) -> Result[Amplitud
   if q > 6.0 {
     return Err("reflection beyond s = 6 1/Angstrom")
   }
-  Ok(amplitude(atoms, factors_at(atoms, q)?, h, k, l, q))
+  Ok(amplitude(s.lattice, atoms, factors_at(atoms, q)?, h, k, l, q))
 }
 
 pub struct PatternPeak {
@@ -793,7 +808,7 @@ pub fn pattern(s: Structure, options: DiffractionOptions) -> Result[Array[Patter
     let mut im = 0.0
     for ai in 0..<num_atoms {
       let a = atoms[ai]
-      let weight = a.occupancy * f_vals[atom_elem[ai]] * (-a.b_iso * s2).exp()
+      let weight = a.occupancy * f_vals[atom_elem[ai]] * a.attenuation(s.lattice, r.h, r.k, r.l, s2)
       let phase = two_pi * (hf * a.position.x + kf * a.position.y + lf * a.position.z)
       re += weight * phase.cos()
       im += weight * phase.sin()
@@ -926,9 +941,9 @@ fn tokenize(text: String) -> Result[Array[(String, Bool)], String] {
   Ok(tokens)
 }
 
-struct Loop {
-  tags: Array[String],
-  rows: Array[Array[String]],
+pub struct CifLoop {
+  pub tags: Array[String],
+  pub rows: Array[Array[String]],
 }
 
 fn is_keyword(t: (String, Bool)) -> Bool {
@@ -945,12 +960,12 @@ fn item(items: Array[(String, String)], tag: String) -> Option[String] {
   None
 }
 
-fn column(lp: Loop, tag: String) -> Option[Array[String]] {
+fn column(lp: CifLoop, tag: String) -> Option[Array[String]] {
   let i = lp.tags.index_of(tag)?
   Some(lp.rows.iter().map(fn(r: Array[String]) { r[i] }).collect())
 }
 
-fn find_loop(loops: Array[Loop], tag: String) -> Option[Loop] {
+fn find_loop(loops: Array[CifLoop], tag: String) -> Option[CifLoop] {
   for lp in loops {
     if lp.tags.contains(tag) {
       return Some(lp)
@@ -975,22 +990,51 @@ fn number_of(text: String, what: String) -> Result[F64, String] {
   }
 }
 
-// The first data block of a CIF 1.1 file: cell, _atom_site_* loop and the
-// symmetry operations (_space_group_symop_operation_xyz or the older
-// _symmetry_equiv_pos_as_xyz). Without operations the space group is looked
-// up from its H-M symbol or IT number in the standard setting.
-pub fn from_cif(text: String) -> Result[Structure, String] {
+pub struct CifBlock { pub name: String, pub tags: Array[(String, String)], pub loops: Array[CifLoop] }
+pub fn parse_cif(text: String) -> Result[Array[CifBlock], String] {
   if text.len() > 16777216 {
     return Err("CIF text exceeds 16 MiB")
   }
   let tokens = tokenize(text)?
+  let mut blocks: Array[CifBlock] = []
   let mut start = 0
-  while start < tokens.len() && !(!tokens[start].1 && tokens[start].0.to_lower().starts_with("data_")) { start += 1 }
-  if start >= tokens.len() {
+  for i in 0..=tokens.len() {
+    if i == tokens.len() || (!tokens[i].1 && tokens[i].0.to_lower().starts_with("data_")) {
+      if start < i && !tokens[start].1 && tokens[start].0.to_lower().starts_with("data_") {
+        blocks = blocks.push(parse_block(tokens.slice(start, i).unwrap_or([]))?)
+      }
+      start = i
+    }
+  }
+  if blocks.is_empty() {
     return Err("CIF has no data block")
   }
+  Ok(blocks)
+}
+pub fn parse_cif_structures(text: String) -> Result[Array[Structure], String] {
+  let mut out: Array[Structure] = []
+  for b in parse_cif(text)? {
+    if find_loop(b.loops, "_atom_site_fract_x").is_some() {
+      out = out.push(Structure.from_cif_block(b)?)
+    }
+  }
+  if out.is_empty() {
+    return Err("CIF has no structural data")
+  }
+  Ok(out)
+}
+pub fn from_cif(text: String) -> Result[Structure, String] {
+  for b in parse_cif(text)? {
+    if find_loop(b.loops, "_atom_site_fract_x").is_some() {
+      return Structure.from_cif_block(b)
+    }
+  }
+  Err("CIF has no structural data")
+}
+fn parse_block(tokens: Array[(String, Bool)]) -> Result[CifBlock, String] {
+  let start = 0
   let mut items: Array[(String, String)] = []
-  let mut loops: Array[Loop] = []
+  let mut loops: Array[CifLoop] = []
   let mut i = start + 1
   while i < tokens.len() && !(!tokens[i].1 && tokens[i].0.to_lower().starts_with("data_")) {
     let t = tokens[i]
@@ -1016,7 +1060,7 @@ pub fn from_cif(text: String) -> Result[Structure, String] {
       let width = tags.len()
       let all = values
       let rows = (0..<(all.len() / width)).map(fn(r: Int) { all.slice(r * width, r * width + width).unwrap_or([]) }).collect()
-      loops = loops.push(Loop { tags: tags, rows: rows })
+      loops = loops.push(CifLoop { tags: tags, rows: rows })
     } else if !t.1 && word.starts_with("_") {
       if i + 1 >= tokens.len() || is_keyword(tokens[i + 1]) {
         return Err("CIF tag " + t.0 + " has no value")
@@ -1027,6 +1071,12 @@ pub fn from_cif(text: String) -> Result[Structure, String] {
       i += 1
     }
   }
+  let name = tokens[0].0
+  Ok(CifBlock { name: name.substring(5, name.len()).unwrap_or(""), tags: items, loops: loops })
+}
+fn read_block(block: CifBlock) -> Result[Structure, String] {
+  let loops = block.loops
+  let items = block.tags
   let fields = items
   let cell = fn(tag: String) { item(fields, tag).ok_or("CIF lacks " + tag) }
   let lattice = spec.lattice(
@@ -1049,7 +1099,7 @@ pub fn from_cif(text: String) -> Result[Structure, String] {
   let mut sites: Array[Site] = []
   for r in 0..<labels.len() {
     let label = labels[r]
-    let element = element_of(match types { Some(t) => t[r], None => label })
+    let element = match types { Some(t) => t[r], None => element_of(label) }
     let occupancy = match occupancies {
       Some(o) => if o[r] == "?" || o[r] == "." { 1.0 } else { number_of(o[r], "occupancy of " + label)? },
       None => 1.0,
@@ -1060,7 +1110,35 @@ pub fn from_cif(text: String) -> Result[Structure, String] {
       _ => 0.0,
     }
     let position = Vec3 { x: number_of(xs[r], "x of " + label)?, y: number_of(ys[r], "y of " + label)?, z: number_of(zs[r], "z of " + label)? }
-    sites = sites.push(Site.try_from(label, element, position, occupancy, b).map_err(fn(e: String) { "CIF site " + label + ": " + e })?)
+    sites = sites.push(Site.single(label, element, position, occupancy, b).map_err(fn(e: String) { "CIF site " + label + ": " + e })?)
+  }
+  match find_loop(loops, "_atom_site_aniso_label") {
+    None => (),
+    Some(lp) => {
+      let ids = column(lp, "_atom_site_aniso_label").unwrap()
+      let mut seen: Array[String] = []
+      let is_b = column(lp, "_atom_site_aniso_u_11").is_none()
+      let prefix = if is_b { "_atom_site_aniso_b_" } else { "_atom_site_aniso_u_" }
+      for r in 0..<ids.len() {
+        let id = ids[r]
+        if seen.contains(id) {
+          return Err("duplicate anisotropic label " + id)
+        }
+        seen = seen.push(id)
+        let mut idx = 0
+        while idx < labels.len() && labels[idx] != id { idx += 1 }
+        if idx == labels.len() {
+          return Err("unknown anisotropic label " + id)
+        }
+        let mut values: Array[F64] = []
+        for suffix in ["11", "22", "33", "12", "13", "23"] {
+          let tag = prefix + suffix
+          let v = number_of(column(lp, tag).ok_or("missing " + tag)?[r], tag)?
+          values = values.push(if is_b { b_iso_to_u_iso(v) } else { v })
+        }
+        sites[idx] = sites[idx].with_aniso_u(tensor(symmetric(values)), lattice)?
+      }
+    },
   }
   let names = ["_space_group_name_h-m_alt", "_symmetry_space_group_name_h-m", "_space_group_it_number", "_symmetry_int_tables_number"]
   let mut symbol = ""
@@ -1071,6 +1149,11 @@ pub fn from_cif(text: String) -> Result[Structure, String] {
         _ => (),
       }
     }
+  }
+  let hall = item(items, "_space_group_name_hall")
+  if hall.is_some() {
+    let g = SpaceGroup.from_hall(hall.unwrap())?
+    symbol = g.hm_symbol + if g.choice.is_empty() { "" } else { ":" + g.choice }
   }
   let listed = match find_loop(loops, "_space_group_symop_operation_xyz") {
     Some(lp) => column(lp, "_space_group_symop_operation_xyz"),
@@ -1088,249 +1171,12 @@ pub fn from_cif(text: String) -> Result[Structure, String] {
       }
       ops
     },
-    None => space_group(symbol).ok_or("CIF has no symmetry operations and an unknown space group " + symbol)?,
+    None => if symbol.is_empty() { [identity()] } else { space_group(symbol).ok_or("CIF has no symmetry operations and an unknown space group " + symbol)? },
   }
   Structure.try_from(lattice, sites, operations, symbol.trim())
 }
 
 // --- Tables ---
-
-// Generated from spglib 2.8 (standard settings: origin choice 2, hexagonal axes for R).
-// (IT number, short symbol, full symbol, generators of the general position)
-fn group_table() -> Array[(Int, String, String, String)] {
-  [
-    (1, "P1", "P 1", ""),
-    (2, "P-1", "P -1", "-x,-y,-z"),
-    (3, "P2", "P 1 2 1", "-x,y,-z"),
-    (4, "P2_1", "P 1 2_1 1", "-x,y+1/2,-z"),
-    (5, "C2", "C 1 2 1", "-x,y,-z;x+1/2,y+1/2,z"),
-    (6, "Pm", "P 1 m 1", "x,-y,z"),
-    (7, "Pc", "P 1 c 1", "x,-y,z+1/2"),
-    (8, "Cm", "C 1 m 1", "x,-y,z;x+1/2,y+1/2,z"),
-    (9, "Cc", "C 1 c 1", "x,-y,z+1/2;x+1/2,y+1/2,z"),
-    (10, "P2/m", "P 1 2/m 1", "-x,-y,-z;-x,y,-z"),
-    (11, "P2_1/m", "P 1 2_1/m 1", "-x,-y,-z;-x,y+1/2,-z"),
-    (12, "C2/m", "C 1 2/m 1", "-x,-y,-z;-x,y,-z;x+1/2,y+1/2,z"),
-    (13, "P2/c", "P 1 2/c 1", "-x,-y,-z;-x,y,-z+1/2"),
-    (14, "P2_1/c", "P 1 2_1/c 1", "-x,-y,-z;-x,y+1/2,-z+1/2"),
-    (15, "C2/c", "C 1 2/c 1", "-x,-y,-z;-x,y,-z+1/2;x+1/2,y+1/2,z"),
-    (16, "P222", "P 2 2 2", "-x,-y,z;x,-y,-z"),
-    (17, "P222_1", "P 2 2 2_1", "-x,-y,z+1/2;x,-y,-z"),
-    (18, "P2_12_12", "P 2_1 2_1 2", "-x,-y,z;x+1/2,-y+1/2,-z"),
-    (19, "P2_12_12_1", "P 2_1 2_1 2_1", "-x+1/2,-y,z+1/2;x+1/2,-y+1/2,-z"),
-    (20, "C222_1", "C 2 2 2_1", "-x,-y,z+1/2;x,-y,-z;x+1/2,y+1/2,z"),
-    (21, "C222", "C 2 2 2", "-x,-y,z;x,-y,-z;x+1/2,y+1/2,z"),
-    (22, "F222", "F 2 2 2", "-x,-y,z;x,-y,-z;x,y+1/2,z+1/2;x+1/2,y,z+1/2"),
-    (23, "I222", "I 2 2 2", "-x,-y,z;x,-y,-z;x+1/2,y+1/2,z+1/2"),
-    (24, "I2_12_12_1", "I 2_1 2_1 2_1", "-x,-y+1/2,z;x,-y,-z+1/2;x+1/2,y+1/2,z+1/2"),
-    (25, "Pmm2", "P m m 2", "-x,-y,z;-x,y,z"),
-    (26, "Pmc2_1", "P m c 2_1", "-x,-y,z+1/2;-x,y,z"),
-    (27, "Pcc2", "P c c 2", "-x,-y,z;-x,y,z+1/2"),
-    (28, "Pma2", "P m a 2", "-x,-y,z;-x+1/2,y,z"),
-    (29, "Pca2_1", "P c a 2_1", "-x,-y,z+1/2;-x+1/2,y,z+1/2"),
-    (30, "Pnc2", "P n c 2", "-x,-y,z;-x,y+1/2,z+1/2"),
-    (31, "Pmn2_1", "P m n 2_1", "-x+1/2,-y,z+1/2;-x,y,z"),
-    (32, "Pba2", "P b a 2", "-x,-y,z;-x+1/2,y+1/2,z"),
-    (33, "Pna2_1", "P n a 2_1", "-x,-y,z+1/2;-x+1/2,y+1/2,z+1/2"),
-    (34, "Pnn2", "P n n 2", "-x,-y,z;-x+1/2,y+1/2,z+1/2"),
-    (35, "Cmm2", "C m m 2", "-x,-y,z;-x,y,z;x+1/2,y+1/2,z"),
-    (36, "Cmc2_1", "C m c 2_1", "-x,-y,z+1/2;-x,y,z;x+1/2,y+1/2,z"),
-    (37, "Ccc2", "C c c 2", "-x,-y,z;-x,y,z+1/2;x+1/2,y+1/2,z"),
-    (38, "Amm2", "A m m 2", "-x,-y,z;-x,y,z;x,y+1/2,z+1/2"),
-    (39, "Aem2", "A e m 2", "-x,-y,z;-x,y+1/2,z;x,y+1/2,z+1/2"),
-    (40, "Ama2", "A m a 2", "-x,-y,z;-x+1/2,y,z;x,y+1/2,z+1/2"),
-    (41, "Aea2", "A e a 2", "-x,-y,z;-x+1/2,y+1/2,z;x,y+1/2,z+1/2"),
-    (42, "Fmm2", "F m m 2", "-x,-y,z;-x,y,z;x,y+1/2,z+1/2;x+1/2,y,z+1/2"),
-    (43, "Fdd2", "F d d 2", "-x,-y,z;-x+1/4,y+3/4,z+3/4"),
-    (44, "Imm2", "I m m 2", "-x,-y,z;-x,y,z;x+1/2,y+1/2,z+1/2"),
-    (45, "Iba2", "I b a 2", "-x,-y,z;-x,y,z+1/2;x+1/2,y+1/2,z+1/2"),
-    (46, "Ima2", "I m a 2", "-x,-y,z;-x+1/2,y,z;x+1/2,y+1/2,z+1/2"),
-    (47, "Pmmm", "P 2/m 2/m 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z"),
-    (48, "Pnnn", "P 2/n 2/n 2/n", "-x,-y,-z;-x+1/2,-y+1/2,z;x,-y+1/2,-z+1/2"),
-    (49, "Pccm", "P 2/c 2/c 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z+1/2"),
-    (50, "Pban", "P 2/b 2/a 2/n", "-x,-y,-z;-x+1/2,-y+1/2,z;x,-y+1/2,-z"),
-    (51, "Pmma", "P 2_1/m 2/m 2/a", "-x,-y,-z;-x+1/2,-y,z;x+1/2,-y,-z"),
-    (52, "Pnna", "P 2/n 2_1/n 2/a", "-x,-y,-z;-x+1/2,-y,z;x,-y+1/2,-z+1/2"),
-    (53, "Pmna", "P 2/m 2/n 2_1/a", "-x,-y,-z;-x+1/2,-y,z+1/2;x,-y,-z"),
-    (54, "Pcca", "P 2_1/c 2/c 2/a", "-x,-y,-z;-x+1/2,-y,z;x+1/2,-y,-z+1/2"),
-    (55, "Pbam", "P 2_1/b 2_1/a 2/m", "-x,-y,-z;-x,-y,z;x+1/2,-y+1/2,-z"),
-    (56, "Pccn", "P 2_1/c 2_1/c 2/n", "-x,-y,-z;-x+1/2,-y+1/2,z;x+1/2,-y,-z+1/2"),
-    (57, "Pbcm", "P 2/b 2_1/c 2_1/m", "-x,-y,-z;-x,-y,z+1/2;x,-y+1/2,-z"),
-    (58, "Pnnm", "P 2_1/n 2_1/n 2/m", "-x,-y,-z;-x,-y,z;x+1/2,-y+1/2,-z+1/2"),
-    (59, "Pmmn", "P 2_1/m 2_1/m 2/n", "-x,-y,-z;-x+1/2,-y+1/2,z;x+1/2,-y,-z"),
-    (60, "Pbcn", "P 2_1/b 2/c 2_1/n", "-x,-y,-z;-x+1/2,-y+1/2,z+1/2;x+1/2,-y+1/2,-z"),
-    (61, "Pbca", "P 2_1/b 2_1/c 2_1/a", "-x,-y,-z;-x+1/2,-y,z+1/2;x+1/2,-y+1/2,-z"),
-    (62, "Pnma", "P 2_1/n 2_1/m 2_1/a", "-x,-y,-z;-x+1/2,-y,z+1/2;x+1/2,-y+1/2,-z+1/2"),
-    (63, "Cmcm", "C 2/m 2/c 2_1/m", "-x,-y,-z;-x,-y,z+1/2;x,-y,-z;x+1/2,y+1/2,z"),
-    (64, "Cmce", "C 2/m 2/c 2_1/e", "-x,-y,-z;-x+1/2,-y,z+1/2;x,-y,-z;x+1/2,y+1/2,z"),
-    (65, "Cmmm", "C 2/m 2/m 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z;x+1/2,y+1/2,z"),
-    (66, "Cccm", "C 2/c 2/c 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z+1/2;x+1/2,y+1/2,z"),
-    (67, "Cmme", "C 2/m 2/m 2/e", "-x,-y,-z;-x+1/2,-y,z;x,-y,-z;x+1/2,y+1/2,z"),
-    (68, "Ccce", "C 2/c 2/c 2/e", "-x,-y,-z;-x+1/2,-y,z;x+1/2,-y,-z+1/2;x+1/2,y+1/2,z"),
-    (69, "Fmmm", "F 2/m 2/m 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z;x,y+1/2,z+1/2;x+1/2,y,z+1/2"),
-    (70, "Fddd", "F 2/d 2/d 2/d", "-x,-y,-z;-x+1/4,-y+1/4,z;x,-y+1/4,-z+1/4"),
-    (71, "Immm", "I 2/m 2/m 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z;x+1/2,y+1/2,z+1/2"),
-    (72, "Ibam", "I 2/b 2/a 2/m", "-x,-y,-z;-x,-y,z;x,-y,-z+1/2;x+1/2,y+1/2,z+1/2"),
-    (73, "Ibca", "I 2/b 2/c 2/a", "-x,-y,-z;-x,-y+1/2,z;x,-y,-z+1/2;x+1/2,y+1/2,z+1/2"),
-    (74, "Imma", "I 2/m 2/m 2/a", "-x,-y,-z;-x,-y+1/2,z;x,-y,-z;x+1/2,y+1/2,z+1/2"),
-    (75, "P4", "P 4", "-y,x,z"),
-    (76, "P4_1", "P 4_1", "-y,x,z+1/4"),
-    (77, "P4_2", "P 4_2", "-y,x,z+1/2"),
-    (78, "P4_3", "P 4_3", "-y,x,z+3/4"),
-    (79, "I4", "I 4", "-y,x,z;x+1/2,y+1/2,z+1/2"),
-    (80, "I4_1", "I 4_1", "-y,x+1/2,z+1/4;x+1/2,y+1/2,z+1/2"),
-    (81, "P-4", "P -4", "y,-x,-z"),
-    (82, "I-4", "I -4", "y,-x,-z;x+1/2,y+1/2,z+1/2"),
-    (83, "P4/m", "P 4/m", "-x,-y,-z;-y,x,z"),
-    (84, "P4_2/m", "P 4_2/m", "-x,-y,-z;-y,x,z+1/2"),
-    (85, "P4/n", "P 4/n", "-x,-y,-z;-y+1/2,x,z"),
-    (86, "P4_2/n", "P 4_2/n", "-x,-y,-z;-y,x+1/2,z+1/2"),
-    (87, "I4/m", "I 4/m", "-x,-y,-z;-y,x,z;x+1/2,y+1/2,z+1/2"),
-    (88, "I4_1/a", "I 4_1/a", "-x,-y,-z;-y+3/4,x+1/4,z+1/4"),
-    (89, "P422", "P 4 2 2", "-y,x,z;x,-y,-z"),
-    (90, "P42_12", "P 4 2_1 2", "-y+1/2,x+1/2,z;x+1/2,-y+1/2,-z"),
-    (91, "P4_122", "P 4_1 2 2", "-y,x,z+1/4;x,-y,-z+1/2"),
-    (92, "P4_12_12", "P 4_1 2_1 2", "-y+1/2,x+1/2,z+1/4;x+1/2,-y+1/2,-z+3/4"),
-    (93, "P4_222", "P 4_2 2 2", "-y,x,z+1/2;x,-y,-z"),
-    (94, "P4_22_12", "P 4_2 2_1 2", "-y+1/2,x+1/2,z+1/2;x+1/2,-y+1/2,-z+1/2"),
-    (95, "P4_322", "P 4_3 2 2", "-y,x,z+3/4;x,-y,-z+1/2"),
-    (96, "P4_32_12", "P 4_3 2_1 2", "-y+1/2,x+1/2,z+3/4;x+1/2,-y+1/2,-z+1/4"),
-    (97, "I422", "I 4 2 2", "-y,x,z;x,-y,-z;x+1/2,y+1/2,z+1/2"),
-    (98, "I4_122", "I 4_1 2 2", "-y,x+1/2,z+1/4;x,-y+1/2,-z+1/4;x+1/2,y+1/2,z+1/2"),
-    (99, "P4mm", "P 4 m m", "-y,x,z;-x,y,z"),
-    (100, "P4bm", "P 4 b m", "-y,x,z;-x+1/2,y+1/2,z"),
-    (101, "P4_2cm", "P 4_2 c m", "-y,x,z+1/2;-x,y,z+1/2"),
-    (102, "P4_2nm", "P 4_2 n m", "-y+1/2,x+1/2,z+1/2;-x+1/2,y+1/2,z+1/2"),
-    (103, "P4cc", "P 4 c c", "-y,x,z;-x,y,z+1/2"),
-    (104, "P4nc", "P 4 n c", "-y,x,z;-x+1/2,y+1/2,z+1/2"),
-    (105, "P4_2mc", "P 4_2 m c", "-y,x,z+1/2;-x,y,z"),
-    (106, "P4_2bc", "P 4_2 b c", "-y,x,z+1/2;-x+1/2,y+1/2,z"),
-    (107, "I4mm", "I 4 m m", "-y,x,z;-x,y,z;x+1/2,y+1/2,z+1/2"),
-    (108, "I4cm", "I 4 c m", "-y,x,z;-x,y,z+1/2;x+1/2,y+1/2,z+1/2"),
-    (109, "I4_1md", "I 4_1 m d", "-y,x+1/2,z+1/4;-x,y,z"),
-    (110, "I4_1cd", "I 4_1 c d", "-y,x+1/2,z+1/4;-x,y,z+1/2"),
-    (111, "P-42m", "P -4 2 m", "y,-x,-z;x,-y,-z"),
-    (112, "P-42c", "P -4 2 c", "y,-x,-z;x,-y,-z+1/2"),
-    (113, "P-42_1m", "P -4 2_1 m", "y,-x,-z;x+1/2,-y+1/2,-z"),
-    (114, "P-42_1c", "P -4 2_1 c", "y,-x,-z;x+1/2,-y+1/2,-z+1/2"),
-    (115, "P-4m2", "P -4 m 2", "y,-x,-z;-x,y,z"),
-    (116, "P-4c2", "P -4 c 2", "y,-x,-z;-x,y,z+1/2"),
-    (117, "P-4b2", "P -4 b 2", "y,-x,-z;-x+1/2,y+1/2,z"),
-    (118, "P-4n2", "P -4 n 2", "y,-x,-z;-x+1/2,y+1/2,z+1/2"),
-    (119, "I-4m2", "I -4 m 2", "y,-x,-z;-x,y,z;x+1/2,y+1/2,z+1/2"),
-    (120, "I-4c2", "I -4 c 2", "y,-x,-z;-x,y,z+1/2;x+1/2,y+1/2,z+1/2"),
-    (121, "I-42m", "I -4 2 m", "y,-x,-z;x,-y,-z;x+1/2,y+1/2,z+1/2"),
-    (122, "I-42d", "I -4 2 d", "y,-x,-z;x,-y+1/2,-z+1/4"),
-    (123, "P4/mmm", "P 4/m 2/m 2/m", "-x,-y,-z;-y,x,z;x,-y,-z"),
-    (124, "P4/mcc", "P 4/m 2/c 2/c", "-x,-y,-z;-y,x,z;x,-y,-z+1/2"),
-    (125, "P4/nbm", "P 4/n 2/b 2/m", "-x,-y,-z;-y+1/2,x,z;x,-y+1/2,-z"),
-    (126, "P4/nnc", "P 4/n 2/n 2/c", "-x,-y,-z;-y+1/2,x,z;x,-y+1/2,-z+1/2"),
-    (127, "P4/mbm", "P 4/m 2_1/b m", "-x,-y,-z;-y,x,z;x+1/2,-y+1/2,-z"),
-    (128, "P4/mnc", "P 4/m 2_1/n c", "-x,-y,-z;-y,x,z;x+1/2,-y+1/2,-z+1/2"),
-    (129, "P4/nmm", "P 4/n 2_1/m m", "-x,-y,-z;-y+1/2,x,z;x+1/2,-y,-z"),
-    (130, "P4/ncc", "P 4/n 2_1/c c", "-x,-y,-z;-y+1/2,x,z;x+1/2,-y,-z+1/2"),
-    (131, "P4_2/mmc", "P 4_2/m 2/m 2/c", "-x,-y,-z;-y,x,z+1/2;x,-y,-z"),
-    (132, "P4_2/mcm", "P 4_2/m 2/c 2/m", "-x,-y,-z;-y,x,z+1/2;x,-y,-z+1/2"),
-    (133, "P4_2/nbc", "P 4_2/n 2/b 2/c", "-x,-y,-z;-y+1/2,x,z+1/2;x,-y+1/2,-z"),
-    (134, "P4_2/nnm", "P 4_2/n 2/n 2/m", "-x,-y,-z;-y+1/2,x,z+1/2;x,-y+1/2,-z+1/2"),
-    (135, "P4_2/mbc", "P 4_2/m 2_1/b 2/c", "-x,-y,-z;-y,x,z+1/2;x+1/2,-y+1/2,-z"),
-    (136, "P4_2/mnm", "P 4_2/m 2_1/n 2/m", "-x,-y,-z;-y+1/2,x+1/2,z+1/2;x+1/2,-y+1/2,-z+1/2"),
-    (137, "P4_2/nmc", "P 4_2/n 2_1/m 2/c", "-x,-y,-z;-y+1/2,x,z+1/2;x+1/2,-y,-z"),
-    (138, "P4_2/ncm", "P 4_2/n 2_1/c 2/m", "-x,-y,-z;-y+1/2,x,z+1/2;x+1/2,-y,-z+1/2"),
-    (139, "I4/mmm", "I 4/m 2/m 2/m", "-x,-y,-z;-y,x,z;x,-y,-z;x+1/2,y+1/2,z+1/2"),
-    (140, "I4/mcm", "I 4/m 2/c 2/m", "-x,-y,-z;-y,x,z;x,-y,-z+1/2;x+1/2,y+1/2,z+1/2"),
-    (141, "I4_1/amd", "I 4_1/a 2/m 2/d", "-x,-y,-z;-y+1/4,x+3/4,z+1/4;x,-y,-z"),
-    (142, "I4_1/acd", "I 4_1/a 2/c 2/d", "-x,-y,-z;-y+1/4,x+3/4,z+1/4;x,-y,-z+1/2"),
-    (143, "P3", "P 3", "-y,x-y,z"),
-    (144, "P3_1", "P 3_1", "-y,x-y,z+1/3"),
-    (145, "P3_2", "P 3_2", "-y,x-y,z+2/3"),
-    (146, "R3", "R 3", "-y,x-y,z;x+2/3,y+1/3,z+1/3"),
-    (147, "P-3", "P -3", "-x,-y,-z;-y,x-y,z"),
-    (148, "R-3", "R -3", "-x,-y,-z;-y,x-y,z;x+2/3,y+1/3,z+1/3"),
-    (149, "P312", "P 3 1 2", "-y,x-y,z;-y,-x,-z"),
-    (150, "P321", "P 3 2 1", "-y,x-y,z;y,x,-z"),
-    (151, "P3_112", "P 3_1 1 2", "-y,x-y,z+1/3;-y,-x,-z+2/3"),
-    (152, "P3_121", "P 3_1 2 1", "-y,x-y,z+1/3;y,x,-z"),
-    (153, "P3_212", "P 3_2 1 2", "-y,x-y,z+2/3;-y,-x,-z+1/3"),
-    (154, "P3_221", "P 3_2 2 1", "-y,x-y,z+2/3;y,x,-z"),
-    (155, "R32", "R 3 2", "-y,x-y,z;y,x,-z;x+2/3,y+1/3,z+1/3"),
-    (156, "P3m1", "P 3 m 1", "-y,x-y,z;-y,-x,z"),
-    (157, "P31m", "P 3 1 m", "-y,x-y,z;y,x,z"),
-    (158, "P3c1", "P 3 c 1", "-y,x-y,z;-y,-x,z+1/2"),
-    (159, "P31c", "P 3 1 c", "-y,x-y,z;y,x,z+1/2"),
-    (160, "R3m", "R 3 m", "-y,x-y,z;-y,-x,z;x+2/3,y+1/3,z+1/3"),
-    (161, "R3c", "R 3 c", "-y,x-y,z;-y,-x,z+1/2;x+2/3,y+1/3,z+1/3"),
-    (162, "P-31m", "P -3 1 2/m", "-x,-y,-z;-y,x-y,z;-y,-x,-z"),
-    (163, "P-31c", "P -3 1 2/c", "-x,-y,-z;-y,x-y,z;-y,-x,-z+1/2"),
-    (164, "P-3m1", "P -3 2/m 1", "-x,-y,-z;-y,x-y,z;y,x,-z"),
-    (165, "P-3c1", "P -3 2/c 1", "-x,-y,-z;-y,x-y,z;y,x,-z+1/2"),
-    (166, "R-3m", "R -3 2/m", "-x,-y,-z;-y,x-y,z;y,x,-z;x+2/3,y+1/3,z+1/3"),
-    (167, "R-3c", "R -3 2/c", "-x,-y,-z;-y,x-y,z;y,x,-z+1/2;x+2/3,y+1/3,z+1/3"),
-    (168, "P6", "P 6", "x-y,x,z"),
-    (169, "P6_1", "P 6_1", "x-y,x,z+1/6"),
-    (170, "P6_5", "P 6_5", "x-y,x,z+5/6"),
-    (171, "P6_2", "P 6_2", "x-y,x,z+1/3"),
-    (172, "P6_4", "P 6_4", "x-y,x,z+2/3"),
-    (173, "P6_3", "P 6_3", "x-y,x,z+1/2"),
-    (174, "P-6", "P -6", "-x+y,-x,-z"),
-    (175, "P6/m", "P 6/m", "-x,-y,-z;x-y,x,z"),
-    (176, "P6_3/m", "P 6_3/m", "-x,-y,-z;x-y,x,z+1/2"),
-    (177, "P622", "P 6 2 2", "x-y,x,z;-y,-x,-z"),
-    (178, "P6_122", "P 6_1 2 2", "x-y,x,z+1/6;-y,-x,-z+5/6"),
-    (179, "P6_522", "P 6_5 2 2", "x-y,x,z+5/6;-y,-x,-z+1/6"),
-    (180, "P6_222", "P 6_2 2 2", "x-y,x,z+1/3;-y,-x,-z+2/3"),
-    (181, "P6_422", "P 6_4 2 2", "x-y,x,z+2/3;-y,-x,-z+1/3"),
-    (182, "P6_322", "P 6_3 2 2", "x-y,x,z+1/2;-y,-x,-z+1/2"),
-    (183, "P6mm", "P 6 m m", "x-y,x,z;y,x,z"),
-    (184, "P6cc", "P 6 c c", "x-y,x,z;y,x,z+1/2"),
-    (185, "P6_3cm", "P 6_3 c m", "x-y,x,z+1/2;y,x,z"),
-    (186, "P6_3mc", "P 6_3 m c", "x-y,x,z+1/2;y,x,z+1/2"),
-    (187, "P-6m2", "P -6 m 2", "-x+y,-x,-z;-y,-x,-z"),
-    (188, "P-6c2", "P -6 c 2", "-x+y,-x,-z+1/2;-y,-x,-z"),
-    (189, "P-62m", "P -6 2 m", "-x+y,-x,-z;y,x,z"),
-    (190, "P-62c", "P -6 2 c", "-x+y,-x,-z+1/2;y,x,z+1/2"),
-    (191, "P6/mmm", "P 6/m 2/m 2/m", "-x,-y,-z;x-y,x,z;-y,-x,-z"),
-    (192, "P6/mcc", "P 6/m 2/c 2/c", "-x,-y,-z;x-y,x,z;-y,-x,-z+1/2"),
-    (193, "P6_3/mcm", "P 6_3/m 2/c 2/m", "-x,-y,-z;x-y,x,z+1/2;-y,-x,-z"),
-    (194, "P6_3/mmc", "P 6_3/m 2/m 2/c", "-x,-y,-z;x-y,x,z+1/2;-y,-x,-z+1/2"),
-    (195, "P23", "P 2 3", "-x,-y,z;x,-y,-z;z,x,y"),
-    (196, "F23", "F 2 3", "-x,-y,z;x,-y,-z;z,x,y;x,y+1/2,z+1/2"),
-    (197, "I23", "I 2 3", "-x,-y,z;x,-y,-z;z,x,y;x+1/2,y+1/2,z+1/2"),
-    (198, "P2_13", "P 2_1 3", "-x+1/2,-y,z+1/2;x+1/2,-y+1/2,-z;z,x,y"),
-    (199, "I2_13", "I 2_1 3", "-x,-y+1/2,z;x,-y,-z+1/2;z,x,y"),
-    (200, "Pm-3", "P 2/m -3", "-x,-y,-z;-x,-y,z;x,-y,-z;z,x,y"),
-    (201, "Pn-3", "P 2/n -3", "-x,-y,-z;-x+1/2,-y+1/2,z;x,-y+1/2,-z+1/2;z,x,y"),
-    (202, "Fm-3", "F 2/m -3", "-x,-y,-z;-x,-y,z;x,-y,-z;z,x,y;x,y+1/2,z+1/2"),
-    (203, "Fd-3", "F 2/d -3", "-x,-y,-z;-x+1/4,-y+1/4,z;x,-y+1/4,-z+1/4;z,x,y"),
-    (204, "Im-3", "I 2/m -3", "-x,-y,-z;-x,-y,z;x,-y,-z;z,x,y;x+1/2,y+1/2,z+1/2"),
-    (205, "Pa-3", "P 2_1/a -3", "-x,-y,-z;-x+1/2,-y,z+1/2;x+1/2,-y+1/2,-z;z,x,y"),
-    (206, "Ia-3", "I 2_1/a -3", "-x,-y,-z;-x,-y+1/2,z;x,-y,-z+1/2;z,x,y"),
-    (207, "P432", "P 4 3 2", "-y,x,z;x,-y,-z;z,x,y"),
-    (208, "P4_232", "P 4_2 3 2", "-y+1/2,x+1/2,z+1/2;x,-y,-z;z,x,y"),
-    (209, "F432", "F 4 3 2", "-y,x,z;x,-y,-z;z,x,y;x,y+1/2,z+1/2"),
-    (210, "F4_132", "F 4_1 3 2", "-y+1/4,x+1/4,z+1/4;x,-y,-z;z,x,y"),
-    (211, "I432", "I 4 3 2", "-y,x,z;x,-y,-z;z,x,y;x+1/2,y+1/2,z+1/2"),
-    (212, "P4_332", "P 4_3 3 2", "-y+3/4,x+1/4,z+3/4;x+1/2,-y+1/2,-z;z,x,y"),
-    (213, "P4_132", "P 4_1 3 2", "-y+1/4,x+3/4,z+1/4;x+1/2,-y+1/2,-z;z,x,y"),
-    (214, "I4_132", "I 4_1 3 2", "-y+1/4,x+3/4,z+1/4;x,-y,-z+1/2;z,x,y"),
-    (215, "P-43m", "P -4 3 m", "y,-x,-z;x,-y,-z;z,x,y"),
-    (216, "F-43m", "F -4 3 m", "y,-x,-z;x,-y,-z;z,x,y;x,y+1/2,z+1/2"),
-    (217, "I-43m", "I -4 3 m", "y,-x,-z;x,-y,-z;z,x,y;x+1/2,y+1/2,z+1/2"),
-    (218, "P-43n", "P -4 3 n", "y+1/2,-x+1/2,-z+1/2;x,-y,-z;z,x,y"),
-    (219, "F-43c", "F -4 3 c", "y+1/2,-x,-z;x,-y,-z;z,x,y"),
-    (220, "I-43d", "I -4 3 d", "y+1/4,-x+3/4,-z+1/4;x,-y,-z+1/2;z,x,y"),
-    (221, "Pm-3m", "P 4/m -3 2/m", "-x,-y,-z;-y,x,z;x,-y,-z;z,x,y"),
-    (222, "Pn-3n", "P 4/n -3 2/n", "-x,-y,-z;-y+1/2,x,z;x,-y+1/2,-z+1/2;z,x,y"),
-    (223, "Pm-3n", "P 4_2/m -3 2/n", "-x,-y,-z;-y+1/2,x+1/2,z+1/2;x,-y,-z;z,x,y"),
-    (224, "Pn-3m", "P 4_2/n -3 2/m", "-x,-y,-z;-y,x+1/2,z+1/2;x,-y+1/2,-z+1/2;z,x,y"),
-    (225, "Fm-3m", "F 4/m -3 2/m", "-x,-y,-z;-y,x,z;x,-y,-z;z,x,y;x,y+1/2,z+1/2"),
-    (226, "Fm-3c", "F 4/m -3 2/c", "-x,-y,-z;-y+1/2,x,z;x,-y,-z;z,x,y"),
-    (227, "Fd-3m", "F 4_1/d -3 2/m", "-x,-y,-z;-y,x+1/4,z+1/4;x,-y+1/4,-z+1/4;z,x,y"),
-    (228, "Fd-3c", "F 4_1/d -3 2/c", "-x,-y,-z;-y+1/2,x+1/4,z+1/4;x,-y+1/4,-z+1/4;z,x,y"),
-    (229, "Im-3m", "I 4/m -3 2/m", "-x,-y,-z;-y,x,z;x,-y,-z;z,x,y;x+1/2,y+1/2,z+1/2"),
-    (230, "Ia-3d", "I 4_1/a -3 2/d", "-x,-y,-z;-y+1/4,x+3/4,z+1/4;x,-y,-z+1/2;z,x,y"),
-  ]
-}
 
 // Waasmaier & Kirfel (1995), Acta Cryst. A51, 416: f0(s) = sum a_i exp(-b_i s^2) + c,
 // s = sin(theta) / lambda in 1/Angstrom, neutral atoms H to U (via periodictable 2.1).
@@ -1571,17 +1417,1445 @@ impl FormFactorCoeffs {
 
 /// International number for a recognized Hermann–Mauguin symbol in the standard setting.
 pub fn space_group_number(symbol: String) -> Option[Int] {
-  let wanted = normalize_symbol(symbol)
-  for entry in group_table() {
-    let (n, short, long_name, _) = entry
-    if wanted == n.to_string() || wanted == normalize_symbol(short) || wanted == normalize_symbol(long_name) {
-      return Some(n)
-    }
-  }
-  None
+  Some(match_setting(symbol)?.number)
 }
 impl Structure {
   pub fn coordination_number(self: Self, label: String, cutoff: F64) -> Result[Int, String] {
     Ok(neighbors(self, label, cutoff)?.len())
+  }
+}
+
+/// CIF displacement tensor in Å². Off-diagonal entries are not doubled.
+pub struct AnisoU {
+  pub u11: F64, pub u22: F64, pub u33: F64,
+  pub u12: F64, pub u13: F64, pub u23: F64,
+}
+fn reciprocal_lengths(l: Lattice) -> mat.Mat3 {
+  let m = l.basis().inv().unwrap()
+  mat.Mat3.diag(m.a.norm(), m.b.norm(), m.c.norm())
+}
+fn congruence(a: mat.Mat3, b: mat.Mat3) -> mat.Mat3 { a.mul(b).mul(a.transpose()) }
+fn six(a: mat.Mat3) -> Array[F64] { [a.a.x, a.b.y, a.c.z, a.a.y, a.a.z, a.b.z] }
+fn symmetric(a: Array[F64]) -> mat.Mat3 {
+  mat.Mat3.new(a[0], a[3], a[4], a[3], a[1], a[5], a[4], a[5], a[2])
+}
+fn tensor(a: mat.Mat3) -> AnisoU { AnisoU.new(a.a.x, a.b.y, a.c.z, a.a.y, a.a.z, a.b.z) }
+impl AnisoU {
+  pub fn new(u11: F64, u22: F64, u33: F64, u12: F64, u13: F64, u23: F64) -> Self {
+    AnisoU { u11: u11, u22: u22, u33: u33, u12: u12, u13: u13, u23: u23 }
+  }
+  pub fn from_iso(u: F64, l: Lattice) -> Self {
+    let a = l.basis().inv().unwrap()
+    let x = a.a.normalize().unwrap()
+    let y = a.b.normalize().unwrap()
+    let z = a.c.normalize().unwrap()
+    Self.new(u, u, u, u * x.dot(y), u * x.dot(z), u * y.dot(z))
+  }
+  pub fn from_b_iso(b: F64, l: Lattice) -> Self { Self.from_iso(b_iso_to_u_iso(b), l) }
+  fn fractional(self: Self, l: Lattice) -> mat.Mat3 {
+    congruence(reciprocal_lengths(l), symmetric([self.u11, self.u22, self.u33, self.u12, self.u13, self.u23]))
+  }
+  pub fn cartesian(self: Self, l: Lattice) -> mat.Mat3 {
+    congruence(l.basis(), self.fractional(l))
+  }
+  pub fn to_beta(self: Self, l: Lattice) -> Array[F64] {
+    six(self.fractional(l).scale(2.0 * math.pi() * math.pi()))
+  }
+  pub fn from_beta(b: Array[F64], l: Lattice) -> Result[Self, String] {
+    if b.len() != 6 || !b.iter().all(fn(v: F64) { v.is_finite() }) {
+      return Err("expected six finite beta coefficients")
+    }
+    Ok(tensor(congruence(reciprocal_lengths(l).inv()?, symmetric(b)).scale(0.5 / math.pi() / math.pi())))
+  }
+  pub fn transform(self: Self, op: Operation, l: Lattice) -> Self {
+    let a = op.rotation.iter().map(fn(i: Int) { i.to_f64() }).collect()
+    let r = mat.Mat3.new(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8])
+    tensor(congruence(reciprocal_lengths(l).inv().unwrap().mul(r), self.fractional(l)))
+  }
+  pub fn u_eq(self: Self, l: Lattice) -> F64 {
+    let a = self.cartesian(l)
+    (a.a.x + a.b.y + a.c.z) / 3.0
+  }
+  pub fn b_eq(self: Self, l: Lattice) -> F64 { u_iso_to_b_iso(self.u_eq(l)) }
+  pub fn debye_waller(self: Self, l: Lattice, h: Int, k: Int, m: Int) -> F64 {
+    let q = Vec3.new(h.to_f64(), k.to_f64(), m.to_f64())
+    (-2.0 * math.pi() * math.pi() * q.dot(self.fractional(l).mul_vec3(q))).exp()
+  }
+  pub fn principal_axes(self: Self, l: Lattice) -> Result[Array[(F64, Vec3)], String] {
+    let u = self.cartesian(l)
+    let eig = la.jacobi_eigen(la.from_rows([[u.a.x, u.a.y, u.a.z], [u.a.y, u.b.y, u.b.z], [u.a.z, u.b.z, u.c.z]])?, 100, 1e-14)?
+    let mut out: Array[(F64, Vec3)] = []
+    for i in 0..<3 {
+      let v = eig.vectors.col(i).unwrap()
+      out = out.push((eig.values[i], Vec3.new(v[0], v[1], v[2])))
+    }
+    Ok(out.sort_by_key(fn(p: (F64, Vec3)) { p.0 }))
+  }
+  pub fn principal_u(self: Self, l: Lattice) -> Result[(F64, F64, F64), String] {
+    let a = self.principal_axes(l)?
+    Ok((a[0].0, a[1].0, a[2].0))
+  }
+  pub fn is_positive_definite(self: Self, l: Lattice) -> Result[Bool, String] {
+    Ok(self.principal_u(l)?.0 > 0.0)
+  }
+}
+impl Site {
+  pub fn single(label: String, element: String, p: Vec3, occupancy: F64, b_iso: F64) -> Result[Self, String] {
+    Self.mixed(label, [SiteOccupancy.new(Species.parse(element)?, occupancy)?], p, b_iso)
+  }
+  pub fn with_aniso_u(self: Self, u: AnisoU, l: Lattice) -> Result[Self, String] {
+    if !u.is_positive_definite(l)? {
+      return Err("non-positive displacement tensor for " + self.label)
+    }
+    Site.try_from(self.label, self.element, self.position, self.occupancy, u.b_eq(l), Some(u), self.occupancies)
+  }
+}
+impl Atom {
+  pub fn attenuation(self: Self, lattice: Lattice, h: Int, k: Int, l: Int, s2: F64) -> F64 {
+    match self.aniso_u {
+      Some(u) => u.debye_waller(lattice, h, k, l),
+      None => (-self.b_iso * s2).exp(),
+    }
+  }
+}
+
+/// International Tables settings, indexed by Hall number minus one.
+pub struct SpaceGroupEntry {
+  pub hall_number: Int, pub number: Int, pub schoenflies: String, pub hall: String,
+  pub hm_short: String, pub hm_full: String, pub hm_ita: String, pub choice: String,
+  pub expected_order: Int,
+}
+pub enum Centering { Primitive, AFace, BFace, CFace, Body, Face, Rhombohedral }
+pub struct SpaceGroup {
+  pub hall_number: Int, pub number: Int, pub hall: String, pub hm_symbol: String,
+  pub choice: String, pub centering: Centering, pub operations: Array[Operation],
+}
+pub struct WyckoffInfo {
+  pub multiplicity: Int, pub letter: String, pub label: String, pub site_symmetry_symbol: String, pub representative_xyz: String,
+}
+fn metadata(i: Int, s: String) -> SpaceGroupEntry {
+  let row = s.split("|")
+  SpaceGroupEntry { hall_number: i + 1, number: row[0].to_int().unwrap(), schoenflies: row[1], hall: row[2], hm_short: row[3], hm_full: row[4], hm_ita: row[5], choice: row[6], expected_order: row[7].to_int().unwrap() }
+}
+pub fn spacegroup_table() -> Array[SpaceGroupEntry] {
+  let rows = tables.settings()
+  (0..<rows.len()).map(fn(i: Int) { metadata(i, rows[i]) }).collect()
+}
+fn match_setting(symbol: String) -> Option[SpaceGroupEntry] {
+  let parts = symbol.split(":")
+  let choice = parts.get(1).unwrap_or("").trim().to_lower()
+  let key = normalize_symbol(symbol).to_lower()
+  if key.is_empty() {
+    return None
+  }
+  let mut first: Option[SpaceGroupEntry] = None
+  let rows = tables.settings()
+  for i in 0..<rows.len() {
+    let r = metadata(i, rows[i])
+    if !choice.is_empty() && r.choice.to_lower() != choice { continue }
+    if key == r.number.to_string() || key == normalize_symbol(r.hm_short).to_lower() || key == normalize_symbol(r.hm_full).to_lower() || key == normalize_symbol(r.hm_ita).to_lower() {
+      if !choice.is_empty() || r.choice == "" || r.choice == "2" || r.choice == "H" {
+        return Some(r)
+      }
+      if first.is_none() { first = Some(r) }
+    }
+  }
+  first
+}
+fn centering(hall: String) -> Centering {
+  let key = hall.replace("-", "").split(" ")[0]
+  match key { "A" => AFace, "B" => BFace, "C" => CFace, "I" => Body, "F" => Face, "R" => Rhombohedral, _ => Primitive }
+}
+pub fn parse_hall_symbol(hall: String) -> Result[(Centering, Array[Operation]), String] {
+  let g = SpaceGroup.from_hall(hall)?
+  Ok((g.centering, g.operations))
+}
+pub fn generate_group(generators: Array[Operation]) -> Result[Array[Operation], String] { close_group(generators) }
+impl Operation {
+  pub fn from_rot_trans(r: Array[Int], t: Vec3) -> Result[Self, String] { Operation.try_from(r, wrap3(t)) }
+  pub fn from_ints(r: Array[Int], num: Array[Int], den: Array[Int]) -> Result[Self, String] {
+    if num.len() != 3 || den.len() != 3 || den.contains(0) {
+      return Err("expected three rational coordinates")
+    }
+    let q = fn(i: Int) { num[i].to_f64() / den[i].to_f64() }
+    Self.from_rot_trans(r, Vec3.new(q(0), q(1), q(2)))
+  }
+  pub fn translation(t: Vec3) -> Result[Self, String] { Self.from_rot_trans(identity().rotation, t) }
+  pub fn canonical_key(self: Self) -> String { self.to_xyz() }
+}
+fn near_frac(p: Vec3, q: Vec3, tol: F64) -> Bool {
+  let d = p.sub(q)
+  (d.x - d.x.round()).abs() <= tol && (d.y - d.y.round()).abs() <= tol && (d.z - d.z.round()).abs() <= tol
+}
+impl SpaceGroup {
+  pub fn from_hall_number(n: Int) -> Result[Self, String] {
+    if n < 1 || n > 530 {
+      return Err("expected Hall number 1–530")
+    }
+    let s = tables.settings()[n - 1]
+    let e = metadata(n - 1, s)
+    let mut ops: Array[Operation] = []
+    for xyz in s.split("|")[8].split(";") { ops = ops.push(parse_operation(xyz)?) }
+    if ops.len() != e.expected_order {
+      return Err("invalid space group order")
+    }
+    Ok(SpaceGroup { hall_number: n, number: e.number, hall: e.hall, hm_symbol: e.hm_short, choice: e.choice, centering: centering(e.hall), operations: ops })
+  }
+  pub fn from_hall(hall: String) -> Result[Self, String] {
+    let key = hall.trim().split(" ").iter().filter(fn(word: String) { !word.is_empty() }).collect().join(" ")
+    for row in spacegroup_table() { if row.hall == key {
+      return Self.from_hall_number(row.hall_number)
+    }
+    }
+    Err("unknown Hall setting " + hall)
+  }
+  pub fn from_hm(symbol: String) -> Result[Self, String] {
+    let e = match_setting(symbol).ok_or("unknown group or setting " + symbol)?
+    Self.from_hall_number(e.hall_number)
+  }
+  pub fn from_number(number: Int) -> Result[Self, String] { Self.from_hm(number.to_string()) }
+  pub fn from_xyz_ops(rows: Array[String]) -> Result[Self, String] {
+    if rows.is_empty() || rows.len() > 192 {
+      return Err("invalid operation list")
+    }
+    let mut generators: Array[Operation] = []
+    for xyz in rows { generators = generators.push(parse_operation(xyz)?) }
+    let ops = generate_group(generators)?
+    Ok(SpaceGroup { hall_number: 0, number: 0, hall: "", hm_symbol: "", choice: "", centering: Primitive, operations: ops })
+  }
+  pub fn is_systematically_absent(self: Self, h: Int, k: Int, l: Int) -> Bool { absent([h, k, l], self.operations) }
+  pub fn equivalent_hkls(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Array[(Int, Int, Int)] {
+    let mut out: Array[(Int, Int, Int)] = []
+    for op in self.operations {
+      let v = op.apply_hkl(h, k, l)
+      if !out.contains(v) { out = out.push(v) }
+      let (a, b, c) = v
+      let opposite = (-a, -b, -c)
+      if include_friedel && !out.contains(opposite) { out = out.push(opposite) }
+    }
+    out
+  }
+  pub fn multiplicity_hkl(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Int {
+    self.equivalent_hkls(h, k, l, include_friedel).len()
+  }
+  pub fn order(self: Self) -> Int { self.operations.len() }
+  pub fn expand_position(self: Self, p: Vec3, tol: F64) -> Array[Vec3] {
+    let mut orbit: Array[Vec3] = []
+    for op in self.operations {
+      let q = op.apply_frac_wrapped(p)
+      if !orbit.iter().any(fn(v: Vec3) { near_frac(v, q, tol) }) { orbit = orbit.push(q) }
+    }
+    orbit
+  }
+  pub fn site_multiplicity(self: Self, p: Vec3, tol: F64) -> Int { self.expand_position(p, tol).len() }
+  pub fn site_symmetry(self: Self, p: Vec3, tol: F64) -> Array[Operation] {
+    self.operations.iter().filter(fn(o: Operation) { near_frac(o.apply(p), p, tol) }).collect()
+  }
+  pub fn point_group_rotations(self: Self) -> Array[Array[Int]] {
+    let mut out: Array[Array[Int]] = []
+    for op in self.operations { if !out.contains(op.rotation) { out = out.push(op.rotation) } }
+    out
+  }
+  pub fn laue_rotations(self: Self) -> Array[Array[Int]] {
+    let group = self.point_group_rotations()
+    let mut out = group
+    for r in group {
+      let opposite = r.iter().map(fn(i: Int) { -i }).collect()
+      if !out.contains(opposite) { out = out.push(opposite) }
+    }
+    out
+  }
+  pub fn wyckoff_positions(self: Self) -> Array[WyckoffInfo] {
+    if self.hall_number < 1 || self.hall_number > 530 {
+      return []
+    }
+    let rows = tables.positions()[self.hall_number - 1].split(";")
+    rows.iter().map(fn(s: String) {
+      let f = s.split("|")
+      WyckoffInfo { multiplicity: f[0].to_int().unwrap(), letter: f[1], label: f[0] + f[1], site_symmetry_symbol: f[2], representative_xyz: f[3] }
+    }).collect()
+  }
+  pub fn identify_wyckoff(self: Self, p: Vec3, tol: F64) -> Option[WyckoffInfo] {
+    let orbit = self.expand_position(p, tol)
+    for w in self.wyckoff_positions() {
+      if w.multiplicity != orbit.len() { continue }
+      let xyz = w.representative_xyz.split(",")
+      let (a, u) = parse_component(xyz[0]).ok()?
+      let (b, v) = parse_component(xyz[1]).ok()?
+      let (c, z) = parse_component(xyz[2]).ok()?
+      for q in orbit {
+        let f = fn(r: Array[Int]) { q.x * r[0].to_f64() + q.y * r[1].to_f64() + q.z * r[2].to_f64() }
+        if near_frac(q, Vec3.new(f(a) + u, f(b) + v, f(c) + z), tol) {
+          return Some(w)
+        }
+      }
+    }
+    None
+  }
+}
+impl Structure {
+  pub fn new(lattice: Lattice, g: SpaceGroup, sites: Array[Site]) -> Result[Self, String] {
+    let suffix = if g.choice.is_empty() { "" } else { ":" + g.choice }
+    Structure.try_from(lattice, sites, g.operations, g.hm_symbol + suffix)
+  }
+  pub fn wyckoff_infos(self: Self, tol: F64) -> Result[Array[Option[WyckoffInfo]], String] {
+    let g = SpaceGroup.from_hm(self.space_group)?
+    if g.order() != self.operations.len() || !self.operations.iter().all(fn(op: Operation) { g.operations.iter().any(fn(b: Operation) { same_operation(b, op) }) }) {
+      return Err("operations differ from the named setting")
+    }
+    Ok(self.sites.iter().map(fn(s: Site) { g.identify_wyckoff(s.position, tol) }).collect())
+  }
+  pub fn wyckoff_labels(self: Self, tol: F64) -> Result[Array[String], String] {
+    Ok(self.wyckoff_infos(tol)?.iter().map(fn(w: Option[WyckoffInfo]) { match w { Some(info) => info.label, None => "?" } }).collect())
+  }
+}
+
+pub struct Species { pub element: Element, pub charge: Int }
+impl Species {
+  pub fn new(element: Element, charge: Int) -> Self { Species { element: element, charge: charge } }
+  pub fn label(self: Self) -> String {
+    if self.charge == 0 {
+      return self.element.symbol
+    }
+    let count = if self.charge.abs() == 1 { "" } else { self.charge.abs().to_string() }
+    self.element.symbol + count + if self.charge < 0 { "-" } else { "+" }
+  }
+  pub fn parse(text: String) -> Result[Self, String] {
+    let s = text.trim().replace(" ", "")
+    let sym = element_of(s)
+    let element = Element.from_symbol(sym)?
+    let suffix = s.substring(sym.len(), s.len()).unwrap_or("")
+    let negative = suffix.starts_with("-") || suffix.ends_with("-")
+    let positive = suffix.starts_with("+") || suffix.ends_with("+")
+    if !positive && !negative {
+      return Ok(Self.new(element, 0))
+    }
+    if positive && negative {
+      return Err("ambiguous oxidation state")
+    }
+    let digits = suffix.replace("+", "").replace("-", "")
+    if digits.len() + 1 != suffix.len() {
+      return Err("invalid ionic charge")
+    }
+    let q = if digits.is_empty() { 1 } else { digits.to_int().ok_or("invalid ionic charge")? }
+    Ok(Self.new(element, if negative { -q } else { q }))
+  }
+}
+pub struct SiteOccupancy { pub species: Species, pub occupancy: F64 }
+impl SiteOccupancy {
+  pub fn new(species: Species, w: F64) -> Result[Self, String] {
+    if !(w > 0.0 && w <= 1.0) {
+      return Err("expected occupancy in (0,1]")
+    }
+    Ok(SiteOccupancy { species: species, occupancy: w })
+  }
+}
+impl Site {
+  pub fn mixed(label: String, components: Array[SiteOccupancy], p: Vec3, b_iso: F64) -> Result[Self, String] {
+    let mut total = 0.0
+    for component in components {
+      if !(component.occupancy > 0.0) {
+        return Err("invalid occupancy")
+      }
+      total += component.occupancy
+    }
+    if components.is_empty() || total > 1.0 + 1e-12 {
+      return Err("empty or overoccupied site " + label)
+    }
+    Site.try_from(label, components[0].species.element.symbol, p, total.min(1.0), b_iso, None, components)
+  }
+  pub fn total_occupancy(self: Self) -> F64 { self.occupancy }
+}
+impl Structure {
+  pub fn validate_occupancies(self: Self, tol: F64) -> Result[Unit, String] {
+    if !(tol >= 0.0 && tol < 1.0) {
+      return Err("invalid occupancy tolerance")
+    }
+    let sites = expand_with(self, 1e-6)
+    for i in 0..<sites.len() {
+      let mut total = 0.0
+      for a in sites { if near_frac(sites[i].position, a.position, 1e-6) { total += a.occupancy } }
+      if total > 1.0 + tol {
+        return Err("overoccupied site " + sites[i].label)
+      }
+    }
+    Ok(())
+  }
+}
+fn cif_word(s: String) -> Result[String, String] {
+  if s.contains("\n") || s.contains("\r") {
+    return Err("multiline CIF identifier")
+  }
+  if !s.contains("'") {
+    return Ok("'" + s + "'")
+  }
+  if !s.contains("\"") {
+    return Ok("\"" + s + "\"")
+  }
+  Err("invalid CIF identifier")
+}
+impl Structure {
+  pub fn from_cif_block(block: CifBlock) -> Result[Self, String] { read_block(block) }
+  /// Write the asymmetric unit with an explicit symmetry loop. Lengths are in Å.
+  pub fn to_cif(self: Self) -> Result[String, String] {
+    let l = self.lattice
+    let mut lines = ["data_shiki", "_cell_length_a " + l.a.to_string(), "_cell_length_b " + l.b.to_string(), "_cell_length_c " + l.c.to_string(), "_cell_angle_alpha " + l.alpha_deg.to_string(), "_cell_angle_beta " + l.beta_deg.to_string(), "_cell_angle_gamma " + l.gamma_deg.to_string()]
+    if !self.space_group.is_empty() { lines = lines.push("_space_group_name_H-M_alt " + cif_word(self.space_group)?) }
+    lines = lines.push("loop_\n_space_group_symop_operation_xyz")
+    for op in self.operations { lines = lines.push(cif_word(op.to_xyz())?) }
+    lines = lines.push("loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n_atom_site_B_iso_or_equiv")
+    let mut tensors: Array[String] = []
+    let mut seen: Array[String] = []
+    for site in self.sites {
+      let p = site.position
+      for i in 0..<site.occupancies.len() {
+        let component = site.occupancies[i]
+        let name = if i == 0 { site.label } else { site.label + "_" + (i + 1).to_string() }
+        if seen.contains(name) {
+          return Err("duplicate CIF label " + name)
+        }
+        seen = seen.push(name)
+        let label = cif_word(name)?
+        lines = lines.push([label, component.species.label(), p.x.to_string(), p.y.to_string(), p.z.to_string(), component.occupancy.to_string(), site.b_iso.to_string()].join(" "))
+        match site.aniso_u {
+          Some(u) => { tensors = tensors.push(label + " " + [u.u11, u.u22, u.u33, u.u12, u.u13, u.u23].iter().map(fn(v: F64) { v.to_string() }).collect().join(" ")) },
+          None => (),
+        }
+      }
+    }
+    if !tensors.is_empty() {
+      lines = lines.push("loop_\n_atom_site_aniso_label")
+      for suffix in ["11", "22", "33", "12", "13", "23"] { lines = lines.push("_atom_site_aniso_U_" + suffix) }
+      lines = lines.concat(tensors)
+    }
+    Ok(lines.join("\n") + "\n")
+  }
+}
+
+pub struct BondInfo {
+  pub site_i: Int, pub site_j: Int, pub label_i: String, pub label_j: String,
+  pub species_i: String, pub species_j: String, pub length: F64, pub image_shift: (Int, Int, Int),
+}
+pub struct BvsResult {
+  pub site_index: Int, pub label: String, pub species: String, pub formal_charge: Int,
+  pub bvs: F64, pub deviation: F64, pub num_bonds: Int,
+}
+pub struct PolyhedronMetrics {
+  pub center_index: Int, pub center_label: String, pub center_species: String, pub coordination_number: Int,
+  pub effective_cn: F64, pub mean_bond_length: F64, pub min_bond_length: F64, pub max_bond_length: F64,
+  pub distortion_index: F64, pub angle_variance: F64, pub bond_lengths: Array[F64], pub angles_deg: Array[F64],
+}
+/// Tabulated Brown–Altermatt / Brese–O'Keeffe distances (Å).
+fn bond_r0(cation: Species, anion: Species) -> Option[F64] {
+  let key = anion.element.symbol
+  let q = anion.charge
+  let cat = (cation.element.symbol, cation.charge)
+  if key == "O" && (q == -2 || q == 0) {
+    return match cat {
+      ("Li", 1) => Some(1.466),
+      ("Li", 0) => Some(1.466),
+      ("Na", 1) => Some(1.803),
+      ("Na", 0) => Some(1.803),
+      ("K", 1) => Some(2.132),
+      ("K", 0) => Some(2.132),
+      ("Mg", 2) => Some(1.693),
+      ("Mg", 0) => Some(1.693),
+      ("Ca", 2) => Some(1.967),
+      ("Ca", 0) => Some(1.967),
+      ("Sr", 2) => Some(2.118),
+      ("Sr", 0) => Some(2.118),
+      ("Ba", 2) => Some(2.285),
+      ("Ba", 0) => Some(2.285),
+      ("Al", 3) => Some(1.651),
+      ("Al", 0) => Some(1.651),
+      ("Si", 4) => Some(1.624),
+      ("Si", 0) => Some(1.624),
+      ("P", 5) => Some(1.617),
+      ("P", 0) => Some(1.617),
+      ("Ti", 4) => Some(1.815),
+      ("Ti", 0) => Some(1.815),
+      ("Ti", 3) => Some(1.791),
+      ("V", 5) => Some(1.803),
+      ("V", 4) => Some(1.784),
+      ("V", 3) => Some(1.743),
+      ("Cr", 3) => Some(1.724),
+      ("Mn", 2) => Some(1.790),
+      ("Mn", 3) => Some(1.760),
+      ("Mn", 4) => Some(1.753),
+      ("Fe", 2) => Some(1.734),
+      ("Fe", 3) => Some(1.759),
+      ("Fe", 0) => Some(1.759),
+      ("Co", 2) => Some(1.692),
+      ("Co", 3) => Some(1.700),
+      ("Ni", 2) => Some(1.654),
+      ("Ni", 0) => Some(1.654),
+      ("Cu", 1) => Some(1.593),
+      ("Cu", 2) => Some(1.679),
+      ("Cu", 0) => Some(1.679),
+      ("Zn", 2) => Some(1.704),
+      ("Zn", 0) => Some(1.704),
+      ("Ga", 3) => Some(1.730),
+      ("Ga", 0) => Some(1.730),
+      ("Ge", 4) => Some(1.748),
+      ("Ge", 0) => Some(1.748),
+      ("Y", 3) => Some(2.019),
+      ("Y", 0) => Some(2.019),
+      ("Zr", 4) => Some(1.937),
+      ("Zr", 0) => Some(1.937),
+      ("Nb", 5) => Some(1.911),
+      ("Nb", 0) => Some(1.911),
+      ("Sn", 4) => Some(1.905),
+      ("Sn", 0) => Some(1.905),
+      ("La", 3) => Some(2.172),
+      ("La", 0) => Some(2.172),
+      ("Ce", 3) => Some(2.151),
+      ("Ce", 4) => Some(2.028),
+      ("Ce", 0) => Some(2.028),
+      ("Pb", 2) => Some(2.112),
+      ("Bi", 3) => Some(2.094),
+      ("Bi", 0) => Some(2.094),
+      _ => None,
+    }
+  }
+  if key == "F" && (q == -1 || q == 0) {
+    return match cat {
+      ("Li", 1) => Some(1.36),
+      ("Li", 0) => Some(1.36),
+      ("Na", 1) => Some(1.677),
+      ("Na", 0) => Some(1.677),
+      ("K", 1) => Some(1.992),
+      ("K", 0) => Some(1.992),
+      ("Mg", 2) => Some(1.578),
+      ("Mg", 0) => Some(1.578),
+      ("Ca", 2) => Some(1.842),
+      ("Ca", 0) => Some(1.842),
+      ("Al", 3) => Some(1.545),
+      ("Al", 0) => Some(1.545),
+      ("Fe", 3) => Some(1.65),
+      _ => None,
+    }
+  }
+  if key == "Cl" && (q == -1 || q == 0) {
+    return match cat {
+      ("Li", 1) => Some(1.91),
+      ("Li", 0) => Some(1.91),
+      ("Na", 1) => Some(2.15),
+      ("Na", 0) => Some(2.15),
+      ("K", 1) => Some(2.519),
+      ("K", 0) => Some(2.519),
+      ("Mg", 2) => Some(2.08),
+      ("Mg", 0) => Some(2.08),
+      ("Ca", 2) => Some(2.37),
+      ("Ca", 0) => Some(2.37),
+      ("Cs", 1) => Some(2.791),
+      ("Cs", 0) => Some(2.791),
+      ("Pb", 2) => Some(2.53),
+      _ => None,
+    }
+  }
+  if key == "S" && (q == -2 || q == 0) {
+    return match cat {
+      ("Zn", 2) => Some(2.09),
+      ("Zn", 0) => Some(2.09),
+      ("Cd", 2) => Some(2.29),
+      ("Cd", 0) => Some(2.29),
+      ("Fe", 2) => Some(2.16),
+      ("Cu", 1) => Some(1.86),
+      ("Pb", 2) => Some(2.55),
+      _ => None,
+    }
+  }
+  if key == "N" && (q == -3 || q == 0) {
+    return match cat {
+      ("Al", 3) => Some(1.79),
+      ("Al", 0) => Some(1.79),
+      ("Ga", 3) => Some(1.84),
+      ("Ga", 0) => Some(1.84),
+      ("Si", 4) => Some(1.77),
+      ("Si", 0) => Some(1.77),
+      ("Ti", 3) => Some(1.93),
+      _ => None,
+    }
+  }
+  None
+}
+pub fn lookup_bvs_params(a: Species, b: Species) -> Option[(F64, F64)] {
+  match bond_r0(a, b) { Some(r) => Some((r, 0.37)), None => bond_r0(b, a).map(fn(v: F64) { (v, 0.37) }) }
+}
+fn geometric_sites(s: Structure) -> Array[Atom] {
+  expand_with(s, 0.01).iter().filter(fn(a: Atom) { a.component == 0 }).collect()
+}
+impl Structure {
+  pub fn compute_bonds(self: Self, cutoff: F64, min_dist: F64) -> Result[Array[BondInfo], String] {
+    if !(min_dist >= 0.0 && min_dist <= cutoff) {
+      return Err("invalid bond length interval")
+    }
+    let atoms = geometric_sites(self)
+    let mut out: Array[BondInfo] = []
+    for i in 0..<atoms.len() {
+      let a = atoms[i]
+      for nb in around(self, atoms, a.position, cutoff)? {
+        let j = nb.site_index
+        let (x, y, z) = nb.image_shift
+        if nb.distance < min_dist || j < i || (j == i && (x < 0 || (x == 0 && (y < 0 || (y == 0 && z <= 0))))) { continue }
+        out = out.push(BondInfo { site_i: i, site_j: j, label_i: a.label, label_j: nb.label, species_i: a.species.label(), species_j: atoms[j].species.label(), length: nb.distance, image_shift: nb.image_shift })
+      }
+    }
+    Ok(out)
+  }
+  pub fn bond_valence_sum(self: Self, i: Int, cutoff: F64) -> Result[BvsResult, String] {
+    let atoms = geometric_sites(self)
+    let a = atoms.get(i).ok_or("site index out of range")?
+    let mut total = 0.0
+    let mut count = 0
+    for nb in around(self, atoms, a.position, cutoff)? {
+      for s in self.sites {
+        if s.label != nb.label { continue }
+        for o in s.occupancies {
+          match lookup_bvs_params(a.species, o.species) {
+            Some((r, b)) => { total += o.occupancy * ((r - nb.distance) / b).exp()
+              count += 1
+            },
+            None => (),
+          }
+        }
+      }
+    }
+    Ok(BvsResult { site_index: i, label: a.label, species: a.species.label(), formal_charge: a.species.charge, bvs: total, deviation: total - a.species.charge.abs().to_f64(), num_bonds: count })
+  }
+  pub fn bvs_report(self: Self, cutoff: F64) -> Result[Array[BvsResult], String] {
+    let atoms = geometric_sites(self)
+    let mut out: Array[BvsResult] = []
+    let mut seen: Array[String] = []
+    for i in 0..<atoms.len() {
+      if seen.contains(atoms[i].label) { continue }
+      seen = seen.push(atoms[i].label)
+      out = out.push(self.bond_valence_sum(i, cutoff)?)
+    }
+    Ok(out)
+  }
+  pub fn coordination_polyhedron(self: Self, i: Int, cutoff: F64, ligand: String) -> Result[PolyhedronMetrics, String] {
+    let atoms = geometric_sites(self)
+    let a = atoms.get(i).ok_or("site index out of range")?
+    let ns = around(self, atoms, a.position, cutoff)?.iter().filter(fn(b: Neighbor) { ligand.is_empty() || ligand == b.element }).collect()
+    let lengths = ns.iter().map(fn(b: Neighbor) { b.distance }).collect()
+    let n = lengths.len()
+    if n > 256 {
+      return Err("too many ligands for bond angle analysis")
+    }
+    let lo = lengths.get(0).unwrap_or(0.0)
+    let hi = lengths.get(n - 1).unwrap_or(0.0)
+    let mut mean = 0.0
+    for d in lengths { mean += d / n.to_f64() }
+    let mut distortion = 0.0
+    for d in lengths { distortion += (d - mean).abs() / mean / n.to_f64() }
+    let mut radius = lo
+    let mut effective = 0.0
+    for _ in 0..<26 {
+      let mut weighted = 0.0
+      effective = 0.0
+      for d in lengths {
+        let w = (1.0 - (d / radius).pow(6.0)).exp()
+        weighted += d * w
+        effective += w
+      }
+      if effective > 0.0 { radius = weighted / effective }
+    }
+    let mut angles: Array[F64] = []
+    let mut sum = 0.0
+    for j in 0..<n {
+      for k in (j + 1)..<n {
+        let u = ns[j].displacement_cart
+        let v = ns[k].displacement_cart
+        let angle = math.rad_to_deg(u.cross(v).norm().atan2(u.dot(v)))
+        angles = angles.push(angle)
+        sum += angle
+      }
+    }
+    let target = if n == 4 { 109.47122063449069 } else if n == 6 { 90.0 } else { sum / angles.len().max(1).to_f64() }
+    let mut variance = 0.0
+    let mut count = 0
+    for theta in angles {
+      if n == 6 && theta >= 135.0 { continue }
+      variance += (theta - target) * (theta - target)
+      count += 1
+    }
+    Ok(PolyhedronMetrics { center_index: i, center_label: a.label, center_species: a.species.label(), coordination_number: n, effective_cn: effective, mean_bond_length: mean, min_bond_length: lo, max_bond_length: hi, distortion_index: distortion, angle_variance: variance / (count - 1).max(1).to_f64(), bond_lengths: lengths, angles_deg: angles })
+  }
+}
+
+pub struct SiteAdpConstraint { pub multiplicity: Int, pub site_symmetry_order: Int, pub num_free_params: Int, pub beta_basis: Array[Array[F64]] }
+pub struct SitePositionConstraint { pub multiplicity: Int, pub site_symmetry_order: Int, pub free_directions: Array[Vec3] }
+
+// The group average is a projection onto the fixed subspace. Orthogonalize
+// the nonzero columns to remove duplicates without assuming a crystal system.
+fn invariant_basis(ops: Array[Operation], n: Int) -> Result[Array[Array[F64]], String] {
+  if ops.is_empty() {
+    return Err("empty site stabilizer")
+  }
+  let mut basis: Array[Array[F64]] = []
+  for i in 0..<n {
+    let e = (0..<n).map(fn(j: Int) { if i == j { 1.0 } else { 0.0 } }).collect()
+    let mut col = (0..<n).map(fn(j: Int) { 0.0 }).collect()
+    for op in ops {
+      let a = op.rotation.iter().map(fn(v: Int) { v.to_f64() }).collect()
+      let r = mat.Mat3.new(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8])
+      let v = if n == 3 { r.col(i).unwrap().to_array() } else { six(congruence(r, symmetric(e))) }
+      for j in 0..<n { col[j] = col[j] + v[j] }
+    }
+    for q in basis {
+      let mut dot = 0.0
+      for j in 0..<n { dot += col[j] * q[j] }
+      for j in 0..<n { col[j] = col[j] - dot * q[j] }
+    }
+    let mut d = 0.0
+    for v in col { d += v * v }
+    if d > 1e-18 { basis = basis.push(col.iter().map(fn(v: F64) { v / d.sqrt() }).collect()) }
+  }
+  Ok(basis)
+}
+impl SpaceGroup {
+  pub fn site_position_constraint(self: Self, p: Vec3, tol: F64) -> Result[SitePositionConstraint, String] {
+    let ops = self.site_symmetry(p, tol)
+    let axes = invariant_basis(ops, 3)?.iter().map(fn(v: Array[F64]) { Vec3.new(v[0], v[1], v[2]) }).collect()
+    Ok(SitePositionConstraint { multiplicity: self.site_multiplicity(p, tol), site_symmetry_order: ops.len(), free_directions: axes })
+  }
+  pub fn site_adp_constraint(self: Self, p: Vec3, tol: F64) -> Result[SiteAdpConstraint, String] {
+    let ops = self.site_symmetry(p, tol)
+    let basis = invariant_basis(ops, 6)?
+    Ok(SiteAdpConstraint { multiplicity: self.site_multiplicity(p, tol), site_symmetry_order: ops.len(), num_free_params: basis.len(), beta_basis: basis })
+  }
+  pub fn symmetrize_adp(self: Self, p: Vec3, u: AnisoU, l: Lattice, tol: F64) -> Result[AnisoU, String] {
+    let ops = self.site_symmetry(p, tol)
+    if ops.is_empty() {
+      return Err("empty site stabilizer")
+    }
+    let mut beta = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for op in ops {
+      let b = u.transform(op, l).to_beta(l)
+      for j in 0..<6 { beta[j] = beta[j] + b[j] / ops.len().to_f64() }
+    }
+    AnisoU.from_beta(beta, l)
+  }
+}
+
+/// Periodic images around a geometric site of the expanded cell.
+pub fn neighbors_by_index(s: Structure, i: Int, cutoff: F64) -> Result[Array[Neighbor], String] {
+  let sites = geometric_sites(s)
+  around(s, sites, sites.get(i).ok_or("expanded site index out of range")?.position, cutoff)
+}
+
+impl Structure {
+  /// Independent perturbations of the direct metric, in order
+  /// aa, bb, cc, ab, ac, bc. Average Rᵀ G R over the group.
+  pub fn metric_directions(self: Self) -> Result[Array[Array[F64]], String] {
+    let mut ops: Array[Operation] = []
+    for op in self.operations {
+      let a = op.rotation
+      let r = [a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]]
+      ops = ops.push(Operation.from_rot_trans(r, Vec3.zero())?)
+    }
+    invariant_basis(ops, 6)
+  }
+}
+
+// --- Atomistic structure exchange. Preserve the input basis until all
+// Cartesian coordinates have been transformed to fractional coordinates.
+fn field_number(text: String) -> Result[F64, String] {
+  let v = text.replace("D", "E").replace("d", "e").to_f64().ok_or("invalid numeric field " + text)?
+  if !v.is_finite() {
+    return Err("non-finite coordinate")
+  }
+  Ok(v)
+}
+fn triplet(fields: Array[String], offset: Int) -> Result[Vec3, String] {
+  if offset < 0 || fields.len() < offset + 3 {
+    return Err("expected three coordinates")
+  }
+  Ok(Vec3.new(field_number(fields[offset])?, field_number(fields[offset + 1])?, field_number(fields[offset + 2])?))
+}
+fn read_basis(lines: Array[String], i: Int) -> Result[mat.Mat3, String] {
+  if lines.len() < i + 3 {
+    return Err("incomplete cell vectors")
+  }
+  Ok(mat.Mat3.from_cols(triplet(lines[i].split_whitespace(), 0)?, triplet(lines[i + 1].split_whitespace(), 0)?, triplet(lines[i + 2].split_whitespace(), 0)?))
+}
+fn coord(p: Vec3) -> String { p.x.to_string() + " " + p.y.to_string() + " " + p.z.to_string() }
+fn vector_lines(l: Lattice, sep: String) -> String { [coord(l.a_vec()), coord(l.b_vec()), coord(l.c_vec())].join(sep) }
+fn ordered_atoms(s: Structure) -> Result[Array[Atom], String] {
+  let atoms = expand(s, ExpandOptions { tolerance: 1.0e-6 })?
+  for a in atoms {
+    if (a.occupancy - 1.0).abs() > 1e-10 {
+      return Err("an ordered atomistic model requires unit occupancies")
+    }
+  }
+  Ok(atoms)
+}
+fn distinct_elements(atoms: Array[Atom]) -> Array[String] {
+  let mut names: Array[String] = []
+  for a in atoms { if !names.contains(a.element) { names = names.push(a.element) } }
+  names
+}
+fn ordered_cell(basis: mat.Mat3, symbols: Array[String], points: Array[Vec3], fractional: Bool) -> Result[Structure, String] {
+  let m = basis.transpose()
+  let l = Lattice.from_vectors(m.a, m.b, m.c)?
+  if symbols.len() != points.len() || points.is_empty() {
+    return Err("invalid atom count")
+  }
+  let mut sites: Array[Site] = []
+  for i in 0..<points.len() {
+    let p = if fractional { points[i] } else { basis.solve(points[i])? }
+    let e = element_of(symbols[i])
+    sites = sites.push(Site.single(e + (i + 1).to_string(), e, wrap3(p), 1.0, 0.0)?)
+  }
+  Structure.try_from(l, sites, [identity()], "P 1")
+}
+
+impl Structure {
+  /// VASP 4 requires a species override. VASP 5 may pass an empty array.
+  pub fn from_poscar(text: String, species_override: Array[String]) -> Result[Self, String] {
+    let lines = text.replace("\r", "").split("\n")
+    if lines.len() < 8 {
+      return Err("incomplete POSCAR")
+    }
+    let factors = lines[1].split_whitespace()
+    if factors.len() != 1 && factors.len() != 3 {
+      return Err("invalid POSCAR scaling")
+    }
+    let cell = read_basis(lines, 2)?
+    let factor = field_number(factors[0])?
+    let scale = if factors.len() == 3 {
+      let v = triplet(factors, 0)?
+      if v.x <= 0.0 || v.y <= 0.0 || v.z <= 0.0 {
+        return Err("nonpositive component scale")
+      }
+      mat.Mat3.diag(v.x, v.y, v.z)
+    } else {
+      if factor == 0.0 || cell.det() == 0.0 {
+        return Err("invalid cell scale or volume")
+      }
+      let a = if factor < 0.0 { (-factor / cell.det().abs()).pow(1.0 / 3.0) } else { factor }
+      mat.Mat3.diag(a, a, a)
+    }
+    let header = lines[5].split_whitespace()
+    if header.is_empty() {
+      return Err("missing elements or counts")
+    }
+    let legacy = header[0].to_int().is_some()
+    let names = if species_override.is_empty() && !legacy { header } else { species_override }
+    let mut row = if legacy { 5 } else { 6 }
+    let counts = lines[row].split_whitespace()
+    if counts.len() != names.len() {
+      return Err("provide one species per atom count")
+    }
+    let mut symbols: Array[String] = []
+    for j in 0..<counts.len() {
+      let count = counts[j].to_int().ok_or("invalid POSCAR count")?
+      if count < 0 || count > 1024 - symbols.len() {
+        return Err("unsupported POSCAR atom count")
+      }
+      for _ in 0..<count { symbols = symbols.push(names[j]) }
+    }
+    row += 1
+    if lines[row].trim().to_lower().starts_with("s") { row += 1 }
+    if lines.len() < row + 1 + symbols.len() {
+      return Err("missing POSCAR coordinates")
+    }
+    let kind = lines[row].trim().to_lower()
+    let direct = kind.starts_with("d")
+    if !direct && !kind.starts_with("c") && !kind.starts_with("k") {
+      return Err("unknown POSCAR coordinate mode")
+    }
+    let mut points: Array[Vec3] = []
+    for i in 0..<symbols.len() {
+      let p = triplet(lines[row + 1 + i].split_whitespace(), 0)?
+      points = points.push(if direct { p } else { scale.mul_vec3(p) })
+    }
+    ordered_cell(scale.mul(cell), symbols, points, direct)
+  }
+  pub fn to_poscar(self: Self, cartesian: Bool) -> Result[String, String] {
+    let atoms = ordered_atoms(self)?
+    let names = distinct_elements(atoms)
+    let mut counts: Array[String] = []
+    let mut positions: Array[String] = []
+    for symbol in names {
+      let mut n = 0
+      for atom in atoms {
+        if atom.element == symbol {
+          n += 1
+          positions = positions.push(coord(if cartesian { self.to_cartesian(atom.position) } else { atom.position }))
+        }
+      }
+      counts = counts.push(n.to_string())
+    }
+    Ok(["Shiki", "1.0", vector_lines(self.lattice, "\n"), names.join(" "), counts.join(" "), if cartesian { "Cartesian" } else { "Direct" }, positions.join("\n"), ""].join("\n"))
+  }
+  /// Read the first frame. Plain XYZ receives 5 Å of padding on each side.
+  pub fn from_extxyz(text: String) -> Result[Self, String] {
+    let lines = text.replace("\r", "").split("\n")
+    if lines.len() < 3 {
+      return Err("missing XYZ header")
+    }
+    let n = lines[0].trim().to_int().ok_or("invalid XYZ count")?
+    if n <= 0 || n > 1024 || lines.len() < n + 2 {
+      return Err("invalid XYZ frame size")
+    }
+    let header = lines[1].to_lower()
+    let mut species = 0
+    let mut pos = 1
+    if let Some(start) = header.find("properties=") {
+      let prop = header.substring(start + 11, header.len()).unwrap_or("").split_whitespace().get(0).unwrap_or("").replace("\"", "").split(":")
+      if prop.len() % 3 != 0 {
+        return Err("invalid XYZ Properties")
+      }
+      species = -1
+      pos = -1
+      let mut offset = 0
+      for i in 0..<(prop.len() / 3) {
+        let width = prop[i * 3 + 2].to_int().ok_or("invalid property width")?
+        if width < 1 || width > 1024 {
+          return Err("invalid property width")
+        }
+        if prop[i * 3] == "species" && width == 1 { species = offset }
+        if prop[i * 3] == "pos" && width == 3 { pos = offset }
+        offset += width
+      }
+      if species < 0 || pos < 0 {
+        return Err("expected species and pos properties")
+      }
+    }
+    let mut symbols: Array[String] = []
+    let mut points: Array[Vec3] = []
+    for i in 0..<n {
+      let fields = lines[i + 2].split_whitespace()
+      symbols = symbols.push(fields.get(species).ok_or("missing species")?)
+      points = points.push(triplet(fields, pos)?)
+    }
+    if let Some(start) = header.find("lattice=\"") {
+      let tail = header.substring(start + 9, header.len()).unwrap_or("")
+      let end = tail.find("\"").ok_or("unterminated lattice")?
+      let f = tail.substring(0, end).unwrap_or("").split_whitespace()
+      if f.len() != 9 {
+        return Err("expected nine lattice entries")
+      }
+      return ordered_cell(mat.Mat3.from_cols(triplet(f, 0)?, triplet(f, 3)?, triplet(f, 6)?), symbols, points, false)
+    }
+    let mut low = points[0]
+    let mut high = points[0]
+    for p in points {
+      low = Vec3.new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z))
+      high = Vec3.new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z))
+    }
+    let origin = low.sub(Vec3.new(5.0, 5.0, 5.0))
+    let d = high.sub(low)
+    let coords = points
+    ordered_cell(mat.Mat3.diag(d.x + 10.0, d.y + 10.0, d.z + 10.0), symbols, coords.iter().map(fn(p: Vec3) { p.sub(origin) }).collect(), false)
+  }
+  pub fn to_extxyz(self: Self) -> Result[String, String] {
+    let atoms = ordered_atoms(self)?
+    let mut lines = [atoms.len().to_string(), "Lattice=\"" + vector_lines(self.lattice, " ") + "\" Properties=species:S:1:pos:R:3 pbc=\"T T T\""]
+    for atom in atoms { lines = lines.push(atom.element + " " + coord(self.to_cartesian(atom.position))) }
+    Ok(lines.join("\n") + "\n")
+  }
+}
+
+const BOHR_A: F64 = 0.529177210903
+
+fn qe_value(tokens: Array[String], key: String) -> Option[F64] {
+  for i in 0..<tokens.len() {
+    if tokens[i] == key && tokens.get(i + 1) == Some("=") {
+      return tokens.get(i + 2)?.replace("d", "e").to_f64()
+    }
+  }
+  None
+}
+fn qe_basis(bravais: Int, a: F64, tokens: Array[String]) -> Result[mat.Mat3, String] {
+  if !(a > 0.0) {
+    return Err("missing A or celldm(1)")
+  }
+  let b = qe_value(tokens, "b").unwrap_or(a * qe_value(tokens, "celldm(2)").unwrap_or(1.0))
+  let c = qe_value(tokens, "c").unwrap_or(a * qe_value(tokens, "celldm(3)").unwrap_or(1.0))
+  let ca = qe_value(tokens, "cosbc").unwrap_or(qe_value(tokens, "celldm(4)").unwrap_or(0.0))
+  let cb = qe_value(tokens, "cosac").unwrap_or(qe_value(tokens, "celldm(5)").unwrap_or(0.0))
+  let cg = qe_value(tokens, "cosab").unwrap_or(qe_value(tokens, if bravais == 14 { "celldm(6)" } else { "celldm(4)" }).unwrap_or(0.0))
+  let sg = (1.0 - cg * cg).sqrt()
+  let sb = (1.0 - cb * cb).sqrt()
+  let tx = ((1.0 - cg) / 2.0).sqrt()
+  let ty = ((1.0 - cg) / 6.0).sqrt()
+  let tz = ((1.0 + 2.0 * cg) / 3.0).sqrt()
+  let ap = a / 3.0.sqrt()
+  let u = tz - 2.0 * math.sqrt2() * ty
+  let v = tz + math.sqrt2() * ty
+  let m = match bravais {
+    1 => mat.Mat3.diag(a, a, a),
+    4 => mat.Mat3.new(a, 0.0, 0.0, -0.5 * a, 0.5 * 3.0.sqrt() * a, 0.0, 0.0, 0.0, c),
+    6 => mat.Mat3.diag(a, a, c),
+    8 => mat.Mat3.diag(a, b, c),
+    2 => mat.Mat3.new(-0.5 * a, 0.0, 0.5 * a, 0.0, 0.5 * a, 0.5 * a, -0.5 * a, 0.5 * a, 0.0),
+    3 => mat.Mat3.new(0.5 * a, 0.5 * a, 0.5 * a, -0.5 * a, 0.5 * a, 0.5 * a, -0.5 * a, -0.5 * a, 0.5 * a),
+    -3 => mat.Mat3.new(-0.5 * a, 0.5 * a, 0.5 * a, 0.5 * a, -0.5 * a, 0.5 * a, 0.5 * a, 0.5 * a, -0.5 * a),
+    5 => mat.Mat3.new(a * tx, -a * ty, a * tz, 0.0, 2.0 * a * ty, a * tz, -a * tx, -a * ty, a * tz),
+    -5 => mat.Mat3.new(ap * u, ap * v, ap * v, ap * v, ap * u, ap * v, ap * v, ap * v, ap * u),
+    7 => mat.Mat3.new(0.5 * a, -0.5 * a, 0.5 * c, 0.5 * a, 0.5 * a, 0.5 * c, -0.5 * a, -0.5 * a, 0.5 * c),
+    9 => mat.Mat3.new(0.5 * a, 0.5 * b, 0.0, -0.5 * a, 0.5 * b, 0.0, 0.0, 0.0, c),
+    -9 => mat.Mat3.new(0.5 * a, -0.5 * b, 0.0, 0.5 * a, 0.5 * b, 0.0, 0.0, 0.0, c),
+    10 => mat.Mat3.new(0.5 * a, 0.0, 0.5 * c, 0.5 * a, 0.5 * b, 0.0, 0.0, 0.5 * b, 0.5 * c),
+    11 => mat.Mat3.new(0.5 * a, 0.5 * b, 0.5 * c, -0.5 * a, 0.5 * b, 0.5 * c, -0.5 * a, -0.5 * b, 0.5 * c),
+    12 => mat.Mat3.new(a, 0.0, 0.0, b * cg, b * sg, 0.0, 0.0, 0.0, c),
+    -12 => mat.Mat3.new(a, 0.0, 0.0, 0.0, b, 0.0, c * cb, 0.0, c * sb),
+    13 => mat.Mat3.new(0.5 * a, 0.0, -0.5 * c, b * cg, b * sg, 0.0, 0.5 * a, 0.0, 0.5 * c),
+    -13 => mat.Mat3.new(0.5 * a, 0.5 * b, 0.0, -0.5 * a, 0.5 * b, 0.0, c * cb, 0.0, c * sb),
+    14 => Lattice.from_parameters(a, b, c, math.rad_to_deg(ca.acos()), math.rad_to_deg(cb.acos()), math.rad_to_deg(cg.acos()))?.basis().transpose(),
+    _ => return Err("unsupported ibrav"),
+  }
+  Ok(m.transpose())
+}
+fn qe_scale(card: String, alat: F64) -> Result[F64, String] {
+  if card.contains("angstrom") {
+    return Ok(1.0)
+  }
+  if card.contains("bohr") {
+    return Ok(BOHR_A)
+  }
+  if !(alat > 0.0) {
+    return Err("missing QE lattice parameter")
+  }
+  Ok(alat)
+}
+fn read_qe(text: String, output: Bool) -> Result[Structure, String] {
+  let mut lines: Array[String] = []
+  let mut header: Array[String] = []
+  for raw in text.split("\n") {
+    let line = raw.split("!")[0].trim()
+    if line.is_empty() { continue }
+    let lower = line.to_lower()
+    if lower.starts_with("atomic_positions") || lower.starts_with("cell_parameters") || lower.starts_with("atomic_species") { break }
+    header = header.push(lower)
+  }
+  for raw in text.split("\n") {
+    let line = raw.split("!")[0].trim()
+    if !line.is_empty() { lines = lines.push(line) }
+  }
+  let tokens = header.join(" ").replace("=", " = ").replace(",", " ").replace("/", " ").split_whitespace()
+  let mut alat = qe_value(tokens, "a").unwrap_or(qe_value(tokens, "celldm(1)").unwrap_or(0.0) * BOHR_A)
+  let bravais = qe_value(tokens, "ibrav").unwrap_or(0.0).to_int().unwrap_or(0)
+  let mut n = qe_value(tokens, "nat").unwrap_or(0.0).to_int().unwrap_or(0)
+  let mut cell: Option[mat.Mat3] = None
+  let mut last: Option[Structure] = None
+  if !output && bravais != 0 { cell = Some(qe_basis(bravais, alat, tokens)?) }
+  for i in 0..<lines.len() {
+    let card = lines[i].to_lower()
+    let fields = card.replace("=", " = ").split_whitespace()
+    if output && card.starts_with("lattice parameter (alat)") && fields.len() > 4 { alat = BOHR_A * field_number(fields[4])? }
+    if output && card.starts_with("number of atoms/cell") && fields.len() > 4 { n = fields[4].to_int().unwrap_or(0) }
+    if output && card.starts_with("crystal axes:") && i + 3 < lines.len() && alat > 0.0 {
+      let mut vectors: Array[Vec3] = []
+      for k in 1..=3 {
+        let row = lines[i + k].split("=").get(1).ok_or("missing crystal axis")?
+        vectors = vectors.push(triplet(row.replace("(", " ").replace(")", " ").split_whitespace(), 0)?)
+      }
+      cell = Some(mat.Mat3.from_cols(vectors[0], vectors[1], vectors[2]).scale(alat))
+    }
+    if card.starts_with("cell_parameters") {
+      if card.contains("alat") && card.contains("=") {
+        let value = card.split("=")[1].replace(")", "").replace("}", "").trim()
+        alat = field_number(value)? * BOHR_A
+      }
+      cell = Some(read_basis(lines, i + 1)?.scale(qe_scale(card, alat)?))
+    }
+    if card.starts_with("atomic_positions") {
+      if card.contains("crystal_sg") {
+        return Err("crystal_sg requires explicit expansion")
+      }
+      let basis = cell.ok_or("missing QE cell")?
+      let frac = card.contains("crystal")
+      let scale = if frac { 1.0 } else { qe_scale(card, alat)? }
+      let mut symbols: Array[String] = []
+      let mut points: Array[Vec3] = []
+      for k in (i + 1)..<lines.len() {
+        let f = lines[k].split_whitespace()
+        if n > 0 && symbols.len() == n { break }
+        if f.len() < 4 || f[1].replace("D", "E").replace("d", "e").to_f64().is_none() { break }
+        symbols = symbols.push(f[0])
+        points = points.push(triplet(f, 1)?.scale(scale))
+      }
+      if n > 0 && symbols.len() != n {
+        return Err("wrong number of QE positions")
+      }
+      last = Some(ordered_cell(basis, symbols, points, frac)?)
+    }
+  }
+  last.ok_or("missing ATOMIC_POSITIONS")
+}
+impl Structure {
+  pub fn from_qe_input(text: String) -> Result[Self, String] { read_qe(text, false) }
+  pub fn from_qe_output(text: String) -> Result[Self, String] { read_qe(text, true) }
+  /// Geometry and input template. Supply pseudopotentials matching the chosen functional.
+  pub fn to_qe_input(self: Self, calculation: String, ecutwfc: F64, ecutrho: F64, mesh: (Int, Int, Int)) -> Result[String, String] {
+    if !["scf", "nscf", "bands", "relax", "vc-relax", "md", "vc-md"].contains(calculation) || !(ecutwfc > 0.0 && ecutrho >= ecutwfc && ecutrho.is_finite()) || mesh.0 < 1 || mesh.1 < 1 || mesh.2 < 1 {
+      return Err("invalid QE calculation parameters")
+    }
+    let atoms = ordered_atoms(self)?
+    let names = distinct_elements(atoms)
+    let mut lines = ["&CONTROL", "  calculation = '" + calculation + "'", "/", "&SYSTEM", "  ibrav = 0, nat = " + atoms.len().to_string() + ", ntyp = " + names.len().to_string(), "  ecutwfc = " + ecutwfc.to_string() + ", ecutrho = " + ecutrho.to_string(), "/", "&ELECTRONS", "/"]
+    if calculation.ends_with("relax") || calculation.ends_with("md") { lines = lines.push("&IONS").push("/") }
+    if calculation.starts_with("vc-") { lines = lines.push("&CELL").push("/") }
+    lines = lines.push("ATOMIC_SPECIES")
+    for name in names {
+      lines = lines.push(name + " " + Element.from_symbol(name)?.atomic_weight.to_string() + " " + name + ".UPF")
+    }
+    lines = lines.push("CELL_PARAMETERS angstrom").push(vector_lines(self.lattice, "\n")).push("ATOMIC_POSITIONS crystal")
+    for a in atoms { lines = lines.push(a.element + " " + coord(a.position)) }
+    lines = lines.push("K_POINTS automatic").push(mesh.0.to_string() + " " + mesh.1.to_string() + " " + mesh.2.to_string() + " 0 0 0")
+    Ok(lines.join("\n") + "\n")
+  }
+}
+
+// --- Symmetry search on the full unit cell.
+fn full_sites(s: Structure, tol: F64) -> Result[Array[Site], String] {
+  if !(tol > 0.0 && tol < 1.0) {
+    return Err("expected 0 < symmetry tolerance < 1 Å")
+  }
+  let mut out: Array[Site] = []
+  let lattice_metric = metric(s.lattice)
+  for site in s.sites {
+    let mut seen: Array[Vec3] = []
+    for op in s.operations {
+      let p = op.apply_frac_wrapped(site.position)
+      if seen.iter().any(fn(q: Vec3) { periodic_distance_sq(lattice_metric, p, q) < tol * tol }) { continue }
+      seen = seen.push(p)
+      let u = site.aniso_u.map(fn(a: AnisoU) { a.transform(op, s.lattice) })
+      out = out.push(Site.try_from(site.label, site.element, p, site.occupancy, site.b_iso, u, site.occupancies)?)
+    }
+  }
+  Ok(out)
+}
+fn same_chemistry(a: Site, b: Site) -> Bool {
+  if a.occupancies.len() != b.occupancies.len() {
+    return false
+  }
+  for part in a.occupancies {
+    if !b.occupancies.iter().any(fn(other: SiteOccupancy) { other.species == part.species && (other.occupancy - part.occupancy).abs() < 1e-7 }) {
+      return false
+    }
+  }
+  true
+}
+fn centered(p: Vec3) -> Vec3 { Vec3.new(p.x - p.x.round(), p.y - p.y.round(), p.z - p.z.round()) }
+fn matching_ops(l: Lattice, sites: Array[Site], rotations: Array[Array[Int]], tol: F64) -> Result[Array[Operation], String] {
+  let basis = l.basis()
+  let mut out: Array[Operation] = []
+  let mut anchor = sites[0]
+  let mut count = sites.len() + 1
+  let mut seen: Array[Site] = []
+  for a in sites {
+    if seen.iter().any(fn(b: Site) { same_chemistry(a, b) }) { continue }
+    seen = seen.push(a)
+    let n = sites.iter().filter(fn(b: Site) { same_chemistry(a, b) }).collect().len()
+    if n < count {
+      count = n
+      anchor = a
+    }
+    if n == 1 { break }
+  }
+  for r in rotations {
+    let origin = rotate(r, anchor.position)
+    for b in sites {
+      if !same_chemistry(anchor, b) { continue }
+      let t = b.position.sub(origin)
+      let mut correction = Vec3.zero()
+      let mut matched: Array[Int] = []
+      for a in sites {
+        let predicted = rotate(r, a.position).add(t)
+        let mut best = -1
+        let mut dist = tol * tol
+        let mut delta = Vec3.zero()
+        for j in 0..<sites.len() {
+          let d = centered(sites[j].position.sub(predicted))
+          let d2 = basis.mul_vec3(d).norm_sq()
+          if d2 <= dist && same_chemistry(a, sites[j]) && !matched.contains(j) {
+            best = j
+            dist = d2
+            delta = d
+          }
+        }
+        if best < 0 { break }
+        correction = correction.add(delta)
+        matched = matched.push(best)
+      }
+      if matched.len() == sites.len() {
+        let mean = t.add(correction.scale(1.0 / sites.len().to_f64()))
+        out = out.push(Operation.from_rot_trans(r, mean)?)
+      }
+    }
+  }
+  Ok(out)
+}
+pub fn find_symmetry_operations(s: Structure, tol: F64) -> Result[Array[Operation], String] {
+  matching_ops(s.lattice, full_sites(s, tol)?, reduction.find_lattice_point_group(s.lattice, tol)?, tol)
+}
+
+fn change_cell(s: Structure, sites: Array[Site], transform: mat.Mat3, tol: F64) -> Result[Structure, String] {
+  let b = s.lattice.basis().mul(transform).transpose()
+  let l = Lattice.from_vectors(b.a, b.b, b.c)?
+  let inv = transform.inv()?
+  let mut out: Array[Site] = []
+  for a in sites {
+    let p = wrap3(inv.mul_vec3(a.position))
+    if out.iter().any(fn(q: Site) { l.frac_to_cart(centered(q.position.sub(p))).norm() < tol && same_chemistry(q, a) }) { continue }
+    let mut site = Site.mixed(a.element + (out.len() + 1).to_string(), a.occupancies, p, a.b_iso)?
+    if let Some(u) = a.aniso_u {
+      let beta = six(congruence(inv, symmetric(u.to_beta(s.lattice))))
+      site = site.with_aniso_u(AnisoU.from_beta(beta, l)?, l)?
+    }
+    out = out.push(site)
+  }
+  Structure.try_from(l, out, [identity()], "P 1")
+}
+
+/// Return the primitive P1 structure and P such that A_primitive = A P
+/// up to rigid rotation. Translation cosets give a triangular basis directly.
+pub fn find_primitive_cell(s: Structure, tol: F64) -> Result[(Structure, mat.Mat3), String] {
+  let sites = full_sites(s, tol)?
+  let translations = matching_ops(s.lattice, sites, [identity().rotation], tol)?
+  let n = translations.len().to_f64()
+  let mut a = Vec3.new(1.0, 0.0, 0.0)
+  let mut b = Vec3.new(0.0, 1.0, 0.0)
+  let mut c = Vec3.new(0.0, 0.0, 1.0)
+  let snap = fn(x: F64) { wrap((x * n).round() / n) }
+  for op in translations {
+    let t = op.translation
+    let p = Vec3.new(snap(t.x), snap(t.y), snap(t.z))
+    if p.z > 0.0 && p.z < c.z { c = p }
+    if p.z == 0.0 && p.y > 0.0 && p.y < b.y { b = p }
+    if p.z == 0.0 && p.y == 0.0 && p.x > 0.0 && p.x < a.x { a = p }
+  }
+  let p = mat.Mat3.from_cols(a, b, c)
+  if (p.det() * n - 1.0).abs() > 1e-8 {
+    return Err("inconsistent translation subgroup")
+  }
+  let reduced = change_cell(s, sites, p, tol)?
+  if reduced.sites.len() * translations.len() != sites.len() {
+    return Err("non-integral primitive cell population")
+  }
+  Ok((reduced, p))
+}
+
+pub struct SymmetryDataset {
+  pub space_group: SpaceGroup, pub number: Int, pub hall_number: Int, pub hm_symbol: String, pub hall: String,
+  pub point_group: String, pub operations: Array[Operation], pub basis_transform: mat.Mat3,
+  pub origin_shift: Vec3, pub standard_lattice: Lattice, pub equivalent_atoms: Array[Int],
+  pub asymmetric_sites: Array[Site], pub wyckoff_labels: Array[String],
+}
+
+fn point_group_name(n: Int) -> String {
+  let limits = [1, 2, 5, 9, 15, 24, 46, 74, 80, 82, 88, 98, 110, 122, 142, 146, 148, 155, 161, 167, 173, 174, 176, 182, 186, 190, 194, 199, 206, 214, 220, 230]
+  let names = ["1", "-1", "2", "m", "2/m", "222", "mm2", "mmm", "4", "-4", "4/m", "422", "4mm", "-42m", "4/mmm", "3", "-3", "32", "3m", "-3m", "6", "-6", "6/m", "622", "6mm", "-6m2", "6/mmm", "23", "m-3", "432", "-43m", "m-3m"]
+  for i in 0..<limits.len() { if n <= limits[i] {
+    return names[i]
+  }
+  }
+  ""
+}
+
+fn compatible_shift(ops: Array[Operation], reference: Array[Operation], shift: Vec3, tol: F64) -> Bool {
+  for op in ops {
+    let t = wrap3(op.translation.add(shift).sub(rotate(op.rotation, shift)))
+    if !reference.iter().any(fn(r: Operation) { op.rotation == r.rotation && near_frac(t, r.translation, tol) }) {
+      return false
+    }
+  }
+  true
+}
+fn independent(rows: Array[Vec3], next: Vec3) -> Bool {
+  if rows.len() == 0 {
+    return next.norm_sq() > 0.5
+  }
+  if rows.len() == 1 {
+    return rows[0].cross(next).norm_sq() > 0.5
+  }
+  rows.len() == 2 && rows[0].cross(rows[1]).dot(next).abs() > 0.5
+}
+
+// Solve (I - R) s = t_reference - t_observed mod 1. Complete a
+// rank-deficient system with coordinate rows to fix the free origin.
+fn origin_for(ops: Array[Operation], g: SpaceGroup, tol: F64) -> Option[Vec3] {
+  let reference = g.operations
+  if compatible_shift(ops, reference, Vec3.zero(), tol) {
+    return Some(Vec3.zero())
+  }
+  let mut rows: Array[Vec3] = []
+  let mut choices: Array[Array[F64]] = []
+  let mut seen: Array[Array[Int]] = []
+  for op in ops {
+    if seen.contains(op.rotation) { continue }
+    seen = seen.push(op.rotation)
+    let matching = reference.iter().filter(fn(r: Operation) { r.rotation == op.rotation }).collect()
+    if matching.is_empty() {
+      return None
+    }
+    if op.is_pure_translation() { continue }
+    let eye = identity().rotation
+    for i in 0..<3 {
+      let j = i * 3
+      let diff = fn(k: Int) { (eye[j + k] - op.rotation[j + k]).to_f64() }
+      let v = Vec3.new(diff(0), diff(1), diff(2))
+      if !independent(rows, v) { continue }
+      rows = rows.push(v)
+      let mut values: Array[F64] = []
+      for r in matching {
+        let d = r.translation.sub(op.translation).to_array()[i]
+        if !values.contains(d) { values = values.push(d) }
+      }
+      choices = choices.push(values)
+    }
+  }
+  if rows.is_empty() {
+    return None
+  }
+  for axis in [Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0), Vec3.new(0.0, 0.0, 1.0)] {
+    if independent(rows, axis) {
+      rows = rows.push(axis)
+      choices = choices.push([0.0])
+    }
+  }
+  let m = mat.Mat3.from_rows(rows[0], rows[1], rows[2])
+  let inv = m.inv().ok()?
+  // Enumerate the quotient Z³ / M Z³ with exactly |det M| representatives.
+  let size = m.det().abs().round().to_int()?
+  let mut offsets = [Vec3.zero()]
+  let mut cursor = 0
+  while offsets.len() < size && cursor < offsets.len() {
+    for column in [inv.transpose().a, inv.transpose().b, inv.transpose().c] {
+      let p = wrap3(offsets[cursor].add(column))
+      if !offsets.iter().any(fn(q: Vec3) { near_frac(p, q, 1e-8) }) { offsets = offsets.push(p) }
+    }
+    cursor += 1
+  }
+  for x in choices[0] {
+    for y in choices[1] {
+      for z in choices[2] {
+        let base = inv.mul_vec3(Vec3.new(x, y, z))
+        for offset in offsets {
+          let p = wrap3(base.add(offset))
+          if compatible_shift(ops, reference, p, tol) {
+            return Some(p)
+          }
+        }
+      }
+    }
+  }
+  None
+}
+
+fn assign_group(ops: Array[Operation], tol: F64) -> Result[Option[(SpaceGroup, Vec3)], String] {
+  let list = spacegroup_table()
+  for preferred in [true, false] {
+    for entry in list {
+      if entry.expected_order != ops.len() || preferred != ["", "2", "H", "b1", "b"].contains(entry.choice) { continue }
+      let group = SpaceGroup.from_hall_number(entry.hall_number)?
+      if let Some(shift) = origin_for(ops, group, tol) {
+        return Ok(Some((group, shift)))
+      }
+    }
+  }
+  Ok(None)
+}
+
+fn conventional_cubic(lattice: Lattice, tol: F64) -> Option[mat.Mat3] {
+  let mut axes: Array[(Vec3, Vec3)] = []
+  for i in -1..=1 {
+    for j in -1..=1 {
+      for k in -1..=1 {
+        if i == 0 && j == 0 && k == 0 { continue }
+        let v = Vec3.new(i.to_f64(), j.to_f64(), k.to_f64())
+        axes = axes.push((v, lattice.frac_to_cart(v)))
+      }
+    }
+  }
+  for a in axes {
+    let length = a.1.norm()
+    for b in axes {
+      if (b.1.norm() - length).abs() > tol || a.1.dot(b.1).abs() > tol * length { continue }
+      for c in axes {
+        if (c.1.norm() - length).abs() > tol || a.1.dot(c.1).abs() > tol * length || b.1.dot(c.1).abs() > tol * length { continue }
+        let p = mat.Mat3.from_cols(a.0, b.0, c.0)
+        if p.det() == 2.0 || p.det() == 4.0 {
+          return Some(p)
+        }
+      }
+    }
+  }
+  None
+}
+
+fn supercell_sites(s: Structure, sites: Array[Site], transform: mat.Mat3, tol: F64) -> Result[Structure, String] {
+  let n = transform.det().round().to_int().ok_or("invalid supercell index")?
+  let mut images: Array[Site] = []
+  for i in 0..<n {
+    for j in 0..<n {
+      for k in 0..<n {
+        let shift = Vec3.new(i.to_f64(), j.to_f64(), k.to_f64())
+        for a in sites {
+          images = images.push(Site.try_from(a.label, a.element, a.position.add(shift), a.occupancy, a.b_iso, a.aniso_u, a.occupancies)?)
+        }
+      }
+    }
+  }
+  change_cell(s, images, transform, tol)
+}
+
+/// Match a Hall setting in the supplied axes, allowing arbitrary origin
+/// shifts and the conventional-cell conversion of common cubic primitives.
+pub fn detect_space_group(s: Structure, tol: F64) -> Result[SymmetryDataset, String] {
+  let sites = full_sites(s, tol)?
+  let ops = matching_ops(s.lattice, sites, reduction.find_lattice_point_group(s.lattice, tol)?, tol)?
+  let mut l = s.lattice
+  let mut transform = mat.Mat3.identity()
+  let mut expanded = sites
+  let mut ftol = tol / l.a.min(l.b).min(l.c)
+  let mut found = assign_group(ops, ftol)?
+  if found.is_none() {
+    if let Some(p) = conventional_cubic(l, tol) {
+      let conv = supercell_sites(s, sites, p, tol)?
+      transform = p
+      expanded = conv.sites
+      l = conv.lattice
+      ftol = tol / l.a
+      found = assign_group(find_symmetry_operations(conv, tol)?, ftol)?
+    }
+  }
+  let (g, shift) = found.ok_or("no Hall match in these axes, try the conventional setting")?
+  let mut labels: Array[String] = []
+  let mut asymmetric: Array[Site] = []
+  let mut equiv: Array[Int] = []
+  for i in 0..<expanded.len() {
+    let a = expanded[i]
+    let q = wrap3(a.position.add(shift))
+    let mut index = i
+    for j in 0..<i {
+      if equiv[j] != j || !same_chemistry(a, expanded[j]) { continue }
+      let p = expanded[j].position.add(shift)
+      if g.operations.iter().any(fn(op: Operation) { near_frac(q, op.apply_frac_wrapped(p), ftol) }) {
+        index = j
+        break
+      }
+    }
+    equiv = equiv.push(index)
+    if i == index {
+      let mut correction = Vec3.zero()
+      let stabilizer = g.site_symmetry(q, ftol)
+      for op in stabilizer { correction = correction.add(centered(op.apply(q).sub(q))) }
+      let p = wrap3(q.add(correction.scale(1.0 / stabilizer.len().to_f64())))
+      asymmetric = asymmetric.push(Site.try_from(a.label, a.element, p, a.occupancy, a.b_iso, a.aniso_u, a.occupancies)?)
+      labels = labels.push(match g.identify_wyckoff(p, ftol) { Some(info) => info.label, None => "?" })
+    }
+  }
+  Ok(SymmetryDataset { space_group: g, number: g.number, hall_number: g.hall_number, hm_symbol: g.hm_symbol, hall: g.hall, point_group: point_group_name(g.number), operations: ops, basis_transform: transform, origin_shift: shift, standard_lattice: l, equivalent_atoms: equiv, asymmetric_sites: asymmetric, wyckoff_labels: labels })
+}
+impl Structure {
+  pub fn symmetrize(self: Self, tol: F64) -> Result[Self, String] {
+    let d = detect_space_group(self, tol)?
+    Self.new(d.standard_lattice, d.space_group, d.asymmetric_sites)
   }
 }

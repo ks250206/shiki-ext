@@ -607,7 +607,9 @@ pub struct Site {
   pub position: Vec3,
   pub occupancy: F64,
   pub b_iso: F64,
-  invariant !label.is_empty() && !element.is_empty() && finite(position) && occupancy > 0.0 && occupancy <= 1.0 && b_iso >= 0.0 && b_iso.is_finite()
+  pub aniso_u: Option[AnisoU],
+  pub occupancies: Array[SiteOccupancy],
+  invariant !occupancies.is_empty() && !label.is_empty() && !element.is_empty() && finite(position) && occupancy > 0.0 && occupancy <= 1.0 && b_iso >= 0.0 && b_iso.is_finite()
 }
 ```
 
@@ -636,11 +638,13 @@ pub struct ExpandOptions {
 
 ```shiki
 pub struct Atom {
+  pub species: Species, pub component: Int,
   pub label: String,
   pub element: String,
   pub position: Vec3,
   pub occupancy: F64,
   pub b_iso: F64,
+  pub aniso_u: Option[AnisoU],
 }
 ```
 
@@ -648,6 +652,7 @@ pub struct Atom {
 
 ```shiki
 pub struct Neighbor {
+  pub site_index: Int, pub displacement_cart: Vec3, pub image_shift: (Int, Int, Int),
   pub label: String,
   pub element: String,
   pub distance: F64,
@@ -710,12 +715,136 @@ pub struct Measurement {
 }
 ```
 
+### `CifLoop`
+
+```shiki
+pub struct CifLoop {
+  pub tags: Array[String],
+  pub rows: Array[Array[String]],
+}
+```
+
+### `CifBlock`
+
+```shiki
+pub struct CifBlock { pub name: String, pub tags: Array[(String, String)], pub loops: Array[CifLoop] }
+```
+
 ### `FormFactorCoeffs`
 
 Waasmaier–Kirfel coefficients in order a1..a5, b1..b5, c.
 
 ```shiki
 pub struct FormFactorCoeffs { /* private fields */ }
+```
+
+### `AnisoU`
+
+CIF displacement tensor in Å². Off-diagonal entries are not doubled.
+
+```shiki
+pub struct AnisoU {
+  pub u11: F64, pub u22: F64, pub u33: F64,
+  pub u12: F64, pub u13: F64, pub u23: F64,
+}
+```
+
+### `SpaceGroupEntry`
+
+International Tables settings, indexed by Hall number minus one.
+
+```shiki
+pub struct SpaceGroupEntry {
+  pub hall_number: Int, pub number: Int, pub schoenflies: String, pub hall: String,
+  pub hm_short: String, pub hm_full: String, pub hm_ita: String, pub choice: String,
+  pub expected_order: Int,
+}
+```
+
+### `Centering`
+
+```shiki
+pub enum Centering { Primitive, AFace, BFace, CFace, Body, Face, Rhombohedral }
+```
+
+### `SpaceGroup`
+
+```shiki
+pub struct SpaceGroup {
+  pub hall_number: Int, pub number: Int, pub hall: String, pub hm_symbol: String,
+  pub choice: String, pub centering: Centering, pub operations: Array[Operation],
+}
+```
+
+### `WyckoffInfo`
+
+```shiki
+pub struct WyckoffInfo {
+  pub multiplicity: Int, pub letter: String, pub label: String, pub site_symmetry_symbol: String, pub representative_xyz: String,
+}
+```
+
+### `Species`
+
+```shiki
+pub struct Species { pub element: Element, pub charge: Int }
+```
+
+### `SiteOccupancy`
+
+```shiki
+pub struct SiteOccupancy { pub species: Species, pub occupancy: F64 }
+```
+
+### `BondInfo`
+
+```shiki
+pub struct BondInfo {
+  pub site_i: Int, pub site_j: Int, pub label_i: String, pub label_j: String,
+  pub species_i: String, pub species_j: String, pub length: F64, pub image_shift: (Int, Int, Int),
+}
+```
+
+### `BvsResult`
+
+```shiki
+pub struct BvsResult {
+  pub site_index: Int, pub label: String, pub species: String, pub formal_charge: Int,
+  pub bvs: F64, pub deviation: F64, pub num_bonds: Int,
+}
+```
+
+### `PolyhedronMetrics`
+
+```shiki
+pub struct PolyhedronMetrics {
+  pub center_index: Int, pub center_label: String, pub center_species: String, pub coordination_number: Int,
+  pub effective_cn: F64, pub mean_bond_length: F64, pub min_bond_length: F64, pub max_bond_length: F64,
+  pub distortion_index: F64, pub angle_variance: F64, pub bond_lengths: Array[F64], pub angles_deg: Array[F64],
+}
+```
+
+### `SiteAdpConstraint`
+
+```shiki
+pub struct SiteAdpConstraint { pub multiplicity: Int, pub site_symmetry_order: Int, pub num_free_params: Int, pub beta_basis: Array[Array[F64]] }
+```
+
+### `SitePositionConstraint`
+
+```shiki
+pub struct SitePositionConstraint { pub multiplicity: Int, pub site_symmetry_order: Int, pub free_directions: Array[Vec3] }
+```
+
+### `SymmetryDataset`
+
+```shiki
+pub struct SymmetryDataset {
+  pub space_group: SpaceGroup, pub number: Int, pub hall_number: Int, pub hm_symbol: String, pub hall: String,
+  pub point_group: String, pub operations: Array[Operation], pub basis_transform: science.matrix.Mat3,
+  pub origin_shift: Vec3, pub standard_lattice: Lattice, pub equivalent_atoms: Array[Int],
+  pub asymmetric_sites: Array[Site], pub wyckoff_labels: Array[String],
+}
 ```
 
 ### `identity`
@@ -774,6 +903,14 @@ pub fn diffraction_options() -> DiffractionOptions
 pub fn reflections(s: Structure, options: DiffractionOptions) -> Result[Array[Reflection], String]
 ```
 
+### `reflection_indices`
+
+Enumerate allowed powder lines without requiring an atomic model.
+
+```shiki
+pub fn reflection_indices(lattice: Lattice, group: SpaceGroup, options: DiffractionOptions) -> Result[Array[Reflection], String]
+```
+
 ### `scattering_factor`
 
 ```shiki
@@ -796,6 +933,18 @@ pub fn pattern(s: Structure, options: DiffractionOptions) -> Result[Array[Patter
 
 ```shiki
 pub fn parse_measurement(text: String) -> Option[Measurement]
+```
+
+### `parse_cif`
+
+```shiki
+pub fn parse_cif(text: String) -> Result[Array[CifBlock], String]
+```
+
+### `parse_cif_structures`
+
+```shiki
+pub fn parse_cif_structures(text: String) -> Result[Array[Structure], String]
 ```
 
 ### `from_cif`
@@ -850,12 +999,156 @@ International number for a recognized Hermann–Mauguin symbol in the standard s
 pub fn space_group_number(symbol: String) -> Option[Int]
 ```
 
+### `spacegroup_table`
+
+```shiki
+pub fn spacegroup_table() -> Array[SpaceGroupEntry]
+```
+
+### `parse_hall_symbol`
+
+```shiki
+pub fn parse_hall_symbol(hall: String) -> Result[(Centering, Array[Operation]), String]
+```
+
+### `generate_group`
+
+```shiki
+pub fn generate_group(generators: Array[Operation]) -> Result[Array[Operation], String]
+```
+
+### `lookup_bvs_params`
+
+```shiki
+pub fn lookup_bvs_params(a: Species, b: Species) -> Option[(F64, F64)]
+```
+
+### `neighbors_by_index`
+
+Periodic images around a geometric site of the expanded cell.
+
+```shiki
+pub fn neighbors_by_index(s: Structure, i: Int, cutoff: F64) -> Result[Array[Neighbor], String]
+```
+
+### `find_symmetry_operations`
+
+```shiki
+pub fn find_symmetry_operations(s: Structure, tol: F64) -> Result[Array[Operation], String]
+```
+
+### `find_primitive_cell`
+
+Return the primitive P1 structure and P such that A_primitive = A P
+up to rigid rotation. Translation cosets give a triangular basis directly.
+
+```shiki
+pub fn find_primitive_cell(s: Structure, tol: F64) -> Result[(Structure, science.matrix.Mat3), String]
+```
+
+### `detect_space_group`
+
+Match a Hall setting in the supplied axes, allowing arbitrary origin
+shifts and the conventional-cell conversion of common cubic primitives.
+
+```shiki
+pub fn detect_space_group(s: Structure, tol: F64) -> Result[SymmetryDataset, String]
+```
+
 ## `matlib.crystal.Amplitude`
 
 ### `intensity`
 
 ```shiki
 pub fn intensity(self: Self) -> F64
+```
+
+## `matlib.crystal.AnisoU`
+
+### `new`
+
+```shiki
+pub fn new(u11: F64, u22: F64, u33: F64, u12: F64, u13: F64, u23: F64) -> Self
+```
+
+### `from_iso`
+
+```shiki
+pub fn from_iso(u: F64, l: Lattice) -> Self
+```
+
+### `from_b_iso`
+
+```shiki
+pub fn from_b_iso(b: F64, l: Lattice) -> Self
+```
+
+### `from_beta`
+
+```shiki
+pub fn from_beta(b: Array[F64], l: Lattice) -> Result[Self, String]
+```
+
+### `cartesian`
+
+```shiki
+pub fn cartesian(self: Self, l: Lattice) -> science.matrix.Mat3
+```
+
+### `to_beta`
+
+```shiki
+pub fn to_beta(self: Self, l: Lattice) -> Array[F64]
+```
+
+### `transform`
+
+```shiki
+pub fn transform(self: Self, op: Operation, l: Lattice) -> Self
+```
+
+### `u_eq`
+
+```shiki
+pub fn u_eq(self: Self, l: Lattice) -> F64
+```
+
+### `b_eq`
+
+```shiki
+pub fn b_eq(self: Self, l: Lattice) -> F64
+```
+
+### `debye_waller`
+
+```shiki
+pub fn debye_waller(self: Self, l: Lattice, h: Int, k: Int, m: Int) -> F64
+```
+
+### `principal_axes`
+
+```shiki
+pub fn principal_axes(self: Self, l: Lattice) -> Result[Array[(F64, Vec3)], String]
+```
+
+### `principal_u`
+
+```shiki
+pub fn principal_u(self: Self, l: Lattice) -> Result[(F64, F64, F64), String]
+```
+
+### `is_positive_definite`
+
+```shiki
+pub fn is_positive_definite(self: Self, l: Lattice) -> Result[Bool, String]
+```
+
+## `matlib.crystal.Atom`
+
+### `attenuation`
+
+```shiki
+pub fn attenuation(self: Self, lattice: Lattice, h: Int, k: Int, l: Int, s2: F64) -> F64
 ```
 
 ## `matlib.crystal.FormFactorCoeffs`
@@ -880,6 +1173,24 @@ pub fn difference_quotient(self: Self, s: F64) -> Result[F64, String]
 
 ```shiki
 pub fn inversion() -> Result[Self, String]
+```
+
+### `from_rot_trans`
+
+```shiki
+pub fn from_rot_trans(r: Array[Int], t: Vec3) -> Result[Self, String]
+```
+
+### `from_ints`
+
+```shiki
+pub fn from_ints(r: Array[Int], num: Array[Int], den: Array[Int]) -> Result[Self, String]
+```
+
+### `translation`
+
+```shiki
+pub fn translation(t: Vec3) -> Result[Self, String]
 ```
 
 ### `apply`
@@ -960,7 +1271,223 @@ pub fn phase_radians(self: Self, h: Int, k: Int, l: Int) -> F64
 pub fn inverse(self: Self) -> Result[Self, String]
 ```
 
+### `canonical_key`
+
+```shiki
+pub fn canonical_key(self: Self) -> String
+```
+
+## `matlib.crystal.Site`
+
+### `single`
+
+```shiki
+pub fn single(label: String, element: String, p: Vec3, occupancy: F64, b_iso: F64) -> Result[Self, String]
+```
+
+### `mixed`
+
+```shiki
+pub fn mixed(label: String, components: Array[SiteOccupancy], p: Vec3, b_iso: F64) -> Result[Self, String]
+```
+
+### `with_aniso_u`
+
+```shiki
+pub fn with_aniso_u(self: Self, u: AnisoU, l: Lattice) -> Result[Self, String]
+```
+
+### `total_occupancy`
+
+```shiki
+pub fn total_occupancy(self: Self) -> F64
+```
+
+## `matlib.crystal.SiteOccupancy`
+
+### `new`
+
+```shiki
+pub fn new(species: Species, w: F64) -> Result[Self, String]
+```
+
+## `matlib.crystal.SpaceGroup`
+
+### `from_hall_number`
+
+```shiki
+pub fn from_hall_number(n: Int) -> Result[Self, String]
+```
+
+### `from_hall`
+
+```shiki
+pub fn from_hall(hall: String) -> Result[Self, String]
+```
+
+### `from_hm`
+
+```shiki
+pub fn from_hm(symbol: String) -> Result[Self, String]
+```
+
+### `from_number`
+
+```shiki
+pub fn from_number(number: Int) -> Result[Self, String]
+```
+
+### `from_xyz_ops`
+
+```shiki
+pub fn from_xyz_ops(rows: Array[String]) -> Result[Self, String]
+```
+
+### `is_systematically_absent`
+
+```shiki
+pub fn is_systematically_absent(self: Self, h: Int, k: Int, l: Int) -> Bool
+```
+
+### `equivalent_hkls`
+
+```shiki
+pub fn equivalent_hkls(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Array[(Int, Int, Int)]
+```
+
+### `multiplicity_hkl`
+
+```shiki
+pub fn multiplicity_hkl(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Int
+```
+
+### `order`
+
+```shiki
+pub fn order(self: Self) -> Int
+```
+
+### `expand_position`
+
+```shiki
+pub fn expand_position(self: Self, p: Vec3, tol: F64) -> Array[Vec3]
+```
+
+### `site_multiplicity`
+
+```shiki
+pub fn site_multiplicity(self: Self, p: Vec3, tol: F64) -> Int
+```
+
+### `site_symmetry`
+
+```shiki
+pub fn site_symmetry(self: Self, p: Vec3, tol: F64) -> Array[Operation]
+```
+
+### `point_group_rotations`
+
+```shiki
+pub fn point_group_rotations(self: Self) -> Array[Array[Int]]
+```
+
+### `laue_rotations`
+
+```shiki
+pub fn laue_rotations(self: Self) -> Array[Array[Int]]
+```
+
+### `wyckoff_positions`
+
+```shiki
+pub fn wyckoff_positions(self: Self) -> Array[WyckoffInfo]
+```
+
+### `identify_wyckoff`
+
+```shiki
+pub fn identify_wyckoff(self: Self, p: Vec3, tol: F64) -> Option[WyckoffInfo]
+```
+
+### `site_position_constraint`
+
+```shiki
+pub fn site_position_constraint(self: Self, p: Vec3, tol: F64) -> Result[SitePositionConstraint, String]
+```
+
+### `site_adp_constraint`
+
+```shiki
+pub fn site_adp_constraint(self: Self, p: Vec3, tol: F64) -> Result[SiteAdpConstraint, String]
+```
+
+### `symmetrize_adp`
+
+```shiki
+pub fn symmetrize_adp(self: Self, p: Vec3, u: AnisoU, l: Lattice, tol: F64) -> Result[AnisoU, String]
+```
+
+## `matlib.crystal.Species`
+
+### `new`
+
+```shiki
+pub fn new(element: Element, charge: Int) -> Self
+```
+
+### `parse`
+
+```shiki
+pub fn parse(text: String) -> Result[Self, String]
+```
+
+### `label`
+
+```shiki
+pub fn label(self: Self) -> String
+```
+
 ## `matlib.crystal.Structure`
+
+### `new`
+
+```shiki
+pub fn new(lattice: Lattice, g: SpaceGroup, sites: Array[Site]) -> Result[Self, String]
+```
+
+### `from_cif_block`
+
+```shiki
+pub fn from_cif_block(block: CifBlock) -> Result[Self, String]
+```
+
+### `from_poscar`
+
+VASP 4 requires a species override. VASP 5 may pass an empty array.
+
+```shiki
+pub fn from_poscar(text: String, species_override: Array[String]) -> Result[Self, String]
+```
+
+### `from_extxyz`
+
+Read the first frame. Plain XYZ receives 5 Å of padding on each side.
+
+```shiki
+pub fn from_extxyz(text: String) -> Result[Self, String]
+```
+
+### `from_qe_input`
+
+```shiki
+pub fn from_qe_input(text: String) -> Result[Self, String]
+```
+
+### `from_qe_output`
+
+```shiki
+pub fn from_qe_output(text: String) -> Result[Self, String]
+```
 
 ### `volume`
 
@@ -1022,6 +1549,91 @@ pub fn unit_cell_molar_mass(self: Self) -> Result[F64, String]
 pub fn coordination_number(self: Self, label: String, cutoff: F64) -> Result[Int, String]
 ```
 
+### `wyckoff_infos`
+
+```shiki
+pub fn wyckoff_infos(self: Self, tol: F64) -> Result[Array[Option[WyckoffInfo]], String]
+```
+
+### `wyckoff_labels`
+
+```shiki
+pub fn wyckoff_labels(self: Self, tol: F64) -> Result[Array[String], String]
+```
+
+### `validate_occupancies`
+
+```shiki
+pub fn validate_occupancies(self: Self, tol: F64) -> Result[Unit, String]
+```
+
+### `to_cif`
+
+Write the asymmetric unit with an explicit symmetry loop. Lengths are in Å.
+
+```shiki
+pub fn to_cif(self: Self) -> Result[String, String]
+```
+
+### `compute_bonds`
+
+```shiki
+pub fn compute_bonds(self: Self, cutoff: F64, min_dist: F64) -> Result[Array[BondInfo], String]
+```
+
+### `bond_valence_sum`
+
+```shiki
+pub fn bond_valence_sum(self: Self, i: Int, cutoff: F64) -> Result[BvsResult, String]
+```
+
+### `bvs_report`
+
+```shiki
+pub fn bvs_report(self: Self, cutoff: F64) -> Result[Array[BvsResult], String]
+```
+
+### `coordination_polyhedron`
+
+```shiki
+pub fn coordination_polyhedron(self: Self, i: Int, cutoff: F64, ligand: String) -> Result[PolyhedronMetrics, String]
+```
+
+### `metric_directions`
+
+Independent perturbations of the direct metric, in order
+aa, bb, cc, ab, ac, bc. Average Rᵀ G R over the group.
+
+```shiki
+pub fn metric_directions(self: Self) -> Result[Array[Array[F64]], String]
+```
+
+### `to_poscar`
+
+```shiki
+pub fn to_poscar(self: Self, cartesian: Bool) -> Result[String, String]
+```
+
+### `to_extxyz`
+
+```shiki
+pub fn to_extxyz(self: Self) -> Result[String, String]
+```
+
+### `to_qe_input`
+
+Geometry and input template. Supply pseudopotentials matching the chosen functional.
+
+```shiki
+pub fn to_qe_input(self: Self, calculation: String, ecutwfc: F64, ecutrho: F64, mesh: (Int, Int, Int)) -> Result[String, String]
+```
+
+### `symmetrize`
+
+```shiki
+pub fn symmetrize(self: Self, tol: F64) -> Result[Self, String]
+```
+
 ## `matlib.crystal.plot`
 
 ### `FractionalBounds`
@@ -1038,14 +1650,31 @@ pub struct FractionalBounds {
 pub struct PolyhedronSpec { pub center: String, pub ligand: String, pub cutoff: F64, pub color: String, pub opacity: F64 }
 ```
 
+### `UnitCellBox`
+
+```shiki
+pub enum UnitCellBox { SingleUnitCell, SupercellBox, Both, Hidden }
+```
+
 ### `CrystalPlotConfig`
 
 ```shiki
 pub struct CrystalPlotConfig {
+  pub title: String, pub unit_cell_box: UnitCellBox, pub show_axes_triad: Bool,
+  pub show_ellipsoids: Bool, pub ellipsoid_probability: F64,
+  pub colors: Array[(String, String)],
   pub polyhedra: Array[PolyhedronSpec],
   pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: science.vector.Vec3, pub up_along: science.vector.Vec3,
   pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
 }
+```
+
+### `camera`
+
+Convert an azimuth/elevation in the laboratory frame to a lattice direction and up vector.
+
+```shiki
+pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(science.vector.Vec3, science.vector.Vec3), String]
 ```
 
 ### `render_crystal_structure_svg`
@@ -1066,6 +1695,12 @@ pub fn default() -> Self
 
 ## `matlib.crystal.plot.FractionalBounds`
 
+### `repeat`
+
+```shiki
+pub fn repeat(a: Int, b: Int, c: Int) -> Self
+```
+
 ### `new`
 
 ```shiki
@@ -1084,6 +1719,26 @@ pub fn uniform(lo: F64, hi: F64) -> Self
 
 ```shiki
 pub fn new(center: String, ligand: String, cutoff: F64, color: String, opacity: F64) -> Result[Self, String]
+```
+
+## `matlib.crystal.reduction`
+
+### `niggli_reduce`
+
+Niggli reduction, column basis A' = A P. P is stored in row-major order.
+Follows the eight steps used by moonMatlib/crystal/symmetry_finder.mbt.
+
+```shiki
+pub fn niggli_reduce(lattice: spectroscopy.Lattice, eps_rel: F64) -> Result[(spectroscopy.Lattice, Array[Int]), String]
+```
+
+### `find_lattice_point_group`
+
+Test integer column triples in a Niggli basis, then conjugate each
+unimodular rotation back to the supplied coordinate frame.
+
+```shiki
+pub fn find_lattice_point_group(lattice: spectroscopy.Lattice, tol: F64) -> Result[Array[Array[Int]], String]
 ```
 
 ## `matlib.discovery`
@@ -1651,6 +2306,18 @@ pub fn default() -> Self
 ```
 
 ## `matlib.electrochem`
+
+### `FARADAY_C_MOL`
+
+```shiki
+pub const FARADAY_C_MOL: F64 = 96485.33212331001
+```
+
+### `GAS_CONST_J_MOL_K`
+
+```shiki
+pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
+```
 
 ### `Tafel`
 
@@ -2995,6 +3662,18 @@ pub fn default() -> Self
 pub const STP_MOLAR_VOL_CM3: F64 = 22414.0
 ```
 
+### `AVOGADRO`
+
+```shiki
+pub const AVOGADRO: F64 = 6.02214076e23
+```
+
+### `GAS_CONSTANT`
+
+```shiki
+pub const GAS_CONSTANT: F64 = 8.31446261815324
+```
+
 ### `Bet`
 
 ```shiki
@@ -3726,6 +4405,12 @@ pub fn default() -> Self
 
 ## `matlib.thermal`
 
+### `GAS_CONST_J_MOL_K`
+
+```shiki
+pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
+```
+
 ### `Kissinger`
 
 ```shiki
@@ -3912,6 +4597,24 @@ pub fn tga(curve: thermal.TgaCurve, result: thermal.TgaAnalysis) -> Result[Array
 ```
 
 ## `matlib.thermo`
+
+### `EV_TO_KJ_MOL`
+
+```shiki
+pub const EV_TO_KJ_MOL: F64 = 96.4853321233
+```
+
+### `FARADAY_C_MOL`
+
+```shiki
+pub const FARADAY_C_MOL: F64 = 96485.33212331001
+```
+
+### `GAS_CONST_J_MOL_K`
+
+```shiki
+pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
+```
 
 ### `mixing_gibbs`
 
@@ -4622,6 +5325,24 @@ pub fn default() -> Self
 
 ## `matlib.xps`
 
+### `DOUBLET_RATIO_D`
+
+```shiki
+pub const DOUBLET_RATIO_D: F64 = 0.6666666666666666
+```
+
+### `DOUBLET_RATIO_F`
+
+```shiki
+pub const DOUBLET_RATIO_F: F64 = 0.75
+```
+
+### `DOUBLET_RATIO_P`
+
+```shiki
+pub const DOUBLET_RATIO_P: F64 = 0.5
+```
+
 ### `Spectrum`
 
 ```shiki
@@ -5077,6 +5798,22 @@ pub struct PeakSpec {
 }
 ```
 
+### `ParamBound`
+
+```shiki
+pub struct ParamBound {
+  pub initial: F64, pub lower: Option[F64], pub upper: Option[F64], pub fixed: Bool,
+}
+```
+
+### `DoubletLink`
+
+```shiki
+pub struct DoubletLink {
+  pub parent_index: Int, pub delta_be: F64, pub area_ratio: F64, pub fwhm_ratio: F64,
+}
+```
+
 ### `faddeeva`
 
 ```shiki
@@ -5153,6 +5890,40 @@ pub fn eval_lineshape(shape: Lineshape, be: F64, center: F64, area: F64, width: 
 pub fn add_spin_orbit_doublet(peaks: Array[PeakSpec], main: PeakSpec, splitting: F64, ratio: F64) -> Result[Array[PeakSpec], String]
 ```
 
+## `matlib.xps.profiles.DoubletLink`
+
+### `partner`
+
+```shiki
+pub fn partner(self: Self, peaks: Array[PeakSpec]) -> Result[PeakSpec, String]
+```
+
+## `matlib.xps.profiles.ParamBound`
+
+### `free`
+
+```shiki
+pub fn free(value: F64) -> Self
+```
+
+### `fixed`
+
+```shiki
+pub fn fixed(value: F64) -> Self
+```
+
+### `bounded`
+
+```shiki
+pub fn bounded(value: F64, lo: F64, hi: F64) -> Result[Self, String]
+```
+
+### `project`
+
+```shiki
+pub fn project(self: Self, v: F64) -> F64
+```
+
 ## `matlib.xps.profiles.PeakSpec`
 
 ### `singlet`
@@ -5202,7 +5973,7 @@ pub struct WilliamsonHall {
 ### `ObservedPattern`
 
 ```shiki
-pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]] }
+pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]], pub radiation: Option[Source] }
 ```
 
 ### `ProfileModel`
@@ -5303,6 +6074,119 @@ pub struct PdfConfig {
 
 ```shiki
 pub struct PdfPattern { pub r: Array[F64], pub g_of_r: Array[F64], pub rdf_of_r: Array[F64], pub rho0: F64 }
+```
+
+### `ProfileMicrostructure`
+
+```shiki
+pub struct ProfileMicrostructure {
+  pub gaussian_strain_pct: F64, pub apparent_size_nm: F64,
+}
+```
+
+### `Source`
+
+Characteristic radiation or a custom source in angstroms. The third
+doublet argument is the integrated intensity ratio of line 2 to line 1.
+
+```shiki
+pub enum Source { CuKa1, CuKa2, CuKa, MoKa1, MoKa, CoKa1, FeKa1, Custom(F64), Doublet(F64, F64, F64) }
+```
+
+### `XrdmlRadiation`
+
+```shiki
+pub enum XrdmlRadiation { FollowIntended, ForceMonochromatic, ForceDoublet }
+```
+
+### `AnomalousDispersion`
+
+```shiki
+pub struct AnomalousDispersion { pub f_prime: F64, pub f_double_prime: F64 }
+```
+
+### `PreferredOrientation`
+
+```shiki
+pub struct PreferredOrientation { pub h: Int, pub k: Int, pub l: Int, pub r: F64 }
+```
+
+### `DiffractionConfig`
+
+```shiki
+pub struct DiffractionConfig {
+  pub radiation: Source, pub two_theta_min: F64, pub two_theta_max: F64,
+  pub monochromator_2theta: Option[F64], pub preferred_orientation: Option[PreferredOrientation],
+  pub anomalous: Array[(String, AnomalousDispersion)], pub min_f_sq: F64,
+}
+```
+
+### `Reflection`
+
+```shiki
+pub struct Reflection {
+  pub index: crystal.Reflection, pub wavelength: F64, pub weight: F64,
+  pub f_re: F64, pub f_im: F64, pub f_sq: F64,
+  pub lp_factor: F64, pub pref_orient: F64, pub intensity: F64,
+}
+```
+
+### `LeBailReflection`
+
+```shiki
+pub struct LeBailReflection {
+  pub index: crystal.Reflection, pub extracted_intensity: F64, pub extracted_f_sq: F64,
+}
+```
+
+### `LeBailResult`
+
+```shiki
+pub struct LeBailResult {
+  pub reflections: Array[LeBailReflection], pub two_theta: Array[F64], pub observed: Array[F64],
+  pub calculated: Array[F64], pub background: Array[F64], pub residual: Array[F64],
+  pub iterations: Int, pub converged: Bool, pub metrics: RietveldMetrics,
+}
+```
+
+### `Refine`
+
+Select independent parameters. Site indices start at zero. A mixed
+site's occupancy varies as a whole, preserving the species proportions.
+
+```shiki
+pub enum Refine {
+  Scale, ZeroShift, Background, Lattice, U, V, W, Eta0, Eta1, Asymmetry,
+  Position(Int), BIso(Int), AnisoU(Int), Occupancy(Int),
+}
+```
+
+### `RefinementFlags`
+
+```shiki
+pub struct RefinementFlags { pub vary: Array[Refine] }
+```
+
+### `RietveldOptions`
+
+```shiki
+pub struct RietveldOptions {
+  pub max_iterations: Int, pub max_evaluations: Int, pub weights: Option[Array[F64]],
+}
+```
+
+### `RefinedPhase`
+
+```shiki
+pub struct RefinedPhase {
+  pub structure: crystal.Structure, pub profile: ProfileParams, pub scale: F64, pub background: BackgroundParams, pub zero_shift: F64,
+}
+```
+
+### `StructureFit`
+
+```shiki
+pub struct StructureFit { pub phase: RefinedPhase, pub result: RietveldResult }
 ```
 
 ### `cu_ka1`
@@ -5494,6 +6378,74 @@ X-ray weighted pair distribution G(r) in Å⁻². Uses isotropic displacements a
 pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPattern, String]
 ```
 
+### `microstructure_from_profile`
+
+```shiki
+pub fn microstructure_from_profile(profile: ProfileParams, r: Radiation, u_inst: F64, w_inst: F64, angle: F64) -> Result[ProfileMicrostructure, String]
+```
+
+### `estimate_background_snip`
+
+```shiki
+pub fn estimate_background_snip(x: Array[F64], y: Array[F64], half_window: Int, decreasing: Bool, count_transform: Bool) -> Result[Array[F64], String]
+```
+
+### `parse_xrdml`
+
+First scan of a PANalytical XRDML document. Counts are corrected for
+counting time (rates only) and optional beam attenuation.
+
+```shiki
+pub fn parse_xrdml(text: String, mode: XrdmlRadiation) -> Result[ObservedPattern, String]
+```
+
+### `evaluate_reflections`
+
+Recompute spacings for a new cell and retain the same Miller indices.
+The powder intensity uses the average of the two Bijvoet mates.
+
+```shiki
+pub fn evaluate_reflections(s: crystal.Structure, indices: Array[crystal.Reflection], cfg: DiffractionConfig) -> Result[Array[Reflection], String]
+```
+
+### `generate_reflections`
+
+```shiki
+pub fn generate_reflections(s: crystal.Structure, cfg: DiffractionConfig) -> Result[Array[Reflection], String]
+```
+
+### `refine_lebail`
+
+Le Bail intensity extraction for a fixed lattice, zero point, background
+and peak profile. No site model or scattering coefficients are required.
+
+```shiki
+pub fn refine_lebail(lattice: crystal.Lattice, group: crystal.SpaceGroup, x: Array[F64], observed: Array[F64], cfg: DiffractionConfig, profile: ProfileParams, bg: BackgroundParams, shift: F64, max_iterations: Int) -> Result[LeBailResult, String]
+```
+
+### `refine_structure`
+
+Symmetry-constrained single-phase refinement. Re-evaluate the structure
+factors for every trial, using a fixed list of candidate Miller indices.
+
+```shiki
+pub fn refine_structure(initial: RefinedPhase, cfg: DiffractionConfig, x: Array[F64], observed: Array[F64], flags: RefinementFlags, options: RietveldOptions) -> Result[StructureFit, String]
+```
+
+## `matlib.xrd.AnomalousDispersion`
+
+### `new`
+
+```shiki
+pub fn new(fp: F64, fpp: F64) -> Self
+```
+
+### `zero`
+
+```shiki
+pub fn zero() -> Self
+```
+
 ## `matlib.xrd.BackgroundParams`
 
 ### `constant`
@@ -5512,6 +6464,14 @@ pub fn chebyshev(c: Array[F64]) -> Self
 
 ```shiki
 pub fn eval(self: Self, x: F64, low: F64, high: F64) -> F64
+```
+
+## `matlib.xrd.DiffractionConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.xrd.EpitaxialPeakSpec`
@@ -5542,6 +6502,14 @@ pub fn from_lattice(name: String, a: F64, c: F64, h: Int, k: Int, l: Int, height
 pub fn default() -> Self
 ```
 
+## `matlib.xrd.Peak`
+
+### `new`
+
+```shiki
+pub fn new(two_theta_deg: F64, width: F64, instrument: F64) -> Self
+```
+
 ## `matlib.xrd.PhaseSpec`
 
 ### `new`
@@ -5550,6 +6518,22 @@ Cache structure factors while the lattice and atomic sites are fixed.
 
 ```shiki
 pub fn new(name: String, s: crystal.Structure, config: crystal.DiffractionOptions, profile: ProfileParams, scale: F64) -> Result[Self, String]
+```
+
+### `from_reflections`
+
+Cache the line weights and texture correction for repeated profile fits.
+
+```shiki
+pub fn from_reflections(name: String, rows: Array[Reflection], profile: ProfileParams, scale: F64) -> Result[Self, String]
+```
+
+## `matlib.xrd.PreferredOrientation`
+
+### `new`
+
+```shiki
+pub fn new(h: Int, k: Int, l: Int, r: F64) -> Result[Self, String]
 ```
 
 ## `matlib.xrd.ProfileParams`
@@ -5578,6 +6562,22 @@ pub fn fwhm_and_eta(self: Self, center: F64) -> (F64, F64)
 pub fn eval_at(self: Self, x: F64, center: F64) -> Result[F64, String]
 ```
 
+## `matlib.xrd.RefinementFlags`
+
+### `basic`
+
+```shiki
+pub fn basic() -> Self
+```
+
+## `matlib.xrd.RietveldOptions`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
 ## `matlib.xrd.RsmMap`
 
 ### `nx`
@@ -5596,6 +6596,20 @@ pub fn nz(self: Self) -> Int
 
 ```shiki
 pub fn at(self: Self, ix: Int, iz: Int) -> Option[F64]
+```
+
+## `matlib.xrd.Source`
+
+### `wavelength_angstrom`
+
+```shiki
+pub fn wavelength_angstrom(self: Self) -> F64
+```
+
+### `components`
+
+```shiki
+pub fn components(self: Self) -> Result[Array[(F64, F64)], String]
 ```
 
 ## `matlib.xrd.plot`
@@ -6048,6 +7062,7 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib` ← `xrd` · `Peak`, `Radiation`, `Broadening`, `WilliamsonHall`, `cu_ka1`, `scherrer_nm`, `williamson_hall`
 - `matlib` ← `xrr` · `qz`, `fresnel`
 - `matlib.composition` ← `elements` · `ElementProperty`, `lookup_element_property`, `lookup_element_property_by_z`, `shannon_ionic_radius`
+- `matlib.crystal` ← `crystal.reduction` · `niggli_reduce`, `find_lattice_point_group`
 - `matlib.crystal` ← `elements` · `Element`
 - `matlib.crystal` ← `science.vector` · `Vec3`
 - `matlib.crystal` ← `spectroscopy` · `Lattice`, `CrystalSystem`

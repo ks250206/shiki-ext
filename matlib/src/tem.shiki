@@ -129,7 +129,7 @@ pub fn simulate_saed(s: crystal.Structure, zone: (Int, Int, Int), cfg: SaedConfi
         let mut im = 0.0
         for i in 0..<sites.len() {
           let site = sites[i]
-          let amp = 0.023933754 * factors[i].difference_quotient(q)?.max(0.0) * site.occupancy * (-site.b_iso * q * q).exp()
+          let amp = 0.023933754 * factors[i].difference_quotient(q)?.max(0.0) * site.occupancy * site.attenuation(s.lattice, h, k, l, q * q)
           let phase = math.tau() * hkl.dot(site.position)
           re += amp * phase.cos()
           im += amp * phase.sin()

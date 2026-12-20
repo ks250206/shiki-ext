@@ -224,5 +224,83 @@ XANES の標準物質の混合比には `fit_xanes_lcf` を使います。EXAFS 
 
 - `xrd.analyze_rsm_peak` は指定領域で強度が最大の画素を探し、横と縦の断面で対数強度を局所的に二次補間します。半値点が範囲外なら領域を広げます。`epitaxial_relaxation` には同じ非対称反射で測定した薄膜と基板のピークを渡します。[逆格子マップ](../plot/#逆格子マップを描く)
 - `xrd.simulate_pdf` は原子対分布関数 G(r) を計算します。等方性の温度因子を使い、変位が未指定またはほぼ 0 の場合は 0.004 Å² とします。有限の Q 上限では sinc 関数を畳み込みます。`matlib.xrd.plot.render_pdf_svg` の出力は SVG です。
-- `matlib.crystal.plot.render_crystal_structure_svg` は直接格子方向からの正射影です。セル境界の原子は両面に現れます。結合は距離（Å）で指定し、既定では描きません。球の大きさは表示用で、熱振動楕円体は未対応です。配位多面体は範囲内の配位原子を投影した凸包として描きます。
+- `matlib.crystal.plot.render_crystal_structure_svg` は直接格子方向からの正射影です。セル境界の原子は両面に現れます。結合は距離（Å）で指定し、既定では描きません。球の大きさは表示用です。配位多面体には描画範囲外の周期像も含め、三次元の凸包を投影します。
 - `matlib.mechanics.plot.render_elastic_polar_svg` は `young_polar_slice` の角度（度）と弾性率（GPa）を使います。`matlib.thermo.plot.render_ternary_phase_svg` は原子分率で組成を配置し、下側凸包の同一支持平面上にある安定相を結びます。縮退した面では複数の結び方があります。
+
+## 熱振動楕円体とサイト対称性
+
+次の例では立方晶 SrTiO₃ の酸素に仮の変位テンソルを指定します。対称操作で等価な酸素にテンソルを移し、直交座標に変換して投影します。青い面は TiO₆ 八面体です。酸素の楕円体は変位の三次元正規分布の 50% 確率面で、半軸長は主値の平方根の約 1.538 倍です。
+
+<img src="../../ellipsoid.svg" alt="TiO₆ 八面体と酸素の熱振動楕円体" />
+
+CIF では `parse_cif` がデータブロック、`parse_cif_structures` が構造を返します。異方性の U または B をラベルで照合し、X 線・電子線回折にも反映します。全 530 設定のうち特定の原点や軸を選ぶには `SpaceGroup.from_hm("Fd-3m:1")` や `SpaceGroup.from_hall_number(525)` を使います。`wyckoff_labels` の許容差は分率座標です。構造を作るときは `Site.single`、混合占有には `Site.mixed` を使います。
+
+```shiki
+import matlib.crystal as c
+import matlib.crystal.plot as view
+import plot
+import science.vector as vec
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cell = c.Lattice.cubic(3.905)?
+  let sr = c.Site.single("Sr1", "Sr", vec.Vec3.zero(), 1.0, 0.4)?
+  let ti = c.Site.single("Ti1", "Ti", vec.Vec3.new(0.5, 0.5, 0.5), 1.0, 0.3)?
+  let oxygen = c.Site.single("O1", "O", vec.Vec3.new(0.5, 0.5, 0.0), 1.0, 0.0)?
+  let u = c.AnisoU.new(0.019, 0.019, 0.005, 0.0, 0.0, 0.0)
+  let g = c.SpaceGroup.from_number(221)?
+  let s = c.Structure.new(cell, g, [sr, ti, oxygen.with_aniso_u(u, cell)?])?
+  let cfg = view.CrystalPlotConfig {
+    preset: plot.JournalPreset.NatureSingle, title: "",
+    view_along: vec.Vec3.new(1.0, 2.4, 0.85), up_along: vec.Vec3.unit_z(),
+    bounds: view.FractionalBounds.uniform(0.0, 1.0),
+    show_unit_cell: true, unit_cell_box: view.SingleUnitCell,
+    show_axes_triad: true, show_legend: true, atom_radius_scale: 0.42,
+    show_ellipsoids: true, ellipsoid_probability: 0.5,
+    colors: [("Sr", "#006C54"), ("Ti", "#134E86"), ("O", "#C74724")],
+    bond_cutoff: 2.0, hetero_bonds_only: true,
+    polyhedra: [view.PolyhedronSpec.new("Ti", "O", 2.0, "#337AB3", 0.45)?],
+  }
+  println(view.render_crystal_structure_svg(s, cfg)?)
+  Ok(())
+}
+```
+
+## シミュレーション用のセルから空間群を調べる
+
+`Structure.from_poscar` の第 2 引数には VASP 4 なら元素記号の配列、VASP 5 なら `[]` を渡します。`from_extxyz` は最初のフレーム、`from_qe_output` は最後の ATOMIC_POSITIONS を読み取ります。いずれも最初は P1 として扱います。格子指定のない通常の XYZ には各方向の両側に 5 Å ずつ余白を加えます。
+
+次の例は Cu 原子 1 個を含む面心立方の原始胞を読み込みます。対称性判定の許容差は Å で指定します。慣用胞の POSCAR には原子が 4 個含まれます。
+
+```shiki
+import matlib.crystal as cell
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let input = "&SYSTEM ibrav=2, A=4, nat=1 /\nATOMIC_POSITIONS crystal\nCu 0 0 0"
+  let primitive = cell.Structure.from_qe_input(input)?
+  let d = cell.detect_space_group(primitive, 1e-5)?
+  println(d.number)
+  println(d.point_group)
+  let model = primitive.symmetrize(1e-5)?
+  let full = cell.Structure.from_poscar(model.to_poscar(false)?, [])?
+  println(full.num_sites())
+  Ok(())
+}
+```
+
+```text
+225
+m-3m
+4
+```
+
+`detect_space_group` は入力の軸に対して原点移動を考慮し、530 の Hall 設定と照合します。代表的な立方晶の原始胞から慣用胞への変換にも対応します。一般の基底変換や大きく傾いた格子など、標準から外れた設定には `compat.crystal.detect_space_group` を使ってください。判定後は設定、サイトの多重度、許容差を確認します。等価原子の添字は展開後の慣用胞に対するものです。格子の簡約には `niggli_reduce`、原始胞の取得には `find_primitive_cell` を使います。
+
+POSCAR、拡張 XYZ、QE への出力には占有率 1 の秩序構造が必要です。元素と座標を出力し、変位テンソル、電荷、空間群は省略します。結晶学的な情報の保存には CIF を使ってください。QE の入力テンプレートでは .UPF を実際の擬ポテンシャルのファイル名に合わせます。
+
+## 二重線と積分強度の抽出
+
+`xrd.parse_xrdml(text, xrd.XrdmlRadiation.FollowIntended)` は最初の走査と使用した線源を読み取ります。`radiation` は省略可能な値です。Cu Kα 二重線には `DiffractionConfig.radiation` を `Source.CuKa` に設定します。`generate_reflections` の結果を `PhaseSpec.from_reflections` に渡すと、各線の重み、異常分散、March–Dollase 配向補正を反映できます。
+
+- `refine_lebail` は原子位置が未知でも格子と空間群から積分強度を抽出します。二重線では構造因子の絶対値の二乗を共有します。式版は格子・背景・ピーク形状・ゼロ点を固定します。これらを外側の反復で精密化する場合は `compat.xrd.refine_lebail_with` を使います。
+- 単相の `refine_structure` では `RefinementFlags.vary` に精密化する変数を指定します。`Refine.Lattice` は独立な計量テンソル成分、`Refine.Position(0)` は最初のサイトの対称性が許す方向を動かします。添字は 0 始まりです。混合サイトは各成分の比を保って占有率を調整します。初期格子で反射候補を列挙するため、計算角度範囲には余裕を持たせてください。
+- 収束判定 `result.fit.converged`、`result.metrics.r_wp`、残差図を確認します。回折パターンへの適合だけで構造の妥当性は保証されません。

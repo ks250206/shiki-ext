@@ -11,22 +11,35 @@ pub struct Baseline {
 
 /// Decreasing-window SNIP for evenly spaced samples, without the LLS transform.
 pub fn snip(y: Array[F64], half_window: Int) -> Result[Baseline, String] {
+  snip_with(y, half_window, true, false)
+}
+
+/// SNIP with selectable window order and log-log-square-root count transform.
+pub fn snip_with(y: Array[F64], half_window: Int, decreasing: Bool, lls: Bool) -> Result[Baseline, String] {
   if y.len() < 3 || half_window < 1 || half_window > (y.len() - 1) / 2 {
     return Err("SNIP needs a positive half-window fitting the sample")
   }
   if !y.iter().all(fn(v: F64) { v.is_finite() }) {
     return Err("non-finite signal")
   }
-  let mut bg = y
+  let mut shift = 0.0
+  if lls {
+    for v in y { shift = shift.max(-v) }
+  }
+  let offset = shift
+  let mut bg = if lls { y.iter().map(fn(v: F64) { (1.0 + (1.0 + (v + offset + 1.0).sqrt()).ln()).ln() }).collect() } else { y }
   for step in 0..<half_window {
-    let p = half_window - step
+    let p = if decreasing { half_window - step } else { step + 1 }
     let previous = bg
     for i in p..<(y.len() - p) {
       let midpoint = 0.5 * previous[i - p] + 0.5 * previous[i + p]
       if midpoint < previous[i] { bg[i] = midpoint }
     }
   }
-  let background = bg
+  let background = if lls { bg.iter().map(fn(v: F64) {
+    let z = (v.exp() - 1.0).exp() - 1.0
+    z * z - 1.0 - offset
+  }).collect() } else { bg }
   let corrected = (0..<y.len()).map(fn(i: Int) { y[i] - background[i] }).collect()
   if !corrected.iter().all(fn(v: F64) { v.is_finite() }) {
     return Err("SNIP overflow")

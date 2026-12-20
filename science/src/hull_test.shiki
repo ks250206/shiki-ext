@@ -1,0 +1,20 @@
+import spatial
+import vector as vec
+
+@test fn convex_hulls() -> Result[Unit, String] {
+  let mut p = [vec.Vec3.zero()]
+  for i in [0.0, 1.0] {
+    for j in [0.0, 1.0] {
+      for k in [0.0, 1.0] {
+        p = p.push(vec.Vec3.new(i, j, k))
+      }
+    }
+  }
+  let h = spatial.convex_hull_3d(p.push(vec.Vec3.new(0.3, 0.3, 0.3)))?
+  assert h.vertices.len() == 8 && h.faces.len() == 12
+  assert (h.volume - 1.0).abs() < 1e-12 && (h.area - 6.0).abs() < 1e-12
+  let plane = p.iter().map(fn(q: vec.Vec3) { vec.Vec2.new(q.x, q.z) }).collect()
+  assert spatial.convex_hull_2d(plane).len() == 4
+  assert spatial.convex_hull_3d(p.slice(0, 5).unwrap_or([])).is_err()
+  Ok(())
+}
