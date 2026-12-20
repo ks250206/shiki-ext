@@ -1,0 +1,23 @@
+pub import std.crystal.{Structure, PatternPeak, DiffractionOptions, from_cif, diffraction_options, pattern}
+import std.crystal
+import std.spectroscopy
+import std.constants
+import science
+
+/// Expand the asymmetric unit and weight atomic masses by site occupancy.
+pub fn density_g_cm3(s: crystal.Structure) -> Result[F64, String] {
+  let atoms = crystal.expand(s, crystal.expand_options())?
+  let mut masses: Array[F64] = []
+  for atom in atoms {
+    let mass = match spectroscopy.atomic_mass(atom.element) {
+      Some(v) => v,
+      None => return Err("unknown atomic mass for " + atom.element),
+    }
+    masses = masses.push(mass * atom.occupancy)
+  }
+  let density = science.compensated_sum(masses)? / (s.volume() * (constants.N_A().value() * 1.0e-24))
+  if !(density.is_finite() && density > 0.0) {
+    return Err("invalid crystal density")
+  }
+  Ok(density)
+}

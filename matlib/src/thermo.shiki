@@ -1,0 +1,18 @@
+import std.constants
+import std.math
+
+/// Symmetric binary regular solution. omega and the result are per mole.
+pub fn mixing_gibbs(x: F64, temperature: Quantity[F64, Kelvin], omega: Quantity[F64, Joule / Mole]) -> Result[Quantity[F64, Joule / Mole], String] {
+  if !(x >= 0.0 && x <= 1.0 && temperature.is_finite() && temperature.value() > 0.0 && omega.is_finite()) {
+    return Err("expected a mole fraction, positive temperature and finite interaction")
+  }
+  if x == 0.0 || x == 1.0 {
+    return Ok(Quantity[F64, Joule / Mole](0.0))
+  }
+  let ideal = x * x.ln() + (1.0 - x) * math.ln_1p(-x)?
+  let g = constants.R().value() * temperature.value() * ideal + omega.value() * x * (1.0 - x)
+  if !g.is_finite() {
+    return Err("mixing energy overflow")
+  }
+  Ok(Quantity[F64, Joule / Mole](g))
+}

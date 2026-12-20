@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for package in science plot matlib examples; do
+  shiki fmt --check "$package"
+  shiki check "$package"
+  shiki lint "$package"
+  shiki test "$package"
+done
+python3 scripts/check_guides.py
+shiki run examples | diff -u docs/public/wh.svg -
+python3 scripts/reference.py
+git diff --exit-code -- docs/src/content/docs/{reference,en/reference}

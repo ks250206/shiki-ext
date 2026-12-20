@@ -1,0 +1,31 @@
+import science
+import std.constants
+
+pub struct Kissinger {
+  pub activation_kj_mol: F64,
+  pub fit: science.Line,
+}
+
+/// Fit ln(β/T²) against 1/T from three or more runs. Rates in K/min, peaks in K.
+pub fn kissinger(rate_k_min: Array[F64], peak_k: Array[Quantity[F64, Kelvin]]) -> Result[Kissinger, String] {
+  if rate_k_min.len() != peak_k.len() || peak_k.len() < 3 {
+    return Err("expected three or more heating runs")
+  }
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<peak_k.len() {
+    let t = peak_k[i].value()
+    let rate = rate_k_min[i]
+    if !(t > 0.0 && rate > 0.0) {
+      return Err("expected positive temperatures and heating rates")
+    }
+    x = x.push(1.0 / t)
+    y = y.push(rate.ln() - 2.0 * t.ln())
+  }
+  let fit = science.line(x, y)?
+  let ea = -fit.slope * (constants.R().value() / 1000.0)
+  if ea <= 0.0 {
+    return Err("expected positive activation energy")
+  }
+  Ok(Kissinger { activation_kj_mol: ea, fit: fit })
+}

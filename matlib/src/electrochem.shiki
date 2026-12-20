@@ -1,0 +1,31 @@
+import science
+import std.math
+
+pub struct Tafel {
+  pub slope_mv_dec: F64,
+  pub exchange_ma_cm2: F64,
+  pub fit: science.Line,
+}
+
+/// Fit signed overpotential against log₁₀ |j| on one branch. Current density in mA/cm².
+pub fn tafel(overpotential_v: Array[F64], current_ma_cm2: Array[F64]) -> Result[Tafel, String] {
+  if current_ma_cm2.len() < 2 {
+    return Err("expected at least two currents")
+  }
+  let positive = current_ma_cm2[0] > 0.0
+  for j in current_ma_cm2 {
+    if j == 0.0 || (j > 0.0) != positive {
+      return Err("select one nonzero current branch")
+    }
+  }
+  let x = current_ma_cm2.iter().map(fn(j: F64) { j.abs().ln() / math.ln10() }).collect()
+  let fit = science.line(x, overpotential_v)?
+  if fit.slope == 0.0 {
+    return Err("zero Tafel slope")
+  }
+  let exchange = (-fit.intercept / fit.slope * math.ln10()).exp()
+  if !exchange.is_finite() || exchange <= 0.0 || !(1000.0 * fit.slope).is_finite() {
+    return Err("invalid Tafel parameters")
+  }
+  Ok(Tafel { slope_mv_dec: 1000.0 * fit.slope, exchange_ma_cm2: exchange, fit: fit })
+}

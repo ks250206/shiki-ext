@@ -1,0 +1,7 @@
+import xafs
+import plot as graph
+
+/// Plot the absorption derivative versus photon energy in eV.
+pub fn derivative(edge: xafs.Edge) -> Result[graph.Panel, String] {
+  graph.curve("Energy (eV)", "dμ/dE", "Edge", edge.energy_ev, edge.derivative)
+}

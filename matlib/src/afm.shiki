@@ -1,0 +1,25 @@
+import science
+import std.stats
+
+pub struct Roughness {
+  pub mean_nm: F64,
+  pub sa_nm: F64,
+  pub sq_nm: F64,
+  pub sz_nm: F64,
+}
+
+/// Mean, Sa, Sq and Sz for a flattened, pre-leveled height map in nm.
+pub fn roughness(height_nm: Array[F64]) -> Result[Roughness, String] {
+  let mean = stats.mean(height_nm)?
+  let deviation = height_nm.iter().map(fn(h: F64) { (h - mean).abs() }).collect()
+  let mut low = height_nm[0]
+  let mut high = low
+  for h in height_nm {
+    if h < low { low = h }
+    if h > high { high = h }
+  }
+  if !(high - low).is_finite() {
+    return Err("height range overflow")
+  }
+  Ok(Roughness { mean_nm: mean, sa_nm: stats.mean(deviation)?, sq_nm: science.rms(deviation)?, sz_nm: high - low })
+}

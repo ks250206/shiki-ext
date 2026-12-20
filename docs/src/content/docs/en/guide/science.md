@@ -1,0 +1,44 @@
+---
+title: Uncertainty and baselines
+description: Fit a line using known uncertainties and estimate peak width after background correction.
+---
+
+## Known uncertainties
+
+Use `science.fit.new`, re-exported from `std.uncertain`, for a value and its standard uncertainty. The middle observation has twice the standard uncertainty and one quarter the weight.
+```shiki
+import science.fit
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let y = [fit.new(1.0, 1.0)?, fit.new(12.0, 2.0)?, fit.new(5.0, 1.0)?]
+  let m = fit.weighted_line([0.0, 1.0, 2.0], y)?
+  println(m.fit.intercept)
+  println(m.chi_square)
+  Ok(())
+}
+```
+
+```text title="Output"
+2
+18
+```
+
+Assume independent errors in y, known positive σ and negligible error in x. Standard errors are not rescaled by χ². RMS uses unweighted residuals. With one degree of freedom, χ² = 18 warrants checking the middle point and model.
+
+## Uniformly sampled spectrum
+```shiki
+import science.signal
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  let y = [2.0, 2.0, 3.0, 6.0, 3.0, 2.0, 2.0]
+  let s = signal.snip(y, 2)?
+  let peak = signal.fwhm(x, s.corrected, 3)?
+  println(peak.width.to_fixed(3).unwrap_or("?"))
+  Ok(())
+}
+```
+
+Linear interpolation gives 1.333 in x units. Both crossings are required. SNIP uses decreasing half-windows without a log transform. For smoother backgrounds try `asls(y, 1000.0, 0.01, 20)`. Increasing λ penalizes second differences more strongly. Unstable weights at the iteration limit return an error.
+
+Use `std.math.linspace`, `std.numeric`, `std.linalg` and `std.stats` for grids, integration, dense systems and statistics. [Science](../../reference/science/) adds compensated arithmetic, banded systems, weighted regression and signal processing.

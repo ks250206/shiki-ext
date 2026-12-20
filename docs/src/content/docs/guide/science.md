@@ -1,0 +1,48 @@
+---
+title: 不確かさと背景補正
+description: 重み付き直線回帰と、スペクトルの背景を引いて半値全幅を求める例です。
+---
+
+## 測定の精度に差があるとき
+
+`science.fit.new` は `std.uncertain.new` の再公開です。第 2 引数に標準不確かさ（1σ）を渡します。中央の測定だけ σ が 2 倍なので、重みは両端の 1/4 です。
+
+```shiki
+import science.fit
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let y = [fit.new(1.0, 1.0)?, fit.new(12.0, 2.0)?, fit.new(5.0, 1.0)?]
+  let m = fit.weighted_line([0.0, 1.0, 2.0], y)?
+  println(m.fit.intercept)
+  println(m.chi_square)
+  Ok(())
+}
+```
+
+```text title="実行結果"
+2
+18
+```
+
+x の誤差は無視し、y の誤差は独立、σ は既知で正と仮定します。傾きと切片の標準誤差は χ² で再調整しません。残差は観測値から予測値を引いた値で、RMS は重みなしです。この例では自由度 1 に対して χ² が 18 なので、中央の測定やモデルを再確認します。
+
+## 等間隔のスペクトル
+
+```shiki
+import science.signal
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  let y = [2.0, 2.0, 3.0, 6.0, 3.0, 2.0, 2.0]
+  let s = signal.snip(y, 2)?
+  let peak = signal.fwhm(x, s.corrected, 3)?
+  println(peak.width.to_fixed(3).unwrap_or("?"))
+  Ok(())
+}
+```
+
+半値を挟む点の間を線形補間すると、幅は x と同じ単位で 1.333 です。両側に交点が必要です。`snip` は半窓幅を 1 点ずつ縮め、対数変換はしません。`asls(y, 1000.0, 0.01, 20)` は二階差分の罰則を使い、重みが安定しなければ `Err` を返します。λ を増やすほど背景は滑らかになります。測定間隔が変わったら調整してください。
+
+## 標準ライブラリとの分担
+
+等間隔の軸には `std.math.linspace`、積分には `std.numeric`、密行列には `std.linalg`、一般の回帰と検定には `std.stats` を使います。[science の API](../../reference/science/) は補償和、重み付き回帰、帯行列と信号処理を補います。通常の直線回帰は `std.stats.linregress` を使い、相関係数を定義できない定数応答と 2 点は別に処理します。

@@ -1,0 +1,19 @@
+import plot as graph
+import xrd
+import std.crystal
+
+/// Plot the fitted data and signed residuals in the regression coordinates.
+pub fn williamson_hall(result: xrd.WilliamsonHall) -> Result[Array[graph.Panel], String] {
+  let f = result.fit
+  let y = f.y.iter().map(fn(v: F64) { 1000.0 * v }).collect()
+  let model = f.predicted.iter().map(fn(v: F64) { 1000.0 * v }).collect()
+  graph.comparison("4 sin θ", "β cos θ (mrad)", f.x, y, model)
+}
+
+/// Draw standard powder reflections at their full scattering angles.
+pub fn pattern(peaks: Array[crystal.PatternPeak]) -> Result[graph.Panel, String] {
+  let angle = peaks.iter().map(fn(p: crystal.PatternPeak) { p.reflection.two_theta }).collect()
+  let intensity = peaks.iter().map(fn(p: crystal.PatternPeak) { p.intensity }).collect()
+  let sticks = graph.bar("Reflections", angle.coordinates(), intensity.coordinates())
+  graph.auto_panel("2θ (°)", "Relative intensity", [sticks], false, false)
+}

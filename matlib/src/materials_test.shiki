@@ -1,0 +1,142 @@
+import lib as mat
+import std.math
+import std.constants
+import std.crystal as cif
+import std.eis as circuit
+import std.xps
+import plot as graph
+import xrd.plot as diffraction
+import optics.plot as optical
+import eis.plot as impedance
+import xps.plot as photoelectron
+import thermal.plot as kinetics
+import sorption.plot as adsorption
+import electrochem.plot as catalysis
+import mechanics.plot as tensile
+import xafs.plot as absorption
+
+@test fn diffraction_widths() -> Result[Unit, String] {
+  let r = mat.cu_ka1()
+  let peaks = [20.0, 40.0, 60.0, 80.0].iter().map(fn(angle: F64) {
+    let theta = math.deg_to_rad(angle / 2.0)
+    let beta = (0.9 * 1.54056 / 500.0 + 0.004 * theta.sin()) / theta.cos()
+    mat.Peak { two_theta_deg: angle, fwhm_deg: math.rad_to_deg(beta).hypot(0.1), instrument_deg: 0.1 }
+  }).collect()
+  let wh = mat.williamson_hall(peaks, r)?
+  assert (wh.size_nm - 50.0).abs() < 1.0e-10
+  assert (wh.microstrain - 0.001).abs() < 1.0e-12
+  assert diffraction.williamson_hall(wh)?.len() == 2
+  assert mat.scherrer_nm(peaks[0], r)? < 50.0
+  assert mat.scherrer_nm(mat.Peak { two_theta_deg: 30.0, fwhm_deg: 0.1, instrument_deg: 0.1 }, r).is_err()
+  Ok(())
+}
+
+@test fn rock_salt() -> Result[Unit, String] {
+  let s = cif.from_cif("data_NaCl\n_cell_length_a 5.6402\n_cell_length_b 5.6402\n_cell_length_c 5.6402\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'F m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nNa1 Na 0 0 0\nCl1 Cl 0.5 0.5 0.5\n")?
+  assert (mat.density_g_cm3(s)? - 2.164).abs() < 0.005
+  let peaks = cif.pattern(s, cif.DiffractionOptions { wavelength: 1.5406, max_two_theta: 60.0 })?
+  let panel = diffraction.pattern(peaks)?
+  assert graph.svg("NaCl", [panel])?.contains("Reflections")
+  Ok(())
+}
+
+@test fn optical_gap() -> Result[Unit, String] {
+  let energies = [2.0, 3.0, 4.0, 5.0]
+  let alpha = energies.iter().map(fn(e: F64) { (e - 1.5).sqrt() / e }).collect()
+  let result = mat.tauc(energies, alpha, mat.Transition.Direct)?
+  assert (result.gap_ev - 1.5).abs() < 1.0e-12
+  assert optical.tauc(result)?.len() == 2
+  assert (mat.photon_ev(Quantity[F64, Meter](500.0e-9))? - 2.479684).abs() < 1.0e-6
+  assert mat.kubelka_munk(0.5)? == 0.25
+  assert mat.kubelka_munk(0.0).is_err()
+  Ok(())
+}
+
+@test fn impedance_spectrum() -> Result[Unit, String] {
+  let capacitor = circuit.Circuit.C(Quantity[F64, Farad](1.0e-3))
+  let resistor = circuit.Circuit.R(Quantity[F64, Ohm](5.0))
+  let rc = circuit.Circuit.Parallel(resistor, capacitor)
+  let frequencies = [1.0, 10.0, 100.0].iter().map(fn(f: F64) { Quantity[F64, Hz](f) }).collect()
+  let spectrum = mat.simulate(rc, frequencies)?
+  assert spectrum.points[0].nyquist_y_ohm > 0.0
+  assert impedance.bode(spectrum)?.len() == 2
+  assert graph.svg("RC", [impedance.nyquist(spectrum)?])?.contains("Nyquist")
+  Ok(())
+}
+
+@test fn spectroscopy() -> Result[Unit, String] {
+  let s = xps.Spectrum.try_from([98.0, 99.0, 100.0], [1.0, 2.0, 1.0], "Si")?
+  assert graph.svg("XPS", [photoelectron.spectrum(s)?])?.contains("Binding energy")
+  let edge = mat.edge([1.0, 2.0, 3.0, 4.0, 5.0], [0.0, 0.0, 0.5, 1.0, 1.0])?
+  assert edge.e0_ev == 3.0
+  assert graph.svg("XAFS", [absorption.derivative(edge)?])?.contains("Edge")
+  let t = mat.temperature(520.0, 10.0, 1.0, Quantity[F64, Meter](532.0e-9), mat.Detector.PhotonCounting)?
+  assert (t.value() - 303.1).abs() < 0.2
+  Ok(())
+}
+
+@test fn adsorption_fit() -> Result[Unit, String] {
+  let x = [0.05, 0.1, 0.15, 0.2]
+  let uptake = x.iter().map(fn(p: F64) { 20.0 * p / ((1.0 - p) * (1.0 + 9.0 * p)) }).collect()
+  let b = mat.bet(x, uptake, 0.162)?
+  assert (b.c - 10.0).abs() < 1.0e-10
+  assert (b.monolayer_mmol_g - 2.0).abs() < 1.0e-10
+  assert (b.area_m2_g - 195.11736).abs() < 0.0001
+  assert adsorption.bet(b)?.len() == 2
+  Ok(())
+}
+
+@test fn kinetic_models() -> Result[Unit, String] {
+  let t = [400.0, 410.0, 420.0, 430.0]
+  let rates = t.iter().map(fn(v: F64) { v * v * (13.0 - 80000.0 / (constants.R().value() * v)).exp() }).collect()
+  let result = mat.kissinger(rates, t.iter().map(fn(v: F64) { Quantity[F64, Kelvin](v) }).collect())?
+  assert (result.activation_kj_mol - 80.0).abs() < 1.0e-10
+  assert kinetics.kissinger(result)?.len() == 2
+  let f = mat.tafel([0.06, 0.12, 0.18], [1.0, 10.0, 100.0])?
+  assert (f.slope_mv_dec - 60.0).abs() < 1.0e-10
+  assert (f.exchange_ma_cm2 - 0.1).abs() < 1.0e-12
+  assert catalysis.tafel(f)?.len() == 2
+  assert mat.tafel([0.0, 1.0], [-1.0, 1.0]).is_err()
+  Ok(())
+}
+
+@test fn thermodynamics() -> Result[Unit, String] {
+  let mixture = mat.composition([mat.Component { element: "Fe", amount: 1.0 }, mat.Component { element: "Ni", amount: 1.0 }])?
+  let g = mat.mixing_gibbs(0.5, Quantity[F64, Kelvin](300.0), Quantity[F64, Joule / Mole](0.0))?
+  assert (g.value() + 300.0 * mixture.mixing_entropy_j_mol_k).abs() < 1.0e-10
+  assert (mixture.molar_mass_g_mol - 114.5384).abs() < 0.01
+  assert mat.pareto([[1.0, 3.0], [2.0, 3.0], [3.0, 4.0], [1.0, 3.0]], [false, true])? == [0, 2, 3]
+  Ok(())
+}
+
+@test fn microscopy() -> Result[Unit, String] {
+  let r = mat.roughness([-1.0, 1.0, 1.0, -1.0])?
+  assert r.sa_nm == 1.0 && r.sq_nm == 1.0 && r.sz_nm == 2.0
+  assert mat.otsu([1, 2, 1, 230, 231, 230])? == 2
+  assert mat.otsu([3, 3]).is_err()
+  let lambda = mat.electron_wavelength(Quantity[F64, Volt](200000.0))?
+  assert (lambda.value() - 2.508e-12).abs() < 1.0e-15
+  Ok(())
+}
+
+@test fn mechanics_and_reflectivity() -> Result[Unit, String] {
+  let f = mat.hollomon([0.01, 0.04, 0.09], [100.0, 200.0, 300.0])?
+  assert (f.strength_mpa - 1000.0).abs() < 1.0e-9
+  assert tensile.hollomon(f)?.len() == 2
+  let curve = mat.engineering_to_true([0.0, 0.1], [0.0, 100.0])?
+  assert (curve.true_stress_mpa[1] - 110.0).abs() < 1.0e-12
+  assert mat.fresnel(mat.qz(0.0, 1.54)?, 2.0)? == 1.0
+  assert mat.fresnel(1.0, 2.0)? < 1.0e-8
+  Ok(())
+}
+
+@test fn invalid_measurements() {
+  assert mat.roughness([]).is_err()
+  assert mat.composition([mat.Component { element: "Xx", amount: 1.0 }]).is_err()
+  assert mat.temperature(520.0, 1.0, 20.0, Quantity[F64, Meter](532.0e-9), mat.Detector.Energy).is_err()
+  assert mat.fresnel(-1.0, 2.0).is_err()
+  assert mat.pareto([[1.0, 2.0]], [true]).is_err()
+  assert mat.bet([0.1, 0.2, 1.0], [0.5, 0.7, 1.0], 0.162).is_err()
+  assert mat.tauc([1.0, 2.0, 3.0], [3.0, 1.0, 0.1], mat.Transition.Direct).is_err()
+  assert mat.hollomon([-0.1, 0.1], [1.0, 1.5]).is_err()
+}

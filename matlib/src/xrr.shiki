@@ -1,0 +1,28 @@
+import std.math
+
+/// Specular momentum transfer in reciprocal angstroms for a full scattering angle.
+pub fn qz(two_theta_deg: F64, wavelength_angstrom: F64) -> Result[F64, String] {
+  if !(two_theta_deg >= 0.0 && two_theta_deg <= 180.0 && wavelength_angstrom.is_finite() && wavelength_angstrom > 0.0) {
+    return Err("invalid angle or wavelength")
+  }
+  let q = 4.0 * math.pi() * math.deg_to_rad(0.5 * two_theta_deg).sin() / wavelength_angstrom
+  if !q.is_finite() {
+    return Err("momentum transfer overflow")
+  }
+  Ok(q)
+}
+
+/// Ideal sharp interface, no absorption. SLD contrast is in 10⁻⁶ Å⁻².
+pub fn fresnel(q_inv_angstrom: F64, contrast: F64) -> Result[F64, String] {
+  if !(contrast.is_finite() && contrast > 0.0 && q_inv_angstrom.is_finite() && q_inv_angstrom >= 0.0) {
+    return Err("expected positive SLD contrast and nonnegative q")
+  }
+  let critical = ((16.0e-6 * math.pi()) * contrast).sqrt()
+  if q_inv_angstrom <= critical {
+    return Ok(1.0)
+  }
+  let r = critical / q_inv_angstrom
+  let s = ((1.0 - r) * (1.0 + r)).sqrt()
+  let amplitude = r * r / ((1.0 + s) * (1.0 + s))
+  Ok(amplitude * amplitude)
+}

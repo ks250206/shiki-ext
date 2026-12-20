@@ -1,0 +1,8 @@
+import thermal
+import plot as graph
+
+/// Plot the fitted data and signed residuals in the regression coordinates.
+pub fn kissinger(result: thermal.Kissinger) -> Result[Array[graph.Panel], String] {
+  let f = result.fit
+  graph.comparison("1/T (K⁻¹)", "ln(β/T²)", f.x, f.y, f.predicted)
+}

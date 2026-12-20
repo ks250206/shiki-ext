@@ -1,0 +1,12 @@
+import optics
+import plot as graph
+
+/// Plot the fitted data and signed residuals in the regression coordinates.
+pub fn tauc(result: optics.Tauc) -> Result[Array[graph.Panel], String] {
+  let label = match result.transition {
+    optics.Transition.Direct => "(αE)²",
+    optics.Transition.Indirect => "√(αE)",
+  }
+  let f = result.fit
+  graph.comparison("Photon energy (eV)", label, f.x, f.y, f.predicted)
+}

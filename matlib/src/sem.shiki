@@ -1,0 +1,33 @@
+/// Otsu on 8-bit grayscale intensities. Foreground is strictly above threshold.
+pub fn otsu(pixels: Array[Int]) -> Result[Int, String] {
+  let mut histogram = (0..<256).map(fn(i: Int) { 0.0 }).collect()
+  let mut total = 0.0
+  for pixel in pixels {
+    if pixel < 0 || pixel > 255 {
+      return Err("expected 8-bit intensities")
+    }
+    histogram[pixel] = histogram[pixel] + 1.0
+    total += pixel.to_f64()
+  }
+  let mut count = 0.0
+  let mut sum = 0.0
+  let mut best = -1.0
+  let mut threshold = 0
+  for i in 0..<255 {
+    count += histogram[i]
+    sum += histogram[i] * i.to_f64()
+    let rest = pixels.len().to_f64() - count
+    if count > 0.0 && rest > 0.0 {
+      let diff = sum / count - (total - sum) / rest
+      let variance = count * rest * diff * diff
+      if variance > best {
+        best = variance
+        threshold = i
+      }
+    }
+  }
+  if best < 0.0 {
+    return Err("expected at least two intensity levels")
+  }
+  Ok(threshold)
+}

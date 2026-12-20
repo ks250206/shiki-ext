@@ -1,0 +1,8 @@
+import mechanics
+import plot as graph
+
+/// Plot the fitted data and signed residuals in the regression coordinates.
+pub fn hollomon(result: mechanics.Hollomon) -> Result[Array[graph.Panel], String] {
+  let f = result.fit
+  graph.comparison("ln plastic strain", "ln true stress (MPa)", f.x, f.y, f.predicted)
+}

@@ -1,0 +1,16 @@
+pub import std.eis.{Circuit, Spectrum, Point, Row, Weighting, Estimate, analyze, impedance, fit}
+import std.eis
+
+/// Evaluate a standard circuit at two or more frequencies in input order.
+pub fn simulate(circuit: eis.Circuit, frequencies: Array[Quantity[F64, Hz]]) -> Result[eis.Spectrum, String] {
+  if frequencies.len() < 2 {
+    return Err("expected at least two frequencies")
+  }
+  let mut points: Array[eis.Point] = []
+  for f in frequencies {
+    let z = eis.impedance(circuit, f)?
+    let row = eis.Row { frequency_hz: f.value(), real_ohm: z.real().value(), imag_ohm: z.imag().value() }
+    points = points.push(eis.point(row)?)
+  }
+  Ok(eis.Spectrum { points: points, fit: None })
+}

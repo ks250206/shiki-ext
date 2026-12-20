@@ -1,0 +1,25 @@
+---
+title: Scientific computing in Shiki
+description: Analyze experimental data and inspect fit residuals in Shiki.
+template: splash
+hero:
+  title: Shiki Ext
+  tagline: 'Estimate crystallite size and microstrain from peak widths. Follow four reflections from measured data to a fitted line and its residuals.'
+  image:
+    html: '<img src="../wh.svg" width="800" height="710" alt="Williamson–Hall fit of four reflections with residuals" />'
+  actions:
+    - text: First calculation
+      link: ./guide/start/
+      icon: right-arrow
+    - text: Materials analysis
+      link: ./guide/materials/
+      variant: secondary
+---
+
+## Choose a guide
+
+- [Scientific computing](./guide/science/) covers uncertainties, fitting and baselines.
+- [Materials analysis](./guide/materials/) lists units, assumptions and fit windows.
+- [Plotting](./guide/plot/) turns observations, predictions and residuals into SVG.
+
+[Shiki guide](https://ks250206.github.io/shiki-lang/en/) · [science](./reference/science/) · [matlib](./reference/matlib/) · [plot](./reference/plot/)

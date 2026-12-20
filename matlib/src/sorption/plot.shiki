@@ -1,0 +1,8 @@
+import sorption
+import plot as graph
+
+/// Plot the fitted data and signed residuals in the regression coordinates.
+pub fn bet(result: sorption.Bet) -> Result[Array[graph.Panel], String] {
+  let f = result.fit
+  graph.comparison("p/p₀", "p / [n (p₀ − p)] (g/mmol)", f.x, f.y, f.predicted)
+}

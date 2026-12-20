@@ -1,0 +1,114 @@
+import banded
+
+pub struct Baseline {
+  pub background: Array[F64],
+  pub corrected: Array[F64],
+}
+
+/// Decreasing-window SNIP for evenly spaced samples, without the LLS transform.
+pub fn snip(y: Array[F64], half_window: Int) -> Result[Baseline, String] {
+  if y.len() < 3 || half_window < 1 || half_window > (y.len() - 1) / 2 {
+    return Err("SNIP needs a positive half-window fitting the sample")
+  }
+  if !y.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("non-finite signal")
+  }
+  let mut bg = y
+  for step in 0..<half_window {
+    let p = half_window - step
+    let previous = bg
+    for i in p..<(y.len() - p) {
+      let midpoint = 0.5 * previous[i - p] + 0.5 * previous[i + p]
+      if midpoint < previous[i] { bg[i] = midpoint }
+    }
+  }
+  let background = bg
+  let corrected = (0..<y.len()).map(fn(i: Int) { y[i] - background[i] }).collect()
+  if !corrected.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("SNIP overflow")
+  }
+  Ok(Baseline { background: background, corrected: corrected })
+}
+
+pub struct HalfHeight {
+  pub left: F64,
+  pub right: F64,
+  pub width: F64,
+}
+
+fn crossing(x: Array[F64], y: Array[F64], i: Int, j: Int, level: F64) -> F64 {
+  x[i] + (x[j] - x[i]) * ((level - y[i]) / (y[j] - y[i]))
+}
+
+/// First half-height crossings on each side of a baseline-corrected maximum.
+pub fn fwhm(x: Array[F64], y: Array[F64], peak: Int) -> Result[HalfHeight, String] {
+  if x.len() != y.len() || peak <= 0 || peak >= x.len() - 1 {
+    return Err("expected paired samples and an interior peak")
+  }
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || !y[i].is_finite() || (i > 0 && x[i] <= x[i - 1]) {
+      return Err("expected finite data and increasing coordinates")
+    }
+  }
+  let level = y[peak] * 0.5
+  if level <= 0.0 || y[peak] < y[peak - 1] || y[peak] < y[peak + 1] {
+    return Err("expected a positive maximum")
+  }
+  let mut a = peak
+  let mut b = peak
+  while a > 0 && y[a] > level { a -= 1 }
+  while b < y.len() - 1 && y[b] > level { b += 1 }
+  if y[a] > level || y[b] > level {
+    return Err("missing half-height crossing")
+  }
+  let left = crossing(x, y, a, a + 1, level)
+  let right = crossing(x, y, b, b - 1, level)
+  if !(right - left).is_finite() || right <= left {
+    return Err("unrepresentable width")
+  }
+  Ok(HalfHeight { left: left, right: right, width: right - left })
+}
+
+/// Asymmetric least squares with a second-difference penalty on a uniform grid.
+/// Each row [1,-2,1] of D contributes one 3x3 block to lambda DᵀD.
+pub fn asls(y: Array[F64], lambda: F64, p: F64, max_iterations: Int) -> Result[Baseline, String] {
+  let n = y.len()
+  if n < 3 || !(lambda.is_finite() && lambda > 0.0 && p > 0.0 && p < 1.0) || max_iterations < 1 {
+    return Err("expected n ≥ 3, λ > 0, 0 < p < 1 and a positive iteration limit")
+  }
+  let mut penalty = (0..<n).map(fn(i: Int) { 0.0 }).collect()
+  let mut first = (0..<(n - 1)).map(fn(i: Int) { 0.0 }).collect()
+  let second = (0..<(n - 2)).map(fn(i: Int) { lambda }).collect()
+  for i in 0..<(n - 2) {
+    penalty[i] = penalty[i] + lambda
+    penalty[i + 1] = penalty[i + 1] + 4.0 * lambda
+    penalty[i + 2] = penalty[i + 2] + lambda
+    first[i] = first[i] - 2.0 * lambda
+    first[i + 1] = first[i + 1] - 2.0 * lambda
+  }
+  let mut weights = (0..<n).map(fn(i: Int) { 1.0 }).collect()
+  for _ in 0..<max_iterations {
+    let mut diagonal = penalty
+    let mut rhs = y
+    for i in 0..<n {
+      diagonal[i] = diagonal[i] + weights[i]
+      rhs[i] = y[i] * weights[i]
+    }
+    let bg = banded.solve_pentadiagonal(diagonal, first, second, rhs)?
+    let mut stable = true
+    let mut corrected = y
+    for i in 0..<n {
+      corrected[i] = y[i] - bg[i]
+      if !corrected[i].is_finite() {
+        return Err("baseline overflow")
+      }
+      let w = if corrected[i] > 0.0 { p } else { 1.0 - p }
+      if w != weights[i] { stable = false }
+      weights[i] = w
+    }
+    if stable {
+      return Ok(Baseline { background: bg, corrected: corrected })
+    }
+  }
+  Err("AsLS weights did not converge")
+}

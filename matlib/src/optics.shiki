@@ -1,0 +1,64 @@
+import science
+import std.constants
+
+/// Convert vacuum wavelength to photon energy in eV using SI defining constants.
+pub fn photon_ev(wavelength: Quantity[F64, Meter]) -> Result[F64, String] {
+  if !wavelength.is_finite() || wavelength.value() <= 0.0 {
+    return Err("invalid wavelength")
+  }
+  let energy = constants.h() * constants.c() / wavelength
+  let ev = energy.value() / constants.e().value()
+  if !ev.is_finite() || ev <= 0.0 {
+    return Err("invalid photon energy")
+  }
+  Ok(ev)
+}
+
+/// Compute F(R) for diffuse reflectance R in (0, 1].
+pub fn kubelka_munk(reflectance: F64) -> Result[F64, String] {
+  if !(reflectance > 0.0 && reflectance <= 1.0) {
+    return Err("expected reflectance in (0, 1]")
+  }
+  let loss = 1.0 - reflectance
+  let f = loss * loss / (2.0 * reflectance)
+  if !f.is_finite() {
+    return Err("Kubelka-Munk overflow")
+  }
+  Ok(f)
+}
+
+pub enum Transition { Direct, Indirect }
+
+pub struct Tauc {
+  pub gap_ev: F64,
+  pub transition: Transition,
+  pub fit: science.Line,
+}
+
+/// Pass only the independently selected linear region of the absorption edge.
+pub fn tauc(energy_ev: Array[F64], alpha: Array[F64], transition: Transition) -> Result[Tauc, String] {
+  if energy_ev.len() != alpha.len() || alpha.len() < 3 {
+    return Err("expected at least three energy/absorption pairs")
+  }
+  let mut y: Array[F64] = []
+  for i in 0..<alpha.len() {
+    if !(energy_ev[i] > 0.0 && alpha[i] >= 0.0) {
+      return Err("invalid energy or absorption")
+    }
+    let v = energy_ev[i] * alpha[i]
+    let transformed = match transition {
+      Transition.Direct => v * v,
+      Transition.Indirect => v.sqrt(),
+    }
+    y = y.push(transformed)
+  }
+  let fit = science.line(energy_ev, y)?
+  if fit.slope <= 0.0 {
+    return Err("expected a rising absorption edge")
+  }
+  let gap = -fit.intercept / fit.slope
+  if !gap.is_finite() || gap <= 0.0 {
+    return Err("non-physical Tauc intercept")
+  }
+  Ok(Tauc { gap_ev: gap, transition: transition, fit: fit })
+}

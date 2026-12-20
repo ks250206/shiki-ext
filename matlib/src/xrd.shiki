@@ -1,0 +1,71 @@
+import science
+import std.math
+
+pub enum Broadening { Gaussian, Lorentzian }
+
+pub struct Peak {
+  pub two_theta_deg: F64,
+  pub fwhm_deg: F64,
+  pub instrument_deg: F64,
+}
+
+pub struct Radiation {
+  pub wavelength_angstrom: F64,
+  pub shape_factor: F64,
+  pub correction: Broadening,
+}
+
+/// Cu Kα₁ radiation, K = 0.9 and Gaussian instrumental broadening.
+pub fn cu_ka1() -> Radiation {
+  Radiation { wavelength_angstrom: 1.54056, shape_factor: 0.9, correction: Broadening.Gaussian }
+}
+
+fn coordinates(p: Peak, correction: Broadening) -> Result[(F64, F64), String] {
+  let w = p.fwhm_deg
+  let b = p.instrument_deg
+  if !(p.two_theta_deg > 0.0 && p.two_theta_deg < 180.0 && w.is_finite() && w > b && b >= 0.0) {
+    return Err("expected 0 < 2θ < 180 and observed width > instrument width ≥ 0")
+  }
+  let width = match correction {
+    Broadening.Gaussian => ((w - b) * (w + b)).sqrt(),
+    Broadening.Lorentzian => w - b,
+  }
+  let theta = math.deg_to_rad(0.5 * p.two_theta_deg)
+  Ok((4.0 * theta.sin(), math.deg_to_rad(width) * theta.cos()))
+}
+
+fn size_nm(r: Radiation, intercept: F64) -> Result[F64, String] {
+  if !(r.wavelength_angstrom > 0.0 && r.shape_factor > 0.0 && intercept > 0.0) {
+    return Err("expected positive wavelength, shape factor and intercept")
+  }
+  let size = r.shape_factor * r.wavelength_angstrom / (10.0 * intercept)
+  if !size.is_finite() || size <= 0.0 {
+    return Err("invalid crystallite size")
+  }
+  Ok(size)
+}
+
+/// Correct the observed FWHM and estimate the coherent domain size in nm.
+pub fn scherrer_nm(p: Peak, r: Radiation) -> Result[F64, String] {
+  let (_, y) = coordinates(p, r.correction)?
+  size_nm(r, y)
+}
+
+pub struct WilliamsonHall {
+  pub size_nm: F64,
+  pub microstrain: F64,
+  pub fit: science.Line,
+}
+
+/// Fit β cos θ against 4 sin θ. Return size in nm and signed strain.
+pub fn williamson_hall(peaks: Array[Peak], r: Radiation) -> Result[WilliamsonHall, String] {
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  for peak in peaks {
+    let (x, y) = coordinates(peak, r.correction)?
+    xs = xs.push(x)
+    ys = ys.push(y)
+  }
+  let fit = science.line(xs, ys)?
+  Ok(WilliamsonHall { size_nm: size_nm(r, fit.intercept)?, microstrain: fit.slope, fit: fit })
+}

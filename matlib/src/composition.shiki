@@ -1,0 +1,49 @@
+import std.spectroscopy
+import std.constants
+import science
+
+pub struct Component {
+  pub element: String,
+  pub amount: F64,
+}
+
+pub struct Composition {
+  pub elements: Array[String],
+  pub atomic_fractions: Array[F64],
+  pub mass_fractions: Array[F64],
+  pub molar_mass_g_mol: F64,
+  pub mixing_entropy_j_mol_k: F64,
+}
+
+/// One positive stoichiometric coefficient per element, in input order.
+pub fn composition(parts: Array[Component]) -> Result[Composition, String] {
+  if parts.len() == 0 {
+    return Err("empty composition")
+  }
+  let mut names: Array[String] = []
+  let mut amounts: Array[F64] = []
+  let mut masses: Array[F64] = []
+  for part in parts {
+    if !(part.amount > 0.0) {
+      return Err("expected a positive coefficient")
+    }
+    for name in names {
+      if part.element == name {
+        return Err("duplicate element " + name)
+      }
+    }
+    let mass = match spectroscopy.atomic_mass(part.element) {
+      Some(v) => v,
+      None => return Err("unknown atomic mass for " + part.element),
+    }
+    names = names.push(part.element)
+    amounts = amounts.push(part.amount)
+    masses = masses.push(part.amount * mass)
+  }
+  let n = science.compensated_sum(amounts)?
+  let total = science.compensated_sum(masses)?
+  let x = amounts.iter().map(fn(v: F64) { v / n }).collect()
+  let w = masses.iter().map(fn(v: F64) { v / total }).collect()
+  let entropy = -constants.R().value() * science.compensated_sum(x.iter().map(fn(v: F64) { v * v.ln() }).collect())?
+  Ok(Composition { elements: names, atomic_fractions: x, mass_fractions: w, molar_mass_g_mol: total, mixing_entropy_j_mol_k: entropy })
+}

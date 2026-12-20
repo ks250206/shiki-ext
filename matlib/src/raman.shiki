@@ -1,0 +1,28 @@
+import std.constants
+
+pub enum Detector { PhotonCounting, Energy }
+
+/// Estimate temperature from response-corrected Stokes and anti-Stokes intensities.
+pub fn temperature(shift_cm1: F64, stokes: F64, anti_stokes: F64, laser: Quantity[F64, Meter], detector: Detector) -> Result[Quantity[F64, Kelvin], String] {
+  if !(laser.value() > 0.0 && shift_cm1 > 0.0 && stokes > 0.0 && anti_stokes > 0.0) {
+    return Err("expected positive wavelength, shift and intensities")
+  }
+  let ratio = shift_cm1 * 100.0 * laser.value()
+  if ratio >= 1.0 {
+    return Err("shift exceeds laser wavenumber")
+  }
+  let power = match detector {
+    Detector.PhotonCounting => 3.0,
+    Detector.Energy => 4.0,
+  }
+  let denominator = stokes.ln() - anti_stokes.ln() + power * ((1.0 + ratio) / (1.0 - ratio)).ln()
+  if !(denominator > 0.0) {
+    return Err("non-physical intensity ratio")
+  }
+  let c2 = constants.h().value() * constants.c().value() / constants.k_B().value()
+  let t = c2 * 100.0 * shift_cm1 / denominator
+  if !t.is_finite() || t <= 0.0 {
+    return Err("invalid temperature")
+  }
+  Ok(Quantity[F64, Kelvin](t))
+}

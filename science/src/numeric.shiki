@@ -1,0 +1,46 @@
+/// Neumaier summation also retains the correction when |x| exceeds |sum|.
+pub fn compensated_sum(values: Array[F64]) -> Result[F64, String] {
+  let mut sum = 0.0
+  let mut correction = 0.0
+  for x in values {
+    let next = sum + x
+    if sum.abs() >= x.abs() {
+      correction += (sum - next) + x
+    } else {
+      correction += (x - next) + sum
+    }
+    sum = next
+  }
+  if !(sum + correction).is_finite() {
+    return Err("non-finite sum")
+  }
+  Ok(sum + correction)
+}
+
+/// Sum pairwise products with Neumaier compensation. Each product must be finite.
+pub fn dot(x: Array[F64], y: Array[F64]) -> Result[F64, String] {
+  if x.len() != y.len() {
+    return Err("dot requires equal lengths")
+  }
+  compensated_sum((0..<x.len()).map(fn(i: Int) { x[i] * y[i] }).collect())
+}
+
+/// Scale the values before computing the norm to avoid squaring large values.
+pub fn rms(values: Array[F64]) -> Result[F64, String] {
+  if values.len() == 0 {
+    return Err("empty sample")
+  }
+  let mut scale = 0.0
+  for v in values {
+    if !v.is_finite() {
+      return Err("non-finite sample")
+    }
+    if v.abs() > scale { scale = v.abs() }
+  }
+  if scale == 0.0 {
+    return Ok(0.0)
+  }
+  let divisor = scale
+  let scaled = values.iter().map(fn(x: F64) { x / divisor }).collect()
+  Ok(scale * (dot(scaled, scaled)? / values.len().to_f64()).sqrt())
+}

@@ -1,0 +1,31 @@
+/// Stable indices into the input, preserving ties.
+pub fn pareto(objectives: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String] {
+  if maximize.len() == 0 {
+    return Err("no objectives")
+  }
+  for row in objectives {
+    if row.len() != maximize.len() || !row.iter().all(fn(v: F64) { v.is_finite() }) {
+      return Err("expected finite values for every objective")
+    }
+  }
+  let mut front: Array[Int] = []
+  for i in 0..<objectives.len() {
+    let mut dominated = false
+    for other in objectives {
+      let mut better = false
+      let mut worse = false
+      for k in 0..<maximize.len() {
+        let v = objectives[i][k]
+        if other[k] != v {
+          if (other[k] > v) == maximize[k] { better = true } else { worse = true }
+        }
+      }
+      if better && !worse {
+        dominated = true
+        break
+      }
+    }
+    if !dominated { front = front.push(i) }
+  }
+  Ok(front)
+}

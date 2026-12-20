@@ -1,0 +1,16 @@
+import std.constants
+
+/// Relativistic de Broglie wavelength at positive accelerating voltage.
+pub fn electron_wavelength(voltage: Quantity[F64, Volt]) -> Result[Quantity[F64, Meter], String] {
+  if !voltage.is_finite() || voltage.value() <= 0.0 {
+    return Err("invalid accelerating voltage")
+  }
+  let energy = constants.e() * voltage
+  let c = constants.c().value()
+  let m = constants.m_e().value()
+  let momentum = (energy.value() * (2.0 * m + energy.value() / (c * c))).sqrt()
+  if !(momentum.is_finite() && momentum > 0.0) {
+    return Err("invalid electron momentum")
+  }
+  Ok(Quantity[F64, Meter](constants.h().value() / momentum))
+}

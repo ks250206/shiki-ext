@@ -1,0 +1,14 @@
+import lib as plot
+
+@test fn comparison() -> Result[Unit, String] {
+  let panels = plot.comparison("Time", "Signal", [0.0, 1.0, 2.0], [1.0, 2.0, 4.0], [1.0, 2.0, 3.0])?
+  assert panels.len() == 2
+  assert plot.svg("Fit", panels)?.contains("Residual")
+  assert plot.show("Fit", panels)?.contains("Observed")
+  Ok(())
+}
+
+@test fn invalid_dimensions() {
+  assert plot.comparison("x", "y", [1.0, 2.0], [1.0], [1.0, 2.0]).is_err()
+  assert plot.curve("x", "y", "empty", [], []).is_err()
+}

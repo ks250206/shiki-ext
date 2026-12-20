@@ -1,0 +1,29 @@
+import std.numeric
+
+pub struct Edge {
+  pub e0_ev: F64,
+  pub energy_ev: Array[F64],
+  pub derivative: Array[F64],
+}
+
+/// Find the largest positive interior gradient of μ on an increasing energy grid.
+pub fn edge(energy_ev: Array[F64], mu: Array[F64]) -> Result[Edge, String] {
+  let n = energy_ev.len()
+  if n < 3 {
+    return Err("expected at least three edge samples")
+  }
+  for i in 1..<n {
+    if energy_ev[i] <= energy_ev[i - 1] {
+      return Err("expected increasing energies")
+    }
+  }
+  let d = numeric.gradient(energy_ev, mu)?
+  let mut peak = 1
+  for i in 2..<(n - 1) {
+    if d[i] > d[peak] { peak = i }
+  }
+  if d[peak] <= 0.0 {
+    return Err("no rising edge")
+  }
+  Ok(Edge { e0_ev: energy_ev[peak], energy_ev: energy_ev, derivative: d })
+}

@@ -1,0 +1,8 @@
+import electrochem
+import plot as graph
+
+/// Plot the fitted data and signed residuals in the regression coordinates.
+pub fn tafel(result: electrochem.Tafel) -> Result[Array[graph.Panel], String] {
+  let f = result.fit
+  graph.comparison("log₁₀ |j| (mA/cm²)", "Overpotential (V)", f.x, f.y, f.predicted)
+}

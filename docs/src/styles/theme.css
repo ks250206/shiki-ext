@@ -1,0 +1,59 @@
+:root {
+  --sl-font: "Inter", "Hiragino Sans", "Noto Sans CJK JP", sans-serif;
+  --sl-nav-height: 4.35rem;
+  --sl-color-accent: #fc6f55;
+  --sl-color-accent-low: #492721;
+  --sl-color-accent-high: #ffa590;
+  --sl-color-bg: #1d1c1c;
+  --sl-color-bg-nav: #1d1c1c;
+  --sl-color-bg-sidebar: #211f1f;
+  --line: #3f3937;
+  --ink: #fffaf5;
+  --muted: #c9c1bb;
+  --paper: #242221;
+  --red: #ff846e;
+}
+:root[data-theme="light"] {
+  --sl-color-accent: #cf3624;
+  --sl-color-accent-low: #ffebe5;
+  --sl-color-accent-high: #a42a1c;
+  --sl-color-bg: #fffdf9;
+  --sl-color-bg-nav: #fffdf9;
+  --sl-color-bg-sidebar: #fcfaf6;
+  --sl-color-white: #232322;
+  --sl-color-text: #363735;
+  --sl-color-text-invert: white;
+  --sl-color-bg-accent: #cf3624;
+  --line: #e6e1d9;
+  --ink: #23231f;
+  --muted: #60615e;
+  --paper: #fffefa;
+  --red: #cf3624;
+}
+header.header { border-color: var(--line); }
+.site-title { color: var(--ink); gap: .6rem; font: bold 1.6rem/1.2 system-ui; letter-spacing: -.045em; }
+.site-title img { height: 2.1rem; }
+.social-icons a { color: var(--ink); }
+site-search button[data-open-modal] { border-color: var(--line); }
+[data-has-hero] header .header { max-width: 69rem; margin-inline: auto; }
+[data-has-hero] .hero { padding: 2.5rem 0 2rem; grid-template-columns: 1fr 1fr; gap: 0; }
+.hero .hero-html { width: 100%; max-width: 34rem; }
+.hero-html img { width: 100%; height: auto; }
+.hero .stack { gap: 1.7rem; }
+.hero .copy { gap: 1.25rem; }
+.hero h1 { color: var(--ink); font: 700 clamp(2.7rem, 5.3vw, 4.6rem)/1.2 system-ui; letter-spacing: -.065em; }
+.hero h1 span { font: 700 .72em/1.2 var(--sl-font); letter-spacing: -.04em; margin-left: .07em; }
+.hero .tagline { font-size: clamp(1rem, 1.5vw, 1.15rem); color: var(--muted); line-height: 1.95; }
+.hero .actions { gap: .8rem; }
+.hero .sl-link-button { border-radius: .55rem; padding: .76rem 1.34rem; font-size: .98rem; font-weight: 600; }
+.hero .primary { background: #cf3624; color: white; border-color: #cf3624; }
+.hero .primary:hover { background: #ac2517; }
+.hero .secondary { border-color: var(--line); color: var(--ink); background: var(--paper); flex-direction: row-reverse; }
+.hero .secondary:hover { border-color: var(--red); color: var(--red); }
+:root[data-has-hero] { --sl-content-width: 69rem; }
+.hero .hero-html { max-width: 29rem; margin: auto; }
+.hero .hero-html img { border-radius: .75rem; border: 1px solid var(--line); }
+@media (max-width: 50rem) {
+  [data-has-hero] .hero { grid-template-columns: 1fr; gap: 1rem; }
+  .hero .hero-html { max-width: 21rem; }
+}
