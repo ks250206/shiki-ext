@@ -3,13 +3,13 @@ import matrix
 import numeric
 
 @test fn online() -> Result[Unit, String] {
-  let a = stats.OnlineStats.new().update(1.0)?.update(2.0)?
-  let b = stats.OnlineStats.new().update(3.0)?.update(4.0)?
+  let a = stats.online_stats().update(1.0)?.update(2.0)?
+  let b = stats.online_stats().update(3.0)?.update(4.0)?
   let s = a.merge(b)?
   assert a.count() == 2 && s.count() == 4 && s.mean()? == 2.5 && s.variance(0)? == 1.25
-  let ema = stats.EmaTracker.new(0.5)?.update(1.0)?.update(3.0)?
+  let ema = stats.ema_tracker(0.5)?.update(1.0)?.update(3.0)?
   assert ema.mean()? == 2.0 && ema.std()? == 1.0
-  let mut r = stats.OnlineLinRegress.new()
+  let mut r = stats.online_linregress()
   for x in [1.0, 2.0, 3.0, 4.0] { r = r.update(1.0e12 + x, 2.0 * x + 1.0)? }
   let fit = r.finish()?
   assert fit.slope == 2.0 && fit.intercept == 1.0 - 2.0e12 && fit.p_value == 0.0

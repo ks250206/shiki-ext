@@ -5,12 +5,20 @@ from pathlib import Path
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-aliases = {"image":"std.image","s":"plot.export.scene","p":"plot.plate","j":"plot.journal","scene":"plot.export.scene","chart":"std.plot", "journal":"plot.journal", "spl":"science.interpolate", "st":"science.stats", "gp":"std.gp", "raster":"plot.raster", "rngs":"std.random", "np":"std.numpy", "graph":"plot", "spec":"spectroscopy", "vec":"science.vector", "mat":"science.matrix",
+aliases = {"image":"std.image","p":"plot.plate","j":"plot.journal","chart":"std.plot", "journal":"plot.journal", "spl":"science.interpolate", "st":"science.stats", "gp":"std.gp", "raster":"plot.raster", "rngs":"std.random", "np":"std.numpy", "graph":"plot", "spec":"spectroscopy", "vec":"science.vector", "mat":"science.matrix",
            "la":"std.linalg", "geom":"std.geometry", "chem":"composition", "cx":"science.complex"}
 
 
-def signature(item):
-    return re.sub(r"\b(\w+)\.", lambda m: aliases.get(m[1], m[1])+".", item["signature"])
+package_aliases = {
+    "science": {"graphs": "std.graph", "linalg": "std.linalg", "models": "std.ml",
+                "n": "std.numeric", "sig": "std.signal", "uncertain": "std.uncertain"},
+    "plot": {"plot": "std.plot", "out": "std.plot.export"},
+}
+
+
+def signature(package, item):
+    names = aliases | package_aliases.get(package, {})
+    return re.sub(r"\b(\w+)\.", lambda m: names.get(m[1], m[1]) + ".", item["signature"])
 
 
 for package in ("science", "matlib", "plot"):
@@ -34,7 +42,7 @@ for package in ("science", "matlib", "plot"):
                 out.extend([f"### `{name}`", ""])
                 if item["documentation"]:
                     out.extend([item["documentation"], ""])
-                out.extend(["```shiki", signature(item), "```", ""])
+                out.extend(["```shiki", signature(package, item), "```", ""])
         out.extend(["## Re-exports" if locale else "## 再公開", ""])
         exports = {}
         for entry in api["reexports"]:

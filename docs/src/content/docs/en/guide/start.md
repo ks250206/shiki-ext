@@ -3,7 +3,7 @@ title: First calculation
 description: Install a local package and estimate coherent domain size from a diffraction peak.
 ---
 
-Use the [Shiki CLI](https://ks250206.github.io/shiki-lang/en/guide/start/). We tested 0.6.0 at `915f2b5`. Keep the repository beside your application.
+Use the [Shiki CLI](https://ks250206.github.io/shiki-lang/en/guide/start/) version 0.9.0 or later. Keep the repository beside your application.
 
 ```sh
 git clone https://github.com/ks250206/shiki-ext

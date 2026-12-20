@@ -16,121 +16,35 @@ pub const SQRT_PI: F64 = 1.77245385090551602730
 pub const TAU: F64 = 6.28318530717958647692
 
 /// Neumaier summation also retains the correction when |x| exceeds |sum|.
-pub fn compensated_sum(values: Array[F64]) -> Result[F64, String] {
-  let mut sum = 0.0
-  let mut correction = 0.0
-  for x in values {
-    let next = sum + x
-    if sum.abs() >= x.abs() {
-      correction += (sum - next) + x
-    } else {
-      correction += (x - next) + sum
-    }
-    sum = next
-  }
-  if !(sum + correction).is_finite() {
-    return Err("non-finite sum")
-  }
-  Ok(sum + correction)
-}
+pub fn compensated_sum(values: Array[F64]) -> Result[F64, String] { math.compensated_sum(values) }
 
 /// Sum pairwise products with Neumaier compensation. Each product must be finite.
-pub fn dot(x: Array[F64], y: Array[F64]) -> Result[F64, String] {
-  if x.len() != y.len() {
-    return Err("dot requires equal lengths")
-  }
-  compensated_sum((0..<x.len()).map(fn(i: Int) { x[i] * y[i] }).collect())
-}
+pub fn dot(x: Array[F64], y: Array[F64]) -> Result[F64, String] { math.compensated_dot(x, y) }
 
 /// Scale the values before computing the norm to avoid squaring large values.
-pub fn rms(values: Array[F64]) -> Result[F64, String] {
-  if values.len() == 0 {
-    return Err("empty sample")
-  }
-  let mut scale = 0.0
-  for v in values {
-    if !v.is_finite() {
-      return Err("non-finite sample")
-    }
-    if v.abs() > scale { scale = v.abs() }
-  }
-  if scale == 0.0 {
-    return Ok(0.0)
-  }
-  let divisor = scale
-  let scaled = values.iter().map(fn(x: F64) { x / divisor }).collect()
-  Ok(scale * (dot(scaled, scaled)? / values.len().to_f64()).sqrt())
-}
+pub fn rms(values: Array[F64]) -> Result[F64, String] { math.rms(values) }
 
-pub fn approx_eq(a: F64, b: F64, rtol: F64, atol: F64) -> Bool {
-  a == b || (a.is_finite() && b.is_finite() && (a - b).abs() <= atol + rtol * a.abs().max(b.abs()))
-}
+pub fn approx_eq(a: F64, b: F64, rtol: F64, atol: F64) -> Bool { math.is_close(a, b, rtol, atol).unwrap_or(false) }
 
-pub fn all_close(a: Array[F64], b: Array[F64], rtol: F64, atol: F64) -> Bool {
-  if a.len() != b.len() {
-    return false
-  }
-  for i in 0..<a.len() {
-    if !approx_eq(a[i], b[i], rtol, atol) {
-      return false
-    }
-  }
-  true
-}
+pub fn all_close(a: Array[F64], b: Array[F64], rtol: F64, atol: F64) -> Bool { math.all_close(a, b, math.CloseOptions { rel_tol: rtol, abs_tol: atol }).unwrap_or(false) }
 
 pub fn sign(x: F64) -> F64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
 pub fn is_finite(x: F64) -> Bool { x.is_finite() }
 pub fn hypot(x: F64, y: F64) -> F64 { x.hypot(y) }
 
-pub fn linspace(start: F64, stop: F64, n: Int, endpoint: Bool) -> Result[Array[F64], String] {
-  if endpoint || n < 2 {
-    return math.linspace(start, stop, n)
-  }
-  if n > 65536 || !start.is_finite() || !stop.is_finite() {
-    return Err("invalid linear grid")
-  }
-  Ok((0..<n).map(fn(i: Int) {
-    let t = i.to_f64() / n.to_f64()
-    (1.0 - t) * start + t * stop
-  }).collect())
-}
+pub fn linspace(start: F64, stop: F64, n: Int, endpoint: Bool) -> Result[Array[F64], String] { math.linspace_with(start, stop, n, endpoint) }
 
-pub fn logspace(start: F64, stop: F64, n: Int, base: F64) -> Result[Array[F64], String] {
-  if !base.is_finite() || base <= 0.0 {
-    return Err("expected a positive base")
-  }
-  let grid = math.linspace(start, stop, n)?
-  let values = grid.iter().map(fn(x: F64) { base.pow(x) }).collect()
-  if !values.iter().all(fn(x: F64) { x.is_finite() }) {
-    return Err("logspace overflow")
-  }
-  Ok(values)
-}
+pub fn logspace(start: F64, stop: F64, n: Int, base: F64) -> Result[Array[F64], String] { math.logspace_base(start, stop, n, base) }
 
 pub fn diff(y: Array[F64]) -> Array[F64] {
   (1..<y.len()).map(fn(i: Int) { y[i] - y[i - 1] }).collect()
 }
 
-pub fn trapz(y: Array[F64], x: Array[F64]) -> Result[F64, String] {
-  if y.len() < 2 && y.len() == x.len() {
-    return Ok(0.0)
-  }
-  calculus.trapezoid(x, y)
-}
+pub fn trapz(y: Array[F64], x: Array[F64]) -> Result[F64, String] { calculus.trapezoid(x, y) }
 
-pub fn cumtrapz(y: Array[F64], x: Array[F64]) -> Result[Array[F64], String] {
-  if x.len() == 0 && y.len() == 0 {
-    return Ok([])
-  }
-  if x.len() == 1 && y.len() == 1 {
-    return Ok([0.0])
-  }
-  calculus.cumulative_trapezoid(x, y)
-}
+pub fn cumtrapz(y: Array[F64], x: Array[F64]) -> Result[Array[F64], String] { calculus.cumulative_trapezoid(x, y) }
 
-pub fn gradient_1d(y: Array[F64], x: Array[F64]) -> Result[Array[F64], String] {
-  calculus.gradient(x, y)
-}
+pub fn gradient_1d(y: Array[F64], x: Array[F64]) -> Result[Array[F64], String] { calculus.gradient(x, y) }
 
 pub fn kahan_sum(xs: Array[F64]) -> Result[F64, String] {
   let mut sum = 0.0

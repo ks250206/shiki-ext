@@ -45,7 +45,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## 標準ライブラリとの分担
 
-等間隔の軸には `std.math.linspace`、積分には `std.numeric`、密行列には `std.linalg`、一般の回帰と検定には `std.stats` を使います。[science の API](../../reference/science/) は補償和、重み付き回帰、帯行列と信号処理を補います。通常の直線回帰は `std.stats.linregress` を使い、相関係数を定義できない定数応答と 2 点は別に処理します。
+等間隔の軸には `std.math.linspace`、積分には `std.numeric`、密行列には `std.linalg`、一般の回帰と検定には `std.stats` を使います。[science の API](../../reference/science/) は補償和に `std.math`、重み付き回帰に `std.stats`、帯行列に `std.sparse`、信号処理に `std.signal` と `std.dsp` を使います。通常の直線回帰は `std.stats.linregress` を使い、相関係数を定義できない定数応答と 2 点は別に処理します。
 
 ## 数値積分と変換
 

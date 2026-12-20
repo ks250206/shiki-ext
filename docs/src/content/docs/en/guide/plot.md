@@ -58,7 +58,7 @@ In `compose_figure_svg`, the second argument is the column count and the fourth 
 
 ### Vector output and 600 dpi images
 
-`plot.export` converts SVG to PDF, EPS, PNG, TIFF, JPEG and BMP entirely in Shiki. Run these commands at the repository root. The file policy allows reads and new files in `render/work/`. Choose a new output name for each run.
+`plot.export` uses `std.plot.export` to convert SVG to PDF, EPS, PNG, TIFF, JPEG and BMP. It returns the encoded bytes as `Array[Int]`. Run these commands at the repository root. The file policy allows reads and new files in `render/work/`. Choose a new output name for each run.
 
 ```sh
 shiki run paper > render/work/raman.svg
@@ -86,13 +86,13 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ### Choose a journal font
 
-The PDF embeds regular and bold Plate Sans with a Unicode map. Plate Sans is a [subset of Liberation Sans under OFL 1.1](https://github.com/ks250206/shiki-ext/blob/main/plot/FONT-LICENSE.txt). SVG viewers resolve `font_family` independently. To export with an installed font, put embeddable static TrueType files in `render/work/Regular.ttf` and `render/work/Bold.ttf`. Omit `--bold` to use the same face for both weights.
+The PDF embeds regular and bold Plate Sans from the Shiki standard library with a Unicode map. Plate Sans is a [subset of Liberation Sans under OFL 1.1](https://github.com/ks250206/shiki-ext/blob/main/plot/FONT-LICENSE.txt). SVG viewers resolve `font_family` independently. To export with an installed font, put embeddable static TrueType files in `render/work/Regular.ttf` and `render/work/Bold.ttf`. Omit `--bold` to use the same face for both weights.
 
 ```sh
 shiki run render --policy render/files.json -- raman.svg font.pdf --font Regular.ttf --bold Bold.ttf
 ```
 
-For fonts selected by the host, pass their bytes to `ex.export_with_fonts(svg, ex.Pdf, 600, regular, bold)?`. Check the license, as PDF embeds the full font file. The reader supports standalone static TTF, Unicode BMP characters and simple horizontal layout. TTC, CFF, variable fonts and complex shaping are unsupported. A missing glyph returns an error. Use a suitable TTF for Japanese text.
+For fonts selected by the host, pass their bytes to `ex.export_with_fonts(svg, ex.ExportFormat.Pdf, 600, regular, bold)?`. Check the license, as PDF embeds the full font file. The reader supports standalone static TTF, Unicode BMP characters and simple horizontal layout. TTC, CFF, variable fonts and complex shaping are unsupported. A missing glyph returns an error. Use a suitable TTF for Japanese text.
 
 ### Supported figures
 

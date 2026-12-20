@@ -1,6 +1,6 @@
 # moonMatlib の論文図を式で再現する
 
-リポジトリのルートで実行します。式 CLI 0.6.0 だけを使います。出力先のファイルは新規作成です。
+リポジトリのルートで実行します。式 CLI 0.9.0 以降を使います。出力先のファイルは新規作成です。
 
 ```sh
 shiki run manual -- rietveld_xps > render/work/p25.svg

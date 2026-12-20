@@ -31,7 +31,7 @@ async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
     return Err("expected an SVG, a distinct destination and 72–2400 dpi")
   }
   let kind = ex.format(dst)?
-  if kind == ex.Svg {
+  if kind == ex.ExportFormat.Svg {
     return Err("use the original SVG")
   }
   let svg = await Fs.read_text(src)?
