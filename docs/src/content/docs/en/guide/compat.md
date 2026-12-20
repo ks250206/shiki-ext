@@ -5,7 +5,7 @@ description: Build a typed numerical request and run it with the optional CPU ke
 
 ## Choose a package
 
-Start with `science`, `matlib` and `plot`. Add `compat` for reference-specific options and solvers such as `compat.ode.dop853`, `compat.xrd.refine_lebail` or `compat.linalg.eigh_generalized`. See the [porting index](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/PORTING.md) and [binding names](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/compat/bindings.tsv).
+Start with `science`, `matlib` and `plot`. Add `compat` for reference-specific options and solvers such as `compat.ode.dop853`, `compat.xrd.refine_lebail` or `compat.linalg.eigh_generalized`. See the [porting index](https://github.com/ks250206/shiki-ext/blob/main/PORTING.md) and [binding names](https://github.com/ks250206/shiki-ext/blob/main/compat/bindings.tsv).
 
 ## Build a calculation
 
@@ -29,6 +29,6 @@ fn main() effects { Console } {
 
 From the repository root run `moon update` and `bash compat/build.sh` once. MoonBit and the C compiler are build dependencies. Pipe the JSON above into `compat/kernel/_build/native/debug/build/shiki_ext_kernel.exe` to obtain the area, 1.
 
-To use the value directly in Shiki, call `await c.run(kernel, c.plan(), area)?` in an asynchronous function. Set `kernel` to the absolute executable path. Grant just that command and standard input in the host policy. See the [example and policy](https://github.com/ks250206/shiki-ext/tree/codex/scientific-libraries/compat).
+To use the value directly in Shiki, call `await c.run(kernel, c.plan(), area)?` in an asynchronous function. Set `kernel` to the absolute executable path. Grant just that command and standard input in the host policy. See the [example and policy](https://github.com/ks250206/shiki-ext/tree/main/compat).
 
 Use the `_with` form to pass optional arguments, with `None` for defaults. Domain plots live under modules such as `compat.xrd.plot` and `compat.crystal.plot`. The `compat.cpu` functions run the CPU implementation. GPU execution belongs to [Shiki issue #550](https://github.com/ks250206/shiki-lang/issues/550).

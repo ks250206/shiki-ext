@@ -1,14 +1,14 @@
 # Shiki Ext（式）
 
-[日本語ガイド](docs/src/content/docs/guide/start.md) · [English guide](docs/src/content/docs/en/guide/start.md) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
+[公式ドキュメント（日本語）](https://ks250206.github.io/shiki-ext/) · [English documentation](https://ks250206.github.io/shiki-ext/en/) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
 
 式 Edition 2026 で書いた科学計算と材料分析のライブラリです。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
-| [science](docs/src/content/docs/guide/science.md) | 数値計算、自動微分、テンソル、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
-| [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
-| [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
+| [science](https://ks250206.github.io/shiki-ext/guide/science/) | 数値計算、自動微分、テンソル、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
+| [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
+| [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
 
 [参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 3 パッケージは MoonBit なしで動きます。
 
@@ -26,7 +26,7 @@ shiki run examples > wh.svg
 
 ## 論文用の図
 
-[図のガイド](docs/src/content/docs/guide/plot.md) · [ラマンの作例](paper/src/main.shiki) · [SVG](docs/public/raman.svg)
+[図のガイド](https://ks250206.github.io/shiki-ext/guide/plot/) · [ラマンの作例](paper/src/main.shiki) · [SVG](docs/public/raman.svg)
 
 <img src="docs/public/raman.svg" alt="合成ラマンのピーク分離と残差、結晶子サイズの波長依存性" width="930" />
 
@@ -38,7 +38,7 @@ shiki run render --policy render/files.json -- raman.svg raman.pdf
 shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 ```
 
-出力先は `render/work/` です。PDF は文字と書体を埋め込みます。[OS にある通常体と太字の指定方法](docs/src/content/docs/guide/plot.md#投稿先に合わせて書体を指定する) と [moonMatlib の論文図3点を再現する例](manual/README.md) を用意しました。
+出力先は `render/work/` です。PDF は文字と書体を埋め込みます。[OS にある通常体と太字の指定方法](https://ks250206.github.io/shiki-ext/guide/plot/#投稿先に合わせて書体を指定する) と [moonMatlib の論文図3点を再現する例](manual/README.md) を用意しました。
 
 <img src="docs/public/rietveld_xps.svg" alt="P25 の Rietveld 解析と Ti 2p XPS" width="930" />
 
@@ -46,7 +46,7 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 
 <img src="docs/public/characterization_suite.svg" alt="EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン" width="930" />
 
-[熱振動楕円体の作例](docs/src/content/docs/guide/materials.md#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
+[熱振動楕円体の作例](https://ks250206.github.io/shiki-ext/guide/materials/#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
 
 <img src="docs/public/ellipsoid.svg" alt="ペロブスカイト型 SrTiO₃ の TiO₆ 八面体。酸素の楕円体は対称操作で回転する" width="540" />
 
@@ -80,7 +80,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 開発と検証
 
 - [コア移設と標準ライブラリの使い分け](DESIGN.md)
-- API 一覧　[science](docs/src/content/docs/reference/science.md) · [matlib](docs/src/content/docs/reference/matlib.md) · [plot](docs/src/content/docs/reference/plot.md)
+- API 一覧　[science](https://ks250206.github.io/shiki-ext/reference/science/) · [matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
 - 検証版は [shiki-lang 915f2b5](https://github.com/ks250206/shiki-lang/tree/915f2b52c0f5a5f794b0ea5e8cff17bfa5cd17db) の通常実行です。JIT はこの版の `std.stats` で `SHK-B001` が発生します。
 
 ```sh
@@ -91,6 +91,6 @@ npm run build
 npm run dev
 ```
 
-API を変更したら `python3 scripts/reference.py`、回折の図は `shiki run examples > docs/public/wh.svg`、[AFM の図](docs/src/content/docs/guide/plot.md#afm-の高さを描く) はガイドの例から `docs/public/surface.svg` を更新します。サイトは Node.js 24 と Astro Starlight を使います。サブパスへのビルドには `SHIKI_BASE=/shiki-ext npm run build` を使います。
+API を変更したら `python3 scripts/reference.py`、回折の図は `shiki run examples > docs/public/wh.svg`、[AFM の図](https://ks250206.github.io/shiki-ext/guide/plot/#afm-の高さを描く) はガイドの例から `docs/public/surface.svg` を更新します。サイトは Node.js 24 と Astro Starlight を使います。サブパスへのビルドには `SHIKI_BASE=/shiki-ext npm run build` を使います。
 
 [MIT](LICENSE) © 2026 ks250206

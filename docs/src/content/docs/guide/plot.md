@@ -53,7 +53,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 <img src="../../raman.svg" alt="ラマン散乱の D・G バンドと残差、3 波長での結晶子サイズの推定曲線" />
 
-[作例のコード](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/paper/src/main.shiki) では、左は 532 nm での合成ラマンスペクトルをローレンツ関数 2 本でフィットした結果、右は低欠陥領域の経験式による推定です。帯は D/G 積分面積比を ±8% 変えた感度を示します。統計的な信頼区間としては使えません。
+[作例のコード](https://github.com/ks250206/shiki-ext/blob/main/paper/src/main.shiki) では、左は 532 nm での合成ラマンスペクトルをローレンツ関数 2 本でフィットした結果、右は低欠陥領域の経験式による推定です。帯は D/G 積分面積比を ±8% 変えた感度を示します。統計的な信頼区間としては使えません。
 
 `compose_figure_svg` の第 2 引数は列数、第 4 引数は間隔（mm）です。領域が小さすぎるとエラーになります。凡例が長い場合は `with_legend(false)` と直接注記を組み合わせます。`Custom(width, height)` は mm 単位です。印刷時に縦横の単位長を揃えるには `equal_aspect()?`、専用図には `matlib.eis.plot.nyquist_figure` や `matlib.tem.plot.saed_figure` を使います。
 
@@ -87,7 +87,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ### 投稿先に合わせて書体を指定する
 
-PDF は文字と Unicode 対応表を保持し、既定で Plate Sans の通常体・太字を埋め込みます。Liberation Sans をもとにした [OFL 1.1 のサブセット](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/plot/FONT-LICENSE.txt) です。SVG の `font_family` は閲覧時の指定です。変換時の書体は次の方法で選べます。
+PDF は文字と Unicode 対応表を保持し、既定で Plate Sans の通常体・太字を埋め込みます。Liberation Sans をもとにした [OFL 1.1 のサブセット](https://github.com/ks250206/shiki-ext/blob/main/plot/FONT-LICENSE.txt) です。SVG の `font_family` は閲覧時の指定です。変換時の書体は次の方法で選べます。
 
 OS にある埋め込み可能な静的 TrueType フォントを `render/work/Regular.ttf` と `render/work/Bold.ttf` に用意します。通常体だけなら `--bold` を省略すると両方に同じ書体を使います。
 
@@ -107,7 +107,7 @@ shiki run render --policy render/files.json -- raman.svg font.pdf --font Regular
 
 ## moonMatlib の図を再現する
 
-[作例のコードと数値の出典](https://github.com/ks250206/shiki-ext/tree/codex/scientific-libraries/manual) に従い、3図を 183 mm 幅で組版しました。すべて合成データです。XRD、XPS、EXAFS、XRR、EIS、ラマンは描画を比較するために参照例の数値を固定し、残りの6パネルは式で計算しています。EXAFS は参照コード 0aaf477 の振幅を採用しており、旧掲載図と縦軸の値が異なります。
+[作例のコードと数値の出典](https://github.com/ks250206/shiki-ext/tree/main/manual) に従い、3図を 183 mm 幅で組版しました。すべて合成データです。XRD、XPS、EXAFS、XRR、EIS、ラマンは描画を比較するために参照例の数値を固定し、残りの6パネルは式で計算しています。EXAFS は参照コード 0aaf477 の振幅を採用しており、旧掲載図と縦軸の値が異なります。
 
 ```sh
 shiki run manual -- rietveld_xps > render/work/p25.svg
