@@ -12,7 +12,7 @@ import std.math
   let m = geo.to_rotation_matrix(r)?
   assert m.mul_vec3(vector.Vec3.unit_x()).distance(vector.Vec3.unit_y()) < 1.0e-10
   assert m.mul(m.inv()?).approx_eq(matrix.Mat3.identity(), 1.0e-12, 1.0e-12)
-  let t = geo.Transform3D.from_rotation_translation(r, z)?
+  let t = geo.transform3d(r, z)?
   let point = geo.vec3(1.0, -2.0, 4.0)
   assert t.inverse()?.compose(t)?.apply(point)?.distance(point) < 1.0e-10
   assert geo.from_rotation_matrix(matrix.Mat3.diag(1.0, 1.0, -1.0)).is_err()
@@ -20,8 +20,8 @@ import std.math
 }
 
 @test fn hermitian() -> Result[Unit, String] {
-  let x = matrix.ComplexMatrix.from_rows([[Complex(1.0, 2.0), Complex(-1.0, 0.0)]])?
-  let a = x.adjoint().mat_mul(x)?
+  let x = matrix.complex_from_rows([[Complex(1.0, 2.0), Complex(-1.0, 0.0)]])?
+  let a = x.adjoint().matmul(x)?
   assert a.is_hermitian(1.0e-12)
   assert a.trace()? == Complex(6.0, 0.0)
   assert a.with_set(0, 1, Complex(0.0, 0.0))?.is_hermitian(0.0) == false
@@ -33,12 +33,12 @@ import std.math
   assert linalg.expm(a)?.add(matrix.identity(2)?)?.frobenius_norm() < 1.0e-12
   let (u, h) = linalg.polar(a)?
   assert u.matmul(h)?.sub(a)?.frobenius_norm() < 1.0e-10
-  let z = matrix.ComplexMatrix.from_rows([[Complex(2.0, 0.0), Complex(0.0, 1.0)], [Complex(0.0, -1.0), Complex(2.0, 0.0)]])?
+  let z = matrix.complex_from_rows([[Complex(2.0, 0.0), Complex(0.0, 1.0)], [Complex(0.0, -1.0), Complex(2.0, 0.0)]])?
   let l = linalg.cholesky_complex(z)?
-  assert l.mat_mul(l.adjoint())?.sub(z)?.frobenius_norm() < 1.0e-12
+  assert l.matmul(l.adjoint())?.sub(z)?.frobenius_norm() < 1.0e-12
   assert linalg.det_complex(z)? == Complex(3.0, 0.0)
   let inv = linalg.inv_complex(z)?
-  assert z.mat_mul(inv)?.sub(matrix.ComplexMatrix.identity(2)?)?.frobenius_norm() < 1.0e-12
+  assert z.matmul(inv)?.sub(matrix.complex_identity(2)?)?.frobenius_norm() < 1.0e-12
   assert linalg.pinv_complex(z, 1.0e-12)?.sub(inv)?.frobenius_norm() < 1.0e-10
   Ok(())
 }
@@ -58,9 +58,9 @@ import std.math
 }
 
 @test fn singular_complex_polar_factor() -> Result[Unit, String] {
-  let a = matrix.ComplexMatrix.from_rows([[Complex(1.0, 1.0), Complex(2.0, 2.0)], [Complex(0.0, 1.0), Complex(0.0, 2.0)]])?
+  let a = matrix.complex_from_rows([[Complex(1.0, 1.0), Complex(2.0, 2.0)], [Complex(0.0, 1.0), Complex(0.0, 2.0)]])?
   let (q, h) = linalg.polar_complex(a)?
-  assert q.mat_mul(h)?.sub(a)?.frobenius_norm() < 1.0e-12
-  assert q.adjoint().mat_mul(q)?.sub(matrix.ComplexMatrix.identity(2)?)?.frobenius_norm() < 1.0e-12
+  assert q.matmul(h)?.sub(a)?.frobenius_norm() < 1.0e-12
+  assert q.adjoint().matmul(q)?.sub(matrix.complex_identity(2)?)?.frobenius_norm() < 1.0e-12
   Ok(())
 }

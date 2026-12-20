@@ -4,7 +4,7 @@
 
 ## ビルドと検証
 
-Linux、Python 3.10 以降、式 CLI 0.6.0、MoonBit CLI（検証版 0.1.20261207）、C コンパイラを使用します。初回は Mooncakes のパッケージを取得します。
+Linux、Python 3.10 以降、式 CLI 0.9.0 以降、MoonBit CLI（検証版 0.1.20261207）、C コンパイラを使用します。初回は Mooncakes のパッケージを取得します。
 
 ```sh
 moon update

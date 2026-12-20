@@ -16,6 +16,13 @@ import std.uncertain
   Ok(())
 }
 
+@test fn weighted_large_offset() -> Result[Unit, String] {
+  let y = [uncertain.new(0.0, 1.0)?, uncertain.new(0.1, 2.0)?, uncertain.new(0.2, 1.0)?]
+  let f = science.weighted_line([1.0e12, 1.0e12 + 1.0, 1.0e12 + 2.0], y)?
+  assert f.fit.rms < 1.0e-12 && f.chi_square < 1.0e-24
+  Ok(())
+}
+
 @test fn unequal_precision() -> Result[Unit, String] {
   let y = [uncertain.new(1.0, 1.0)?, uncertain.new(12.0, 2.0)?, uncertain.new(5.0, 1.0)?]
   let f = science.weighted_line([0.0, 1.0, 2.0], y)?

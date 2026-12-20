@@ -54,43 +54,19 @@ pub struct WeightedLine {
 
 /// Independent, known standard uncertainties in y. Keep relative weights <= 1.
 pub fn weighted_line(x: Array[F64], measurements: Array[uncertain.Uncertain]) -> Result[WeightedLine, String] {
-  if x.len() != measurements.len() || x.len() < 2 {
-    return Err("expected at least two pairs")
-  }
-  if x.iter().all(fn(v: F64) { v == x[0] }) {
-    return Err("invalid coordinate range")
-  }
-  let mut smallest = measurements[0].sigma
-  for m in measurements {
-    if m.sigma <= 0.0 {
-      return Err("expected positive standard uncertainties")
-    }
-    if m.sigma < smallest { smallest = m.sigma }
-  }
-  let scale = smallest
   let y = measurements.iter().map(fn(m: uncertain.Uncertain) { m.value }).collect()
-  let weights = measurements.iter().map(fn(m: uncertain.Uncertain) {
-    let w = scale / m.sigma
+  let sigma = measurements.iter().map(fn(m: uncertain.Uncertain) { m.sigma }).collect()
+  let r = stats.weighted_linregress(x, y, sigma)?
+  // Evaluate fitted values and residuals around the weighted center to avoid
+  // cancellation between a large intercept and slope * x.
+  let mut smallest = sigma[0]
+  for s in sigma { smallest = smallest.min(s) }
+  let scale = smallest
+  let weights = sigma.iter().map(fn(s: F64) {
+    let w = scale / s
     w * w
   }).collect()
   let total = numeric.compensated_sum(weights)?
-  let mx = numeric.dot(x, weights)? / total
-  let my = numeric.dot(y, weights)? / total
-  let dx = x.iter().map(fn(v: F64) { v - mx }).collect()
-  let dy = y.iter().map(fn(v: F64) { v - my }).collect()
-  let wx = (0..<x.len()).map(fn(i: Int) { weights[i] * dx[i] }).collect()
-  let xx = numeric.dot(wx, dx)?
-  if xx <= 0.0 {
-    return Err("singular weighted design")
-  }
-  let slope = numeric.dot(wx, dy)? / xx
-  let fit = report(x, y, slope, mx, my)?
-  let z = (0..<x.len()).map(fn(i: Int) { fit.residuals[i] / measurements[i].sigma }).collect()
-  let se = scale / xx.sqrt()
-  let ie = (scale / total.sqrt()).hypot(mx * se)
-  let cov = -(mx * se) * se
-  if !se.is_finite() || !ie.is_finite() || !cov.is_finite() {
-    return Err("non-finite covariance")
-  }
-  Ok(WeightedLine { fit: fit, slope_error: se, intercept_error: ie, covariance: cov, chi_square: numeric.dot(z, z)? })
+  let fit = report(x, y, r.slope, numeric.dot(x, weights)? / total, numeric.dot(y, weights)? / total)?
+  Ok(WeightedLine { fit: fit, slope_error: r.slope_error, intercept_error: r.intercept_error, covariance: r.covariance, chi_square: r.chi_square })
 }

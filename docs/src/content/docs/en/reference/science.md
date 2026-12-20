@@ -7,41 +7,7 @@ description: science · Public constants, types and functions.
 
 ## `science.autodiff`
 
-### `Dual`
-
-Value and tangent for a single forward-mode sweep.
-
-```shiki
-pub struct Dual { pub val: F64, pub der: F64 }
-```
-
-### `forward_diff`
-
-```shiki
-pub fn forward_diff(f: fn(Dual) -> Dual, x: F64) -> (F64, F64)
-```
-
-### `jvp`
-
-```shiki
-pub fn jvp(f: fn(Array[Dual]) -> Array[Dual], x: Array[F64], v: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
-```
-
-### `forward_jacobian`
-
-```shiki
-pub fn forward_jacobian(f: fn(Array[Dual]) -> Array[Dual], x: Array[F64]) -> Result[(Array[F64], linalg.Matrix), String]
-```
-
-### `forward_gradient`
-
-```shiki
-pub fn forward_gradient(f: fn(Array[Dual]) -> Dual, x: Array[F64]) -> Result[(F64, Array[F64]), String]
-```
-
 ### `reverse_gradient`
-
-Reverse mode is recorded by Shiki. Supply the ordinary scalar loss.
 
 ```shiki
 pub fn reverse_gradient(f: fn(Array[F64]) -> F64, x: Array[F64]) -> Result[(F64, Array[F64]), String]
@@ -58,137 +24,14 @@ pub fn vjp(f: fn(Array[F64]) -> Array[F64], x: Array[F64], v: Array[F64]) -> Res
 Assemble columns from Shiki Hessian-vector products.
 
 ```shiki
-pub fn hessian(f: fn(Array[F64]) -> F64, x: Array[F64]) -> Result[linalg.Matrix, String]
-```
-
-### `graph_color_columns`
-
-Color columns so that no two entries in a row share a seed.
-
-```shiki
-pub fn graph_color_columns(n: Int, pattern: Array[Array[Int]]) -> Result[(Int, Array[Int]), String]
-```
-
-### `sparse_jacobian`
-
-The caller must provide all possible nonzero column indices per row.
-
-```shiki
-pub fn sparse_jacobian(f: fn(Array[Dual]) -> Array[Dual], x: Array[F64], pattern: Array[Array[Int]]) -> Result[(Array[F64], sparse.CSR), String]
-```
-
-## `science.autodiff.Dual`
-
-### `new`
-
-```shiki
-pub fn new(x: F64, dx: F64) -> Self
-```
-
-### `const_val`
-
-```shiki
-pub fn const_val(x: F64) -> Self
-```
-
-### `var_val`
-
-```shiki
-pub fn var_val(x: F64) -> Self
-```
-
-### `add`
-
-```shiki
-pub fn add(self: Self, b: Self) -> Self
-```
-
-### `sub`
-
-```shiki
-pub fn sub(self: Self, b: Self) -> Self
-```
-
-### `scale`
-
-```shiki
-pub fn scale(self: Self, k: F64) -> Self
-```
-
-### `mul`
-
-```shiki
-pub fn mul(self: Self, b: Self) -> Self
-```
-
-### `div`
-
-```shiki
-pub fn div(self: Self, b: Self) -> Self
-```
-
-### `sin`
-
-```shiki
-pub fn sin(self: Self) -> Self
-```
-
-### `cos`
-
-```shiki
-pub fn cos(self: Self) -> Self
-```
-
-### `tan`
-
-```shiki
-pub fn tan(self: Self) -> Self
-```
-
-### `tanh`
-
-```shiki
-pub fn tanh(self: Self) -> Self
-```
-
-### `exp`
-
-```shiki
-pub fn exp(self: Self) -> Self
-```
-
-### `ln`
-
-```shiki
-pub fn ln(self: Self) -> Self
-```
-
-### `sqrt`
-
-```shiki
-pub fn sqrt(self: Self) -> Self
-```
-
-### `pow_const`
-
-```shiki
-pub fn pow_const(self: Self, p: F64) -> Self
-```
-
-## `science.banded`
-
-### `solve_pentadiagonal`
-
-Solve a symmetric positive definite pentadiagonal system by banded Cholesky.
-first[i] = A[i+1,i], second[i] = A[i+2,i]. Reuse the three bands for L.
-
-```shiki
-pub fn solve_pentadiagonal(diagonal: Array[F64], first: Array[F64], second: Array[F64], rhs: Array[F64]) -> Result[Array[F64], String]
+pub fn hessian(f: fn(Array[F64]) -> F64, x: Array[F64]) -> Result[std.linalg.Matrix, String]
 ```
 
 ## `science.bayes`
 
 ### `SparseGaussianProcess`
+
+Sparse GP with explicit or k-means inducing points.
 
 ```shiki
 pub struct SparseGaussianProcess {
@@ -196,33 +39,11 @@ pub struct SparseGaussianProcess {
 }
 ```
 
-### `pareto_indices`
-
-Return indices in input order, retaining tied nondominated points.
-
-```shiki
-pub fn pareto_indices(values: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String]
-```
-
-### `pareto_front`
-
-```shiki
-pub fn pareto_front(x: Array[Array[F64]], y: Array[Array[F64]]) -> Result[(Array[Array[F64]], Array[Array[F64]]), String]
-```
-
-### `hypervolume_2d`
-
-Exact union of dominated rectangles for two minimized objectives.
-
-```shiki
-pub fn hypervolume_2d(values: Array[Array[F64]], reference: Array[F64]) -> Result[F64, String]
-```
-
 ## `science.bayes.SparseGaussianProcess`
 
 ### `fit`
 
-DTC approximation in whitened inducing coordinates. Noise is the observation variance.
+Noise is the observation variance.
 
 ```shiki
 pub fn fit(x: Array[Array[F64]], y: Array[F64], inducing: Array[Array[F64]], kernel: std.gp.Kernel, noise: F64) -> Result[Self, String]
@@ -318,8 +139,6 @@ pub fn approx_eq(a: Complex[F64], b: Complex[F64], rtol: F64, atol: F64) -> Bool
 
 ### `sqrt`
 
-Principal square root, avoiding cancellation and overflow in |z| + |x|.
-
 ```shiki
 pub fn sqrt(z: Complex[F64]) -> Complex[F64]
 ```
@@ -404,46 +223,6 @@ pub fn atan(z: Complex[F64]) -> Complex[F64]
 
 ## `science.fft`
 
-### `FftPlan`
-
-Immutable transform size. The runtime owns twiddle tables and work buffers.
-
-```shiki
-pub struct FftPlan { pub length: Int, invariant length > 0 && length <= 65536 }
-```
-
-### `fft`
-
-Use the native Shiki transforms along each axis. The last axis is contiguous.
-
-```shiki
-pub fn fft(x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
-```
-
-### `ifft`
-
-```shiki
-pub fn ifft(x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
-```
-
-### `rfft`
-
-```shiki
-pub fn rfft(x: Array[F64]) -> Result[Array[Complex[F64]], String]
-```
-
-### `irfft`
-
-```shiki
-pub fn irfft(x: Array[Complex[F64]], n: Int) -> Result[Array[F64], String]
-```
-
-### `next_pow2`
-
-```shiki
-pub fn next_pow2(n: Int) -> Result[Int, String]
-```
-
 ### `fft_shift`
 
 ```shiki
@@ -466,159 +245,6 @@ pub fn fft_freq(n: Int, d: F64) -> Result[Array[F64], String]
 
 ```shiki
 pub fn rfft_freq(n: Int, d: F64) -> Result[Array[F64], String]
-```
-
-### `hilbert`
-
-```shiki
-pub fn hilbert(x: Array[F64]) -> Result[Array[Complex[F64]], String]
-```
-
-### `fft2`
-
-```shiki
-pub fn fft2(x: Array[Array[Complex[F64]]]) -> Result[Array[Array[Complex[F64]]], String]
-```
-
-### `ifft2`
-
-```shiki
-pub fn ifft2(x: Array[Array[Complex[F64]]]) -> Result[Array[Array[Complex[F64]]], String]
-```
-
-### `fft3`
-
-```shiki
-pub fn fft3(x: Array[Array[Array[Complex[F64]]]]) -> Result[Array[Array[Array[Complex[F64]]]], String]
-```
-
-### `ifft3`
-
-```shiki
-pub fn ifft3(x: Array[Array[Array[Complex[F64]]]]) -> Result[Array[Array[Array[Complex[F64]]]], String]
-```
-
-### `rfft2`
-
-```shiki
-pub fn rfft2(x: Array[Array[F64]]) -> Result[Array[Array[Complex[F64]]], String]
-```
-
-### `irfft2`
-
-```shiki
-pub fn irfft2(x: Array[Array[Complex[F64]]], n: Int) -> Result[Array[Array[F64]], String]
-```
-
-### `dct`
-
-Type II cosine transform using the even extension and a half-sample phase.
-
-```shiki
-pub fn dct(x: Array[F64], ortho: Bool) -> Result[Array[F64], String]
-```
-
-### `idct`
-
-```shiki
-pub fn idct(y: Array[F64], ortho: Bool) -> Result[Array[F64], String]
-```
-
-### `dst`
-
-```shiki
-pub fn dst(x: Array[F64], ortho: Bool) -> Result[Array[F64], String]
-```
-
-### `idst`
-
-```shiki
-pub fn idst(y: Array[F64], ortho: Bool) -> Result[Array[F64], String]
-```
-
-### `kramers_kronig`
-
-Finite-window principal value integral. Subtract the pole before quadrature.
-
-```shiki
-pub fn kramers_kronig(x: Array[F64], imaginary: Array[F64], offset: F64) -> Result[Array[F64], String]
-```
-
-### `rfft3`
-
-```shiki
-pub fn rfft3(x: Array[Array[Array[F64]]]) -> Result[Array[Array[Array[Complex[F64]]]], String]
-```
-
-### `irfft3`
-
-```shiki
-pub fn irfft3(x: Array[Array[Array[Complex[F64]]]], n: Int) -> Result[Array[Array[Array[F64]]], String]
-```
-
-### `fft_split`
-
-```shiki
-pub fn fft_split(re: Array[F64], im: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
-```
-
-### `ifft_split`
-
-```shiki
-pub fn ifft_split(re: Array[F64], im: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
-```
-
-### `rfft_split`
-
-```shiki
-pub fn rfft_split(x: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
-```
-
-### `irfft_split`
-
-```shiki
-pub fn irfft_split(re: Array[F64], im: Array[F64], n: Int) -> Result[Array[F64], String]
-```
-
-### `kaiser_window`
-
-```shiki
-pub fn kaiser_window(n: Int, beta: F64) -> Result[Array[F64], String]
-```
-
-### `czt`
-
-Chirp Z transform along z[k] = a / w^k. Use a Bluestein convolution
-so that zoomed spectra also use the built-in FFT kernel.
-
-```shiki
-pub fn czt(x: Array[Complex[F64]], m: Int, w: Complex[F64], a: Complex[F64]) -> Result[Array[Complex[F64]], String]
-```
-
-## `science.fft.FftPlan`
-
-### `new`
-
-```shiki
-pub fn new(n: Int) -> Result[Self, String]
-```
-
-### `forward`
-
-```shiki
-pub fn forward(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
-```
-
-### `inverse`
-
-```shiki
-pub fn inverse(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
-```
-
-### `transform_split`
-
-```shiki
-pub fn transform_split(self: Self, re: Array[F64], im: Array[F64], inverse: Bool) -> Result[(Array[F64], Array[F64]), String]
 ```
 
 ## `science.fit`
@@ -662,46 +288,10 @@ pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String]
 Independent, known standard uncertainties in y. Keep relative weights <= 1.
 
 ```shiki
-pub fn weighted_line(x: Array[F64], measurements: Array[uncertain.Uncertain]) -> Result[WeightedLine, String]
+pub fn weighted_line(x: Array[F64], measurements: Array[std.uncertain.Uncertain]) -> Result[WeightedLine, String]
 ```
 
 ## `science.geometry`
-
-### `Transform3D`
-
-```shiki
-pub struct Transform3D { pub rotation: std.geometry.Quaternion, pub translation: std.geometry.Vec3 }
-```
-
-### `spherical_to_cartesian`
-
-```shiki
-pub fn spherical_to_cartesian(radius: F64, theta: F64, phi: F64) -> std.geometry.Vec3
-```
-
-### `cartesian_to_spherical`
-
-```shiki
-pub fn cartesian_to_spherical(v: std.geometry.Vec3) -> (F64, F64, F64)
-```
-
-### `cylindrical_to_cartesian`
-
-```shiki
-pub fn cylindrical_to_cartesian(rho: F64, phi: F64, z: F64) -> std.geometry.Vec3
-```
-
-### `cartesian_to_cylindrical`
-
-```shiki
-pub fn cartesian_to_cylindrical(v: std.geometry.Vec3) -> (F64, F64, F64)
-```
-
-### `quaternion`
-
-```shiki
-pub fn quaternion(w: F64, x: F64, y: F64, z: F64) -> std.geometry.Quaternion
-```
 
 ### `identity`
 
@@ -715,126 +305,15 @@ pub fn identity() -> std.geometry.Quaternion
 pub fn inv(q: std.geometry.Quaternion) -> Result[std.geometry.Quaternion, String]
 ```
 
-### `from_euler_zyx`
-
-```shiki
-pub fn from_euler_zyx(yaw: F64, pitch: F64, roll: F64) -> std.geometry.Quaternion
-```
-
-### `to_rotation_matrix`
-
-```shiki
-pub fn to_rotation_matrix(q: std.geometry.Quaternion) -> Result[matrix.Mat3, String]
-```
-
-### `from_rotation_matrix`
-
-```shiki
-pub fn from_rotation_matrix(r: matrix.Mat3) -> Result[std.geometry.Quaternion, String]
-```
-
-### `rodrigues_rotation`
-
-```shiki
-pub fn rodrigues_rotation(axis: std.geometry.Vec3, angle: F64) -> Result[matrix.Mat3, String]
-```
-
-### `slerp`
-
-```shiki
-pub fn slerp(start: std.geometry.Quaternion, end: std.geometry.Quaternion, t: F64) -> Result[std.geometry.Quaternion, String]
-```
-
-## `science.geometry.Transform3D`
-
-### `identity`
-
-```shiki
-pub fn identity() -> Self
-```
-
-### `from_rotation_translation`
-
-```shiki
-pub fn from_rotation_translation(q: std.geometry.Quaternion, t: std.geometry.Vec3) -> Result[Self, String]
-```
-
-### `apply`
-
-```shiki
-pub fn apply(self: Self, v: std.geometry.Vec3) -> Result[std.geometry.Vec3, String]
-```
-
-### `compose`
-
-Apply b first, then self.
-
-```shiki
-pub fn compose(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `inverse`
-
-```shiki
-pub fn inverse(self: Self) -> Result[Self, String]
-```
-
 ## `science.graph`
-
-### `AssignmentResult`
-
-```shiki
-pub struct AssignmentResult {
-  pub row_ind: Array[Int],
-  pub col_ind: Array[Int],
-  pub total_cost: F64,
-}
-```
-
-### `astar`
-
-A* with reopening. The heuristic must be admissible, nonnegative and zero at the goal.
-
-```shiki
-pub fn astar(g: graphs.Graph, start: Int, goal: Int, heuristic: fn(Int) -> F64) -> Result[Option[(F64, Array[Int])], String]
-```
 
 ### `minimum_spanning_tree`
 
 ```shiki
-pub fn minimum_spanning_tree(g: graphs.Graph) -> Result[(F64, Array[graphs.Edge]), String]
-```
-
-### `linear_sum_assignment`
-
-Rectangular Hungarian algorithm. Return the smaller dimension's worth of
-matches, with indices in the original orientation and in increasing row order.
-
-```shiki
-pub fn linear_sum_assignment(cost: linalg.Matrix, maximize: Bool) -> Result[AssignmentResult, String]
+pub fn minimum_spanning_tree(g: std.graph.Graph) -> Result[(F64, Array[std.graph.Edge]), String]
 ```
 
 ## `science.integrate`
-
-### `Rule`
-
-```shiki
-pub struct Rule {
-  pub nodes: Array[F64],
-  pub weights: Array[F64],
-}
-```
-
-### `LebedevPoint`
-
-```shiki
-pub struct LebedevPoint {
-  pub x: F64,
-  pub y: F64,
-  pub z: F64,
-  pub weight: F64,
-}
-```
 
 ### `simpson_fn`
 
@@ -844,108 +323,11 @@ pub fn simpson_fn(f: fn(F64) -> F64, a: F64, b: F64, n: Int) -> Result[F64, Stri
 
 ### `simpson`
 
-Integrate tabulated samples on a strictly monotone, possibly irregular grid.
-The final unpaired interval uses the quadratic through the last three points.
-
 ```shiki
 pub fn simpson(y: Array[F64], x: Array[F64]) -> Result[F64, String]
 ```
 
-### `gauss_legendre_nodes`
-
-```shiki
-pub fn gauss_legendre_nodes(n: Int) -> Result[Rule, String]
-```
-
-### `gauss_hermite_nodes`
-
-```shiki
-pub fn gauss_hermite_nodes(n: Int) -> Result[Rule, String]
-```
-
-### `gauss_laguerre_nodes`
-
-```shiki
-pub fn gauss_laguerre_nodes(n: Int, alpha: F64) -> Result[Rule, String]
-```
-
-### `clenshaw_curtis_nodes`
-
-```shiki
-pub fn clenshaw_curtis_nodes(n: Int) -> Result[Rule, String]
-```
-
-### `gauss_legendre`
-
-```shiki
-pub fn gauss_legendre(f: fn(F64) -> F64, a: F64, b: F64, n: Int) -> Result[F64, String]
-```
-
-### `gauss_hermite`
-
-```shiki
-pub fn gauss_hermite(f: fn(F64) -> F64, n: Int) -> Result[F64, String]
-```
-
-### `gauss_laguerre`
-
-```shiki
-pub fn gauss_laguerre(f: fn(F64) -> F64, n: Int, alpha: F64) -> Result[F64, String]
-```
-
-### `clenshaw_curtis`
-
-```shiki
-pub fn clenshaw_curtis(f: fn(F64) -> F64, a: F64, b: F64, n: Int) -> Result[F64, String]
-```
-
-### `dblquad`
-
-```shiki
-pub fn dblquad(f: fn(F64, F64) -> F64, ax: F64, bx: F64, ay: F64, by: F64, n: Int) -> Result[F64, String]
-```
-
-### `lebedev_grid`
-
-```shiki
-pub fn lebedev_grid(count: Int) -> Result[Array[LebedevPoint], String]
-```
-
-### `integrate_sphere_lebedev`
-
-```shiki
-pub fn integrate_sphere_lebedev(f: fn(F64, F64, F64) -> F64, count: Int) -> Result[F64, String]
-```
-
-## `science.integrate.Rule`
-
-### `apply`
-
-```shiki
-pub fn apply(self: Self, f: fn(F64) -> F64) -> Result[F64, String]
-```
-
-### `interval`
-
-```shiki
-pub fn interval(self: Self, f: fn(F64) -> F64, a: F64, b: F64) -> Result[F64, String]
-```
-
 ## `science.interpolate`
-
-### `bspline_basis_row`
-
-Cox–de Boor basis on [0, 1] with open uniform knots.
-
-```shiki
-pub fn bspline_basis_row(u: F64, m: Int, degree: Int) -> Result[Array[F64], String]
-```
-
-### `bspline_basis_matrix`
-
-```shiki
-pub fn bspline_basis_matrix(x: Array[F64], m: Int, degree: Int) -> Result[linalg.Matrix, String]
-```
 
 ### `interp1d_linear_array`
 
@@ -953,72 +335,12 @@ pub fn bspline_basis_matrix(x: Array[F64], m: Int, degree: Int) -> Result[linalg
 pub fn interp1d_linear_array(x: Array[F64], y: Array[F64], points: Array[F64]) -> Result[Array[F64], String]
 ```
 
-## `science.io`
-
-### `parse_xy_columns`
-
-```shiki
-pub fn parse_xy_columns(text: String, x_col: Int, y_col: Int) -> Result[(Array[F64], Array[F64]), String]
-```
-
-### `parse_numeric_columns`
-
-Return the most frequent complete row width as column-major data.
-
-```shiki
-pub fn parse_numeric_columns(text: String, min_cols: Int) -> Result[Array[Array[F64]], String]
-```
-
 ## `science.least_squares`
-
-### `Parameter`
-
-```shiki
-pub struct Parameter {
-  pub initial: F64,
-  pub lower: F64,
-  pub upper: F64,
-  invariant lower.is_finite() && upper.is_finite() && lower < upper && lower <= initial && initial <= upper
-}
-```
-
-### `LeastSquaresResult`
-
-```shiki
-pub struct LeastSquaresResult {
-  pub values: Array[F64],
-  pub residuals: Array[F64],
-  pub cost: F64,
-  pub iterations: Int,
-  pub evaluations: Int,
-  pub converged: Bool,
-  pub standard_errors: Option[Array[F64]],
-}
-```
-
-### `NnlsResult`
-
-```shiki
-pub struct NnlsResult { pub x: Array[F64], pub residual_norm: F64, pub iterations: Int }
-```
 
 ### `levenberg_marquardt`
 
-Box-constrained Levenberg–Marquardt with finite differences. Solve the
-augmented system by QR, scaling the damping by column norms. Cost is
-one half the residual sum of squares. Check converged before using a fit.
-
 ```shiki
-pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String], params: Array[Parameter], max_iter: Int, max_eval: Int) -> Result[LeastSquaresResult, String]
-```
-
-### `nnls`
-
-Lawson–Hanson active-set method with optional unrestricted columns.
-A passive subproblem must have full column rank.
-
-```shiki
-pub fn nnls(matrix: linalg.Matrix, b: Array[F64], free: Array[Int]) -> Result[NnlsResult, String]
+pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String], params: Array[std.numeric.Parameter], max_iter: Int, max_eval: Int) -> Result[std.numeric.LeastSquaresResult, String]
 ```
 
 ## `science`
@@ -1031,97 +353,7 @@ Version of the Shiki package.
 pub fn version() -> String
 ```
 
-## `science.linalg`
-
-### `solve_matrix`
-
-Reuse a single LU factorization for all columns of b.
-
-```shiki
-pub fn solve_matrix(a: std.linalg.Matrix, b: std.linalg.Matrix) -> Result[std.linalg.Matrix, String]
-```
-
-### `expm`
-
-Matrix exponential by scaling, a convergent Taylor series and squaring.
-
-```shiki
-pub fn expm(a: std.linalg.Matrix) -> Result[std.linalg.Matrix, String]
-```
-
-### `polar`
-
-```shiki
-pub fn polar(a: std.linalg.Matrix) -> Result[(std.linalg.Matrix, std.linalg.Matrix), String]
-```
-
-### `solve_complex_matrix`
-
-```shiki
-pub fn solve_complex_matrix(a: science.matrix.ComplexMatrix, b: science.matrix.ComplexMatrix) -> Result[science.matrix.ComplexMatrix, String]
-```
-
-### `solve_complex`
-
-```shiki
-pub fn solve_complex(a: science.matrix.ComplexMatrix, b: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
-```
-
-### `inv_complex`
-
-```shiki
-pub fn inv_complex(a: science.matrix.ComplexMatrix) -> Result[science.matrix.ComplexMatrix, String]
-```
-
-### `pinv_complex`
-
-```shiki
-pub fn pinv_complex(a: science.matrix.ComplexMatrix, rcond: F64) -> Result[science.matrix.ComplexMatrix, String]
-```
-
-### `lstsq_complex`
-
-```shiki
-pub fn lstsq_complex(a: science.matrix.ComplexMatrix, b: Array[Complex[F64]], rcond: F64) -> Result[Array[Complex[F64]], String]
-```
-
-### `polar_complex`
-
-```shiki
-pub fn polar_complex(a: science.matrix.ComplexMatrix) -> Result[(science.matrix.ComplexMatrix, science.matrix.ComplexMatrix), String]
-```
-
-### `cholesky_complex`
-
-```shiki
-pub fn cholesky_complex(a: science.matrix.ComplexMatrix) -> Result[science.matrix.ComplexMatrix, String]
-```
-
-### `det_complex`
-
-```shiki
-pub fn det_complex(a: science.matrix.ComplexMatrix) -> Result[Complex[F64], String]
-```
-
 ## `science.matrix`
-
-### `Mat3`
-
-```shiki
-pub struct Mat3 {
-  pub a: vector.Vec3,
-  pub b: vector.Vec3,
-  pub c: vector.Vec3,
-}
-```
-
-### `ComplexMatrix`
-
-```shiki
-pub struct ComplexMatrix {
-  /* private fields */
-}
-```
 
 ### `MatrixView`
 
@@ -1134,55 +366,55 @@ pub struct MatrixView { /* private fields */ }
 ### `shape`
 
 ```shiki
-pub fn shape(a: linalg.Matrix) -> (Int, Int)
+pub fn shape(a: std.linalg.Matrix) -> (Int, Int)
 ```
 
 ### `from_fn`
 
 ```shiki
-pub fn from_fn(rows: Int, cols: Int, f: fn(Int, Int) -> F64) -> Result[linalg.Matrix, String]
+pub fn from_fn(rows: Int, cols: Int, f: fn(Int, Int) -> F64) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `ones`
 
 ```shiki
-pub fn ones(rows: Int, cols: Int) -> Result[linalg.Matrix, String]
+pub fn ones(rows: Int, cols: Int) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `with_set`
 
 ```shiki
-pub fn with_set(a: linalg.Matrix, i: Int, j: Int, v: F64) -> Result[linalg.Matrix, String]
+pub fn with_set(a: std.linalg.Matrix, i: Int, j: Int, v: F64) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `approx_eq`
 
 ```shiki
-pub fn approx_eq(a: linalg.Matrix, b: linalg.Matrix, rtol: F64, atol: F64) -> Bool
+pub fn approx_eq(a: std.linalg.Matrix, b: std.linalg.Matrix, rtol: F64, atol: F64) -> Bool
 ```
 
 ### `is_symmetric`
 
 ```shiki
-pub fn is_symmetric(a: linalg.Matrix, rtol: F64, atol: F64) -> Result[Bool, String]
+pub fn is_symmetric(a: std.linalg.Matrix, rtol: F64, atol: F64) -> Result[Bool, String]
 ```
 
 ### `norm_inf`
 
 ```shiki
-pub fn norm_inf(a: linalg.Matrix) -> F64
+pub fn norm_inf(a: std.linalg.Matrix) -> F64
 ```
 
 ### `norm_1`
 
 ```shiki
-pub fn norm_1(a: linalg.Matrix) -> F64
+pub fn norm_1(a: std.linalg.Matrix) -> F64
 ```
 
 ### `view`
 
 ```shiki
-pub fn view(a: linalg.Matrix, i: Int, j: Int, rows: Int, cols: Int) -> Result[MatrixView, String]
+pub fn view(a: std.linalg.Matrix, i: Int, j: Int, rows: Int, cols: Int) -> Result[MatrixView, String]
 ```
 
 ### `dgemm`
@@ -1190,7 +422,7 @@ pub fn view(a: linalg.Matrix, i: Int, j: Int, rows: Int, cols: Int) -> Result[Ma
 Compute α A B + β C, returning a new value.
 
 ```shiki
-pub fn dgemm(alpha: F64, a: linalg.Matrix, b: linalg.Matrix, beta: F64, c: linalg.Matrix) -> Result[linalg.Matrix, String]
+pub fn dgemm(alpha: F64, a: std.linalg.Matrix, b: std.linalg.Matrix, beta: F64, c: std.linalg.Matrix) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `dgemm_pure_offset`
@@ -1211,274 +443,6 @@ pub fn dgemm_raw(m: Int, n: Int, k: Int, alpha: F64, a: Array[F64], b: Array[F64
 
 ```shiki
 pub fn mat_mul_accum_raw(a: Array[F64], b: Array[F64], c: Array[F64], m: Int, k: Int, n: Int) -> Result[Array[F64], String]
-```
-
-## `science.matrix.ComplexMatrix`
-
-### `from_rows`
-
-```shiki
-pub fn from_rows(rows: Array[Array[Complex[F64]]]) -> Result[Self, String]
-```
-
-### `from_real`
-
-```shiki
-pub fn from_real(x: linalg.Matrix) -> Self
-```
-
-### `from_real_imag`
-
-```shiki
-pub fn from_real_imag(re: linalg.Matrix, im: linalg.Matrix) -> Result[Self, String]
-```
-
-### `identity`
-
-```shiki
-pub fn identity(n: Int) -> Result[Self, String]
-```
-
-### `zeros`
-
-```shiki
-pub fn zeros(m: Int, n: Int) -> Result[Self, String]
-```
-
-### `rows`
-
-```shiki
-pub fn rows(self: Self) -> Int
-```
-
-### `cols`
-
-```shiki
-pub fn cols(self: Self) -> Int
-```
-
-### `raw_re`
-
-```shiki
-pub fn raw_re(self: Self) -> Array[F64]
-```
-
-### `raw_im`
-
-```shiki
-pub fn raw_im(self: Self) -> Array[F64]
-```
-
-### `real_part`
-
-```shiki
-pub fn real_part(self: Self) -> Result[linalg.Matrix, String]
-```
-
-### `imag_part`
-
-```shiki
-pub fn imag_part(self: Self) -> Result[linalg.Matrix, String]
-```
-
-### `get`
-
-```shiki
-pub fn get(self: Self, i: Int, j: Int) -> Option[Complex[F64]]
-```
-
-### `with_set`
-
-```shiki
-pub fn with_set(self: Self, i: Int, j: Int, x: Complex[F64]) -> Result[Self, String]
-```
-
-### `transpose`
-
-```shiki
-pub fn transpose(self: Self) -> Self
-```
-
-### `conj`
-
-```shiki
-pub fn conj(self: Self) -> Self
-```
-
-### `adjoint`
-
-```shiki
-pub fn adjoint(self: Self) -> Self
-```
-
-### `is_hermitian`
-
-```shiki
-pub fn is_hermitian(self: Self, tol: F64) -> Bool
-```
-
-### `add`
-
-```shiki
-pub fn add(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `sub`
-
-```shiki
-pub fn sub(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `scale`
-
-```shiki
-pub fn scale(self: Self, k: Complex[F64]) -> Self
-```
-
-### `scale_real`
-
-```shiki
-pub fn scale_real(self: Self, k: F64) -> Self
-```
-
-### `trace`
-
-```shiki
-pub fn trace(self: Self) -> Result[Complex[F64], String]
-```
-
-### `frobenius_norm`
-
-```shiki
-pub fn frobenius_norm(self: Self) -> F64
-```
-
-### `mat_vec`
-
-```shiki
-pub fn mat_vec(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String]
-```
-
-### `mat_mul`
-
-```shiki
-pub fn mat_mul(self: Self, b: Self) -> Result[Self, String]
-```
-
-## `science.matrix.Mat3`
-
-### `from_rows`
-
-```shiki
-pub fn from_rows(a: vector.Vec3, b: vector.Vec3, c: vector.Vec3) -> Self
-```
-
-### `new`
-
-```shiki
-pub fn new(a: F64, b: F64, c: F64, d: F64, e: F64, f: F64, g: F64, h: F64, i: F64) -> Self
-```
-
-### `diag`
-
-```shiki
-pub fn diag(x: F64, y: F64, z: F64) -> Self
-```
-
-### `zero`
-
-```shiki
-pub fn zero() -> Self
-```
-
-### `identity`
-
-```shiki
-pub fn identity() -> Self
-```
-
-### `from_cols`
-
-```shiki
-pub fn from_cols(a: vector.Vec3, b: vector.Vec3, c: vector.Vec3) -> Self
-```
-
-### `transpose`
-
-```shiki
-pub fn transpose(self: Self) -> Self
-```
-
-### `to_matrix`
-
-```shiki
-pub fn to_matrix(self: Self) -> Result[linalg.Matrix, String]
-```
-
-### `row`
-
-```shiki
-pub fn row(self: Self, i: Int) -> Option[vector.Vec3]
-```
-
-### `col`
-
-```shiki
-pub fn col(self: Self, i: Int) -> Option[vector.Vec3]
-```
-
-### `trace`
-
-```shiki
-pub fn trace(self: Self) -> F64
-```
-
-### `det`
-
-```shiki
-pub fn det(self: Self) -> F64
-```
-
-### `frobenius_norm`
-
-```shiki
-pub fn frobenius_norm(self: Self) -> F64
-```
-
-### `scale`
-
-```shiki
-pub fn scale(self: Self, k: F64) -> Self
-```
-
-### `mul_vec3`
-
-```shiki
-pub fn mul_vec3(self: Self, v: vector.Vec3) -> vector.Vec3
-```
-
-### `mul`
-
-```shiki
-pub fn mul(self: Self, b: Self) -> Self
-```
-
-### `inv`
-
-```shiki
-pub fn inv(self: Self) -> Result[Self, String]
-```
-
-### `solve`
-
-```shiki
-pub fn solve(self: Self, v: vector.Vec3) -> Result[vector.Vec3, String]
-```
-
-### `approx_eq`
-
-```shiki
-pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
 ```
 
 ## `science.matrix.MatrixView`
@@ -1510,7 +474,7 @@ pub fn subview(self: Self, r: Int, c: Int, rows: Int, cols: Int) -> Result[Self,
 ### `to_matrix`
 
 ```shiki
-pub fn to_matrix(self: Self) -> Result[linalg.Matrix, String]
+pub fn to_matrix(self: Self) -> Result[std.linalg.Matrix, String]
 ```
 
 ## `science.numeric`
@@ -1783,74 +747,6 @@ pub fn take(self: Self, n: Int) -> Result[(Array[Array[F64]], Self), String]
 
 ## `science.signal`
 
-### `Baseline`
-
-```shiki
-pub struct Baseline {
-  pub background: Array[F64],
-  pub corrected: Array[F64],
-}
-```
-
-### `HalfHeight`
-
-```shiki
-pub struct HalfHeight {
-  pub left: F64,
-  pub right: F64,
-  pub width: F64,
-}
-```
-
-### `ConnectedComponents2D`
-
-```shiki
-pub struct ConnectedComponents2D {
-  pub labels: Array[Int], pub num_components: Int, pub areas: Array[Int],
-}
-```
-
-### `snip`
-
-Decreasing-window SNIP for evenly spaced samples, without the LLS transform.
-
-```shiki
-pub fn snip(y: Array[F64], half_window: Int) -> Result[Baseline, String]
-```
-
-### `snip_with`
-
-SNIP with selectable window order and log-log-square-root count transform.
-
-```shiki
-pub fn snip_with(y: Array[F64], half_window: Int, decreasing: Bool, lls: Bool) -> Result[Baseline, String]
-```
-
-### `fwhm`
-
-First half-height crossings on each side of a baseline-corrected maximum.
-
-```shiki
-pub fn fwhm(x: Array[F64], y: Array[F64], peak: Int) -> Result[HalfHeight, String]
-```
-
-### `asls`
-
-Asymmetric least squares with a second-difference penalty on a uniform grid.
-Each row [1,-2,1] of D contributes one 3x3 block to lambda DᵀD.
-
-```shiki
-pub fn asls(y: Array[F64], lambda: F64, p: F64, max_iterations: Int) -> Result[Baseline, String]
-```
-
-### `connected_components2d`
-
-Labels start at one in row-major discovery order. Background has label zero.
-
-```shiki
-pub fn connected_components2d(mask: Array[Bool], rows: Int, cols: Int, connectivity8: Bool) -> Result[ConnectedComponents2D, String]
-```
-
 ### `erode2d`
 
 ```shiki
@@ -1875,222 +771,27 @@ pub fn opening2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Arr
 pub fn closing2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String]
 ```
 
-### `otsu_threshold`
-
-Maximize between-class variance, taking the center of a flat maximum.
+### `snip_with`
 
 ```shiki
-pub fn otsu_threshold(data: Array[F64], bins: Int) -> Result[F64, String]
+pub fn snip_with(y: Array[F64], half_window: Int, decreasing: Bool, lls: Bool) -> Result[std.signal.Baseline, String]
 ```
 
-### `gaussian_filter1d`
+### `asls`
 
 ```shiki
-pub fn gaussian_filter1d(data: Array[F64], sigma: F64, truncate: F64) -> Result[Array[F64], String]
-```
-
-### `gaussian_filter2d`
-
-Row-major image with reflected boundaries, horizontal and vertical sigmas in pixels.
-
-```shiki
-pub fn gaussian_filter2d(data: Array[F64], rows: Int, cols: Int, sy: F64, sx: F64, truncate: F64) -> Result[Array[F64], String]
-```
-
-### `median_filter2d`
-
-```shiki
-pub fn median_filter2d(data: Array[F64], rows: Int, cols: Int, h: Int, w: Int) -> Result[Array[F64], String]
+pub fn asls(y: Array[F64], lambda: F64, p: F64, max_iterations: Int) -> Result[std.signal.Baseline, String]
 ```
 
 ### `savgol_filter_xy`
-
-Local polynomial derivative on increasing nonuniform abscissas. Shift end windows inside the data.
 
 ```shiki
 pub fn savgol_filter_xy(x: Array[F64], y: Array[F64], window: Int, degree: Int, deriv: Int) -> Result[Array[F64], String]
 ```
 
-## `science.spatial`
-
-### `ConvexHull3D`
-
-```shiki
-pub struct ConvexHull3D {
-  pub vertices: Array[Int], pub faces: Array[(Int, Int, Int)], pub area: F64, pub volume: F64,
-}
-```
-
-### `lower_hull`
-
-Original indices of the lower convex envelope of y(x), in increasing x.
-For coincident abscissae keep the lowest ordinate.
-
-```shiki
-pub fn lower_hull(x: Array[F64], y: Array[F64]) -> Result[Array[Int], String]
-```
-
-### `convex_hull_2d`
-
-Andrew monotone chain. Indices are counterclockwise without a repeated endpoint.
-
-```shiki
-pub fn convex_hull_2d(points: Array[science.vector.Vec2]) -> Array[Int]
-```
-
-### `convex_hull_3d`
-
-Incremental hull. The initial tetrahedron's centroid stays inside every update.
-
-```shiki
-pub fn convex_hull_3d(points: Array[science.vector.Vec3]) -> Result[ConvexHull3D, String]
-```
-
 ## `science.special`
 
-### `i0e`
-
-exp(-|x|) I0(x), evaluated without overflow even for large window parameters.
-
-```shiki
-pub fn i0e(x: F64) -> F64
-```
-
-### `bessel_i0`
-
-```shiki
-pub fn bessel_i0(x: F64) -> F64
-```
-
-### `wofz`
-
-Faddeeva function exp(-z²) erfc(-iz).
-
-```shiki
-pub fn wofz(z: Complex[F64]) -> Complex[F64]
-```
-
-### `erfcx`
-
-```shiki
-pub fn erfcx(x: F64) -> F64
-```
-
-### `voigt_profile`
-
-Unit area, Gaussian standard deviation sigma and Lorentzian half-width gamma.
-
-```shiki
-pub fn voigt_profile(x: F64, sigma: F64, gamma: F64) -> Result[F64, String]
-```
-
-### `voigt_profile_array`
-
-```shiki
-pub fn voigt_profile_array(x: Array[F64], sigma: F64, gamma: F64) -> Result[Array[F64], String]
-```
-
-### `erfinv`
-
-```shiki
-pub fn erfinv(y: F64) -> Result[F64, String]
-```
-
-### `erfcinv`
-
-```shiki
-pub fn erfcinv(y: F64) -> Result[F64, String]
-```
-
-### `bessel_j0`
-
-```shiki
-pub fn bessel_j0(x: F64) -> F64
-```
-
-### `bessel_j1`
-
-```shiki
-pub fn bessel_j1(x: F64) -> F64
-```
-
-### `bessel_jn`
-
-```shiki
-pub fn bessel_jn(n: Int, x: F64) -> F64
-```
-
-### `bessel_y0`
-
-```shiki
-pub fn bessel_y0(x: F64) -> Result[F64, String]
-```
-
-### `bessel_y1`
-
-```shiki
-pub fn bessel_y1(x: F64) -> Result[F64, String]
-```
-
-### `bessel_i1`
-
-```shiki
-pub fn bessel_i1(x: F64) -> F64
-```
-
-### `bessel_yn`
-
-```shiki
-pub fn bessel_yn(n: Int, x: F64) -> Result[F64, String]
-```
-
-### `bessel_k0`
-
-```shiki
-pub fn bessel_k0(x: F64) -> Result[F64, String]
-```
-
-### `bessel_k1`
-
-```shiki
-pub fn bessel_k1(x: F64) -> Result[F64, String]
-```
-
-### `bessel_in`
-
-```shiki
-pub fn bessel_in(n: Int, x: F64) -> F64
-```
-
-### `bessel_kn`
-
-```shiki
-pub fn bessel_kn(n: Int, x: F64) -> Result[F64, String]
-```
-
-### `erf_array`
-
-```shiki
-pub fn erf_array(xs: Array[F64]) -> Array[F64]
-```
-
-### `ln_factorial`
-
-```shiki
-pub fn ln_factorial(n: Int) -> Result[F64, String]
-```
-
-### `digamma`
-
-Logarithmic derivative of Gamma. Reflect to positive arguments first.
-
-```shiki
-pub fn digamma(x: F64) -> Result[F64, String]
-```
-
 ### `gammaincc`
-
-Regularized upper incomplete gamma. Compute the tail directly for large x.
 
 ```shiki
 pub fn gammaincc(a: F64, x: F64) -> Result[F64, String]
@@ -2108,66 +809,12 @@ pub fn lambert_w0(x: F64) -> Result[F64, String]
 pub fn lambert_wm1(x: F64) -> Result[F64, String]
 ```
 
-### `boys_fn`
+### `debye`
 
 Boys integral from 0 to 1 of u^(2m) exp(-t u²).
 
 ```shiki
-pub fn boys_fn(m: Int, t: F64) -> Result[F64, String]
-```
-
-### `debye`
-
-Debye function normalized to one at zero.
-
-```shiki
 pub fn debye(n: Int, x: F64) -> Result[F64, String]
-```
-
-### `fermi_dirac`
-
-Complete Fermi–Dirac integral divided by Gamma(j + 1).
-
-```shiki
-pub fn fermi_dirac(j: F64, eta: F64) -> Result[F64, String]
-```
-
-### `legendre_p`
-
-```shiki
-pub fn legendre_p(n: Int, x: F64) -> Result[F64, String]
-```
-
-### `legendre_p_all`
-
-```shiki
-pub fn legendre_p_all(n: Int, x: F64) -> Result[Array[F64], String]
-```
-
-### `chebyshev_t`
-
-```shiki
-pub fn chebyshev_t(n: Int, x: F64) -> Result[F64, String]
-```
-
-### `hermite_h`
-
-Physicists' Hermite polynomial.
-
-```shiki
-pub fn hermite_h(n: Int, x: F64) -> Result[F64, String]
-```
-
-### `assoc_laguerre_l`
-
-```shiki
-pub fn assoc_laguerre_l(n: Int, alpha: F64, x: F64) -> Result[F64, String]
-```
-
-### `assoc_legendre_p`
-
-```shiki
-pub fn assoc_legendre_p(l: Int, m: Int, x: F64) -> Result[F64, String]
 ```
 
 ### `spherical_harmonic`
@@ -2220,52 +867,18 @@ pub fn gaunt_coeff(l1: Int, m1: Int, l2: Int, m2: Int, l3: Int, m3: Int) -> Resu
 
 ## `science.stats`
 
-### `OnlineStats`
-
-Immutable Welford accumulator. Reassign the result of update or merge.
-
-```shiki
-pub struct OnlineStats {
-  /* private fields */
-}
-```
-
-### `EmaTracker`
-
-```shiki
-pub struct EmaTracker { /* private fields */ }
-```
-
-### `LinRegressResult`
-
-```shiki
-pub struct LinRegressResult { pub slope: F64, pub intercept: F64, pub r_value: F64, pub p_value: F64, pub std_err: F64 }
-```
-
-### `OnlineLinRegress`
-
-```shiki
-pub struct OnlineLinRegress { /* private fields */ }
-```
-
-### `Scaling`
-
-```shiki
-pub enum Scaling { Standard, Robust, MinMax(F64, F64) }
-```
-
 ### `Scaler`
 
 ```shiki
-pub struct Scaler { pub center: Array[F64], pub scale: Array[F64], pub offset: F64 }
+pub struct Scaler { pub center: Array[F64], pub scale: Array[F64], /* private fields */ }
 ```
 
 ### `PcaResult`
 
 ```shiki
 pub struct PcaResult {
-  pub components: linalg.Matrix, pub explained_variance: Array[F64], pub explained_variance_ratio: Array[F64],
-  pub mean: Array[F64], pub transformed: linalg.Matrix,
+  pub components: std.linalg.Matrix, pub explained_variance: Array[F64], pub explained_variance_ratio: Array[F64],
+  pub mean: Array[F64], pub transformed: std.linalg.Matrix,
 }
 ```
 
@@ -2273,22 +886,12 @@ pub struct PcaResult {
 
 ```shiki
 pub struct KMeansResult {
-  pub centroids: Array[Array[F64]], pub labels: Array[Int], pub inertia: F64, pub n_iter: Int,
+  pub centroids: Array[Array[F64]],
+  pub labels: Array[Int],
+  pub inertia: F64,
+  pub n_iter: Int,
+  /* private fields */
 }
-```
-
-### `covariance`
-
-```shiki
-pub fn covariance(a: Array[F64], b: Array[F64], ddof: Int) -> Result[F64, String]
-```
-
-### `cov_matrix`
-
-Observations occupy rows and features occupy columns.
-
-```shiki
-pub fn cov_matrix(a: linalg.Matrix, ddof: Int) -> Result[linalg.Matrix, String]
 ```
 
 ### `log_softmax`
@@ -2347,70 +950,16 @@ Binary ROC area from the rank sum, assigning half credit for ties.
 pub fn roc_auc_score(y: Array[Int], scores: Array[F64]) -> Result[F64, String]
 ```
 
-### `weibull_cdf`
-
-```shiki
-pub fn weibull_cdf(x: F64, shape: F64, scale: F64) -> Result[F64, String]
-```
-
-### `weibull_pdf`
-
-```shiki
-pub fn weibull_pdf(x: F64, shape: F64, scale: F64) -> Result[F64, String]
-```
-
-### `weibull_ppf`
-
-```shiki
-pub fn weibull_ppf(p: F64, shape: F64, scale: F64) -> Result[F64, String]
-```
-
 ### `pca`
 
-Center columns and use the thin SVD. Components are rows in descending order of variance.
-
 ```shiki
-pub fn pca(x: linalg.Matrix, n_components: Int) -> Result[PcaResult, String]
+pub fn pca(x: std.linalg.Matrix, n_components: Int) -> Result[PcaResult, String]
 ```
 
 ### `kmeans`
 
-Seeded k-means++ followed by Lloyd iterations. Tolerance applies to the largest centroid shift.
-
 ```shiki
 pub fn kmeans(points: Array[Array[F64]], k: Int, max_iter: Int, tol: F64, seed: Int) -> Result[KMeansResult, String]
-```
-
-## `science.stats.EmaTracker`
-
-### `new`
-
-```shiki
-pub fn new(alpha: F64) -> Result[Self, String]
-```
-
-### `update`
-
-```shiki
-pub fn update(self: Self, x: F64) -> Result[Self, String]
-```
-
-### `mean`
-
-```shiki
-pub fn mean(self: Self) -> Result[F64, String]
-```
-
-### `variance`
-
-```shiki
-pub fn variance(self: Self) -> Result[F64, String]
-```
-
-### `std`
-
-```shiki
-pub fn std(self: Self) -> Result[F64, String]
 ```
 
 ## `science.stats.KMeansResult`
@@ -2419,118 +968,6 @@ pub fn std(self: Self) -> Result[F64, String]
 
 ```shiki
 pub fn predict(self: Self, points: Array[Array[F64]]) -> Result[Array[Int], String]
-```
-
-## `science.stats.OnlineLinRegress`
-
-### `new`
-
-```shiki
-pub fn new() -> Self
-```
-
-### `count`
-
-```shiki
-pub fn count(self: Self) -> Int
-```
-
-### `reset`
-
-```shiki
-pub fn reset(self: Self) -> Self
-```
-
-### `update`
-
-```shiki
-pub fn update(self: Self, x: F64, y: F64) -> Result[Self, String]
-```
-
-### `slope`
-
-```shiki
-pub fn slope(self: Self) -> Result[F64, String]
-```
-
-### `intercept`
-
-```shiki
-pub fn intercept(self: Self) -> Result[F64, String]
-```
-
-### `r_squared`
-
-```shiki
-pub fn r_squared(self: Self) -> Result[F64, String]
-```
-
-### `try_fit`
-
-```shiki
-pub fn try_fit(self: Self) -> Option[(F64, F64, F64)]
-```
-
-### `finish`
-
-```shiki
-pub fn finish(self: Self) -> Result[LinRegressResult, String]
-```
-
-## `science.stats.OnlineStats`
-
-### `new`
-
-```shiki
-pub fn new() -> Self
-```
-
-### `count`
-
-```shiki
-pub fn count(self: Self) -> Int
-```
-
-### `mean`
-
-```shiki
-pub fn mean(self: Self) -> Result[F64, String]
-```
-
-### `min`
-
-```shiki
-pub fn min(self: Self) -> Result[F64, String]
-```
-
-### `max`
-
-```shiki
-pub fn max(self: Self) -> Result[F64, String]
-```
-
-### `variance`
-
-```shiki
-pub fn variance(self: Self, ddof: Int) -> Result[F64, String]
-```
-
-### `std`
-
-```shiki
-pub fn std(self: Self, ddof: Int) -> Result[F64, String]
-```
-
-### `merge`
-
-```shiki
-pub fn merge(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `update`
-
-```shiki
-pub fn update(self: Self, x: F64) -> Result[Self, String]
 ```
 
 ## `science.stats.PcaResult`
@@ -2544,17 +981,15 @@ pub fn transform_row(self: Self, row: Array[F64]) -> Result[Array[F64], String]
 ### `transform`
 
 ```shiki
-pub fn transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String]
+pub fn transform(self: Self, x: std.linalg.Matrix) -> Result[std.linalg.Matrix, String]
 ```
 
 ## `science.stats.Scaler`
 
 ### `fit`
 
-Fit columns. Robust uses median and IQR. Standard uses population variance.
-
 ```shiki
-pub fn fit(x: linalg.Matrix, mode: Scaling) -> Result[Self, String]
+pub fn fit(x: std.linalg.Matrix, mode: std.ml.Scaling) -> Result[Self, String]
 ```
 
 ### `transform_row`
@@ -2566,13 +1001,13 @@ pub fn transform_row(self: Self, x: Array[F64]) -> Result[Array[F64], String]
 ### `transform`
 
 ```shiki
-pub fn transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String]
+pub fn transform(self: Self, x: std.linalg.Matrix) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `inverse_transform`
 
 ```shiki
-pub fn inverse_transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String]
+pub fn inverse_transform(self: Self, x: std.linalg.Matrix) -> Result[std.linalg.Matrix, String]
 ```
 
 ## `science.tensor`
@@ -2598,13 +1033,13 @@ pub fn ones(shape: Array[Int]) -> Result[std.numpy.NDArray, String]
 ### `from_matrix`
 
 ```shiki
-pub fn from_matrix(m: linalg.Matrix) -> Result[std.numpy.NDArray, String]
+pub fn from_matrix(m: std.linalg.Matrix) -> Result[std.numpy.NDArray, String]
 ```
 
 ### `to_matrix`
 
 ```shiki
-pub fn to_matrix(x: std.numpy.NDArray) -> Result[linalg.Matrix, String]
+pub fn to_matrix(x: std.numpy.NDArray) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `approx_eq`
@@ -2831,30 +1266,6 @@ pub fn avg_pool2d(x: std.numpy.NDArray, kernel_size: Int, stride: Int) -> Result
 
 ## `science.uncertainty`
 
-### `UncertaintySummary`
-
-```shiki
-pub struct UncertaintySummary {
-  pub mean: F64, pub std_dev: F64, pub median: F64,
-  pub ci_low: F64, pub ci_high: F64,
-}
-```
-
-### `SobolIndices`
-
-```shiki
-pub struct SobolIndices { pub first_order: Array[F64], pub total_order: Array[F64], pub output_variance: F64 }
-```
-
-### `propagate_correlated`
-
-First-order propagation through a positive semidefinite covariance matrix.
-Compute the gradient by reverse mode, with no finite difference step.
-
-```shiki
-pub fn propagate_correlated(f: fn(Array[F64]) -> F64, x: Array[F64], covariance: linalg.Matrix) -> Result[uncertain.Uncertain, String]
-```
-
 ### `monte_carlo_propagate`
 
 Independent Gaussian inputs, empirical 95 percent interval.
@@ -2871,11 +1282,8 @@ pub fn bootstrap_statistic(data: Array[F64], f: fn(Array[F64]) -> F64, resamples
 
 ### `sobol_sensitivity`
 
-Sobol sensitivity for independent uniform inputs. Use paired pseudorandom
-samples, a centered Saltelli first-order estimator and Jansen total effects.
-
 ```shiki
-pub fn sobol_sensitivity(f: fn(Array[F64]) -> F64, lower: Array[F64], upper: Array[F64], samples: Int, seed: Int) -> Result[SobolIndices, String]
+pub fn sobol_sensitivity(f: fn(Array[F64]) -> F64, lower: Array[F64], upper: Array[F64], samples: Int, seed: Int) -> Result[std.uncertain.SobolIndices, String]
 ```
 
 ## `science.units`
@@ -2992,29 +1400,6 @@ pub const SPEED_OF_LIGHT: F64 = 299792458.0
 
 ```shiki
 pub const VACUUM_PERMITTIVITY: F64 = 8.8541878188e-12
-```
-
-### `Dimension`
-
-```shiki
-pub struct Dimension {
-  pub length: Int,
-  pub mass: Int,
-  pub time: Int,
-  pub current: Int,
-  pub temperature: Int,
-  pub amount: Int,
-  pub luminous: Int,
-}
-```
-
-### `DynamicQuantity`
-
-```shiki
-pub struct DynamicQuantity {
-  pub value: F64,
-  pub dim: Dimension,
-}
 ```
 
 ### `meters`
@@ -3137,410 +1522,12 @@ pub fn ev_to_wavelength_nm(ev: F64) -> Result[F64, String]
 pub fn wavelength_angstrom_to_kev(wavelength: F64) -> Result[F64, String]
 ```
 
-## `science.units.Dimension`
-
-### `dimensionless`
-
-```shiki
-pub fn dimensionless() -> Self
-```
-
-### `length_dim`
-
-```shiki
-pub fn length_dim() -> Self
-```
-
-### `mass_dim`
-
-```shiki
-pub fn mass_dim() -> Self
-```
-
-### `time_dim`
-
-```shiki
-pub fn time_dim() -> Self
-```
-
-### `current_dim`
-
-```shiki
-pub fn current_dim() -> Self
-```
-
-### `temperature_dim`
-
-```shiki
-pub fn temperature_dim() -> Self
-```
-
-### `amount_dim`
-
-```shiki
-pub fn amount_dim() -> Self
-```
-
-### `energy_dim`
-
-```shiki
-pub fn energy_dim() -> Self
-```
-
-### `force_dim`
-
-```shiki
-pub fn force_dim() -> Self
-```
-
-### `pressure_dim`
-
-```shiki
-pub fn pressure_dim() -> Self
-```
-
-### `frequency_dim`
-
-```shiki
-pub fn frequency_dim() -> Self
-```
-
-### `voltage_dim`
-
-```shiki
-pub fn voltage_dim() -> Self
-```
-
-### `resistance_dim`
-
-```shiki
-pub fn resistance_dim() -> Self
-```
-
-### `capacitance_dim`
-
-```shiki
-pub fn capacitance_dim() -> Self
-```
-
-### `mul`
-
-```shiki
-pub fn mul(self: Self, b: Self) -> Self
-```
-
-### `div`
-
-```shiki
-pub fn div(self: Self, b: Self) -> Self
-```
-
-### `pow`
-
-```shiki
-pub fn pow(self: Self, k: Int) -> Self
-```
-
-### `is_dimensionless`
-
-```shiki
-pub fn is_dimensionless(self: Self) -> Bool
-```
-
-## `science.units.DynamicQuantity`
-
-### `new`
-
-```shiki
-pub fn new(value: F64, dim: Dimension) -> Self
-```
-
-### `scalar`
-
-```shiki
-pub fn scalar(value: F64) -> Self
-```
-
-### `scale`
-
-```shiki
-pub fn scale(self: Self, k: F64) -> Self
-```
-
-### `mul`
-
-```shiki
-pub fn mul(self: Self, b: Self) -> Self
-```
-
-### `div`
-
-```shiki
-pub fn div(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `add`
-
-```shiki
-pub fn add(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `sub`
-
-```shiki
-pub fn sub(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `in_unit`
-
-```shiki
-pub fn in_unit(self: Self, unit: Self) -> Result[F64, String]
-```
-
 ## `science.vector`
-
-### `Vec2`
-
-```shiki
-pub struct Vec2 { pub x: F64, pub y: F64 }
-```
-
-### `Vec3`
-
-```shiki
-pub struct Vec3 { pub x: F64, pub y: F64, pub z: F64 }
-```
 
 ### `Vector`
 
 ```shiki
 pub struct Vector { pub data: Array[F64] }
-```
-
-## `science.vector.Vec2`
-
-### `new`
-
-```shiki
-pub fn new(x: F64, y: F64) -> Self
-```
-
-### `zero`
-
-```shiki
-pub fn zero() -> Self
-```
-
-### `unit_x`
-
-```shiki
-pub fn unit_x() -> Self
-```
-
-### `unit_y`
-
-```shiki
-pub fn unit_y() -> Self
-```
-
-### `to_array`
-
-```shiki
-pub fn to_array(self: Self) -> Array[F64]
-```
-
-### `add`
-
-```shiki
-pub fn add(self: Self, b: Self) -> Self
-```
-
-### `sub`
-
-```shiki
-pub fn sub(self: Self, b: Self) -> Self
-```
-
-### `scale`
-
-```shiki
-pub fn scale(self: Self, factor: F64) -> Self
-```
-
-### `dot`
-
-```shiki
-pub fn dot(self: Self, b: Self) -> F64
-```
-
-### `norm_sq`
-
-```shiki
-pub fn norm_sq(self: Self) -> F64
-```
-
-### `norm`
-
-```shiki
-pub fn norm(self: Self) -> F64
-```
-
-### `distance`
-
-```shiki
-pub fn distance(self: Self, b: Self) -> F64
-```
-
-### `approx_eq`
-
-```shiki
-pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
-```
-
-### `lerp`
-
-```shiki
-pub fn lerp(self: Self, b: Self, t: F64) -> Self
-```
-
-### `normalize`
-
-```shiki
-pub fn normalize(self: Self) -> Result[Self, String]
-```
-
-### `cross`
-
-```shiki
-pub fn cross(self: Self, b: Self) -> F64
-```
-
-### `rotate`
-
-```shiki
-pub fn rotate(self: Self, radians: F64) -> Self
-```
-
-## `science.vector.Vec3`
-
-### `new`
-
-```shiki
-pub fn new(x: F64, y: F64, z: F64) -> Self
-```
-
-### `zero`
-
-```shiki
-pub fn zero() -> Self
-```
-
-### `unit_x`
-
-```shiki
-pub fn unit_x() -> Self
-```
-
-### `unit_y`
-
-```shiki
-pub fn unit_y() -> Self
-```
-
-### `unit_z`
-
-```shiki
-pub fn unit_z() -> Self
-```
-
-### `to_array`
-
-```shiki
-pub fn to_array(self: Self) -> Array[F64]
-```
-
-### `add`
-
-```shiki
-pub fn add(self: Self, b: Self) -> Self
-```
-
-### `sub`
-
-```shiki
-pub fn sub(self: Self, b: Self) -> Self
-```
-
-### `scale`
-
-```shiki
-pub fn scale(self: Self, factor: F64) -> Self
-```
-
-### `dot`
-
-```shiki
-pub fn dot(self: Self, b: Self) -> F64
-```
-
-### `norm_sq`
-
-```shiki
-pub fn norm_sq(self: Self) -> F64
-```
-
-### `norm`
-
-```shiki
-pub fn norm(self: Self) -> F64
-```
-
-### `distance`
-
-```shiki
-pub fn distance(self: Self, b: Self) -> F64
-```
-
-### `approx_eq`
-
-```shiki
-pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
-```
-
-### `lerp`
-
-```shiki
-pub fn lerp(self: Self, b: Self, t: F64) -> Self
-```
-
-### `normalize`
-
-```shiki
-pub fn normalize(self: Self) -> Result[Self, String]
-```
-
-### `cross`
-
-```shiki
-pub fn cross(self: Self, b: Self) -> Self
-```
-
-### `angle`
-
-```shiki
-pub fn angle(self: Self, b: Self) -> Result[F64, String]
-```
-
-### `project`
-
-```shiki
-pub fn project(self: Self, b: Self) -> Result[Self, String]
-```
-
-### `triple_product`
-
-```shiki
-pub fn triple_product(self: Self, b: Self, c: Self) -> F64
 ```
 
 ## `science.vector.Vector`
@@ -3683,18 +1670,26 @@ pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
 - `science` ← `fit` · `Line`, `WeightedLine`, `line`, `weighted_line`
 - `science` ← `numeric` · `compensated_sum`, `dot`, `rms`
 - `science` ← `signal` · `asls`, `Baseline`, `HalfHeight`, `snip`, `fwhm`
+- `science.autodiff` ← `std.autodiff` · `Dual`, `forward_diff`, `jvp`, `forward_jacobian`, `forward_gradient`, `graph_color_columns`, `sparse_jacobian`
+- `science.banded` ← `std.sparse` · `solve_pentadiagonal`
 - `science.bayes` ← `std.gp` · `KernelKind`, `Kernel`, `kernel`, `rbf`, `matern32`, `matern52`, `GpModel`, `fit`, `predict`, `predict_many`, `log_marginal_likelihood`, `Hyperparameters`, `optimize_hyperparameters`, `fit_tuned`, `expected_improvement`, `probability_of_improvement`, `upper_confidence_bound`, `Acquisition`, `BayesOptions`, `default_bayes_options`, `bayes_options`, `BayesResult`, `latin_hypercube`, `minimize`
+- `science.bayes` ← `std.optimize` · `pareto_indices`, `pareto_front`, `hypervolume_2d`
 - `science.bayes` ← `std.stats` · `McmcChain`, `McmcOptions`, `mcmc_options`, `metropolis_hastings`, `HmcOptions`, `hmc_options`, `hmc`
 - `science.control` ← `std.control` · `PidConfig`, `PidState`, `pid_config`, `pid`, `StateSpace`, `state_space`, `Kalman1D`, `kalman_1d`, `KalmanFilter`, `kalman_filter`
 - `science.fft` ← `std.dsp` · `hann_window`, `hamming_window`, `blackman_window`
+- `science.fft` ← `std.fft` · `fft`, `ifft`, `rfft`, `irfft`, `next_pow2`, `hilbert`, `fft2`, `ifft2`, `fft3`, `ifft3`, `rfft2`, `irfft2`, `dct`, `idct`, `dst`, `idst`, `kramers_kronig`, `rfft3`, `irfft3`, `fft_split`, `ifft_split`, `rfft_split`, `irfft_split`, `kaiser_window`, `czt`, `FftPlan`
 - `science.fit` ← `std.uncertain` · `Uncertain`, `new`
-- `science.geometry` ← `std.geometry` · `Vec2`, `Vec3`, `Quaternion`, `BBox2`, `BBox3`, `vec2`, `vec3`, `bbox2`, `bbox3`, `quaternion_from_axis_angle`, `polygon_area`, `point_in_polygon`, `segments_intersect`, `convex_hull`, `SpatialGrid3D`, `spatial_grid3d`, `nearest_point`
-- `science.graph` ← `std.graph` · `Edge`, `Graph`, `node_count`, `is_directed`, `ShortestPaths`, `directed`, `undirected`, `add_edge`, `from_edges`, `neighbors`, `bfs`, `dfs`, `shortest_path`, `dijkstra`, `reconstruct_path`, `topological_sort`, `has_cycle`, `connected_components`, `weakly_connected_components`, `strongly_connected_components`, `bellman_ford`, `floyd_warshall`, `mst_kruskal`
+- `science.geometry` ← `std.geometry` · `Vec2`, `Vec3`, `Quaternion`, `BBox2`, `BBox3`, `vec2`, `vec3`, `bbox2`, `bbox3`, `quaternion_from_axis_angle`, `polygon_area`, `point_in_polygon`, `segments_intersect`, `convex_hull`, `SpatialGrid3D`, `spatial_grid3d`, `nearest_point`, `spherical_to_cartesian`, `cartesian_to_spherical`, `cylindrical_to_cartesian`, `cartesian_to_cylindrical`, `quaternion`, `from_euler_zyx`, `to_rotation_matrix`, `from_rotation_matrix`, `rodrigues_rotation`, `slerp`, `transform3d`, `Transform3D`
+- `science.graph` ← `std.graph` · `Edge`, `Graph`, `node_count`, `is_directed`, `ShortestPaths`, `directed`, `undirected`, `add_edge`, `from_edges`, `neighbors`, `bfs`, `dfs`, `shortest_path`, `dijkstra`, `reconstruct_path`, `topological_sort`, `has_cycle`, `connected_components`, `weakly_connected_components`, `strongly_connected_components`, `bellman_ford`, `floyd_warshall`, `mst_kruskal`, `astar`, `AssignmentResult`, `linear_sum_assignment`
+- `science.integrate` ← `std.integrate` · `Rule`, `gauss_legendre_nodes`, `gauss_hermite_nodes`, `gauss_laguerre_nodes`, `clenshaw_curtis_nodes`, `gauss_legendre`, `gauss_hermite`, `gauss_laguerre`, `clenshaw_curtis`, `dblquad`, `LebedevPoint`, `lebedev_grid`, `integrate_sphere_lebedev`
 - `science.integrate` ← `std.numeric` · `quad`, `quad_error`
-- `science.interpolate` ← `std.interp` · `Pchip`, `pchip`, `Akima`, `akima`, `Grid2D`, `grid2d`, `Chebyshev`, `chebyshev_fit`, `Rbf2D`, `rbf_thin_plate`
+- `science.interpolate` ← `std.interp` · `Pchip`, `pchip`, `Akima`, `akima`, `Grid2D`, `grid2d`, `Chebyshev`, `chebyshev_fit`, `Rbf2D`, `rbf_thin_plate`, `bspline_basis_row`, `bspline_basis_matrix`
 - `science.interpolate` ← `std.numeric` · `spline`, `interpolate`
-- `science.linalg` ← `std.linalg` · `Matrix`, `LuFactor`, `QrFactor`, `Eigen`, `from_flat`, `from_rows`, `zeros`, `identity`, `diagonal`, `lu`, `lu_solve`, `solve`, `det`, `inv`, `cholesky`, `solve_lower`, `solve_upper`, `cholesky_solve`, `qr`, `least_squares`, `jacobi_eigen`, `ComplexEigen`, `eigvals`, `eig`, `SvdFactor`, `SvdTolerance`, `rcond`, `atol`, `svd`, `pinv`, `pinv_with`, `rank`, `rank_with`, `cond`, `cond_with`
-- `science.matrix` ← `std.linalg` · `Matrix`, `from_rows`, `from_flat`, `identity`, `diagonal`, `zeros`
+- `science.io` ← `std.csv` · `parse_xy_columns`, `parse_numeric_columns`
+- `science.least_squares` ← `std.numeric` · `Parameter`, `LeastSquaresResult`, `NnlsResult`, `nnls`
+- `science.linalg` ← `std.linalg` · `Matrix`, `LuFactor`, `QrFactor`, `Eigen`, `from_flat`, `from_rows`, `zeros`, `identity`, `diagonal`, `lu`, `lu_solve`, `solve`, `det`, `inv`, `cholesky`, `solve_lower`, `solve_upper`, `cholesky_solve`, `qr`, `least_squares`, `jacobi_eigen`, `ComplexEigen`, `eigvals`, `eig`, `SvdFactor`, `SvdTolerance`, `rcond`, `atol`, `svd`, `pinv`, `pinv_with`, `rank`, `rank_with`, `cond`, `cond_with`, `solve_matrix`, `expm`, `polar`, `solve_complex_matrix`, `solve_complex`, `inv_complex`, `pinv_complex`, `lstsq_complex`, `polar_complex`, `cholesky_complex`, `det_complex`
+- `science.matrix` ← `std.geometry` · `Mat3`
+- `science.matrix` ← `std.linalg` · `Matrix`, `from_rows`, `from_flat`, `identity`, `diagonal`, `zeros`, `ComplexMatrix`, `complex_from_rows`, `complex_from_real`, `complex_identity`, `complex_from_real_imag`, `complex_zeros`
 - `science.numeric` ← `std.math` · `log_sum_exp`, `clamp`
 - `science.ode` ← `std.numeric` · `rk4`, `rk45`, `stiff`, `stiff_path`, `OdeOptions`, `default_ode_options`, `rk45_with`, `stiff_with`, `stiff_path_with`, `EventDirection`, `OdeEventSpec`, `OdeEvent`, `OdeSolution`, `rk45_solve`, `rk45_path`, `SymplecticSolution`, `verlet`, `leapfrog`
 - `science.optimize` ← `least_squares` · `nnls`, `NnlsResult`, `Parameter`, `LeastSquaresResult`, `levenberg_marquardt`
@@ -3707,13 +1702,16 @@ pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool
 - `science.roots` ← `std.optimize` · `RootOptions`, `RootResult`, `default_root_options`, `bisect`, `brent`, `newton`
 - `science.roots` ← `std.polynomial` · `Polynomial`, `from_coeffs`, `constant`, `fit`, `real_roots`, `complex_roots`
 - `science.signal` ← `std.dsp` · `Biquad`, `Spectrum`, `WelchOptions`, `default_welch_options`, `butterworth_lowpass`, `butterworth_highpass`, `butterworth_bandpass`, `filter_iir`, `filtfilt`, `convolve`, `correlate`, `moving_average`, `median_filter`, `welch_psd`, `stft_magnitude`, `resample_linear`
-- `science.signal` ← `std.signal` · `Peak`, `find_peaks`, `savitzky_golay`, `PeakOptions`, `default_peak_options`, `find_peaks_with`, `SavitzkyGolayOptions`, `default_savgol_options`, `savitzky_golay_with`
+- `science.signal` ← `std.signal` · `Peak`, `find_peaks`, `savitzky_golay`, `PeakOptions`, `default_peak_options`, `find_peaks_with`, `SavitzkyGolayOptions`, `default_savgol_options`, `savitzky_golay_with`, `Baseline`, `snip`, `HalfHeight`, `fwhm`, `ConnectedComponents2D`, `connected_components2d`, `otsu_threshold`, `gaussian_filter1d`, `gaussian_filter2d`, `median_filter2d`
 - `science.sparse` ← `std.sparse` · `CSR`, `Preconditioner`, `Solution`, `csr`, `coo`, `parts`, `preconditioner_code`, `mul`, `cg`, `bicgstab`, `tridiagonal`, `banded`, `SolveOptions`, `default_solve_options`, `cg_with`, `bicgstab_with`, `Tridiagonal`, `tridiagonal_solve`, `Ordering`, `ordering_code`, `CholeskyFactor`, `LuFactor`, `ordering_permutation`, `cholesky`, `cholesky_with`, `cholesky_solve`, `solve_spd`, `lu`, `lu_with`, `lu_solve`, `solve`
-- `science.spatial` ← `std.geometry` · `convex_hull`, `spatial_grid3d`, `SpatialGrid3D`, `nearest_point`
+- `science.spatial` ← `std.geometry` · `convex_hull`, `spatial_grid3d`, `SpatialGrid3D`, `nearest_point`, `lower_hull`, `convex_hull_2d`, `ConvexHull3D`, `convex_hull_3d`
 - `science.special` ← `std.math` · `lgamma`, `gamma`, `lbeta`, `beta`, `erf`, `erfc`, `regularized_incomplete_gamma_p`, `regularized_incomplete_beta`, `factorial`, `binomial`
+- `science.special` ← `std.special` · `i0e`, `bessel_i0`, `wofz`, `erfcx`, `voigt_profile`, `voigt_profile_array`, `erfinv`, `erfcinv`, `bessel_j0`, `bessel_j1`, `bessel_jn`, `bessel_y0`, `bessel_y1`, `bessel_i1`, `bessel_yn`, `bessel_k0`, `bessel_k1`, `bessel_in`, `bessel_kn`, `erf_array`, `ln_factorial`, `digamma`, `boys_fn`, `fermi_dirac`, `legendre_p`, `legendre_p_all`, `chebyshev_t`, `hermite_h`, `assoc_laguerre_l`, `assoc_legendre_p`
 - `science.stats` ← `std.math` · `sigmoid`, `log_sum_exp`
-- `science.stats` ← `std.ml` · `mae`, `rmse`, `r2`, `regression_scores`, `RegressionMetrics`
-- `science.stats` ← `std.stats` · `Test`, `Regression`, `mean`, `variance`, `std`, `sem`, `quantile`, `median`, `rank`, `ln_gamma`, `beta_inc`, `gamma_inc`, `normal_cdf`, `t_two_sided`, `t_cdf`, `ttest_1samp`, `ttest_ind`, `ttest_rel`, `pearson`, `spearman`, `linregress`, `sample_continuous`, `sample_discrete`, `Normal`, `normal`, `standard_normal`, `StudentT`, `student_t`, `Chi2`, `chi2`, `FDist`, `f_dist`, `Gamma`, `gamma_dist`, `gamma_scale`, `Beta`, `beta_dist`, `Exponential`, `exponential`, `LogNormal`, `log_normal`, `Uniform`, `uniform_dist`, `Binomial`, `binomial`, `Poisson`, `poisson`, `Geometric`, `geometric`, `chi2_gof_ddof`, `chi2_gof`, `chi2_independence_with`, `chi2_independence`, `anova_oneway`, `mann_whitney_u`, `wilcoxon_1samp`, `wilcoxon`, `kruskal_wallis`, `ks_1samp`, `ks_2samp`, `bonferroni`, `holm`, `benjamini_hochberg`, `BandwidthRule`, `Kde`, `kde`, `BootstrapInterval`, `bootstrap_ci`, `McmcOptions`, `mcmc_options`, `McmcChain`, `metropolis_hastings`, `HmcOptions`, `hmc_options`, `hmc`, `from_dimensionless`, `as_dimensionless`
+- `science.stats` ← `std.ml` · `mae`, `rmse`, `r2`, `regression_scores`, `RegressionMetrics`, `Scaling`
+- `science.stats` ← `std.stats` · `Test`, `Regression`, `mean`, `variance`, `std`, `sem`, `quantile`, `median`, `rank`, `ln_gamma`, `beta_inc`, `gamma_inc`, `normal_cdf`, `t_two_sided`, `t_cdf`, `ttest_1samp`, `ttest_ind`, `ttest_rel`, `pearson`, `spearman`, `linregress`, `sample_continuous`, `sample_discrete`, `Normal`, `normal`, `standard_normal`, `StudentT`, `student_t`, `Chi2`, `chi2`, `FDist`, `f_dist`, `Gamma`, `gamma_dist`, `gamma_scale`, `Beta`, `beta_dist`, `Exponential`, `exponential`, `LogNormal`, `log_normal`, `Uniform`, `uniform_dist`, `Binomial`, `binomial`, `Poisson`, `poisson`, `Geometric`, `geometric`, `chi2_gof_ddof`, `chi2_gof`, `chi2_independence_with`, `chi2_independence`, `anova_oneway`, `mann_whitney_u`, `wilcoxon_1samp`, `wilcoxon`, `kruskal_wallis`, `ks_1samp`, `ks_2samp`, `bonferroni`, `holm`, `benjamini_hochberg`, `BandwidthRule`, `Kde`, `kde`, `BootstrapInterval`, `bootstrap_ci`, `McmcOptions`, `mcmc_options`, `McmcChain`, `metropolis_hastings`, `HmcOptions`, `hmc_options`, `hmc`, `from_dimensionless`, `as_dimensionless`, `OnlineStats`, `EmaTracker`, `OnlineLinRegress`, `online_stats`, `ema_tracker`, `online_linregress`, `covariance`, `cov_matrix`, `weibull_cdf`, `weibull_pdf`, `weibull_ppf`
 - `science.tensor` ← `std.numpy` · `NDArray`, `array`, `at`, `contiguous`, `values`, `reshape`, `permute`, `transpose`, `slice`, `broadcast_to`, `broadcast_shape`, `zip_with`, `add`, `subtract`, `multiply`, `map`, `exp`, `sqrt`, `abs`, `divide`, `matmul`, `sum`, `mean`, `max`, `min`, `argmax`, `solve`, `least_squares`, `SliceRange`
-- `science.uncertainty` ← `std.uncertain` · `Uncertain`, `new`, `exact`, `from_samples`, `add_correlated`, `sub_correlated`, `mul_correlated`, `div_correlated`, `weighted_mean`, `propagate`, `monte_carlo`
+- `science.uncertainty` ← `std.uncertain` · `Uncertain`, `new`, `exact`, `from_samples`, `add_correlated`, `sub_correlated`, `mul_correlated`, `div_correlated`, `weighted_mean`, `propagate`, `monte_carlo`, `propagate_correlated`, `SobolIndices`, `UncertaintySummary`
 - `science.units` ← `std.math` · `deg_to_rad`, `rad_to_deg`
+- `science.units` ← `std.units` · `Dimension`, `DynamicQuantity`, `dynamic_quantity`, `scalar`, `dimensionless`, `length_dim`, `mass_dim`, `time_dim`, `current_dim`, `temperature_dim`, `amount_dim`, `luminous_dim`, `energy_dim`, `force_dim`, `pressure_dim`, `frequency_dim`, `voltage_dim`, `resistance_dim`, `capacitance_dim`
+- `science.vector` ← `std.geometry` · `Vec2`, `Vec3`

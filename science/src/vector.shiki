@@ -1,72 +1,7 @@
 import numeric
 import std.vector as vectors
 import std.stats
-
-pub struct Vec2 { pub x: F64, pub y: F64 }
-
-impl Vec2 {
-  pub fn new(x: F64, y: F64) -> Self { Vec2 { x: x, y: y } }
-  pub fn zero() -> Self { Vec2.new(0.0, 0.0) }
-  pub fn unit_x() -> Self { Vec2.new(1.0, 0.0) }
-  pub fn unit_y() -> Self { Vec2.new(0.0, 1.0) }
-  pub fn to_array(self: Self) -> Array[F64] { [self.x, self.y] }
-  pub fn add(self: Self, b: Self) -> Self { Vec2.new(self.x + b.x, self.y + b.y) }
-  pub fn sub(self: Self, b: Self) -> Self { Vec2.new(self.x - b.x, self.y - b.y) }
-  pub fn scale(self: Self, factor: F64) -> Self { Vec2.new(self.x * factor, self.y * factor) }
-  pub fn dot(self: Self, b: Self) -> F64 { self.x * b.x + self.y * b.y }
-  pub fn norm_sq(self: Self) -> F64 { self.dot(self) }
-  pub fn norm(self: Self) -> F64 { self.x.hypot(self.y) }
-  pub fn distance(self: Self, b: Self) -> F64 { self.sub(b).norm() }
-  pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool { numeric.all_close(self.to_array(), b.to_array(), rtol, atol) }
-  pub fn lerp(self: Self, b: Self, t: F64) -> Self { self.scale(1.0 - t).add(b.scale(t)) }
-  pub fn normalize(self: Self) -> Result[Self, String] {
-    let v = vectors.normalize(self.to_array())?
-    Ok(Vec2.new(v[0], v[1]))
-  }
-  pub fn cross(self: Self, b: Self) -> F64 { self.x * b.y - self.y * b.x }
-  pub fn rotate(self: Self, radians: F64) -> Self {
-    let c = radians.cos()
-    let s = radians.sin()
-    Vec2.new(c * self.x - s * self.y, s * self.x + c * self.y)
-  }
-}
-
-pub struct Vec3 { pub x: F64, pub y: F64, pub z: F64 }
-
-impl Vec3 {
-  pub fn new(x: F64, y: F64, z: F64) -> Self { Vec3 { x: x, y: y, z: z } }
-  pub fn zero() -> Self { Vec3.new(0.0, 0.0, 0.0) }
-  pub fn unit_x() -> Self { Vec3.new(1.0, 0.0, 0.0) }
-  pub fn unit_y() -> Self { Vec3.new(0.0, 1.0, 0.0) }
-  pub fn unit_z() -> Self { Vec3.new(0.0, 0.0, 1.0) }
-  pub fn to_array(self: Self) -> Array[F64] { [self.x, self.y, self.z] }
-  pub fn add(self: Self, b: Self) -> Self { Vec3.new(self.x + b.x, self.y + b.y, self.z + b.z) }
-  pub fn sub(self: Self, b: Self) -> Self { Vec3.new(self.x - b.x, self.y - b.y, self.z - b.z) }
-  pub fn scale(self: Self, factor: F64) -> Self { Vec3.new(self.x * factor, self.y * factor, self.z * factor) }
-  pub fn dot(self: Self, b: Self) -> F64 { self.x * b.x + self.y * b.y + self.z * b.z }
-  pub fn norm_sq(self: Self) -> F64 { self.dot(self) }
-  pub fn norm(self: Self) -> F64 { self.x.hypot(self.y).hypot(self.z) }
-  pub fn distance(self: Self, b: Self) -> F64 { self.sub(b).norm() }
-  pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool { numeric.all_close(self.to_array(), b.to_array(), rtol, atol) }
-  pub fn lerp(self: Self, b: Self, t: F64) -> Self { self.scale(1.0 - t).add(b.scale(t)) }
-  pub fn normalize(self: Self) -> Result[Self, String] {
-    let v = vectors.normalize(self.to_array())?
-    Ok(Vec3.new(v[0], v[1], v[2]))
-  }
-  pub fn cross(self: Self, b: Self) -> Self { Vec3.new(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) }
-  pub fn angle(self: Self, b: Self) -> Result[F64, String] {
-    let u = self.normalize()?
-    let v = b.normalize()?
-    Ok(u.cross(v).norm().atan2(u.dot(v)))
-  }
-  pub fn project(self: Self, b: Self) -> Result[Self, String] {
-    let axis = b.normalize()?
-    Ok(axis.scale(self.dot(axis)))
-  }
-  pub fn triple_product(self: Self, b: Self, c: Self) -> F64 { self.dot(b.cross(c)) }
-}
-
-// Dynamic vectors have value semantics. An update returns the modified vector.
+pub import std.geometry.{Vec2, Vec3}
 pub struct Vector { pub data: Array[F64] }
 
 impl Vector {

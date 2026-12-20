@@ -10,6 +10,8 @@ export default defineConfig({
     starlight({
       title: 'Shiki Ext',
       defaultLocale: 'root',
+      routeMiddleware: './src/route-middleware.ts',
+      components: { LanguageSelect: './src/LanguageSelect.astro' },
       locales: {
         root: { label: '日本語', lang: 'ja' },
         en: { label: 'English', lang: 'en' },

@@ -23,10 +23,10 @@ import vector
   let v = vector.Vector.new([1.0, 2.0])
   assert v.axpy(3.0, v)?.data == [4.0, 8.0]
   assert v.data == [1.0, 2.0]
-  let force = units.Dimension.force_dim()
-  assert force.mul(units.Dimension.length_dim()) == units.Dimension.energy_dim()
-  let q = units.DynamicQuantity.new(3.0, force)
-  assert q.add(units.DynamicQuantity.scalar(1.0)).is_err()
+  let force = units.force_dim()
+  assert force.mul(units.length_dim()) == units.energy_dim()
+  let q = units.dynamic_quantity(3.0, force)
+  assert q.add(units.scalar(1.0)).is_err()
   assert (units.ev_to_wavelength_nm(1.0)? - 1239.841984).abs() < 0.000001
   assert units.angstroms(10.0).value() == units.nanometers(1.0).value()
   Ok(())

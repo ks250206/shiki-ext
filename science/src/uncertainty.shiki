@@ -1,38 +1,12 @@
 pub import std.uncertain.{Uncertain, new, exact, from_samples, add_correlated, sub_correlated, mul_correlated, div_correlated, weighted_mean, propagate, monte_carlo}
-import std.linalg
 import std.uncertain
 import std.stats
 import std.random
-import numeric
 
 /// First-order propagation through a positive semidefinite covariance matrix.
 /// Compute the gradient by reverse mode, with no finite difference step.
-pub fn propagate_correlated(f: fn(Array[F64]) -> F64, x: Array[F64], covariance: linalg.Matrix) -> Result[uncertain.Uncertain, String] {
-  let n = x.len()
-  if !covariance.is_square() || covariance.row_count() != n {
-    return Err("covariance dimensions do not match inputs")
-  }
-  let scale = covariance.frobenius_norm()
-  if scale > 0.0 {
-    let normalized = covariance.scale(1.0 / scale)?
-    if normalized.sub(normalized.transpose()?)?.frobenius_norm() > 1.0e-12 {
-      return Err("asymmetric covariance")
-    }
-    let eigen = linalg.jacobi_eigen(normalized, 100 * n * n, 1.0e-14)?
-    for value in eigen.values { if value < -1.0e-12 {
-      return Err("indefinite covariance")
-    }
-    }
-  }
-  let (y, grad) = x.value_and_grad(f)?
-  let variance = numeric.dot(grad, covariance.mul_vec(grad)?)?
-  uncertain.new(y, variance.max(0.0).sqrt())
-}
-
-pub struct UncertaintySummary {
-  pub mean: F64, pub std_dev: F64, pub median: F64,
-  pub ci_low: F64, pub ci_high: F64,
-}
+pub import std.uncertain.{propagate_correlated, SobolIndices}
+pub import std.uncertain.{UncertaintySummary}
 fn summarize(xs: Array[F64]) -> Result[UncertaintySummary, String] {
   Ok(UncertaintySummary { mean: stats.mean(xs)?, std_dev: stats.std(xs, 1)?, median: stats.median(xs)?, ci_low: stats.quantile(xs, 0.025)?, ci_high: stats.quantile(xs, 0.975)? })
 }
@@ -57,66 +31,8 @@ pub fn monte_carlo_propagate(f: fn(Array[F64]) -> F64, means: Array[F64], deviat
   summarize(out)
 }
 pub fn bootstrap_statistic(data: Array[F64], f: fn(Array[F64]) -> F64, resamples: Int, seed: Int) -> Result[UncertaintySummary, String] {
-  if data.len() == 0 || resamples < 2 {
-    return Err("empty sample or too few resamples")
-  }
-  let mut rng = random.rng(seed)
-  let mut out: Array[F64] = []
-  for _ in 0..<resamples {
-    let (indices, next) = rng.fill_integers(data.len(), 0, data.len())?
-    rng = next
-    out = out.push(f(indices.iter().map(fn(i: Int) { data[i] }).collect()))
-  }
-  summarize(out)
+  uncertain.bootstrap_statistic(data, f, uncertain.SamplingOptions { samples: resamples, seed: seed })
 }
-
-pub struct SobolIndices { pub first_order: Array[F64], pub total_order: Array[F64], pub output_variance: F64 }
-/// Sobol sensitivity for independent uniform inputs. Use paired pseudorandom
-/// samples, a centered Saltelli first-order estimator and Jansen total effects.
-pub fn sobol_sensitivity(f: fn(Array[F64]) -> F64, lower: Array[F64], upper: Array[F64], samples: Int, seed: Int) -> Result[SobolIndices, String] {
-  let d = lower.len()
-  if d == 0 || upper.len() != d || samples < 2 {
-    return Err("invalid sampling dimensions")
-  }
-  for j in 0..<d { if !(upper[j] > lower[j] && (upper[j] - lower[j]).is_finite()) {
-    return Err("invalid parameter bounds")
-  }
-  }
-  let mut first = (0..<d).map(fn(j: Int) { 0.0 }).collect()
-  let mut total = first
-  let mut rng = random.rng(seed)
-  let mut values: Array[F64] = []
-  let mut center = 0.0
-  let mut mean_delta = first
-  for i in 0..<samples {
-    let (u, next) = rng.fill_uniform(2 * d)?
-    rng = next
-    let a = (0..<d).map(fn(j: Int) { lower[j] + u[j] * (upper[j] - lower[j]) }).collect()
-    let b = (0..<d).map(fn(j: Int) { lower[j] + u[j + d] * (upper[j] - lower[j]) }).collect()
-    let ya = f(a)
-    let yb = f(b)
-    if !ya.is_finite() || !yb.is_finite() {
-      return Err("non-finite model evaluation")
-    }
-    // Online sample covariance of Y_B and each hybrid difference.
-    let count = (i + 1).to_f64()
-    let db = yb - center
-    center += db / count
-    values = values.push(ya).push(yb)
-    for j in 0..<d {
-      let mut combined = a
-      combined[j] = b[j]
-      let dy = f(combined) - ya
-      if !dy.is_finite() {
-        return Err("non-finite model evaluation")
-      }
-      mean_delta[j] = mean_delta[j] + (dy - mean_delta[j]) / count
-      first[j] = first[j] + db * (dy - mean_delta[j])
-      total[j] = total[j] + dy * dy
-    }
-  }
-  let variance = stats.variance(values, 0)?
-  let factor = if variance == 0.0 { 0.0 } else { 1.0 / variance / samples.to_f64() }
-  let unbiased = factor * samples.to_f64() / (samples - 1).to_f64()
-  Ok(SobolIndices { first_order: first.iter().map(fn(v: F64) { v * unbiased }).collect(), total_order: total.iter().map(fn(v: F64) { 0.5 * v * factor }).collect(), output_variance: variance })
+pub fn sobol_sensitivity(f: fn(Array[F64]) -> F64, lower: Array[F64], upper: Array[F64], samples: Int, seed: Int) -> Result[uncertain.SobolIndices, String] {
+  uncertain.sobol_sensitivity(f, lower, upper, uncertain.SamplingOptions { samples: samples, seed: seed })
 }

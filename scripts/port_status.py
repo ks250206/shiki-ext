@@ -4,6 +4,7 @@ Run with the two reference checkouts next to shiki-ext at the commits in DESIGN.
 The index tracks destinations. Signature and numerical parity require separate tests.
 """
 from collections import Counter
+from functools import cache
 import json
 from pathlib import Path
 import re
@@ -120,6 +121,14 @@ moves = {
         "v02_species_markup_with_charge=matlib.thermo.plot.species_markup_with_charge "
     ),
 }
+# Shiki 0.9 exposes several constructors as module functions.
+moves["geometry"] += " Transform3D.from_rotation_translation=transform3d Transform3D.identity=std.geometry.identity_transform"
+moves["matrix"] += " ComplexMatrix.mat_mul=ComplexMatrix.matmul ComplexMatrix.mat_vec=ComplexMatrix.mul_vec"
+for constructor in ("from_rows", "from_real", "from_real_imag", "identity", "zeros"):
+    moves["matrix"] += f" ComplexMatrix.{constructor}=complex_{constructor}"
+moves["stats"] += " LinRegressResult=Regression OnlineStats.new=online_stats OnlineLinRegress.new=online_linregress EmaTracker.new=ema_tracker"
+moves["units"] = "Quantity.new=dynamic_quantity Quantity.scalar=scalar"
+
 # Methods inherited through standard types, language operations, and fields.
 members = {
     "tensor": "Tensor.ndim=science.tensor.NDArray.ndim Tensor.size=science.tensor.NDArray.size",
@@ -154,13 +163,25 @@ for dist, cls in [("normal","Normal"),("lognormal","LogNormal"),("beta","Beta"),
 def pairs(table, module):
     return dict(pair.split("=") for pair in table.get(module, "").split())
 
+# Package docs list re-exported types but omit the methods on those types.
+# Resolve them against the declaring module, including renamed methods above.
+@cache
+def standard_functions(module):
+    api = json.loads(subprocess.check_output(["shiki", "doc", module, "--format", "json"], cwd=root))
+    return {item["name"] for item in api["functions"]}
+
+
 index = {}
+standard_types = {}
 for pkg in (*repos, "plot", "compat"):
     api = json.loads(subprocess.check_output(["shiki","doc",pkg,"--format","json"],cwd=root))
     for kind in ("constants","types","functions","reexports"):
         for item in api[kind]:
             dest = pkg+"."+item["name"].removeprefix("lib.")
-            index[dest] = "std" if item.get("from","").startswith("std.") else "shiki"
+            origin = item.get("from", "")
+            index[dest] = "std" if origin.startswith("std.") else "shiki"
+            if origin.startswith("std.") and item["signature"].startswith("pub struct"):
+                standard_types[dest] = origin
 
 bindings = {}
 for row in (root/"compat/bindings.tsv").read_text().splitlines()[1:]:
@@ -187,6 +208,13 @@ def lookup(pkg, module, original):
         target = target.removeprefix("Tensor.")
     if module == "units":
         target = target.replace("Quantity","DynamicQuantity")
+        if target.startswith("Dimension.") and target.endswith(("_dim", ".dimensionless")):
+            target = target.split(".")[-1]
+    if target.startswith("std."):
+        module_name, function = target.rsplit(".", 1)
+        if function in standard_functions(module_name):
+            return "std", target
+        raise ValueError(f"Missing standard function {target}")
     if not target.startswith(("science.","matlib.","plot.")):
         target = ".".join(filter(None,(pkg,module,target)))
     if module == "crystal":
@@ -207,6 +235,11 @@ def lookup(pkg, module, original):
                 break
     if target in index:
         return index[target],target
+    owner, method = target.rsplit(".", 1)
+    if owner in standard_types:
+        member = owner.rsplit(".", 1)[-1] + "." + method
+        if member in standard_functions(standard_types[owner]):
+            return "std", target
     if (module,original) in bindings:
         return ("cpu" if module=="gpu" or original=="gaussian_blur_gpu" else "compat"), " / ".join(bindings[module,original])
     if module=="gpu":
@@ -239,7 +272,9 @@ native=total["shiki"]+total["std"]+total["idiom"]
 
 [全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の公開宣言 {len(rows)-1:,} 件を収録します。下表はそのうち関数・メソッド {total.total():,} 件を集計したものです。型・定数・公開値・エラー型も TSV で検索できます。
 
-- 式のパッケージで対応先を確認したものは **{native:,} 件**です。式の実装を `shiki`、標準の再公開を `std`、言語機能・フィールド・標準型のメソッド等を `idiom` に分類します。例外は `Result[T, String]` で扱います。
+式 CLI 0.9.0 以降では、数値計算と画像出力を `science`・`plot` から標準ライブラリに委ね、材料モデルは `matlib` で定義します。[移行時の呼び出し例](DESIGN.md#呼び出しの変更) も参照してください。
+
+- 式のパッケージで対応先を確認したものは **{native:,} 件**です。拡張側の関数（薄いラッパーを含む）や型を `shiki`、標準関数・再公開とその型のメソッドを `std`、言語機能・フィールド・標準型のメソッド等を `idiom` に分類します。例外は `Result[T, String]` で扱います。
 - **{total["compat"]:,} 件**は [互換パッケージ](compat/README.md) 経由です。式に独立実装した件数には含めません。式に対応先がある場合でも、参照版のオプションを指定するには [互換 API 一覧](compat/bindings.tsv) で同じ記号を検索し、オプション付きの `_with` を使えます。
 - **{total["cpu"]} 件**の `cpu` は GPU 関連計算の CPU 実行に限ります。`runtime` **{total["runtime"]} 件**は GPU の低水準操作などで、拡張側では提供していません。実行系は [式本体 #550](https://github.com/ks250206/shiki-lang/issues/550) に合わせます。この Issue は MoonBit の全シンボルとの互換性を約束するものではありません。
 - それ以外の未対応または対応未確認は `open` **{total["open"]} 件**です。

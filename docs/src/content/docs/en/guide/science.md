@@ -41,7 +41,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 Linear interpolation gives 1.333 in x units. Both crossings are required. SNIP uses decreasing half-windows without a log transform. For smoother backgrounds try `asls(y, 1000.0, 0.01, 20)`. Increasing λ penalizes second differences more strongly. Unstable weights at the iteration limit return an error.
 
-Use `std.math.linspace`, `std.numeric`, `std.linalg` and `std.stats` for grids, integration, dense systems and statistics. [Science](../../reference/science/) adds compensated arithmetic, banded systems, weighted regression and signal processing.
+Use `std.math.linspace`, `std.numeric`, `std.linalg` and `std.stats` for grids, integration, dense systems and statistics. [Science](../../reference/science/) uses `std.math` for compensated sums, `std.sparse` for banded systems, `std.stats` for weighted regression and `std.signal` and `std.dsp` for signal processing.
 
 ## Integration and transforms
 

@@ -59,7 +59,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ### ベクトル形式と 600 dpi の画像
 
-`plot.export` は SVG から PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列を式だけで作ります。次の例ではリポジトリのルートで実行します。`render/files.json` は `render/work/` 内での読み取りと新規作成だけを許可します。既存ファイルを上書きする場合は、保存先を変えるか、以前のファイルを退避してください。
+`plot.export` は `std.plot.export` で SVG を PDF・EPS・PNG・TIFF・JPEG・BMP に変換し、結果を `Array[Int]` で返します。次の例ではリポジトリのルートで実行します。`render/files.json` は `render/work/` 内での読み取りと新規作成だけを許可します。既存ファイルを上書きする場合は、保存先を変えるか、以前のファイルを退避してください。
 
 ```sh
 shiki run paper > render/work/raman.svg
@@ -87,7 +87,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ### 投稿先に合わせて書体を指定する
 
-PDF は文字と Unicode 対応表を保持し、既定で Plate Sans の通常体・太字を埋め込みます。Liberation Sans をもとにした [OFL 1.1 のサブセット](https://github.com/ks250206/shiki-ext/blob/main/plot/FONT-LICENSE.txt) です。SVG の `font_family` は閲覧時の指定です。変換時の書体は次の方法で選べます。
+PDF は文字と Unicode 対応表を保持し、既定で式の標準ライブラリが提供する Plate Sans の通常体・太字を埋め込みます。Liberation Sans をもとにした [OFL 1.1 のサブセット](https://github.com/ks250206/shiki-ext/blob/main/plot/FONT-LICENSE.txt) です。SVG の `font_family` は閲覧時の指定です。変換時の書体は次の方法で選べます。
 
 OS にある埋め込み可能な静的 TrueType フォントを `render/work/Regular.ttf` と `render/work/Bold.ttf` に用意します。通常体だけなら `--bold` を省略すると両方に同じ書体を使います。
 
@@ -95,7 +95,7 @@ OS にある埋め込み可能な静的 TrueType フォントを `render/work/Re
 shiki run render --policy render/files.json -- raman.svg font.pdf --font Regular.ttf --bold Bold.ttf
 ```
 
-アプリで選んだフォントは `ex.export_with_fonts(svg, ex.Pdf, 600, regular, bold)?` にバイト列で渡せます。指定したフォントは PDF に全体を埋め込むので、利用条件を確認してください。対応範囲は単体の静的 TTF、Unicode の基本多言語面、横書きの単純な文字配置です。TTC・CFF・可変フォントや複雑な文字組みは未対応です。必要な字形がなければエラーになります。既定書体は日本語を含まないため、日本語ラベルには対応する TTF を指定してください。
+アプリで選んだフォントは `ex.export_with_fonts(svg, ex.ExportFormat.Pdf, 600, regular, bold)?` にバイト列で渡せます。指定したフォントは PDF に全体を埋め込むので、利用条件を確認してください。対応範囲は単体の静的 TTF、Unicode の基本多言語面、横書きの単純な文字配置です。TTC・CFF・可変フォントや複雑な文字組みは未対応です。必要な字形がなければエラーになります。既定書体は日本語を含まないため、日本語ラベルには対応する TTF を指定してください。
 
 ### 変換できる図
 

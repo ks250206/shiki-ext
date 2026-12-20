@@ -7,30 +7,20 @@ description: plot · Public constants, types and functions.
 
 ## `plot.export`
 
-### `ExportFormat`
-
-```shiki
-pub enum ExportFormat { Svg, Pdf, Eps, Png, Tiff, Jpeg, Bmp }
-```
-
-### `format`
-
-```shiki
-pub fn format(path: String) -> Result[ExportFormat, String]
-```
-
 ### `encode`
 
+Keep the array-based file API at the boundary of the standard Bytes encoder.
+
 ```shiki
-pub fn encode(page: plot.export.scene.Scene, kind: ExportFormat, dpi: Int) -> Result[Array[Int], String]
+pub fn encode(page: std.plot.Scene, kind: std.plot.export.ExportFormat, dpi: Int) -> Result[Array[Int], String]
 ```
 
 ### `export_image`
 
-Export trusted SVG from plot.paper, plot.plate or std.plot.publication using only Shiki.
+Export SVG produced by plot.paper, plot.plate or std.plot.publication.
 
 ```shiki
-pub fn export_image(svg: String, kind: ExportFormat, dpi: Int) -> Result[Array[Int], String]
+pub fn export_image(svg: String, kind: std.plot.export.ExportFormat, dpi: Int) -> Result[Array[Int], String]
 ```
 
 ### `rasterize_svg`
@@ -77,223 +67,10 @@ pub fn export_bmp(svg: String, dpi: Int) -> Result[Array[Int], String]
 
 ### `export_with_fonts`
 
-Supply both font weights explicitly. Pass the same bytes twice for a
-single-weight family. No lookup in an OS-dependent font registry.
+Supply both weights as static TrueType programs. A single face can serve both.
 
 ```shiki
-pub fn export_with_fonts(svg: String, kind: ExportFormat, dpi: Int, regular: Array[Int], bold: Array[Int]) -> Result[Array[Int], String]
-```
-
-## `plot.export.bitmap`
-
-### `rasterize`
-
-Distance coverage for round strokes. Polygon fills use a non-zero winding
-scanline with fractional end pixels and four vertical samples per row.
-
-```shiki
-pub fn rasterize(page: plot.export.scene.Scene, dpi: Int) -> Result[std.image.Image, String]
-```
-
-### `png`
-
-```shiki
-pub fn png(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
-```
-
-### `tiff`
-
-Baseline interleaved RGB, independent lossless Deflate strips and explicit
-inch resolution. A strip remains below the std.compress input limit.
-
-```shiki
-pub fn tiff(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
-```
-
-### `bmp`
-
-```shiki
-pub fn bmp(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
-```
-
-### `jpeg`
-
-Encode 8-row MCU strips with the standard RGB encoder and restart DC
-prediction between strips. Validate the encoder's JFIF and sampling mode.
-
-```shiki
-pub fn jpeg(im: std.image.Image, dpi: Int) -> Result[Array[Int], String]
-```
-
-## `plot.export.bold`
-
-### `font`
-
-```shiki
-pub fn font() -> String
-```
-
-### `glyphs`
-
-```shiki
-pub fn glyphs() -> String
-```
-
-## `plot.export.regular`
-
-### `font`
-
-```shiki
-pub fn font() -> String
-```
-
-### `glyphs`
-
-```shiki
-pub fn glyphs() -> String
-```
-
-## `plot.export.scene`
-
-### `Point`
-
-Device-independent geometry in pt. A repeated first point closes a contour.
-
-```shiki
-pub struct Point { pub x: F64, pub y: F64 }
-```
-
-### `Matrix`
-
-```shiki
-pub struct Matrix { pub x: F64, pub y: F64, pub a: F64, pub b: F64 }
-```
-
-### `Ink`
-
-```shiki
-pub struct Ink { pub r: F64, pub g: F64, pub b: F64, pub alpha: F64 }
-```
-
-### `Glyph`
-
-```shiki
-pub struct Glyph { pub code: Int, pub id: Int, pub width: F64, pub contours: String }
-```
-
-### `Run`
-
-```shiki
-pub struct Run { pub transform: Matrix, pub size: F64, pub bold: Bool, pub italic: Bool, pub glyphs: Array[Glyph], pub ink: Ink }
-```
-
-### `Shape`
-
-```shiki
-pub struct Shape { pub contours: Array[Array[Point]], pub ink: Ink, pub width: F64, pub dash: Array[F64] }
-```
-
-### `Tile`
-
-```shiki
-pub struct Tile { pub x: F64, pub y: F64, pub w: F64, pub h: F64, pub image: std.image.Image }
-```
-
-### `Mark`
-
-```shiki
-pub enum Mark { Draw(Shape), Label(Run), Bitmap(Tile) }
-```
-
-### `Scene`
-
-```shiki
-pub struct Scene { pub width: F64, pub height: F64, pub marks: Array[Mark], pub faces: Array[Face] }
-```
-
-### `Face`
-
-```shiki
-pub struct Face { pub name: String, pub packed: Array[Int], pub length: Int, pub glyphs: Array[Glyph], pub bounds: String, pub ascent: F64, pub descent: F64 }
-```
-
-### `alphabet`
-
-```shiki
-pub fn alphabet(strong: Bool) -> Result[Array[Glyph], String]
-```
-
-### `outline`
-
-```shiki
-pub fn outline(run: Run) -> Array[Shape]
-```
-
-### `parse`
-
-Parse the physical-size SVG dialect of plot.paper and std.plot.publication.
-Parse one tag or text block at a time to keep large microscopy grids out of
-the XML DOM. External references, scripts and CSS are never evaluated.
-
-```shiki
-pub fn parse(svg: String) -> Result[Scene, String]
-```
-
-### `parse_with`
-
-```shiki
-pub fn parse_with(svg: String, fonts: Array[Face]) -> Result[Scene, String]
-```
-
-### `bundled`
-
-```shiki
-pub fn bundled(strong: Bool) -> Result[Face, String]
-```
-
-## `plot.export.scene.Matrix`
-
-### `apply`
-
-```shiki
-pub fn apply(self: Self, x: F64, y: F64) -> Point
-```
-
-### `shift`
-
-```shiki
-pub fn shift(self: Self, x: F64, y: F64) -> Self
-```
-
-## `plot.export.truetype`
-
-### `load`
-
-Load a trusted embeddable static TrueType face. Read only the outlines
-needed by this SVG. PDF embeds the complete original font program.
-
-```shiki
-pub fn load(data: Array[Int], svg: String) -> Result[plot.export.scene.Face, String]
-```
-
-## `plot.export.vector`
-
-### `eps`
-
-PostScript has no alpha channel. Translucent colors are matted against
-white. Text uses the same outlines as the bitmap renderer.
-
-```shiki
-pub fn eps(page: plot.export.scene.Scene) -> Result[Array[Int], String]
-```
-
-### `pdf`
-
-PDF 1.4 with embedded CID TrueType fonts, Unicode maps, transparency and
-point coordinates. Xref offsets count bytes including binary streams.
-
-```shiki
-pub fn pdf(page: plot.export.scene.Scene) -> Result[Array[Int], String]
+pub fn export_with_fonts(svg: String, kind: std.plot.export.ExportFormat, dpi: Int, regular: Array[Int], bold: Array[Int]) -> Result[Array[Int], String]
 ```
 
 ## `plot.journal`
@@ -331,12 +108,6 @@ pub struct PlotStyle {
 }
 ```
 
-### `AxisTicks`
-
-```shiki
-pub struct AxisTicks { pub major: Array[F64], pub minor: Array[F64], pub step: F64 }
-```
-
 ### `FigurePanel`
 
 ```shiki
@@ -359,15 +130,7 @@ Plot region in points, measured from the upper-left corner of the figure.
 pub struct PlotRect { pub x: F64, pub y: F64, pub w: F64, pub h: F64 }
 ```
 
-### `xml_escape`
-
-```shiki
-pub fn xml_escape(s: String) -> String
-```
-
 ### `render_sci_text`
-
-Editable SVG text with _{subscript}, ^{superscript} and *{italic} spans.
 
 ```shiki
 pub fn render_sci_text(s: String) -> String
@@ -377,24 +140,6 @@ pub fn render_sci_text(s: String) -> String
 
 ```shiki
 pub fn fmt_fixed(x: F64, digits: Int) -> String
-```
-
-### `fmt_tick`
-
-```shiki
-pub fn fmt_tick(x: F64, step: F64) -> String
-```
-
-### `choose_y_multiplier`
-
-```shiki
-pub fn choose_y_multiplier(magnitude: F64) -> (F64, Int)
-```
-
-### `compute_nice_ticks`
-
-```shiki
-pub fn compute_nice_ticks(a: F64, b: F64, count: Int, subdivisions: Int) -> AxisTicks
 ```
 
 ### `label`
@@ -782,3 +527,5 @@ pub fn scale_bar(x: F64, y: F64, h: F64, stops: Array[String], low: String, high
 
 - `plot` ← `journal` · `JournalPreset`, `PlotStyle`, `Palette`, `FigurePanel`, `paper`, `paper_fit`, `compose_figure_svg`
 - `plot` ← `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`
+- `plot.export` ← `std.plot.export` · `ExportFormat`, `format`
+- `plot.journal` ← `std.plot` · `AxisTicks`, `compute_nice_ticks`, `choose_y_multiplier`, `fmt_tick`, `xml_escape`

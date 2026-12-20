@@ -1,8 +1,7 @@
-import export.bitmap as bitmap
+import std.plot.export as out
+import std.plot.export.fonts
 import std.compress
 import export as ex
-import export.scene as scene
-import export.truetype as ttf
 import std.bytes
 import std.tiff
 import std.image
@@ -20,9 +19,9 @@ fn sample() -> String {
   let trace = chart.line("Li^{+}", ("s", [0.5, 1.5, 2.5, 3.5]), ("S cm^{-1}", [1.0, 2.5, 4.0, 5.5]))
   let axes = chart.axes(a, b, [chart.stroke(chart.trace(trace), 0.8, "circle", "dash")])
   let svg = chart.to_svg(chart.publication("Ionic conductivity", chart.nature(), [chart.tile(axes)])?)?
-  let page = scene.parse(svg)?
-  assert (page.width * 25.4 / 72.0 - 89.0).abs() < 0.001
-  let data = ex.encode(page, ex.Pdf, 600)?
+  let page = out.parse_svg(svg)?
+  assert (page.width_mm - 89.0).abs() < 0.001
+  let data = ex.encode(page, ex.ExportFormat.Pdf, 600)?
   assert bytes.starts_with(data, bytes.utf8("%PDF-1.4")?)
   for needle in ["/ToUnicode", "/FontFile2", "/CIDFontType2", "startxref", "%%EOF"] {
     assert bytes.index_of(data, bytes.utf8(needle)?).is_some()
@@ -58,14 +57,12 @@ fn sample() -> String {
 }
 @test fn custom_faces_and_validation() -> Result[Unit, String] {
   let svg = sample()
-  let face = scene.bundled(false)?
-  let data = std_font(face)?
-  let f = ttf.load(data, svg)?
-  assert f.name == "PlateSans-Regular" && f.glyphs.len() > 2
-  let custom = ex.export_with_fonts(svg, ex.Png, 72, data, data)?
+  // Reuse the standard library font as a fixture for the custom-font API.
+  let data = compress.zlib_decompress(fonts.bundled(false)?.packed.to_array())?
+  let custom = ex.export_with_fonts(svg, ex.ExportFormat.Png, 72, data, data)?
   assert image.decode(custom)?.pixels != image.decode(ex.export_png(svg.replace("Δ", " "), 72)?)?.pixels
-  assert ttf.load([0, 1, 0, 0], svg).is_err()
-  assert ex.export_with_fonts(svg, ex.Pdf, 72, [1], data).is_err()
+  assert ex.export_with_fonts(svg, ex.ExportFormat.Pdf, 72, data, [0, 1, 0, 0]).is_err()
+  assert ex.export_with_fonts(svg, ex.ExportFormat.Pdf, 72, [1], data).is_err()
   assert ex.export_pdf(svg.replace("Δ", "未")).is_err()
   assert ex.format("test.bin").is_err()
   for bad in ["<svg/>", svg.replace("25.4mm", "25px"), svg.replace("72 36", "0 36"), svg.replace("<rect ", "<rect style='fill:red' "), svg.replace("circle", "script"), svg.replace("0.5", "-1"), svg.replace("</svg>", "<image href='file:///not-allowed'/></svg>"), svg.replace("</svg>", "<path d='M1 2L'/></svg>")] {
@@ -74,7 +71,6 @@ fn sample() -> String {
   assert ex.export_png(svg, 71).is_err() && ex.export_png(svg, 2401).is_err()
   Ok(())
 }
-fn std_font(face: scene.Face) -> Result[Array[Int], String] { compress.zlib_decompress(face.packed) }
 @test fn embedded_raster_and_grid() -> Result[Unit, String] {
   let data = bytes.base64(image.png(image.rgb(2, 1, [0, 255, 0, 0, 0, 255])?)?)?
   let svg = sample().replace("</svg>", "<image x='6' y='4' width='10' height='5' preserveAspectRatio='none' href='data:image/png;base64," + data + "'/></svg>")
@@ -87,37 +83,43 @@ fn std_font(face: scene.Face) -> Result[Array[Int], String] { compress.zlib_deco
   assert bytes.from_utf8(ex.export_eps(svg)?)?.contains("%%LanguageLevel: 2")
   let panel = fn(slot: plate.Slot) -> Result[String, String] { Ok(plate.title(slot, "β_{1}")) }
   let grid = plate.compose(j.AcsDouble, 2, [panel, panel])?
-  assert grid.contains(">(a)<") && grid.contains(">(b)<") && scene.parse(grid)?.marks.len() >= 6
+  assert grid.contains(">(a)<") && grid.contains(">(b)<")
+  let mut spans = 0
+  for mark in out.parse_svg(grid)?.marks {
+    if let chart.Label(t) = mark { spans += t.spans.len() }
+  }
+  assert spans == 6
   assert plate.compose(j.NatureSingle, 3, [panel, panel]).is_err()
   Ok(())
 }
 
 @test fn text_and_gradient_boundaries() -> Result[Unit, String] {
   let svg = fn(body: String) { sample().replace("</svg>", body + "</svg>") }
-  assert scene.parse(svg("<text/><title/><text>1 > 0</text ><text\nx='1' data-unit='⁻¹'>s⁻¹</text>")).is_ok()
-  assert scene.parse("<text>oops</text>" + sample()).is_err()
-  assert scene.parse(sample() + "<title/>").is_err()
+  assert out.parse_svg(svg("<text/><title/><text>1 > 0</text ><text\nx='1' data-unit='⁻¹'>s⁻¹</text>")).is_ok()
+  assert out.parse_svg("<text>oops</text>" + sample()).is_err()
+  assert out.parse_svg(sample() + "<title/>").is_err()
   let head = "<radialGradient id='g'>"
   let tail = "</radialGradient>"
   let stops = "<stop offset='0' stop-color='#000'/><stop offset='100%' stop-color='#fff'/>"
   let dot = "<circle r='3' fill='url(#g)'/>"
-  assert scene.parse(svg(head + dot + stops + tail)).is_err()
-  assert scene.parse(svg(head + stops + dot + tail)).is_err()
-  assert scene.parse(svg(head + tail)).is_err()
-  assert scene.parse(svg(head + stops + tail + dot)).is_ok()
+  assert out.parse_svg(svg(head + dot + stops + tail)).is_err()
+  assert out.parse_svg(svg(head + stops + dot + tail)).is_err()
+  assert out.parse_svg(svg(head + tail)).is_err()
+  assert out.parse_svg(svg(head + stops + tail + dot)).is_ok()
   Ok(())
 }
 
 @test fn rgb_validation_and_prime_mcu_rows() -> Result[Unit, String] {
   assert ex.format("pdf").is_err() && ex.format("a.b/pdf").is_err()
-  let im = image.Image { width: 0, height: 1, pixels: [] }
-  let short = image.Image { width: 1, height: 1, pixels: [0] }
+  let im = image.from_rgb_fields(image.RgbFields { width: 0, height: 1, pixels: [] })
+  let short = image.from_rgb_fields(image.RgbFields { width: 1, height: 1, pixels: [0] })
   let valid = image.rgb(1, 1, [1, 2, 3])?
-  for encode in [bitmap.png, bitmap.bmp, bitmap.tiff, bitmap.jpeg] {
-    assert encode(im, 72).is_err() && encode(short, 72).is_err() && encode(valid, 0).is_err()
+  assert valid.with_dpi(0.0, 0.0).is_err()
+  for kind in [out.Png, out.Bmp, out.Tiff, out.Jpeg] {
+    assert out.encode_image(im, kind).is_err() && out.encode_image(short, kind).is_err()
   }
-  let wide = image.Image { width: 4323, height: 9, pixels: (0..<(4323 * 9 * 3)).map(fn(i: Int) { 80 }).collect() }
-  let jpeg = bitmap.jpeg(wide, 600)?
+  let wide = image.from_bytes(4323, 9, image.Rgb8, bytes.from_array((0..<(4323 * 9 * 3)).map(fn(i: Int) { 80 }).collect())?)?.with_dpi(600.0, 600.0)?
+  let jpeg = out.encode_image(wide, out.Jpeg)?.to_array()
   assert bytes.index_of(jpeg, [255, 221, 0, 4, 2, 0]).is_some()
   assert bytes.index_of(jpeg, [255, 209]).is_some() && bytes.index_of(jpeg, [255, 210]).is_none()
   Ok(())

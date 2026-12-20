@@ -2,7 +2,9 @@
 
 [公式ドキュメント（日本語）](https://ks250206.github.io/shiki-ext/) · [English documentation](https://ks250206.github.io/shiki-ext/en/) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
 
-式 Edition 2026 で書いた科学計算と材料分析のライブラリです。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
+式 Edition 2026 の科学計算と材料分析のライブラリです。**式 CLI 0.9.0 以降**が必要です。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
+
+数値計算は `science` から式の標準ライブラリを呼び、`matlib` が材料固有の型と物理モデルを定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
@@ -14,7 +16,7 @@
 
 ## 試す
 
-式 CLI 0.6.0 で、リポジトリのルートから実行します。
+リポジトリのルートから実行します。
 
 ```sh
 shiki run examples > wh.svg
@@ -79,12 +81,13 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## 開発と検証
 
-- [コア移設と標準ライブラリの使い分け](DESIGN.md)
+- [標準ライブラリとの分担と移行例](DESIGN.md)
 - API 一覧　[science](https://ks250206.github.io/shiki-ext/reference/science/) · [matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
-- 検証版は [shiki-lang 915f2b5](https://github.com/ks250206/shiki-lang/tree/915f2b52c0f5a5f794b0ea5e8cff17bfa5cd17db) の通常実行です。JIT はこの版の `std.stats` で `SHK-B001` が発生します。
+- 式 CLI 0.9.0 の組み込み Stage 2 と Stage 0 で、全パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
 
 ```sh
-bash scripts/check.sh
+./scripts/check.sh
+SHIKI_FRONTEND=stage0 ./scripts/check.sh
 cd docs
 npm ci
 npm run build

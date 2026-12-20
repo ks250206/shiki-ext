@@ -1,50 +1,29 @@
-import export.truetype
-import export.scene
-import export.vector
-import export.bitmap
-import std.bytes
+import std.plot.export as out
+import std.plot
 import std.image
-pub enum ExportFormat { Svg, Pdf, Eps, Png, Tiff, Jpeg, Bmp }
-pub fn format(path: String) -> Result[ExportFormat, String] {
-  let components = path.to_lower().split("/")
-  let parts = components[components.len() - 1].split(".")
-  if parts.len() < 2 || (parts.len() == 2 && parts[0].is_empty()) {
-    return Err("missing filename extension")
-  }
-  match parts[parts.len() - 1] {
-    "svg" => Ok(Svg), "pdf" => Ok(Pdf), "eps" => Ok(Eps), "png" => Ok(Png), "tif" | "tiff" => Ok(Tiff), "jpg" | "jpeg" => Ok(Jpeg), "bmp" => Ok(Bmp), _ => Err("unknown output format")
-  }
+import std.bytes
+pub import std.plot.export.{ExportFormat, format}
+
+/// Keep the array-based file API at the boundary of the standard Bytes encoder.
+pub fn encode(page: plot.Scene, kind: out.ExportFormat, dpi: Int) -> Result[Array[Int], String] {
+  Ok(out.encode(page, kind, dpi)?.to_array())
 }
-pub fn encode(page: scene.Scene, kind: ExportFormat, dpi: Int) -> Result[Array[Int], String] {
-  match kind {
-    Svg => Err("use the original SVG"),
-    Pdf => vector.pdf(page), Eps => vector.eps(page),
-    Png => bitmap.png(bitmap.rasterize(page, dpi)?, dpi),
-    Tiff => bitmap.tiff(bitmap.rasterize(page, dpi)?, dpi),
-    Jpeg => bitmap.jpeg(bitmap.rasterize(page, dpi)?, dpi),
-    Bmp => bitmap.bmp(bitmap.rasterize(page, dpi)?, dpi),
-  }
-}
-/// Export trusted SVG from plot.paper, plot.plate or std.plot.publication using only Shiki.
-pub fn export_image(svg: String, kind: ExportFormat, dpi: Int) -> Result[Array[Int], String] {
-  if kind == Svg {
+/// Export SVG produced by plot.paper, plot.plate or std.plot.publication.
+pub fn export_image(svg: String, kind: out.ExportFormat, dpi: Int) -> Result[Array[Int], String] {
+  if kind == out.Svg {
     return bytes.utf8(svg)
   }
-  encode(scene.parse(svg)?, kind, dpi)
+  encode(out.parse_svg(svg)?, kind, dpi)
 }
-pub fn rasterize_svg(svg: String, dpi: Int) -> Result[image.Image, String] { bitmap.rasterize(scene.parse(svg)?, dpi) }
-pub fn export_pdf(svg: String) -> Result[Array[Int], String] { export_image(svg, Pdf, 600) }
-pub fn export_eps(svg: String) -> Result[Array[Int], String] { export_image(svg, Eps, 600) }
-pub fn export_png(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, Png, dpi) }
-pub fn export_tiff(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, Tiff, dpi) }
-pub fn export_jpeg(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, Jpeg, dpi) }
-pub fn export_bmp(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, Bmp, dpi) }
+pub fn rasterize_svg(svg: String, dpi: Int) -> Result[image.Image, String] { out.rasterize(out.parse_svg(svg)?, dpi) }
+pub fn export_pdf(svg: String) -> Result[Array[Int], String] { export_image(svg, out.Pdf, 600) }
+pub fn export_eps(svg: String) -> Result[Array[Int], String] { export_image(svg, out.Eps, 600) }
+pub fn export_png(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Png, dpi) }
+pub fn export_tiff(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Tiff, dpi) }
+pub fn export_jpeg(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Jpeg, dpi) }
+pub fn export_bmp(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Bmp, dpi) }
 
-/// Supply both font weights explicitly. Pass the same bytes twice for a
-/// single-weight family. No lookup in an OS-dependent font registry.
-pub fn export_with_fonts(svg: String, kind: ExportFormat, dpi: Int, regular: Array[Int], bold: Array[Int]) -> Result[Array[Int], String] {
-  if kind == Svg {
-    return Err("set font_family on the SVG style instead")
-  }
-  encode(scene.parse_with(svg, [truetype.load(regular, svg)?, truetype.load(bold, svg)?])?, kind, dpi)
+/// Supply both weights as static TrueType programs. A single face can serve both.
+pub fn export_with_fonts(svg: String, kind: out.ExportFormat, dpi: Int, regular: Array[Int], bold: Array[Int]) -> Result[Array[Int], String] {
+  Ok(out.with_fonts(out.parse_svg(svg)?, kind, dpi, bytes.from_array(regular)?, bytes.from_array(bold)?)?.to_array())
 }
