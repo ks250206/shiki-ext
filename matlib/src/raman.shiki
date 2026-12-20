@@ -94,21 +94,28 @@ pub fn despike_whitaker_hayes(s: RamanSpectrum, z_threshold: F64, half_window: I
   let delta = (1..<n).map(fn(i: Int) { y[i] - y[i - 1] }).collect()
   let med = stats.median(delta)?
   let mad = stats.median(delta.iter().map(fn(v: F64) { (v - med).abs() }).collect())?
-  let threshold = z_threshold * mad / 0.6744897501960817
-  let mut flagged = (0..<n).map(fn(i: Int) { false }).collect()
-  for i in 1..<(n - 1) {
-    let a = delta[i - 1] - med
-    let b = delta[i] - med
-    flagged[i] = a * b < 0.0 && a.abs() > threshold && b.abs() > threshold
+  let scale = if mad <= 1.0e-12 { numeric.rms(delta.iter().map(fn(v: F64) { v - med }).collect())? } else { mad / 0.6744897501960817 }
+  if scale == 0.0 {
+    return Ok(s)
   }
+  let threshold = z_threshold * scale
   let mut clean = y
-  for i in 1..<(n - 1) {
-    if !flagged[i] { continue }
-    let mut local: Array[F64] = []
-    for j in (i - half_window).max(0)..=(i + half_window).min(n - 1) {
-      if !flagged[j] { local = local.push(y[j]) }
+  let mut i = 0
+  while i < delta.len() {
+    let a = delta[i] - med
+    if a.abs() > threshold {
+      for j in (i + 1)..=(i + half_window.min(3)).min(delta.len() - 1) {
+        let b = delta[j] - med
+        if b.abs() <= threshold { continue }
+        if a * b < 0.0 {
+          let slope = (y[j + 1] - y[i]) / (s.shift_cm1[j + 1] - s.shift_cm1[i])
+          for k in (i + 1)..=j { clean[k] = y[i] + slope * (s.shift_cm1[k] - s.shift_cm1[i]) }
+          i = j
+        }
+        break
+      }
     }
-    if !local.is_empty() { clean[i] = stats.mean(local)? }
+    i += 1
   }
   s.replace_y(clean)
 }

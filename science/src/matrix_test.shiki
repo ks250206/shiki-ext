@@ -56,3 +56,11 @@ import std.math
   assert matrix.dgemm_raw(1, 2, 1, 1.0, [], [], 0.0, []).is_err()
   Ok(())
 }
+
+@test fn singular_complex_polar_factor() -> Result[Unit, String] {
+  let a = matrix.ComplexMatrix.from_rows([[Complex(1.0, 1.0), Complex(2.0, 2.0)], [Complex(0.0, 1.0), Complex(0.0, 2.0)]])?
+  let (q, h) = linalg.polar_complex(a)?
+  assert q.mat_mul(h)?.sub(a)?.frobenius_norm() < 1.0e-12
+  assert q.adjoint().mat_mul(q)?.sub(matrix.ComplexMatrix.identity(2)?)?.frobenius_norm() < 1.0e-12
+  Ok(())
+}

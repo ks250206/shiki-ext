@@ -175,7 +175,7 @@ impl FigurePanel {
 }
 
 pub fn label(x: F64, y: F64, size: F64, anchor: String, value: String) -> String {
-  "<text x='" + f(x) + "' y='" + f(y) + "' font-size='" + f(size) + "' text-anchor='" + anchor + "'>" + render_sci_text(value) + "</text>"
+  "<text x='" + f(x) + "' y='" + f(y) + "' font-size='" + f(size) + "' text-anchor='" + xml_escape(anchor) + "'>" + render_sci_text(value) + "</text>"
 }
 fn path(d: String, stroke: String, width: F64, dash: String) -> String {
   let pattern = if dash.is_empty() { "" } else { " stroke-dasharray='" + dash + "'" }
@@ -187,7 +187,7 @@ fn scaled(x: F64, log: Bool) -> F64 { if log { log10(x) } else { x } }
 fn interval(low: F64, high: F64, log: Bool, pad: F64) -> chart.Axis {
   let a = scaled(low, log)
   let b = scaled(high, log)
-  let margin = (b - a) * pad
+  let margin = if a == b { a.abs().max(1.0) * 0.05 } else { (b - a) * pad }
   chart.Axis { low: a - margin, high: b + margin, label: "", intervals: 5 }
 }
 pub struct AxisMap { pub x: chart.Axis, pub y: chart.Axis, pub log_x: Bool, pub log_y: Bool, pub left: F64, pub top: F64, pub width: F64, pub height: F64 }
@@ -198,6 +198,9 @@ impl AxisMap {
 fn axis_ticks(axis: chart.Axis, log: Bool, target: Int) -> AxisTicks {
   let a = axis.low.min(axis.high)
   let b = axis.low.max(axis.high)
+  if !(axis.low.is_finite() && axis.high.is_finite() && (b - a).is_finite()) {
+    return AxisTicks { major: [], minor: [], step: 1.0 }
+  }
   if !log || b - a < 1.0 {
     let ticks = compute_nice_ticks(a, b, target, 4)
     if ticks.major.len() < 2 {
@@ -209,7 +212,8 @@ fn axis_ticks(axis: chart.Axis, log: Bool, target: Int) -> AxisTicks {
   let mut minor: Array[F64] = []
   let step = ((b - a) / target.to_f64()).ceil().max(1.0)
   let mut i = a.floor()
-  while i <= b + 1e-9 {
+  for _ in 0..<1024 {
+    if i > b + 1e-9 { break }
     if i >= a - 1e-9 && (i / step - (i / step).round()).abs() < 1e-8 { major = major.push(i) }
     if step == 1.0 {
       for j in 2..=9 {
@@ -302,11 +306,16 @@ fn circle(x: F64, y: F64, r: F64, color: String) -> String {
   "<circle cx='" + f(x) + "' cy='" + f(y) + "' r='" + f(r) + "' stroke='" + xml_escape(color) + "' stroke-width='0.75' fill='white'/>"
 }
 pub fn draw_open_circles(map: AxisMap, x: Array[F64], y: Array[F64], radius: F64, color: String) -> Result[String, String] {
-  if x.len() != y.len() || radius <= 0.0 {
+  if x.len() != y.len() || !radius.is_finite() || radius <= 0.0 {
     return Err("invalid marker dimensions")
   }
   let mut marks: Array[String] = []
-  for i in 0..<x.len() { marks = marks.push(circle(map.sx(x[i]), map.sy(y[i]), radius, color)) }
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || !y[i].is_finite() || (map.log_x && x[i] <= 0.0) || (map.log_y && y[i] <= 0.0) || !map.sx(x[i]).is_finite() || !map.sy(y[i]).is_finite() {
+      return Err("invalid marker coordinate")
+    }
+    marks = marks.push(circle(map.sx(x[i]), map.sy(y[i]), radius, color))
+  }
   Ok(marks.join(""))
 }
 fn paint(p: Palette, series: Data, index: Int) -> (String, String) {
@@ -327,12 +336,26 @@ fn series_svg(map: AxisMap, d: Data, color: String, dash: String, width: F64) ->
     return Ok(path(build_polyline_path(map, d.x, d.y)?, color, width, dash))
   }
   let mut marks: Array[String] = []
+  if map.log_y || d.x.len() != d.y.len() || (d.kind == "histogram" && d.edges.len() != d.x.len() + 1) {
+    return Err("bars require matching coordinates and a linear y axis")
+  }
+  for edge in d.edges { if !edge.is_finite() || (map.log_x && edge <= 0.0) {
+    return Err("invalid bin edge")
+  }
+  }
   let base = map.sy(0.0)
   for i in 0..<d.x.len() {
+    if !d.x[i].is_finite() || !d.y[i].is_finite() || (map.log_x && d.x[i] <= 0.0) {
+      return Err("invalid bar coordinate")
+    }
     let x = map.sx(d.x[i])
     let y = map.sy(d.y[i])
     let a = if d.kind == "histogram" { map.sx(d.edges[i]) } else { x - 0.65 }
     let b = if d.kind == "histogram" { map.sx(d.edges[i + 1]) } else { x + 0.65 }
+    if !(a - b).is_finite() || !(y - base).is_finite() || (a - b).abs() < 0.0005 {
+      return Err("invalid bar extent")
+    }
+    if (y - base).abs() < 0.0005 { continue }
     marks = marks.push("<rect x='" + f(a.min(b)) + "' y='" + f(y.min(base)) + "' height='" + f((y - base).abs()) + "' width='" + f((a - b).abs()) + "' fill='" + xml_escape(color) + "'/>")
   }
   Ok(marks.join(""))
@@ -393,6 +416,11 @@ fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> R
     for v in item.2 { hi = hi.max(v) }
   }
   let mut yr = if d.y.low < d.y.high { interval(lo, hi, d.log_y, 0.085) } else { interval(hi, lo, d.log_y, 0.085) }
+  for axis in [x, yr] {
+    if !(axis.high - axis.low).is_finite() || axis.high == axis.low {
+      return Err("invalid axis span")
+    }
+  }
   if p.equal {
     let dx = (x.high - x.low).abs()
     let dy = (yr.high - yr.low).abs()
@@ -433,7 +461,7 @@ fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> R
     out = out + label(left + width * note.0, top + height * note.1, s.annotation_font_pt, anchor, note.2)
   }
   if let Some(q) = p.residual {
-    let lim = q.y.low.abs().max(q.y.high.abs()) * 1.15
+    let lim = q.y.low.abs().max(q.y.high.abs()).max(1e-15) * 1.15
     let r = AxisMap { x: x, y: interval(-lim, lim, false, 0.0), log_x: q.log_x, log_y: false, left: left, top: top + height + 7.0, width: width, height: rh }
     out = out + path("M" + coord(left, r.sy(0.0)) + "h" + f(width), s.palette.baseline, 0.55, "3 2")
     for trace in q.series {

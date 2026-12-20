@@ -22,21 +22,37 @@ pub fn first[A, B](x: Expr[(A, B)]) -> Expr[A] { call("index", [x.json, "0"]) }
 pub fn second[A, B](x: Expr[(A, B)]) -> Expr[B] { call("index", [x.json, "1"]) }
 pub fn key[T](x: Expr[Array[(String, T)]], k: String) -> Expr[T] { call("key", [x.json, Json.encode(k).unwrap()]) }
 
-fn arg[T](i: Int) -> Expr[T] { call("ref", [Json.encode("arg" + i.to_string()).unwrap()]) }
+fn arg[T](scope: Int, i: Int) -> Expr[T] {
+  call("ref", [Json.encode("arg" + i.to_string() + "@" + scope.to_string()).unwrap()])
+}
+// A scope higher than every nested lambda keeps captured parameters distinct.
+// Probe the pure builder once and rebuild only when it contains callbacks.
+fn callback[T](build: fn(Int) -> String) -> Expr[T] {
+  let probe = build(0)
+  let scope = probe.split("\"$lambda\":").len() - 1
+  let body = if scope == 0 { probe } else { build(scope) }
+  Expr { json: "{\"$lambda\":" + scope.to_string() + ",\"body\":" + body + "}" }
+}
 pub fn unary[A, B](f: fn(Expr[A]) -> Expr[B]) -> Expr[fn(A) -> B] {
-  let a: Expr[A] = arg(0)
-  Expr { json: f(a).json }
+  callback(fn(scope: Int) {
+    let a: Expr[A] = arg(scope, 0)
+    f(a).json
+  })
 }
 pub fn binary[A, B, C](f: fn(Expr[A], Expr[B]) -> Expr[C]) -> Expr[fn(A, B) -> C] {
-  let a: Expr[A] = arg(0)
-  let b: Expr[B] = arg(1)
-  Expr { json: f(a, b).json }
+  callback(fn(scope: Int) {
+    let a: Expr[A] = arg(scope, 0)
+    let b: Expr[B] = arg(scope, 1)
+    f(a, b).json
+  })
 }
 pub fn ternary[A, B, C, D](f: fn(Expr[A], Expr[B], Expr[C]) -> Expr[D]) -> Expr[fn(A, B, C) -> D] {
-  let a: Expr[A] = arg(0)
-  let b: Expr[B] = arg(1)
-  let c: Expr[C] = arg(2)
-  Expr { json: f(a, b, c).json }
+  callback(fn(scope: Int) {
+    let a: Expr[A] = arg(scope, 0)
+    let b: Expr[B] = arg(scope, 1)
+    let c: Expr[C] = arg(scope, 2)
+    f(a, b, c).json
+  })
 }
 /// Bind operations once, in order, for mutable values and expensive intermediates.
 pub struct Plan { pub steps: Array[String] }

@@ -107,13 +107,14 @@ pub fn rasterize(page: s.Scene, dpi: Int) -> Result[image.Image, String] {
           let xmax = floor(x.max(u) + bound).min(w - 1)
           let ymin = floor(y.min(v) - bound).max(0)
           let ymax = floor(y.max(v) + bound).min(h - 1)
-          let slope = if dy.abs() > 1e-10 { dx / dy } else { 0.0 }
+          let horizontal = dy.abs() <= 1e-10
+          let slope = if horizontal { 0.0 } else { dx / dy }
           let half = bound * (1.0 + slope.abs())
           for j in ymin..=ymax {
             let py = j.to_f64() - y
             let mid = x + py * slope
-            let lo = if dy.abs() < 1e-10 { xmin } else { xmin.max(floor(mid - half)) }
-            let hi = if dy.abs() < 1e-10 { xmax } else { xmax.min(floor(mid + half)) }
+            let lo = if horizontal { xmin } else { xmin.max(floor(mid - half)) }
+            let hi = if horizontal { xmax } else { xmax.min(floor(mid + half)) }
             for i in lo..=hi {
               let px = i.to_f64() - x
               let t = clamp((px * dx + py * dy) * inv)
@@ -262,7 +263,15 @@ fn scanlines(im: image.Image) -> Result[Array[Int], String] {
   parts = parts.push([1, 0, 0, 255, 255]).push(be(b)).push(be(a))
   Ok(join_bytes(parts, 0, parts.len()))
 }
+fn validate(im: image.Image, dpi: Int) -> Result[Unit, String] {
+  let len = im.pixels.len()
+  if dpi <= 0 || im.width <= 0 || im.height <= 0 || len % 3 != 0 || len / 3 % im.width != 0 || len / 3 / im.width != im.height {
+    return Err("expected a complete RGB image and positive resolution")
+  }
+  Ok(())
+}
 pub fn png(im: image.Image, dpi: Int) -> Result[Array[Int], String] {
+  validate(im, dpi)?
   let d = bytes.u32_to_be(ppm(dpi))?
   let hdr = bytes.u32_to_be(im.width)?.concat(bytes.u32_to_be(im.height)?).concat([8, 2, 0, 0, 0])
   let mut out = [137, 80, 78, 71, 13, 10, 26, 10].concat(chunk("IHDR", hdr)?).concat(chunk("pHYs", d.concat(d).push(1))?)
@@ -284,6 +293,7 @@ fn entry(tag: Int, kind: Int, count: Int, v: Int) -> Array[Int] {
 /// Baseline interleaved RGB, independent lossless Deflate strips and explicit
 /// inch resolution. A strip remains below the std.compress input limit.
 pub fn tiff(im: image.Image, dpi: Int) -> Result[Array[Int], String] {
+  validate(im, dpi)?
   let stride = im.width * 3
   let rows = (1048576 / stride).max(1)
   let count = (im.height + rows - 1) / rows
@@ -292,21 +302,22 @@ pub fn tiff(im: image.Image, dpi: Int) -> Result[Array[Int], String] {
   let mut start = pointer + 8 * count
   let mut offsets: Array[Int] = []
   let mut sizes: Array[Int] = []
-  let mut strips: Array[Int] = []
+  let mut strips: Array[Array[Int]] = []
   for i in 0..<count {
     let data = compress.zlib_compress(bytes.slice(im.pixels, i * stride * rows, ((i + 1) * stride * rows).min(im.pixels.len()))?)?
     offsets = offsets.push(start)
     sizes = sizes.push(data.len())
     start += data.len()
-    strips = strips.concat(data)
+    strips = strips.push(data)
   }
   let mut out = [73, 73, 42, 0, 8, 0, 0, 0, 14, 0]
   for tag in [entry(256, 4, 1, im.width), entry(257, 4, 1, im.height), entry(258, 3, 3, end), entry(259, 3, 1, 8), entry(262, 3, 1, 2), entry(273, 4, count, if count == 1 { offsets[0] } else { pointer }), entry(277, 3, 1, 3), entry(278, 4, 1, rows), entry(279, 4, count, if count == 1 { sizes[0] } else { pointer + count * 4 }), entry(282, 5, 1, end + 6), entry(283, 5, 1, end + 6), entry(284, 3, 1, 1), entry(296, 3, 1, 2), entry(339, 3, 1, 1)] { out = out.concat(tag) }
   out = out.concat([0, 0, 0, 0, 8, 0, 8, 0, 8, 0]).concat(le(dpi)).concat(le(1))
   for v in offsets.concat(sizes) { out = out.concat(le(v)) }
-  Ok(out.concat(strips))
+  Ok(out.concat(join_bytes(strips, 0, strips.len())))
 }
 pub fn bmp(im: image.Image, dpi: Int) -> Result[Array[Int], String] {
+  validate(im, dpi)?
   let row = 3 * im.width
   let pad = (4 - row % 4) % 4
   let size = (row + pad) * im.height
@@ -325,61 +336,72 @@ fn be(n: Int) -> Array[Int] { bytes.u16_to_be(n).unwrap_or([]) }
 /// Encode 8-row MCU strips with the standard RGB encoder and restart DC
 /// prediction between strips. Validate the encoder's JFIF and sampling mode.
 pub fn jpeg(im: image.Image, dpi: Int) -> Result[Array[Int], String] {
+  validate(im, dpi)?
+  if im.width > 65535 || im.height > 65535 || dpi > 65535 {
+    return Err("JPEG dimensions or dpi exceed 16 bits")
+  }
+  // The native encoder accepts widths up to 4096. Pack consecutive MCUs
+  // across row boundaries so every restart interval but the last is full.
   let mcus = (im.width + 7) / 8
-  let mut group = mcus.min(512)
-  while mcus % group != 0 { group -= 1 }
-  let tiles = mcus / group
-  let width = group * 8
+  let total = mcus * ((im.height + 7) / 8)
+  let group = mcus.min(512)
   let mut out: Array[Int] = []
   let mut header: Array[Int] = []
   let mut marker = 0
-  for row in 0..<((im.height + 7) / 8) {
-    for col in 0..<tiles {
-      let last = (col + 1) * width >= im.width
-      let x = col * width
-      let w = if last { im.width - x } else { width }
-      let h = 8.min(im.height - row * 8)
-      let mut rgb: Array[Int] = []
-      for j in 0..<h {
-        let k = ((row * 8 + j) * im.width + x) * 3
+  for strip in 0..<((total + group - 1) / group) {
+    let start_mcu = strip * group
+    let end = (start_mcu + group).min(total)
+    let mut rgb: Array[Int] = []
+    for j in 0..<8 {
+      let mut at = start_mcu
+      while at < end {
+        let row = at / mcus
+        let x = at % mcus * 8
+        let y = (row * 8 + j).min(im.height - 1)
+        let next = end.min((row + 1) * mcus)
+        let width = (next - at) * 8
+        let w = width.min(im.width - x)
+        let k = (y * im.width + x) * 3
         rgb = rgb.concat(bytes.slice(im.pixels, k, k + w * 3)?)
-        if last && w < width && tiles > 1 {
-          for _i in w..<width { rgb = rgb.concat(bytes.slice(im.pixels, k + 3 * w - 3, k + 3 * w)?) }
-        }
+        for _ in w..<width { rgb = rgb.concat(bytes.slice(im.pixels, k + 3 * w - 3, k + 3 * w)?) }
+        at = next
       }
-      let data = image.jpeg(image.Image { width: if tiles > 1 { width } else { w }, height: h, pixels: rgb })?
-      let mut pos = 2
-      let mut frame = 0
-      while pos + 4 < data.len() && data[pos] == 255 && data[pos + 1] != 218 {
-        if data[pos + 1] == 192 { frame = pos }
-        pos += 2 + 256 * data[pos + 2] + data[pos + 3]
-      }
-      if frame == 0 || pos + 4 >= data.len() || data[pos + 1] != 218 || data[3] != 224 || data[frame + 11] != 17 || data[frame + 14] != 17 || data[frame + 17] != 17 {
-        return Err("JPEG encoder must supply JFIF 4:4:4")
-      }
-      let start = pos + 2 + 256 * data[pos + 2] + data[pos + 3]
-      let mut prefix = bytes.slice(data, 0, pos)?
-      prefix[13] = 1
-      prefix[14] = dpi / 256
-      prefix[15] = dpi % 256
-      prefix[16] = dpi / 256
-      prefix[17] = dpi % 256
-      prefix[frame + 5] = im.height / 256
-      prefix[frame + 6] = im.height % 256
-      prefix[frame + 7] = im.width / 256
-      prefix[frame + 8] = im.width % 256
-      if out.is_empty() {
-        header = prefix
-        out = prefix.concat([255, 221, 0, 4]).concat(be(width / 8)).concat(bytes.slice(data, pos, start)?)
-      } else {
-        if prefix != header {
-          return Err("JPEG tables vary between strips")
-        }
-        out = out.push(255).push(208 + marker % 8)
-        marker += 1
-      }
-      for i in start..<(data.len() - 2) { out = out.push(data[i]) }
     }
+    let data = image.jpeg(image.Image { width: (end - start_mcu) * 8, height: 8, pixels: rgb })?
+    let mut pos = 2
+    let mut frame = 0
+    while pos + 4 < data.len() && data[pos] == 255 && data[pos + 1] != 218 {
+      if data[pos + 1] == 192 { frame = pos }
+      pos += 2 + 256 * data[pos + 2] + data[pos + 3]
+    }
+    if frame == 0 || pos < 18 || frame + 17 >= pos || pos + 4 >= data.len() || data[pos + 1] != 218 || data[3] != 224 || data[frame + 11] != 17 || data[frame + 14] != 17 || data[frame + 17] != 17 {
+      return Err("JPEG encoder must supply JFIF 4:4:4")
+    }
+    let start = pos + 2 + 256 * data[pos + 2] + data[pos + 3]
+    if start > data.len() - 2 {
+      return Err("truncated JPEG scan")
+    }
+    let mut prefix = bytes.slice(data, 0, pos)?
+    prefix[13] = 1
+    prefix[14] = dpi / 256
+    prefix[15] = dpi % 256
+    prefix[16] = dpi / 256
+    prefix[17] = dpi % 256
+    prefix[frame + 5] = im.height / 256
+    prefix[frame + 6] = im.height % 256
+    prefix[frame + 7] = im.width / 256
+    prefix[frame + 8] = im.width % 256
+    if out.is_empty() {
+      header = prefix
+      out = prefix.concat([255, 221, 0, 4]).concat(be(group)).concat(bytes.slice(data, pos, start)?)
+    } else {
+      if prefix != header {
+        return Err("JPEG tables vary between strips")
+      }
+      out = out.push(255).push(208 + marker % 8)
+      marker += 1
+    }
+    for i in start..<(data.len() - 2) { out = out.push(data[i]) }
   }
   Ok(out.push(255).push(217))
 }

@@ -24,7 +24,12 @@ fn items(j : Json) -> Array[Json] raise {
 
 fn evaluate(j : Json, e : Env) -> Value raise {
   guard j is { "$op": String(name), "args": Array(xs), .. } else {
-    raise InvalidPlan("expected an operation")
+    return match j {
+      Array(values) => Sequence(values.map(fn(v) { evaluate(v, e) }))
+      { "$some": v, .. } => Present(evaluate(v, e))
+      { "$op": _, .. } => raise InvalidPlan("invalid operation")
+      _ => Literal(j)
+    }
   }
   if name == "ref" {
     guard xs is [String(key)] else { raise InvalidPlan("expected reference") }
@@ -42,6 +47,43 @@ fn evaluate(j : Json, e : Env) -> Value raise {
   dispatch(name, xs, e)
 }
 
+// Preserve opaque kernel values inside bound arrays, tuples and options.
+// Generated readers decode each component using these private references.
+fn argument(x : Value, e : Env) -> Json raise {
+  fn bind(v : Value) -> Json {
+    let name = "#" + e.length().to_string()
+    e[name] = v
+    Json::object({ "$op": Json::string("ref"), "args": Json::array([Json::string(name)]) })
+  }
+  match x {
+    Literal(j) => j
+    Sequence(xs) => Json::array(xs.map(bind))
+    Present(v) => Json::object({ "$some": bind(v) })
+    _ => raise InvalidPlan("unexpected argument type")
+  }
+}
+
+fn sequence_key(xs : Array[Value], key : String) -> Value raise {
+  for pair in xs {
+    if pair is Sequence([k, v]) && encode(k) is String(name) && name == key { return v }
+  }
+  raise InvalidPlan("unknown map key")
+}
+
+fn callback_body(j : Json) -> (String, Json) raise {
+  match j {
+    { "$lambda": scope, "body": body, .. } => ("@" + scope.stringify(), body)
+    _ => ("", j)
+  }
+}
+
+// The numerical callback types cannot raise. Report the same structured
+// failure as a top-level plan error and exit the single-request kernel.
+fn[T] fail(err : Error) -> T {
+  println(Json::object({"error": Json::string(err.to_string())}).stringify())
+  @env.exit(1)
+}
+
 fn run() -> Json raise {
   let request = read_input()
   guard request is { "steps": Array(steps), "result": result, .. } else {
@@ -56,10 +98,7 @@ fn run() -> Json raise {
 
 fn main {
   let output = run() catch {
-    err => {
-      println(Json::object({"error": Json::string(err.to_string())}).stringify())
-      @env.exit(1)
-    }
+    err => fail(err)
   }
   println(output.stringify())
 }

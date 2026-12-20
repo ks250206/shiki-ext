@@ -436,8 +436,24 @@ pub fn mckale_scattering_amp_phase(absorber: String, scatterer: String, k: F64) 
   Ok(amplitude(elements.Element.from_symbol(absorber)?.z.to_f64(), backscatter(elements.Element.from_symbol(scatterer)?.symbol), k))
 }
 pub fn simulate_exafs_k(k: Array[F64], shells: Array[ExafsShell]) -> Result[Array[F64], String] {
+  if k.iter().any(fn(t: F64) { !t.is_finite() }) {
+    return Err("invalid wave number")
+  }
   let mut chi = k.iter().map(fn(t: F64) { 0.0 }).collect()
   for sh in shells {
+    for x in [sh.distance_r, sh.coord_number, sh.sigma2, sh.s02, sh.delta_e0, sh.c3] {
+      if !x.is_finite() {
+        return Err("non-finite shell parameter")
+      }
+    }
+    if let Some(path) = sh.path {
+      for col in [path.real_2phc, path.mag_feff, path.phase_feff, path.red_factor, path.lambda, path.real_p] {
+        check(path.k, col, 2)?
+      }
+      if !path.reff.is_finite() || !path.degeneracy.is_finite() || path.lambda.iter().any(fn(v: F64) { v <= 0.0 }) {
+        return Err("invalid scattering path")
+      }
+    }
     let r = sh.distance_r
     if !(r > 0.2 && sh.coord_number >= 0.0 && sh.sigma2 >= 0.0 && sh.s02 >= 0.0) {
       return Err("invalid shell parameters")
@@ -620,7 +636,9 @@ fn refine(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], lo: F64, h
   let obs = ft(chi)?
   let target = transform(chi)?
   let norm = dot(target, target)
-  if target.len() <= params.len() || norm <= 0.0 {
+  let independent = if radial { 2.0 * (hi.min(k[k.len() - 1]) - lo.max(k[0])) * (r_max - r_min) / math.pi() } else { target.len().to_f64() }
+  let dof = independent - params.len().to_f64()
+  if target.len() <= params.len() || !(dof > 0.0 && dof.is_finite()) || norm <= 0.0 {
     return Err("insufficient EXAFS signal")
   }
   let residual = fn(v: Array[F64]) -> Result[Array[F64], String] {
@@ -633,14 +651,15 @@ fn refine(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], lo: F64, h
   if !params.is_empty() {
     let fit = optimize.levenberg_marquardt(residual, params, 150, 10000)?
     values = fit.values
-    esd = fit.standard_errors
+    let correction = ((target.len() - params.len()).to_f64() / dof).sqrt()
+    esd = fit.standard_errors.map(fn(e: Array[F64]) { e.iter().map(fn(v: F64) { v * correction }).collect() })
     converged = fit.converged
   }
   let shells = unpack(initial, indices, values)
   let y = simulate_exafs_k(k, shells)?
   let r = residual(values)?
   let ss = dot(r, r)
-  Ok(ExafsFitResult { converged: converged, shells: shells, k: k, chi_obs: chi, chi_calc: y, ft_obs: obs, ft_calc: ft(y)?, r_factor: ss / norm, reduced_chi_sq: ss / (r.len() - params.len()).to_f64(), parameter_names: names, parameter_values: values, parameter_esds: esd })
+  Ok(ExafsFitResult { converged: converged, shells: shells, k: k, chi_obs: chi, chi_calc: y, ft_obs: obs, ft_calc: ft(y)?, r_factor: ss / norm, reduced_chi_sq: ss / dof, parameter_names: names, parameter_values: values, parameter_esds: esd })
 }
 pub fn fit_exafs_kspace(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], k_min: F64, k_max: F64, k_weight: F64, flags: ExafsFitFlags, share_delta_e0: Bool) -> Result[ExafsFitResult, String] {
   refine(k, chi, initial, k_min, k_max, k_weight, flags, share_delta_e0, false, 0.0, 6.0, Hanning)

@@ -36,3 +36,9 @@ import sparse
   assert si.total_order[1] == 0.0 && (si.total_order[0] - 1.0).abs() < 0.2
   Ok(())
 }
+
+@test fn constant_tangents_and_invalid_model() {
+  let z = ad.Dual.const_val(0.0)
+  assert z.sqrt().der == 0.0 && z.pow_const(0.5).der == 0.0
+  assert uncertainty.sobol_sensitivity(fn(x: Array[F64]) { F64.INFINITY }, [0.0], [1.0], 64, 1).is_err()
+}

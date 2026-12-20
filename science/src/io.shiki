@@ -1,7 +1,8 @@
 // Accept decimal points, scientific notation and common instrument delimiters.
 // Empty fields stay in place so missing data cannot shift a column.
 fn fields(line: String) -> Array[String] {
-  let t = line.trim().replace("﻿", "")
+  let raw = line.replace("﻿", "").replace("\r", "")
+  let t = raw.trim()
   if t.starts_with("#") || t.starts_with("//") || t.starts_with("%") {
     return []
   }
@@ -11,8 +12,8 @@ fn fields(line: String) -> Array[String] {
   if t.contains(";") {
     return t.split(";")
   }
-  if t.contains("\t") {
-    return t.split("\t")
+  if raw.contains("\t") {
+    return raw.split("\t")
   }
   t.split_whitespace()
 }

@@ -7,3 +7,10 @@ import lib as m
   assert m.request(p, b).contains("ref") && y.json.contains("1")
   Ok(())
 }
+
+@test fn callback_capture() {
+  let nested = m.unary(fn(a: m.Expr[F64]) {
+    m.unary(fn(b: m.Expr[F64]) { m.pair(a, b) })
+  })
+  assert nested.json.contains("arg0@0") && nested.json.contains("arg0@1")
+}

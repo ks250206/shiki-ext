@@ -34,13 +34,20 @@ impl Dual {
   pub fn ln(self: Self) -> Self { Dual.new(self.val.ln(), self.der / self.val) }
   pub fn sqrt(self: Self) -> Self {
     let y = self.val.sqrt()
+    if self.der == 0.0 && y.is_finite() {
+      return Dual.const_val(y)
+    }
     Dual.new(y, self.der / (2.0 * y))
   }
   pub fn pow_const(self: Self, p: F64) -> Self {
     if p == 0.0 {
       return Dual.const_val(1.0)
     }
-    Dual.new(self.val.pow(p), self.der * p * self.val.pow(p - 1.0))
+    let y = self.val.pow(p)
+    if self.der == 0.0 && y.is_finite() {
+      return Dual.const_val(y)
+    }
+    Dual.new(y, self.der * p * self.val.pow(p - 1.0))
   }
 }
 

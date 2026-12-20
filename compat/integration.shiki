@@ -2,6 +2,7 @@ import compat as c
 import compat.types as t
 import compat.ops as op
 import compat.autodiff as ad
+import compat.integrate as quad
 import compat.ode
 import compat.fit
 import compat.tensor as ten
@@ -21,6 +22,24 @@ async fn main() -> Result[Unit, String] effects { Async, Process, Console } {
   let x = c.literal(1.0)
   let zero = c.literal(0.0)
   let n = c.literal(2)
+  let (bound, pair) = c.bind(p, c.pair(x, op.double_add(x, x)))
+  let vals = c.array([c.second(pair), c.first(pair)])
+  let result_pair = await c.run(kernel, bound, c.pair(c.item(vals, 0), op.double_add(c.item(vals, 1), x)))?
+  assert result_pair == (2.0, 2.0)
+  let entry = c.pair(c.literal("v"), c.some(x))
+  let chosen = await c.run(kernel, p, c.key(c.array([entry]), "v"))?
+  assert chosen == Some(1.0)
+  let empty: c.Expr[Option[F64]] = c.none()
+  let absent = await c.run(kernel, p, empty)?
+  assert absent.is_none()
+  let nested = c.unary(fn(a: c.Expr[F64]) {
+    quad.gauss_legendre_with(c.unary(fn(b: c.Expr[F64]) { op.double_mul(a, b) }), zero, x, Some(n))
+  })
+  let area2 = await c.run(kernel, p, quad.gauss_legendre_with(nested, zero, x, Some(n)))?
+  assert (area2 - 0.25).abs() < 1e-10
+  let invalid = c.unary(fn(a: c.Expr[F64]) { c.item(c.array([a]), 2) })
+  let err = await c.run(kernel, p, quad.gauss_legendre(invalid, zero, x))
+  assert err.is_err()
   let j = await c.run(kernel, p, special.bessel_j0(x))?
   assert (j - 0.7651976865579666).abs() < 1e-12
   let bad = await c.run(kernel, p, special.bessel_y0(zero))

@@ -104,7 +104,7 @@ pub fn quantify_atomic_percent(inputs: Array[QuantificationInput], source: XpsSo
   let mut factors: Array[F64] = []
   for line in inputs {
     let rsf = match line.rsf_override { Some(value) => value, None => lookup_orbital_rsf(line.orbital, source)? }
-    if !(line.area >= 0.0 && rsf > 0.0 && rsf.is_finite() && line.transmission > 0.0 && line.transmission.is_finite()) {
+    if !(line.area.is_finite() && line.area >= 0.0 && rsf > 0.0 && rsf.is_finite() && line.transmission > 0.0 && line.transmission.is_finite()) {
       return Err("invalid peak area or sensitivity")
     }
     let mut factor = 1.0
@@ -120,12 +120,12 @@ pub fn quantify_atomic_percent(inputs: Array[QuantificationInput], source: XpsSo
     factors = factors.push(rsf)
   }
   let sum = science.compensated_sum(normalized)?
-  if sum <= 0.0 {
+  if !sum.is_finite() || sum <= 0.0 {
     return Err("zero corrected area")
   }
   let mut output: Array[QuantificationResult] = []
   for i in 0..<inputs.len() {
-    output = output.push(QuantificationResult { label: inputs[i].label, orbital: inputs[i].orbital, rsf: factors[i], normalized_intensity: normalized[i], atomic_percent: 100.0 * normalized[i] / sum })
+    output = output.push(QuantificationResult { label: inputs[i].label, orbital: inputs[i].orbital, rsf: factors[i], normalized_intensity: normalized[i], atomic_percent: 100.0 * (normalized[i] / sum) })
   }
   Ok(output)
 }

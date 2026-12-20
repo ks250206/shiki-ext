@@ -115,13 +115,15 @@ impl RedlichKisterModel {
     }
     let s1 = self.spinodal(t, x[lo - 1], x[lo])?
     let s2 = self.spinodal(t, x[hi + 1], x[hi])?
-    let mut a = x[left].min(0.95 * s1).max(1.0e-15)
-    let mut b = x[right].max(s2 + 0.05 * (1.0 - s2)).min(1.0 - 1.0e-15)
+    let mut a = if left == 0 { 0.5 * s1 } else { x[left].min(0.95 * s1) }
+    let mut b = if right == 512 { 0.5 * (1.0 + s2) } else { x[right].max(s2 + 0.05 * (1.0 - s2)) }
     for _ in 0..<100 {
       let m = (self.mixing_gibbs_j_mol(b, t)? - self.mixing_gibbs_j_mol(a, t)?) / (b - a)
-      let da = (self.slope(a, t) - m) / self.d2g_dx2_j_mol(a, t)?
-      let db = (self.slope(b, t) - m) / self.d2g_dx2_j_mol(b, t)?
-      if da.abs().max(db.abs()) < 1.0e-13 {
+      let ra = self.slope(a, t) - m
+      let rb = self.slope(b, t) - m
+      let da = ra / self.d2g_dx2_j_mol(a, t)?
+      let db = rb / self.d2g_dx2_j_mol(b, t)?
+      if ra.abs().max(rb.abs()) <= 1.0e-10 * constants.R().value() * t && da.abs() <= 1.0e-12 * a && db.abs() <= 1.0e-12 * b {
         return Ok(Some(MiscibilityGap { temp_k: t, binodal_x1: a, binodal_x2: b, spinodal_x1: s1, spinodal_x2: s2 }))
       }
       a = (a - da).max(a * 0.5).min((s1 + a) * 0.5)

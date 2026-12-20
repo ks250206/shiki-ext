@@ -29,6 +29,10 @@ fn simple_cubic() -> Result[cell.Structure, String] {
   let peaks = xrd.generate_reflections(s, cfg)?
   assert peaks.len() == 2 && peaks[0].index.multiplicity == 6
   assert peaks[0].index.two_theta < peaks[1].index.two_theta
+  let ion = cell.Site.single("Fe1", "Fe3+", vec.Vec3.zero(), 1.0, 0.0)?
+  let charged = cell.Structure.new(s.lattice, cell.SpaceGroup.from_number(221)?, [ion])?
+  let ionic = xrd.generate_reflections(charged, cfg)?
+  assert (ionic[0].f_sq - peaks[0].f_sq).abs() > 1.0
   let f = cell.structure_factor(s, 1, 0, 0)?.re - 0.5
   assert (peaks[0].f_sq - (f * f + 2.25)).abs() < 1.0e-10
   assert (peaks[0].pref_orient - (0.125 + 2.0 * 2.0.pow(1.5)) / 3.0).abs() < 1e-12
@@ -67,5 +71,12 @@ fn simple_cubic() -> Result[cell.Structure, String] {
   let l = fit.phase.structure.lattice
   assert (l.a - 3.0).abs() < 1.0e-7 && l.a == l.b && l.b == l.c
   assert (fit.phase.scale - 0.01).abs() < 1.0e-7 && fit.result.metrics.r_wp < 0.001
+  Ok(())
+}
+
+@test fn unresolved_broadening() -> Result[Unit, String] {
+  let p = xrd.ProfileParams.pseudo_voigt(0.0, 0.0, 0.04, 0.2, 0.0, 0.0, 6.0)
+  assert p.eval_at(1.0, 0.0).is_err() && p.eval_at(1.0, 180.0).is_err()
+  assert xrd.microstructure_from_profile(p, xrd.cu_ka1(), 0.0, 0.04, 30.0)?.apparent_size_nm.is_infinite()
   Ok(())
 }

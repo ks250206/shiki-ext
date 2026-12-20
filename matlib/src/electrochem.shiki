@@ -317,8 +317,11 @@ pub fn extract_monotonic_voltage_segment(h: HalfCycle, tolerance: F64) -> Result
     let mut peak = 0
     for i in 1..<v.len() {
       if sign * (v[peak] - v[i]) > tolerance {
-        left = peak + 1
-        peak = i
+        let mut j = i - 1
+        while j > left && sign * (v[j] - v[i]) <= tolerance { j -= 1 }
+        left = j + 1
+        peak = left
+        for k in left..<i { if sign * v[k] >= sign * v[peak] { peak = k } }
       }
       if sign * v[i] >= sign * v[peak] { peak = i }
       if i - left + 1 > stop - start && v[i] != v[left] { start = left

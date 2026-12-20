@@ -2,7 +2,6 @@ import std.optimize
 import std.math
 pub import elements.{ElementProperty, lookup_element_property, lookup_element_property_by_z, shannon_ionic_radius}
 import elements
-import spectroscopy
 import std.constants
 import science
 
@@ -21,6 +20,12 @@ pub struct Composition {
   pub mixing_entropy_j_mol_k: F64,
 }
 
+fn canonical(symbol: String) -> Result[String, String] {
+  let key = symbol.trim().to_upper()
+  let el = elements.Element.from_symbol(key)?
+  Ok(if key == "D" || key == "T" { key } else { el.symbol })
+}
+
 /// One positive stoichiometric coefficient per element, in input order.
 pub fn composition(parts: Array[Component]) -> Result[Composition, String] {
   if parts.len() == 0 {
@@ -30,19 +35,17 @@ pub fn composition(parts: Array[Component]) -> Result[Composition, String] {
   let mut amounts: Array[F64] = []
   let mut masses: Array[F64] = []
   for part in parts {
-    if !(part.amount > 0.0) {
+    if !(part.amount > 0.0 && part.amount.is_finite()) {
       return Err("expected a positive coefficient")
     }
+    let symbol = canonical(part.element)?
     for name in names {
-      if part.element == name {
+      if symbol == name {
         return Err("duplicate element " + name)
       }
     }
-    let mass = match spectroscopy.atomic_mass(part.element) {
-      Some(v) => v,
-      None => return Err("unknown atomic mass for " + part.element),
-    }
-    names = names.push(part.element)
+    let mass = elements.Element.from_symbol(symbol)?.atomic_weight
+    names = names.push(symbol)
     amounts = amounts.push(part.amount)
     masses = masses.push(part.amount * mass)
   }
@@ -145,8 +148,7 @@ impl Composition {
       if !(value > 0.0 && value.is_finite()) {
         return Err("invalid amount")
       }
-      let el = elements.Element.from_symbol(symbol)?
-      let name = if symbol == "D" || symbol == "T" { symbol } else { el.symbol }
+      let name = canonical(symbol)?
       let mut found = false
       for i in 0..<parts.len() {
         if parts[i].element == name {
@@ -264,11 +266,13 @@ impl Composition {
 
   /// Reduce rational site fractions with a common denominator up to 1000.
   pub fn reduced_composition(self: Self) -> Result[(Self, F64), String] {
+    let mut unit = self.amounts[0]
+    for v in self.amounts { unit = unit.min(v) }
     for d in 1..=1000 {
       let mut gcd = 0
       let mut ok = true
       for amount in self.amounts {
-        let v = amount * d.to_f64()
+        let v = (amount / unit) * d.to_f64()
         if v < 0.5 || (v - v.round()).abs() > 1.0e-7 {
           ok = false
           break
@@ -276,7 +280,7 @@ impl Composition {
         gcd = math.gcd(gcd, v.round().to_int().ok_or("coefficient overflow")?)?
       }
       if ok {
-        let factor = gcd.to_f64() / d.to_f64()
+        let factor = unit * gcd.to_f64() / d.to_f64()
         return Ok((self.scale(1.0 / factor)?, factor))
       }
     }
@@ -429,8 +433,9 @@ pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec],
   if precursors.len() == 0 || !(mass_g.is_finite() && mass_g > 0.0) {
     return Err("invalid target or empty precursor set")
   }
+  let mut volatile: Array[String] = []
   for e in volatile_elements {
-    let _ = elements.Element.from_symbol(e)?
+    volatile = volatile.push(canonical(e)?)
   }
   let mut symbols = target.elements
   for p in precursors {
@@ -442,10 +447,13 @@ pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec],
   let mut matrix: Array[Array[F64]] = []
   let mut rhs: Array[F64] = []
   for e in symbols {
-    if !volatile_elements.contains(e) {
+    if !volatile.contains(e) {
       matrix = matrix.push(precursors.iter().map(fn(p: PrecursorSpec) { p.formula.amount(e) }).collect())
       rhs = rhs.push(target.amount(e))
     }
+  }
+  if matrix.is_empty() {
+    return Err("no conserved elements")
   }
   let cost = precursors.iter().map(fn(p: PrecursorSpec) { 1.0 }).collect()
   let solution = optimize.simplex_eq(cost, [], [], matrix, rhs)?
@@ -460,8 +468,10 @@ pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec],
   let mut amounts: Array[(String, F64)] = []
   let mut masses: Array[(String, F64)] = []
   let mut total = 0.0
+  let mut stoich = 0.0
   for j in 0..<precursors.len() {
     let p = precursors[j]
+    stoich += solution.x[j] * n * p.formula.molar_mass_g_mol
     let moles = solution.x[j] * n * (1.0 + p.excess_fraction)
     let grams = moles * p.formula.molar_mass_g_mol / p.purity
     amounts = amounts.push((p.name, moles))
@@ -471,7 +481,7 @@ pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec],
   if !(total > 0.0 && total.is_finite()) {
     return Err("invalid total mass")
   }
-  Ok(BatchResult { target_mass_g: mass_g, target_moles: n, precursor_masses_g: masses, precursor_moles: amounts, total_batch_mass_g: total, volatile_loss_pct: 100.0 * (total - mass_g) / total, residual_norm: residual })
+  Ok(BatchResult { target_mass_g: mass_g, target_moles: n, precursor_masses_g: masses, precursor_moles: amounts, total_batch_mass_g: total, volatile_loss_pct: 100.0 * ((stoich - mass_g) / stoich), residual_norm: residual })
 }
 
 pub struct MagpieFeatures {
@@ -595,7 +605,7 @@ fn oxidation_search(c: Composition, props: Array[elements.ElementProperty], mixe
     }
     let mut pairs: Array[(String, F64)] = []
     for j in 0..<n {
-      pairs = pairs.push((props[j].symbol, q[j]))
+      pairs = pairs.push((c.elements[j], q[j]))
       for k in 0..<n {
         if q[j] > 0.0 && q[k] < 0.0 && props[j].pauling_electronegativity.unwrap_or(0.0) > 0.05 + props[k].pauling_electronegativity.unwrap_or(10.0) { weight *= 0.05 }
       }

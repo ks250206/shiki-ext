@@ -275,7 +275,7 @@ pub fn remove_scars(im: AfmImage, threshold_sigma: F64) -> Result[AfmImage, Stri
   let mut out = z
   if sigma > 1e-15 {
     for i in im.nx..<(z.len() - im.nx) {
-      let d = residual[i - im.nx].abs()
+      let d = (residual[i - im.nx] - center).abs()
       if d > threshold_sigma * sigma && d > 2.0 * (z[i - im.nx] - z[i + im.nx]).abs() {
         out[i] = 0.5 * (z[i - im.nx] + z[i + im.nx])
       }
@@ -302,8 +302,9 @@ pub fn extract_line_profile(im: AfmImage, x0_nm: F64, y0_nm: F64, x1_nm: F64, y1
   let dx = x1_nm - x0_nm
   let dy = y1_nm - y0_nm
   let length = dx.hypot(dy)
-  let u = dx / im.dx_nm()
-  let v = dy / im.dy_nm()
+  // Convert the physical normal (-dy, dx) to pixel coordinates.
+  let u = dx / im.dy_nm()
+  let v = dy / im.dx_nm()
   let norm = u.hypot(v)
   if !(length > 0.0 && length.is_finite() && norm > 0.0 && norm.is_finite() && samples >= 2 && strip_width_px >= 1) {
     return Err("invalid line profile")

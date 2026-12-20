@@ -36,3 +36,14 @@ import std.math
   assert estimate.rms.value() < 1.0e-8
   Ok(())
 }
+
+@test fn cpe_upper_bound() -> Result[Unit, String] {
+  let rows = [1.0, 2.0, 5.0, 10.0, 20.0].iter().map(fn(f: F64) { eis.Row { frequency_hz: f, real_ohm: -0.001 / f, imag_ohm: -1.0 / f } }).collect()
+  let model = eis.Circuit.Cpe(Quantity[F64, Siemens](0.14), Quantity[F64, One](0.99))
+  let fit = eis.fit(model, rows, eis.Weighting.Uniform)?
+  match fit.parameters { eis.Circuit.Cpe(_, a) => {
+    assert a.value() == 1.0
+  }, _ => return Err("expected CPE")
+  }
+  Ok(())
+}

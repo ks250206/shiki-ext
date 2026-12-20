@@ -43,3 +43,9 @@ import std.math
   assert e.compute_dqdv(mixed, 0.1, 5, 2, 0.01).is_err() && e.extract_monotonic_voltage_segment(mixed, 0.01)?.length() == 3
   Ok(())
 }
+
+@test fn sliding_voltage_window() -> Result[Unit, String] {
+  let h = e.HalfCycle.new([0.0, 2.0, 1.9, 1.5, 3.0, 4.0, 5.0, 6.0], [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])?
+  assert e.extract_monotonic_voltage_segment(h, 0.2)?.voltage_v == [1.5, 3.0, 4.0, 5.0, 6.0]
+  Ok(())
+}

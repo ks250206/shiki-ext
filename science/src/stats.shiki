@@ -461,6 +461,9 @@ pub fn kmeans(points: Array[Array[F64]], k: Int, max_iter: Int, tol: F64, seed: 
       for i in 0..<ids.len() {
         if ids[i] != j { continue }
         count += 1.0
+        if count == 1.0 { mean = points[i]
+          continue
+        }
         for d in 0..<mean.len() { mean[d] = mean[d] + (points[i][d] - mean[d]) / count }
       }
       change = change.max(distance_sq(centers[j], mean)?)

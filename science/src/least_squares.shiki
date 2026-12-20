@@ -124,7 +124,13 @@ pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String
       evals += 1
       let value = 0.5 * norm2(next, m)?
       if value < cost {
-        converged = cost - value <= 1.0e-12 * cost
+        converged = value <= 1.0e-28 || (cost - value <= 1.0e-12 * cost && grad <= 1.0e-5 * (2.0 * cost).sqrt())
+        if converged && evals + 2 * n > max_eval && !boundary {
+          for j in 0..<n {
+            if trial[j] == params[j].lower || trial[j] == params[j].upper { boundary = true }
+          }
+          if !boundary { if let Ok(sigma) = errors(cols, value) { se = Some(sigma) } }
+        }
         accepted = true
         r = next
         x = trial
@@ -158,6 +164,7 @@ pub fn nnls(matrix: linalg.Matrix, b: Array[F64], free: Array[Int]) -> Result[Nn
   let rows = matrix.to_rows()
   let transposed = matrix.transpose()?
   let tolerance = 32.0 * F64.EPSILON * m.to_f64() * matrix.frobenius_norm() * numeric.dot(b, b)?.sqrt()
+  let mut blocked: Array[Int] = []
   for iter in 0..<(10 * n + 1) {
     let mut indices: Array[Int] = []
     for i in 0..<n { if active[i] { indices = indices.push(i) } }
@@ -176,13 +183,21 @@ pub fn nnls(matrix: linalg.Matrix, b: Array[F64], free: Array[Int]) -> Result[Nn
           }
         }
       }
+      let mut changed = false
       for j in 0..<cols.len() {
         let i = cols[j]
+        if candidate[j] != x[i] && alpha > 0.0 { changed = true }
         x[i] = (1.0 - alpha) * x[i] + alpha * candidate[j]
       }
+      if changed { blocked = [] }
       if leaving >= 0 {
-        x[leaving] = 0.0
-        active[leaving] = false
+        if alpha == 0.0 { blocked = blocked.push(leaving) } else { blocked = [] }
+        for i in cols {
+          if !free.contains(i) && (i == leaving || x[i] <= 0.0) {
+            x[i] = 0.0
+            active[i] = false
+          }
+        }
         continue
       }
     }
@@ -191,7 +206,7 @@ pub fn nnls(matrix: linalg.Matrix, b: Array[F64], free: Array[Int]) -> Result[Nn
     let dual = transposed.mul_vec(r)?
     let mut entering = -1
     for j in 0..<n {
-      if !active[j] && dual[j] > tolerance && (entering < 0 || dual[j] > dual[entering]) { entering = j }
+      if !active[j] && !blocked.contains(j) && dual[j] > tolerance && (entering < 0 || dual[j] > dual[entering]) { entering = j }
     }
     if entering < 0 {
       return Ok(NnlsResult { x: x, residual_norm: numeric.dot(r, r)?.sqrt(), iterations: iter })

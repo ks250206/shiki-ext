@@ -25,23 +25,27 @@ fn draw(shape: s.Shape, eps: Bool) -> String {
   ops = ops.push(if stroke { "S" } else { "f" })
   ops.join("\n")
 }
-fn tile(t: s.Tile, eps: Bool) -> Result[String, String] {
+fn eps_tile(t: s.Tile) -> Result[String, String] {
   let w = t.image.width.to_string()
   let h = t.image.height.to_string()
-  let data = bytes.hex(t.image.pixels)?
-  if eps {
-    return Ok("gsave " + n(t.x) + " " + n(t.y) + " translate " + n(t.w) + " " + n(t.h) + " scale " + w + " " + h + " 8 [" + w + " 0 0 " + h + " 0 0] {currentfile " + (3 * t.image.width).to_string() + " string readhexstring pop} false 3 colorimage\n" + data + "\ngrestore")
+  let mut lines: Array[String] = []
+  let mut i = 0
+  while i < t.image.pixels.len() {
+    let end = (i + 36).min(t.image.pixels.len())
+    lines = lines.push(bytes.hex(bytes.slice(t.image.pixels, i, end)?)?)
+    i = end
   }
-  Ok("q " + n(t.w) + " 0 0 " + n(-t.h) + " " + n(t.x) + " " + n(t.y + t.h) + " cm BI /W " + w + " /H " + h + " /BPC 8 /CS /RGB /F /AHx ID\n" + data + ">\nEI Q")
+  Ok("gsave " + n(t.x) + " " + n(t.y) + " translate " + n(t.w) + " " + n(t.h) + " scale " + w + " " + h + " 8 [" + w + " 0 0 " + h + " 0 0] {currentfile " + (3 * t.image.width).to_string() + " string readhexstring pop} false 3 colorimage\n" + lines.join("\n") + "\ngrestore")
 }
 /// PostScript has no alpha channel. Translucent colors are matted against
 /// white. Text uses the same outlines as the bitmap renderer.
 pub fn eps(page: s.Scene) -> Result[Array[Int], String] {
+  let raster = page.marks.iter().any(fn(mark: s.Mark) { match mark { s.Bitmap(_) => true, _ => false } })
   let box = n(page.width) + " " + n(page.height)
-  let mut ops = ["%!PS-Adobe-3.0 EPSF-3.0", "%%BoundingBox: 0 0 " + page.width.ceil().to_int().unwrap_or(0).to_string() + " " + page.height.ceil().to_int().unwrap_or(0).to_string(), "%%HiResBoundingBox: 0 0 " + box, "%%EndComments", "save 15 dict begin", "/m {moveto} bind def /l {lineto} bind def /h {closepath} bind def", "/f {fill} bind def /S {stroke} bind def /w {setlinewidth} bind def /d {setdash} bind def", "0 " + n(page.height) + " translate 1 -1 scale 1 setlinecap 1 setlinejoin newpath"]
+  let mut ops = ["%!PS-Adobe-3.0 EPSF-3.0", "%%BoundingBox: 0 0 " + page.width.ceil().to_int().unwrap_or(0).to_string() + " " + page.height.ceil().to_int().unwrap_or(0).to_string(), "%%HiResBoundingBox: 0 0 " + box, if raster { "%%LanguageLevel: 2\n%%EndComments" } else { "%%EndComments" }, "save 15 dict begin", "/m {moveto} bind def /l {lineto} bind def /h {closepath} bind def", "/f {fill} bind def /S {stroke} bind def /w {setlinewidth} bind def /d {setdash} bind def", "0 " + n(page.height) + " translate 1 -1 scale 1 setlinecap 1 setlinejoin newpath"]
   for mark in page.marks {
     match mark {
-      s.Bitmap(t) => { ops = ops.push(tile(t, true)?) },
+      s.Bitmap(t) => { ops = ops.push(eps_tile(t)?) },
       s.Draw(shape) => { ops = ops.push(draw(shape, true)) },
       s.Label(run) => {
         for glyph in s.outline(run) { ops = ops.push(draw(glyph, true)) }
@@ -55,13 +59,18 @@ fn stream(data: Array[Int], props: String) -> Array[Int] {
 }
 fn font_objects(face: s.Face, base: Int) -> Result[Array[Array[Int]], String] {
   let mut widths: Array[String] = []
-  let mut cmap = ["/CIDInit /ProcSet findresource begin 12 dict begin begincmap", "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def", "/CMapName /Plate-UCS def /CMapType 2 def", "1 begincodespacerange <0000> <FFFF> endcodespacerange"]
-  for i in 0..<face.glyphs.len() {
-    let g = face.glyphs[i]
+  let mut glyphs: Array[s.Glyph] = []
+  for g in face.glyphs.sort_by_key(fn(g: s.Glyph) { g.id }) {
+    if glyphs.is_empty() || glyphs[glyphs.len() - 1].id != g.id { glyphs = glyphs.push(g) }
+  }
+  let suffix = if base == 5 { "R" } else { "B" }
+  let mut cmap = ["/CIDInit /ProcSet findresource begin 12 dict begin begincmap", "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def", "/CMapName /Plate-UCS-" + suffix + " def /CMapType 2 def", "1 begincodespacerange <0000> <FFFF> endcodespacerange"]
+  for i in 0..<glyphs.len() {
+    let g = glyphs[i]
     widths = widths.push(g.id.to_string() + " [" + n(g.width * 1000.0) + "]")
-    if i % 96 == 0 { cmap = cmap.push((face.glyphs.len() - i).min(96).to_string() + " beginbfchar") }
+    if i % 96 == 0 { cmap = cmap.push((glyphs.len() - i).min(96).to_string() + " beginbfchar") }
     cmap = cmap.push("<" + hex(g.id) + "> <" + hex(g.code) + ">")
-    if i % 96 == 95 || i + 1 == face.glyphs.len() { cmap = cmap.push("endbfchar") }
+    if i % 96 == 95 || i + 1 == glyphs.len() { cmap = cmap.push("endbfchar") }
   }
   cmap = cmap.push("endcmap CMapName currentdict /CMap defineresource pop end end")
   let ref = fn(k: Int) { (base + k).to_string() + " 0 R" }
@@ -85,6 +94,8 @@ pub fn pdf(page: s.Scene) -> Result[Array[Int], String] {
   let mut ops = ["1 0 0 -1 0 " + n(page.height) + " cm 1 J 1 j"]
   let mut states: Array[String] = []
   let mut alphas: Array[Int] = []
+  let mut images: Array[Array[Int]] = []
+  let mut resources: Array[String] = []
   let mut last = 1000
   for mark in page.marks {
     let alpha = match mark { s.Draw(item) => item.ink.alpha, s.Label(run) => run.ink.alpha, s.Bitmap(_) => 1.0 }
@@ -99,11 +110,18 @@ pub fn pdf(page: s.Scene) -> Result[Array[Int], String] {
       ops = ops.push(key + " gs")
       last = a
     }
-    ops = ops.push(match mark { s.Draw(item) => draw(item, false), s.Label(run) => show(run), s.Bitmap(t) => tile(t, false)? })
+    ops = ops.push(match mark { s.Draw(item) => draw(item, false), s.Label(run) => show(run), s.Bitmap(t) => {
+      let key = "/Im" + images.len().to_string()
+      resources = resources.push(key + " " + (15 + images.len()).to_string() + " 0 R")
+      let props = "/Type /XObject /Subtype /Image /Width " + t.image.width.to_string() + " /Height " + t.image.height.to_string() + " /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode"
+      images = images.push(stream(compress.zlib_compress(t.image.pixels)?, props))
+      "q " + n(t.w) + " 0 0 " + n(-t.h) + " " + n(t.x) + " " + n(t.y + t.h) + " cm " + key + " Do Q"
+    }
+    })
   }
   let content = compress.zlib_compress(ascii(ops.join("\n")))?
-  let mut objects = [ascii("<< /Type /Catalog /Pages 2 0 R >>"), ascii("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"), ascii("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + n(page.width) + " " + n(page.height) + "] /Resources << /Font << /R 5 0 R /B 10 0 R >> /ExtGState << " + states.join(" ") + " >> >> /Contents 4 0 R >>"), stream(content, "/Filter /FlateDecode")]
-  objects = objects.concat(font_objects(page.faces[0], 5)?).concat(font_objects(page.faces[1], 10)?)
+  let mut objects = [ascii("<< /Type /Catalog /Pages 2 0 R >>"), ascii("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"), ascii("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + n(page.width) + " " + n(page.height) + "] /Resources << /Font << /R 5 0 R /B 10 0 R >> /XObject << " + resources.join(" ") + " >> /ExtGState << " + states.join(" ") + " >> >> /Contents 4 0 R >>"), stream(content, "/Filter /FlateDecode")]
+  objects = objects.concat(font_objects(page.faces[0], 5)?).concat(font_objects(page.faces[1], 10)?).concat(images)
   let size = (objects.len() + 1).to_string()
   let mut out = ascii("%PDF-1.4\n%").concat([226, 227, 207, 211, 10])
   let mut table = ["xref", "0 " + size, "0000000000 65535 f "]

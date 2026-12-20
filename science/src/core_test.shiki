@@ -1,3 +1,4 @@
+import io
 import lib as science
 import std.uncertain
 
@@ -64,5 +65,14 @@ import std.uncertain
   assert science.weighted_line([0.1, 0.1], [observation, observation]).is_err()
   let flat = science.line([1.0, 2.0, 3.0], [5.0, 5.0, 5.0])?
   assert flat.slope == 0.0 && flat.intercept == 5.0
+  Ok(())
+}
+
+@test fn missing_tsv_columns() -> Result[Unit, String] {
+  let text = "﻿  # comment\r\n\t1\t2\r\n\t3\t4\r\n5\t6\t\r\n"
+  assert io.parse_xy_columns(text, 1, 2)? == ([1.0, 3.0], [2.0, 4.0])
+  assert io.parse_xy_columns(text, 0, 1).is_err()
+  assert io.parse_numeric_columns(text, 2).is_err()
+  assert io.parse_numeric_columns("﻿ 1\t2\r\n3\t4\r\n", 2)? == [[1.0, 3.0], [2.0, 4.0]]
   Ok(())
 }

@@ -27,6 +27,9 @@ pub fn i0e(x: F64) -> F64 {
   sum * (-z).exp()
 }
 pub fn bessel_i0(x: F64) -> F64 {
+  if x.is_infinite() {
+    return x.abs()
+  }
   let a = (x.abs() / 2.0).exp()
   i0e(x) * a * a
 }
@@ -84,8 +87,11 @@ pub fn erfinv(y: F64) -> Result[F64, String] {
   if !(y > -1.0 && y < 1.0) {
     return Err("erfinv expects -1 < y < 1")
   }
-  if y.abs() < 1.0e-8 {
-    return Ok(0.5 * math.pi().sqrt() * y)
+  if y.abs() <= 0.5 {
+    let k = 0.5 * math.pi().sqrt()
+    let mut x = k * y
+    for _ in 0..<4 { x += (y - math.erf(x)) * k * (x * x).exp() }
+    return Ok(x)
   }
   let x = erfcinv(1.0 - y.abs())?
   Ok(if y < 0.0 { -x } else { x })
@@ -198,7 +204,7 @@ pub fn bessel_jn(n: Int, x: F64) -> F64 {
     return bessel_j1(x)
   }
   let ax = x.abs()
-  if ax == 0.0 {
+  if ax < 1.0e-162 {
     return 0.0
   }
   let ans = if ax > n.to_f64() {
@@ -230,10 +236,11 @@ pub fn bessel_jn(n: Int, x: F64) -> F64 {
       bjp = bj
       bj = bjm
       if bj.abs() > 1.0e10 {
-        bj *= 1.0e-10
-        bjp *= 1.0e-10
-        target *= 1.0e-10
-        sum *= 1.0e-10
+        let scale = 1.0 / bj.abs()
+        bj *= scale
+        bjp *= scale
+        target *= scale
+        sum *= scale
       }
     }
     sum += bj
@@ -289,6 +296,9 @@ pub fn bessel_y1(x: F64) -> Result[F64, String] {
 }
 
 pub fn bessel_i1(x: F64) -> F64 {
+  if x.is_infinite() {
+    return x
+  }
   let ax = x.abs()
   if ax.is_nan() {
     return ax
@@ -402,8 +412,11 @@ pub fn bessel_in(n: Int, x: F64) -> F64 {
     return bessel_i1(x)
   }
   let ax = x.abs()
-  if ax == 0.0 {
+  if ax < 1.0e-162 {
     return 0.0
+  }
+  if ax.is_infinite() {
+    return if an % 2 == 1 { x } else { ax }
   }
   // Miller's downward recurrence: I_{k-1}(x) = (2k / x) * I_k(x) + I_{k+1}(x)
   // Must start well above max(n, x) so K_k contamination is below machine epsilon!
@@ -412,22 +425,21 @@ pub fn bessel_in(n: Int, x: F64) -> F64 {
   let m_start = 2 * (((base + (40.0 * base).sqrt()).to_int().unwrap_or(0) + 18) / 2 + 2)
   let mut bip = 0.0
   let mut bi = 1.0
-  let mut ans = 0.0
+  let mut log_ratio = 0.0
   for step in 0..<m_start {
     let j = m_start - step
     let bim = bip + j.to_f64() * tox * bi
     bip = bi
     bi = bim
-    if bi.abs() > 1.0e100 {
-      ans *= 1.0e-100
-      bi *= 1.0e-100
-      bip *= 1.0e-100
-    }
-    if j == an {
-      ans = bip
+    // Only scalings after reaching I_n affect its ratio to I_0.
+    if j == an { log_ratio = bip.ln() }
+    if bi > 1.0e100 {
+      if j <= an { log_ratio -= bi.ln() }
+      bip /= bi
+      bi = 1.0
     }
   }
-  let res = (ans / bi) * bessel_i0(ax)
+  let res = (ax + (log_ratio - bi.ln()) + i0e(ax).ln()).exp()
   if x < 0.0 && an % 2 == 1 { -res } else { res }
 }
 
@@ -604,22 +616,40 @@ pub fn fermi_dirac(j: F64, eta: F64) -> Result[F64, String] {
   if eta > 1.0e6 * a.max(1.0) {
     return Ok((a * eta.ln() - math.lgamma(a + 1.0)?).exp() * (1.0 + math.pi() * math.pi() * a * j / (6.0 * eta * eta)))
   }
-  // u = (t / end)^a removes the integrable endpoint singularity.
   let end = eta.max(0.0) + a + 14.0 * a.sqrt() + 50.0
-  let scale = (a * end.ln() - math.lgamma(a + 1.0)? + eta.min(0.0)).exp()
   let mut sum = 0.0
   let mut left = 0.0
-  for split in [eta - 40.0, eta, eta + 40.0, end] {
-    let right = (split.max(0.0) / end).pow(a)
+  if j <= 1.0 {
+    // Remove the singularity at zero. Extract the Boltzmann factor only
+    // in the dilute limit to retain relative accuracy there.
+    for split in [eta - 40.0, eta, eta + 40.0, end] {
+      let right = (split.max(0.0) / end).pow(a)
+      if right > left {
+        sum += calculus.quad(fn(u: F64) {
+          let t = end * u.pow(1.0 / a)
+          let e = (-(eta - t).abs()).exp()
+          if eta < 0.0 { (-t).exp() / (1.0 + e) } else if t > eta { e / (1.0 + e) } else { 1.0 / (1.0 + e) }
+        }, left, right, 1.0e-14)?
+        left = right
+      }
+    }
+    return Ok((a * end.ln() - math.lgamma(a + 1.0)? + eta.min(0.0)).exp() * sum)
+  }
+  // Scale by the log-density at the peak of the exponential envelope.
+  let peak = eta.max(j)
+  let width = peak.sqrt()
+  let log_peak = j * peak.ln() - (peak - eta) - math.lgamma(a)?
+  let knots = [peak - 12.0 * width, eta - 40.0, eta, eta + 40.0, peak, peak + 12.0 * width, end]
+  for right in knots.sort_by_key(fn(t: F64) { t }) {
     if right > left {
-      sum += calculus.quad(fn(u: F64) {
-        let t = end * u.pow(1.0 / a)
-        if eta < 0.0 { (-t).exp() / (1.0 + (eta - t).exp()) } else if t > eta { 1.0 - 1.0 / (1.0 + (eta - t).exp()) } else { 1.0 / (1.0 + (t - eta).exp()) }
-      }, left, right, 1.0e-14)?
+      sum += calculus.quad(fn(t: F64) {
+        let log_ratio = j * (t / peak).ln() + ((peak - eta) - (t - eta).max(0.0))
+        log_ratio.exp() / (1.0 + (-(t - eta).abs()).exp())
+      }, left, right, 1.0e-12)?
       left = right
     }
   }
-  Ok(scale * sum)
+  Ok((log_peak + sum.ln()).exp())
 }
 
 fn parity(n: Int) -> F64 { if n % 2 == 0 { 1.0 } else { -1.0 } }
