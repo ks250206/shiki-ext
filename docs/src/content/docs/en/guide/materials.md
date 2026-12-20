@@ -210,3 +210,10 @@ Composition searches mix endmembers by atomic fraction. A seed reproduces the fi
 Use `fit_xanes_lcf` for linear combinations of reference spectra. For EXAFS, `extract_exafs` fits a cubic B-spline background by minimizing low-R Fourier components. Run `forward_ft_exafs` on χ(k). Units are Å⁻¹ for k and Å for R. Uncorrected peak positions may differ from interatomic distances.
 
 Select coordination number, distance, σ², ΔE₀ and the third cumulant in `fit_exafs_kspace` or `fit_exafs_rspace`. Built-in scattering approximations are exploratory. For quantitative work load calculated paths with `parse_feff_dat` and `ExafsShell.from_feff_table`. Inspect convergence and residuals. Fourier samples are correlated. See `normalized`, `k_space` and `r_space` in `matlib.xafs.plot`.
+
+## Diffraction and real-space figures
+
+- `xrd.analyze_rsm_peak` selects the brightest pixel in a region and interpolates its two cuts with local log-quadratics. Widen the region if a half-maximum crossing lies outside. Pass film and substrate peaks of the same asymmetric reflection to `epitaxial_relaxation`. See the [reciprocal-space example](../plot/#map-reciprocal-space).
+- `xrd.simulate_pdf` computes the pair distribution function G(r) using isotropic displacements, with 0.004 Å² for missing or nearly zero values. A finite Q cutoff applies a sinc convolution. `matlib.xrd.plot.render_pdf_svg` returns SVG.
+- `matlib.crystal.plot.render_crystal_structure_svg` projects along a direct-lattice direction. Both boundary faces include atoms. A distance cutoff in Å enables bonds. Marker radii are illustrative. Thermal ellipsoids and coordination polyhedra are pending.
+- `matlib.mechanics.plot.render_elastic_polar_svg` takes the angles in degrees and moduli in GPa from `young_polar_slice`. `matlib.thermo.plot.render_ternary_phase_svg` places compositions at atomic fractions and joins stable phases sharing a supporting plane of the lower hull. On degenerate facets the connections may be nonunique.

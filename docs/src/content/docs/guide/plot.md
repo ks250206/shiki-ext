@@ -140,3 +140,24 @@ fn main() -> Result[Unit, String] effects { Console } {
 SEM は `matlib.sem` の `SemImage.from_image_bytes` に画像と 1 画素の長さ（nm）を渡します。スケール表示などが写っていたら、しきい値処理の前に `exclude_bottom_bar` で切り取ります。`analyze_particles` は上下左右で接する画素を 1 粒子として数えます。`matlib.sem.plot.render_sem_svg` には、各粒子の重心と面積から等価円を重ねる設定があります。
 
 両者は `plot.raster` を使い、画像を埋め込んだ SVG 文字列を返します。上の例をアプリの `src/main.shiki` に保存して `shiki run > surface.svg` で出力できます。
+
+## 逆格子マップを描く
+
+下は薄膜と基板の合成例です。横軸は面内、縦軸は面外の散乱ベクトル（2π を含む Å⁻¹）、色は強度の常用対数です。上側の鋭いピークが基板、下側の広いピークが薄膜です。`RsmPlotConfig` の `floor` は対数を取る前の下限です。実測値には `rsm_from_scans` を使います。測定点が届かない画素には 0 が入ります。
+
+```shiki
+import matlib.xrd
+import matlib.xrd.plot as plots
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let sub = xrd.EpitaxialPeakSpec.from_lattice("Substrate", 3.905, 3.905, 1, 0, 3, 500.0, 90.0, 0.006, 0.012, 0.025, 0.01)?
+  let film = xrd.EpitaxialPeakSpec.from_lattice("Film", 3.97, 4.01, 1, 0, 3, 30.0, 90.0, 0.009, 0.025, 0.3, 0.02)?
+  let x = xrd.rsm_q_grid(1.53, 1.66, 131)?
+  let z = xrd.rsm_q_grid(4.55, 4.95, 201)?
+  let map = xrd.simulate_epitaxial_rsm(x, z, [sub, film], 1.54056, 5.0, 0.001)?
+  println(plots.render_rsm_svg(map, plots.RsmPlotConfig.default())?)
+  Ok(())
+}
+```
+
+<img src="../../rsm.svg" alt="基板と薄膜の逆格子マップ" />

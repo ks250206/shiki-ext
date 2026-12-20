@@ -754,6 +754,14 @@ pub fn expand(s: Structure, options: ExpandOptions) -> Result[Array[Atom], Strin
 pub fn neighbors(s: Structure, label: String, cutoff: F64) -> Result[Array[Neighbor], String]
 ```
 
+### `periodic_neighbors`
+
+Extended periodic search for pair distributions. Distances in Å. Same 10,000-neighbor cap.
+
+```shiki
+pub fn periodic_neighbors(s: Structure, label: String, cutoff: F64) -> Result[Array[Neighbor], String]
+```
+
 ### `diffraction_options`
 
 ```shiki
@@ -1012,6 +1020,55 @@ pub fn unit_cell_molar_mass(self: Self) -> Result[F64, String]
 
 ```shiki
 pub fn coordination_number(self: Self, label: String, cutoff: F64) -> Result[Int, String]
+```
+
+## `matlib.crystal.plot`
+
+### `FractionalBounds`
+
+```shiki
+pub struct FractionalBounds {
+  pub x_min: F64, pub x_max: F64, pub y_min: F64, pub y_max: F64, pub z_min: F64, pub z_max: F64,
+}
+```
+
+### `CrystalPlotConfig`
+
+```shiki
+pub struct CrystalPlotConfig {
+  pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: science.vector.Vec3, pub up_along: science.vector.Vec3,
+  pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
+}
+```
+
+### `render_crystal_structure_svg`
+
+Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.
+
+```shiki
+pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String]
+```
+
+## `matlib.crystal.plot.CrystalPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.crystal.plot.FractionalBounds`
+
+### `new`
+
+```shiki
+pub fn new(x_min: F64, x_max: F64, y_min: F64, y_max: F64, z_min: F64, z_max: F64) -> Self
+```
+
+### `uniform`
+
+```shiki
+pub fn uniform(lo: F64, hi: F64) -> Self
 ```
 
 ## `matlib.discovery`
@@ -2173,6 +2230,14 @@ pub fn hollomon(result: mechanics.Hollomon) -> Result[Array[plot.Panel], String]
 
 ```shiki
 pub fn stress_strain(curve: mechanics.StressStrainCurve, props: mechanics.TensileProperties) -> Result[plot.Panel, String]
+```
+
+### `render_elastic_polar_svg`
+
+In-plane Young modulus. Angles in degrees increase counterclockwise from the first basis vector.
+
+```shiki
+pub fn render_elastic_polar_svg(angles: Array[F64], values: Array[F64], plane: String, preset: plot.JournalPreset) -> Result[String, String]
 ```
 
 ## `matlib.optics`
@@ -4043,6 +4108,26 @@ pub fn pourbaix(grid: thermo.PourbaixGrid) -> Result[plot.Panel, String]
 pub fn binary_hull(pd: thermo.PhaseDiagram) -> Result[plot.Panel, String]
 ```
 
+### `species_markup_with_charge`
+
+```shiki
+pub fn species_markup_with_charge(name: String, charge: Int) -> String
+```
+
+### `species_markup`
+
+```shiki
+pub fn species_markup(name: String) -> String
+```
+
+### `render_ternary_phase_svg`
+
+Stable phases joined along common lower-hull facets. Axes are atomic fractions.
+
+```shiki
+pub fn render_ternary_phase_svg(pd: thermo.PhaseDiagram, preset: plot.JournalPreset) -> Result[String, String]
+```
+
 ## `matlib.thermo.solution`
 
 ### `MiscibilityGap`
@@ -5026,6 +5111,57 @@ pub struct RietveldResult {
 }
 ```
 
+### `RsmMap`
+
+Reciprocal space in Å⁻¹ including the factor 2π. Rows are ordered by increasing qz.
+
+```shiki
+pub struct RsmMap {
+  pub qx: Array[F64], pub qz: Array[F64], pub intensity: Array[F64], pub wavelength: F64,
+}
+```
+
+### `EpitaxialPeakSpec`
+
+```shiki
+pub struct EpitaxialPeakSpec {
+  pub name: String, pub qx_center: F64, pub qz_center: F64, pub intensity: F64,
+  pub fwhm_qx: F64, pub fwhm_qz: F64, pub mosaic_tilt_deg: F64, pub eta: F64,
+}
+```
+
+### `RsmPeakAnalysis`
+
+```shiki
+pub struct RsmPeakAnalysis {
+  pub qx_centroid: F64, pub qz_centroid: F64, pub peak_intensity: F64, pub fwhm_qx: F64, pub fwhm_qz: F64,
+  pub h: Int, pub k: Int, pub l: Int, pub a_inplane: F64, pub c_outplane: F64,
+}
+```
+
+### `EpitaxialStrainResult`
+
+```shiki
+pub struct EpitaxialStrainResult {
+  pub a_film: F64, pub c_film: F64, pub a_sub: F64, pub c_sub: F64, pub eps_xx: F64, pub eps_zz: F64, pub relaxation_pct: F64, pub mismatch: F64,
+  pub pseudomorphic_line: ((F64, F64), (F64, F64)), pub relaxed_line: ((F64, F64), (F64, F64)),
+}
+```
+
+### `PdfConfig`
+
+```shiki
+pub struct PdfConfig {
+  pub r_min: F64, pub r_max: F64, pub r_step: F64, pub q_max: F64, pub q_damp: F64, pub delta1: F64, pub delta2: F64,
+}
+```
+
+### `PdfPattern`
+
+```shiki
+pub struct PdfPattern { pub r: Array[F64], pub g_of_r: Array[F64], pub rdf_of_r: Array[F64], pub rho0: F64 }
+```
+
 ### `cu_ka1`
 
 Cu Kα₁ radiation, K = 0.9 and Gaussian instrumental broadening.
@@ -5171,6 +5307,50 @@ pub fn hill_howard_quantification(structures: Array[crystal.Structure], scales: 
 pub fn scales_from_weight_fractions(structures: Array[crystal.Structure], weights: Array[F64], total: F64) -> Result[Array[F64], String]
 ```
 
+### `rsm_from_scans`
+
+Bilinear deposition of scan samples. Empty pixels have zero intensity.
+
+```shiki
+pub fn rsm_from_scans(omega: Array[F64], two_theta: Array[F64], intensity: Array[F64], wavelength: F64, x_min: F64, x_max: F64, nx: Int, z_min: F64, z_max: F64, nz: Int) -> Result[RsmMap, String]
+```
+
+### `rsm_q_from_lattice`
+
+```shiki
+pub fn rsm_q_from_lattice(lat: crystal.Lattice, h: Int, k: Int, l: Int, normal: (Int, Int, Int)) -> Result[(F64, F64), String]
+```
+
+### `simulate_epitaxial_rsm`
+
+Pseudo-Voigt peaks with a tangential mosaic broadening term. The first peak defines the truncation rod.
+
+```shiki
+pub fn simulate_epitaxial_rsm(qx: Array[F64], qz: Array[F64], peaks: Array[EpitaxialPeakSpec], wavelength: F64, ctr: F64, background: F64) -> Result[RsmMap, String]
+```
+
+### `analyze_rsm_peak`
+
+Local log-parabolic interpolation of the two peak cuts and linear half-height crossings.
+
+```shiki
+pub fn analyze_rsm_peak(m: RsmMap, x_min: F64, x_max: F64, z_min: F64, z_max: F64, h: Int, k: Int, l: Int, gamma: F64) -> Result[RsmPeakAnalysis, String]
+```
+
+### `epitaxial_relaxation`
+
+```shiki
+pub fn epitaxial_relaxation(film: RsmPeakAnalysis, sub: RsmPeakAnalysis, bulk_a: F64, bulk_c: F64, gamma: F64) -> Result[EpitaxialStrainResult, String]
+```
+
+### `simulate_pdf`
+
+X-ray weighted pair distribution G(r) in Å⁻². Uses isotropic displacements and a tapered odd-extension sinc for finite Qmax.
+
+```shiki
+pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPattern, String]
+```
+
 ## `matlib.xrd.BackgroundParams`
 
 ### `constant`
@@ -5189,6 +5369,34 @@ pub fn chebyshev(c: Array[F64]) -> Self
 
 ```shiki
 pub fn eval(self: Self, x: F64, low: F64, high: F64) -> F64
+```
+
+## `matlib.xrd.EpitaxialPeakSpec`
+
+### `new`
+
+```shiki
+pub fn new(name: String, x: F64, z: F64, height: F64, wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String]
+```
+
+### `from_crystal_lattice`
+
+```shiki
+pub fn from_crystal_lattice(name: String, lat: crystal.Lattice, h: Int, k: Int, l: Int, height: F64, normal: (Int, Int, Int), wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String]
+```
+
+### `from_lattice`
+
+```shiki
+pub fn from_lattice(name: String, a: F64, c: F64, h: Int, k: Int, l: Int, height: F64, gamma: F64, wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String]
+```
+
+## `matlib.xrd.PdfConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.xrd.PhaseSpec`
@@ -5227,7 +5435,45 @@ pub fn fwhm_and_eta(self: Self, center: F64) -> (F64, F64)
 pub fn eval_at(self: Self, x: F64, center: F64) -> Result[F64, String]
 ```
 
+## `matlib.xrd.RsmMap`
+
+### `nx`
+
+```shiki
+pub fn nx(self: Self) -> Int
+```
+
+### `nz`
+
+```shiki
+pub fn nz(self: Self) -> Int
+```
+
+### `at`
+
+```shiki
+pub fn at(self: Self, ix: Int, iz: Int) -> Option[F64]
+```
+
 ## `matlib.xrd.plot`
+
+### `RsmPlotConfig`
+
+```shiki
+pub struct RsmPlotConfig { pub preset: plot.JournalPreset, pub log_scale: Bool, pub floor: F64 }
+```
+
+### `PdfBondMarker`
+
+```shiki
+pub struct PdfBondMarker { pub r: F64, pub label: String }
+```
+
+### `PdfPlotConfig`
+
+```shiki
+pub struct PdfPlotConfig { pub preset: plot.JournalPreset, pub bond_markers: Array[PdfBondMarker] }
+```
 
 ### `williamson_hall`
 
@@ -5263,6 +5509,44 @@ Shared abscissa and measured-minus-fitted residuals, with the regression estimat
 
 ```shiki
 pub fn williamson_hall_figure(result: xrd.WilliamsonHall) -> Result[plot.FigurePanel, String]
+```
+
+### `render_rsm_svg`
+
+qz increases upwards. Intensities below the specified floor share the lowest log color.
+
+```shiki
+pub fn render_rsm_svg(m: xrd.RsmMap, cfg: RsmPlotConfig) -> Result[String, String]
+```
+
+### `render_pdf_svg`
+
+```shiki
+pub fn render_pdf_svg(p: xrd.PdfPattern, cfg: PdfPlotConfig) -> Result[String, String]
+```
+
+## `matlib.xrd.plot.PdfBondMarker`
+
+### `new`
+
+```shiki
+pub fn new(distance: F64, label: String) -> Self
+```
+
+## `matlib.xrd.plot.PdfPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.xrd.plot.RsmPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.xrr`

@@ -1,0 +1,128 @@
+import plot as graph
+import plot.journal as j
+import crystal
+import science.vector as vec
+
+pub struct FractionalBounds {
+  pub x_min: F64, pub x_max: F64, pub y_min: F64, pub y_max: F64, pub z_min: F64, pub z_max: F64,
+}
+impl FractionalBounds {
+  pub fn new(x_min: F64, x_max: F64, y_min: F64, y_max: F64, z_min: F64, z_max: F64) -> Self {
+    FractionalBounds { x_min: x_min, x_max: x_max, y_min: y_min, y_max: y_max, z_min: z_min, z_max: z_max }
+  }
+  pub fn uniform(lo: F64, hi: F64) -> Self { Self.new(lo, hi, lo, hi, lo, hi) }
+}
+pub struct CrystalPlotConfig {
+  pub preset: graph.JournalPreset, pub bounds: FractionalBounds, pub view_along: vec.Vec3, pub up_along: vec.Vec3,
+  pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
+}
+impl CrystalPlotConfig {
+  pub fn default() -> Self {
+    CrystalPlotConfig { preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 1.0, show_unit_cell: true, show_legend: true }
+  }
+}
+struct Projected { position: vec.Vec3, element: String, occupancy: F64 }
+fn valid(a: F64, b: F64) -> Bool { a >= -20.0 && b <= 20.0 && a < b && b - a <= 12.0 }
+fn ball(x: F64, y: F64, r: F64, color: String, occ: F64) -> String {
+  "<circle cx='" + j.fmt_fixed(x, 3) + "' cy='" + j.fmt_fixed(y, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='" + j.xml_escape(color) + "' fill-opacity='" + j.fmt_fixed(occ, 4) + "' stroke='#292929' stroke-width='0.55'/>"
+}
+/// Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.
+pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String] {
+  let style = graph.PlotStyle.from_preset(cfg.preset, None)
+  let b = cfg.bounds
+  if !valid(b.x_min, b.x_max) || !valid(b.y_min, b.y_max) || !valid(b.z_min, b.z_max) || !(cfg.atom_radius_scale > 0.0 && cfg.atom_radius_scale <= 3.0 && cfg.bond_cutoff >= 0.0 && cfg.bond_cutoff.is_finite()) {
+    return Err("invalid structure bounds or radius")
+  }
+  let normal = s.lattice.frac_to_cart(cfg.view_along).normalize()?
+  let right = s.lattice.frac_to_cart(cfg.up_along).cross(normal).normalize()?
+  let up = normal.cross(right)
+  let project = fn(v: vec.Vec3) {
+    let p = s.lattice.frac_to_cart(v)
+    vec.Vec3.new(p.dot(right), p.dot(up), p.dot(normal))
+  }
+  let mut vertices: Array[vec.Vec3] = []
+  for x in [b.x_min, b.x_max] {
+    for y in [b.y_min, b.y_max] {
+      for z in [b.z_min, b.z_max] { vertices = vertices.push(project(vec.Vec3.new(x, y, z))) }
+    }
+  }
+  let mut x0 = vertices[0].x
+  let mut x1 = x0
+  let mut y0 = vertices[0].y
+  let mut y1 = y0
+  for v in vertices { x0 = x0.min(v.x)
+    x1 = x1.max(v.x)
+    y0 = y0.min(v.y)
+    y1 = y1.max(v.y)
+  }
+  let mut atoms: Array[Projected] = []
+  let mut symbols: Array[String] = []
+  let shifts = fn(a: F64, end: F64, t: F64) {
+    let i = (a - t - 1e-7).ceil().to_int().unwrap_or(0)
+    let k = (end - t + 1e-7).floor().to_int().unwrap_or(-1)
+    (i..=k).map(fn(n: Int) { n.to_f64() + t }).collect()
+  }
+  for atom in crystal.expand(s, crystal.expand_options())? {
+    let p = atom.position
+    for x in shifts(b.x_min, b.x_max, p.x) {
+      for y in shifts(b.y_min, b.y_max, p.y) {
+        for z in shifts(b.z_min, b.z_max, p.z) {
+          if atoms.len() >= 4096 {
+            return Err("crop structure to at most 4096 atoms")
+          }
+          atoms = atoms.push(Projected { position: project(vec.Vec3.new(x, y, z)), element: atom.element, occupancy: atom.occupancy })
+          if !symbols.contains(atom.element) { symbols = symbols.push(atom.element) }
+        }
+      }
+    }
+  }
+  if atoms.is_empty() {
+    return Err("no atoms in selected bounds")
+  }
+  if symbols.len() > style.palette.series.len() {
+    return Err("too many elements for this palette")
+  }
+  let r = cfg.atom_radius_scale * (0.125 * style.height_pt / (x1 - x0).max(y1 - y0)).min(8.0).max(1.5)
+  let margin = 2.0 * r + 12.0
+  let legend = if cfg.show_legend { 16.0 } else { 0.0 }
+  let scale = ((style.width_pt - margin) / (x1 - x0)).min((style.height_pt - legend - margin) / (y1 - y0))
+  if !(scale > 0.0 && scale.is_finite()) {
+    return Err("invalid projection")
+  }
+  let sx = fn(p: vec.Vec3) { 0.5 * style.width_pt + scale * (p.x - 0.5 * (x0 + x1)) }
+  let sy = fn(p: vec.Vec3) { 0.5 * (style.height_pt + legend) - scale * (p.y - 0.5 * (y0 + y1)) }
+  let line = fn(p: vec.Vec3, q: vec.Vec3) { "M" + j.coord(sx(p), sy(p)) + "L" + j.coord(sx(q), sy(q)) }
+  let mut svg = j.svg_begin(style)
+  if cfg.show_unit_cell {
+    let mut box = ""
+    for i in 0..<8 {
+      for step in [1, 2, 4] { if (i / step) % 2 == 0 { box = box + line(vertices[i], vertices[i + step]) } }
+    }
+    svg = svg + "<path d='" + box + "' fill='none' stroke='#555' stroke-width='0.6'/>"
+  }
+  if cfg.bond_cutoff > 0.0 {
+    let mut bonds: Array[String] = []
+    for i in 0..<atoms.len() {
+      for k in (i + 1)..<atoms.len() {
+        let a = atoms[i]
+        let c = atoms[k]
+        if cfg.hetero_bonds_only && a.element == c.element { continue }
+        let distance = a.position.distance(c.position)
+        if distance > 1e-6 && distance <= cfg.bond_cutoff { bonds = bonds.push(line(a.position, c.position)) }
+      }
+    }
+    svg = svg + "<path d='" + bonds.join("") + "' fill='none' stroke='#93979B' stroke-width='1.35'/>"
+  }
+  for a in atoms.sort_by_key(fn(item: Projected) { item.position.z }) {
+    let mut index = 0
+    while symbols[index] != a.element { index += 1 }
+    svg = svg + ball(sx(a.position), sy(a.position), r, style.palette.series_color(index), a.occupancy)
+  }
+  if cfg.show_legend {
+    for i in 0..<symbols.len() {
+      let x = style.width_pt * 0.5 + (i.to_f64() - symbols.len().to_f64() * 0.5) * 25.0 + 4.0
+      svg = svg + ball(x, 8.0, 3.0, style.palette.series_color(i), 1.0) + j.label(x + 6.0, 10.5, style.label_font_pt, "start", symbols[i])
+    }
+  }
+  Ok(svg + "</svg>")
+}

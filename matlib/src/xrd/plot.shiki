@@ -1,3 +1,4 @@
+import plot.raster
 import plot as graph
 import xrd
 import crystal
@@ -39,4 +40,41 @@ pub fn williamson_hall_figure(result: xrd.WilliamsonHall) -> Result[graph.Figure
   let size = result.size_nm.to_fixed(1).ok_or("invalid crystallite size")?
   let strain = (result.microstrain * 100.0).to_fixed(3).ok_or("invalid microstrain")?
   return panel.annotate(0.075, 0.14, "*{D} = " + size + " nm")?.annotate(0.075, 0.24, "ε = " + strain + "%")
+}
+
+pub struct RsmPlotConfig { pub preset: graph.JournalPreset, pub log_scale: Bool, pub floor: F64 }
+impl RsmPlotConfig {
+  pub fn default() -> Self { RsmPlotConfig { preset: graph.JournalPreset.NatureSingle, log_scale: true, floor: 1e-6 } }
+}
+/// qz increases upwards. Intensities below the specified floor share the lowest log color.
+pub fn render_rsm_svg(m: xrd.RsmMap, cfg: RsmPlotConfig) -> Result[String, String] {
+  if cfg.log_scale && !(cfg.floor > 0.0 && cfg.floor.is_finite()) {
+    return Err("invalid log floor")
+  }
+  if !m.intensity.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("nonfinite intensity")
+  }
+  let data = if cfg.log_scale { m.intensity.iter().map(fn(v: F64) { v.max(cfg.floor).ln() / 10.0.ln() }).collect() } else { m.intensity }
+  let scale = if cfg.log_scale { "log_{10} *{I}" } else { "Intensity" }
+  raster.field_svg(m.qx, m.qz, data, "*{Q}_{x} (Å^{-1})", "*{Q}_{z} (Å^{-1})", scale, cfg.preset)
+}
+
+pub struct PdfBondMarker { pub r: F64, pub label: String }
+impl PdfBondMarker {
+  pub fn new(distance: F64, label: String) -> Self { PdfBondMarker { r: distance, label: label } }
+}
+pub struct PdfPlotConfig { pub preset: graph.JournalPreset, pub bond_markers: Array[PdfBondMarker] }
+impl PdfPlotConfig {
+  pub fn default() -> Self { PdfPlotConfig { preset: graph.JournalPreset.NatureSingle, bond_markers: [] } }
+}
+pub fn render_pdf_svg(p: xrd.PdfPattern, cfg: PdfPlotConfig) -> Result[String, String] {
+  let mut a = graph.FigurePanel.new(graph.curve("*{r} (Å)", "*{G}(*{r}) (Å^{−2})", "Pair distribution", p.r, p.g_of_r)?)?
+  if p.r.len() < 2 || p.r[0] >= p.r[p.r.len() - 1] {
+    return Err("invalid pair distances")
+  }
+  for mark in cfg.bond_markers {
+    let u = (mark.r - p.r[0]) / (p.r[p.r.len() - 1] - p.r[0])
+    if u >= 0.0 && u <= 1.0 { a = a.annotate((u + 0.045) / 1.09, 0.06, mark.label)? }
+  }
+  graph.compose_figure_svg([a], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
 }

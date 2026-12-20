@@ -132,3 +132,24 @@ Read experimental data with `afm.parse_gsf_bytes` or `afm.from_ascii_grid`. To r
 For SEM, pass the encoded image and pixel pitch in nm to `SemImage.from_image_bytes` in `matlib.sem`. Remove instrument annotations with `exclude_bottom_bar` before thresholding. The `analyze_particles` function labels four-connected pixels. You can overlay equivalent-area circles centered on the particles with `matlib.sem.plot.render_sem_svg`.
 
 Both renderers use `plot.raster` and return an SVG string with embedded images. Save the example as `src/main.shiki` and run `shiki run > surface.svg`.
+
+## Map reciprocal space
+
+The synthetic substrate gives the sharper upper peak and the film the wider lower peak. The horizontal and vertical axes are in-plane and out-of-plane scattering vectors in Å⁻¹ including 2π. Color represents log₁₀ intensity. Set `RsmPlotConfig.floor` before log conversion. For experimental scans, use `rsm_from_scans`. Pixels without contributions receive zero.
+
+```shiki
+import matlib.xrd
+import matlib.xrd.plot as plots
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let sub = xrd.EpitaxialPeakSpec.from_lattice("Substrate", 3.905, 3.905, 1, 0, 3, 500.0, 90.0, 0.006, 0.012, 0.025, 0.01)?
+  let film = xrd.EpitaxialPeakSpec.from_lattice("Film", 3.97, 4.01, 1, 0, 3, 30.0, 90.0, 0.009, 0.025, 0.3, 0.02)?
+  let x = xrd.rsm_q_grid(1.53, 1.66, 131)?
+  let z = xrd.rsm_q_grid(4.55, 4.95, 201)?
+  let map = xrd.simulate_epitaxial_rsm(x, z, [sub, film], 1.54056, 5.0, 0.001)?
+  println(plots.render_rsm_svg(map, plots.RsmPlotConfig.default())?)
+  Ok(())
+}
+```
+
+<img src="../../../rsm.svg" alt="Reciprocal-space map of substrate and film" />

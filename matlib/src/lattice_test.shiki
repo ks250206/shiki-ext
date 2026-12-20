@@ -1,3 +1,6 @@
+import crystal.plot as structure
+import xrd
+import xrd.plot as pairplot
 import discovery
 import mechanics
 import crystal as cell
@@ -25,6 +28,12 @@ import tem.plot as diffraction
 
 @test fn electron_diffraction() -> Result[Unit, String] {
   let iron = cell.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
+  let drawing = structure.render_crystal_structure_svg(iron, structure.CrystalPlotConfig.default())?
+  assert drawing.split("<circle").len() == 11 && drawing.contains(">Fe<")
+  let pdf = xrd.simulate_pdf(iron, xrd.PdfConfig { r_min: 1.0, r_max: 3.2, r_step: 0.05, q_max: 20.0, q_damp: 0.04, delta1: 0.0, delta2: 0.0 })?
+  assert (pdf.rho0 * iron.volume() - 2.0).abs() < 1e-9
+  assert pdf.g_of_r[30] > pdf.g_of_r[26] && pdf.rdf_of_r[30] > pdf.rdf_of_r[26]
+  assert pairplot.render_pdf_svg(pdf, pairplot.PdfPlotConfig.default()).is_ok()
   let features = discovery.featurize_structure(iron, 3.0, 6, 2.6)?
   assert features.values.len() == 76 && features.values[66] == 8.0
   assert iron.is_systematically_absent(1, 0, 0) && !iron.is_systematically_absent(1, 1, 0)

@@ -423,3 +423,323 @@ pub fn scales_from_weight_fractions(structures: Array[crystal.Structure], weight
   }
   normalize(values, total)
 }
+
+/// Reciprocal space in Å⁻¹ including the factor 2π. Rows are ordered by increasing qz.
+pub struct RsmMap {
+  pub qx: Array[F64], pub qz: Array[F64], pub intensity: Array[F64], pub wavelength: F64,
+}
+impl RsmMap {
+  pub fn nx(self: Self) -> Int { self.qx.len() }
+  pub fn nz(self: Self) -> Int { self.qz.len() }
+  pub fn at(self: Self, ix: Int, iz: Int) -> Option[F64] {
+    if ix < 0 || iz < 0 || ix >= self.nx() || iz >= self.nz() {
+      return None
+    }
+    self.intensity.get(iz * self.nx() + ix)
+  }
+}
+fn valid_grid(axis: Array[F64]) -> Bool {
+  if axis.len() < 2 {
+    return false
+  }
+  for i in 0..<axis.len() { if !axis[i].is_finite() || (i > 0 && axis[i] <= axis[i - 1]) {
+    return false
+  }
+  }
+  true
+}
+/// Bilinear deposition of scan samples. Empty pixels have zero intensity.
+pub fn rsm_from_scans(omega: Array[F64], two_theta: Array[F64], intensity: Array[F64], wavelength: F64, x_min: F64, x_max: F64, nx: Int, z_min: F64, z_max: F64, nz: Int) -> Result[RsmMap, String] {
+  if omega.len() != two_theta.len() || omega.len() != intensity.len() || omega.is_empty() || nx < 2 || nz < 2 || nx > 16000000 / nz {
+    return Err("invalid reciprocal scan dimensions")
+  }
+  let x = rsm_q_grid(x_min, x_max, nx)?
+  let z = rsm_q_grid(z_min, z_max, nz)?
+  let mut sum = (0..<(nx * nz)).map(fn(i: Int) { 0.0 }).collect()
+  let mut weights = sum
+  for i in 0..<omega.len() {
+    if !intensity[i].is_finite() {
+      return Err("invalid intensity")
+    }
+    let (qx, qz) = omega_2theta_to_q(omega[i], two_theta[i], wavelength)?
+    if qx < x_min || qx > x_max || qz < z_min || qz > z_max { continue }
+    let fx = (qx - x_min) / (x_max - x_min) * (nx - 1).to_f64()
+    let fz = (qz - z_min) / (z_max - z_min) * (nz - 1).to_f64()
+    let ix = fx.floor().to_int().unwrap_or(0).min(nx - 2)
+    let iz = fz.floor().to_int().unwrap_or(0).min(nz - 2)
+    for a in ix..=(ix + 1) {
+      for b in iz..=(iz + 1) {
+        let w = (1.0 - (fx - a.to_f64()).abs()) * (1.0 - (fz - b.to_f64()).abs())
+        let j = b * nx + a
+        sum[j] = sum[j] + w * intensity[i]
+        weights[j] = weights[j] + w
+      }
+    }
+  }
+  let values = (0..<sum.len()).map(fn(j: Int) { if weights[j] > 0.0 { sum[j] / weights[j] } else { 0.0 } }).collect()
+  Ok(RsmMap { qx: x, qz: z, intensity: values, wavelength: wavelength })
+}
+pub fn rsm_q_from_lattice(lat: crystal.Lattice, h: Int, k: Int, l: Int, normal: (Int, Int, Int)) -> Result[(F64, F64), String] {
+  let reciprocal = lat.basis().inv()?.transpose()
+  let g = reciprocal.mul_vec3(crystal.Vec3.new(h.to_f64(), k.to_f64(), l.to_f64()))
+  let (a, b, c) = normal
+  let n = reciprocal.mul_vec3(crystal.Vec3.new(a.to_f64(), b.to_f64(), c.to_f64())).normalize()?
+  let z = g.dot(n)
+  Ok((math.tau() * g.sub(n.scale(z)).norm(), math.tau() * z))
+}
+fn hk_factor(h: Int, k: Int, gamma: F64) -> Result[F64, String] {
+  if !(gamma > 0.0 && gamma < 180.0) {
+    return Err("invalid in-plane lattice angle")
+  }
+  let a = math.deg_to_rad(gamma)
+  let x = h.to_f64()
+  let y = k.to_f64()
+  Ok((x - y * a.cos()).hypot(y * a.sin()) / a.sin())
+}
+pub struct EpitaxialPeakSpec {
+  pub name: String, pub qx_center: F64, pub qz_center: F64, pub intensity: F64,
+  pub fwhm_qx: F64, pub fwhm_qz: F64, pub mosaic_tilt_deg: F64, pub eta: F64,
+}
+impl EpitaxialPeakSpec {
+  pub fn new(name: String, x: F64, z: F64, height: F64, wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String] {
+    if !(height >= 0.0 && wx > 0.0 && wz > 0.0 && tilt >= 0.0 && eta >= 0.0 && eta <= 1.0 && (x.abs() + z.abs() + height + wx + wz + tilt).is_finite()) {
+      return Err("invalid epitaxial peak")
+    }
+    Ok(EpitaxialPeakSpec { name: name, qx_center: x, qz_center: z, intensity: height, fwhm_qx: wx, fwhm_qz: wz, mosaic_tilt_deg: tilt, eta: eta })
+  }
+  pub fn from_crystal_lattice(name: String, lat: crystal.Lattice, h: Int, k: Int, l: Int, height: F64, normal: (Int, Int, Int), wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String] {
+    let (x, z) = rsm_q_from_lattice(lat, h, k, l, normal)?
+    Self.new(name, x, z, height, wx, wz, tilt, eta)
+  }
+  pub fn from_lattice(name: String, a: F64, c: F64, h: Int, k: Int, l: Int, height: F64, gamma: F64, wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String] {
+    if !(a > 0.0 && c > 0.0) {
+      return Err("invalid lattice lengths")
+    }
+    Self.new(name, math.tau() * hk_factor(h, k, gamma)? / a, math.tau() * l.to_f64() / c, height, wx, wz, tilt, eta)
+  }
+}
+/// Pseudo-Voigt peaks with a tangential mosaic broadening term. The first peak defines the truncation rod.
+pub fn simulate_epitaxial_rsm(qx: Array[F64], qz: Array[F64], peaks: Array[EpitaxialPeakSpec], wavelength: F64, ctr: F64, background: F64) -> Result[RsmMap, String] {
+  if !valid_grid(qx) || !valid_grid(qz) || peaks.is_empty() || qx.len() > 16000000 / qz.len() || !(wavelength > 0.0 && ctr >= 0.0 && background >= 0.0 && (wavelength + ctr + background).is_finite()) {
+    return Err("invalid map parameters")
+  }
+  let mut cov: Array[(F64, F64, F64)] = []
+  for p in peaks {
+    let tilt = 0.5 * math.deg_to_rad(p.mosaic_tilt_deg)
+    let a = 0.25 * p.fwhm_qx * p.fwhm_qx + tilt * tilt * p.qz_center * p.qz_center
+    let b = tilt * tilt * p.qx_center * p.qz_center
+    let c = 0.25 * p.fwhm_qz * p.fwhm_qz + tilt * tilt * p.qx_center * p.qx_center
+    let det = a * c - b * b
+    if !(det > 0.0 && det.is_finite() && p.fwhm_qx > 0.0 && p.fwhm_qz > 0.0 && p.intensity >= 0.0 && p.intensity.is_finite() && p.mosaic_tilt_deg >= 0.0 && p.eta >= 0.0 && p.eta <= 1.0) {
+      return Err("degenerate reciprocal peak")
+    }
+    cov = cov.push((c / det, 2.0 * b / det, a / det))
+  }
+  let mut data: Array[F64] = []
+  let ln2 = 2.0.ln()
+  for z in qz {
+    for x in qx {
+      let mut value = background
+      for j in 0..<peaks.len() {
+        let p = peaks[j]
+        let (a, b, c) = cov[j]
+        let dx = x - p.qx_center
+        let dz = z - p.qz_center
+        let r = a * dx * dx + b * dx * dz + c * dz * dz
+        value += p.intensity * ((1.0 - p.eta) * (-ln2 * r).exp() + p.eta / (1.0 + r))
+        if j == 0 && ctr > 0.0 {
+          let u = 2.0 * dx / p.fwhm_qx
+          let v = 0.5 * dz / p.fwhm_qz
+          value += ctr * (-ln2 * u * u).exp() / (1.0 + v * v)
+        }
+      }
+      data = data.push(value)
+    }
+  }
+  Ok(RsmMap { qx: qx, qz: qz, intensity: data, wavelength: wavelength })
+}
+
+pub struct RsmPeakAnalysis {
+  pub qx_centroid: F64, pub qz_centroid: F64, pub peak_intensity: F64, pub fwhm_qx: F64, pub fwhm_qz: F64,
+  pub h: Int, pub k: Int, pub l: Int, pub a_inplane: F64, pub c_outplane: F64,
+}
+fn half_cross(x: Array[F64], y: Array[F64], i: Int, d: Int, value: F64) -> Result[F64, String] {
+  let mut j = i + d
+  while j >= 0 && j < y.len() {
+    if y[j] <= value {
+      return Ok(x[j] + (x[j - d] - x[j]) * (value - y[j]) / (y[j - d] - y[j]))
+    }
+    j += d
+  }
+  Err("peak is truncated above half maximum")
+}
+fn section(x: Array[F64], y: Array[F64], i: Int, base: F64) -> Result[(F64, F64), String] {
+  if i <= 0 || i >= x.len() - 1 || y[i] <= base {
+    return Err("unresolved peak")
+  }
+  let half = base + 0.5 * (y[i] - base)
+  let width = half_cross(x, y, i, 1, half)? - half_cross(x, y, i, -1, half)?
+  let mut center = x[i]
+  if y[i - 1] > base && y[i + 1] > base {
+    let a = x[i] - x[i - 1]
+    let b = x[i + 1] - x[i]
+    let left = ((y[i] - base) / (y[i - 1] - base)).ln() / a
+    let right = ((y[i + 1] - base) / (y[i] - base)).ln() / b
+    if left > right { center += (b * left + a * right) / (2.0 * (left - right)) }
+  }
+  Ok((center, width))
+}
+/// Local log-parabolic interpolation of the two peak cuts and linear half-height crossings.
+pub fn analyze_rsm_peak(m: RsmMap, x_min: F64, x_max: F64, z_min: F64, z_max: F64, h: Int, k: Int, l: Int, gamma: F64) -> Result[RsmPeakAnalysis, String] {
+  if !valid_grid(m.qx) || !valid_grid(m.qz) || m.intensity.len() != m.nx() * m.nz() {
+    return Err("malformed reciprocal grid")
+  }
+  let xs = (0..<m.nx()).filter(fn(i: Int) { m.qx[i] >= x_min && m.qx[i] <= x_max }).collect()
+  let zs = (0..<m.nz()).filter(fn(i: Int) { m.qz[i] >= z_min && m.qz[i] <= z_max }).collect()
+  if xs.len() < 3 || zs.len() < 3 {
+    return Err("peak region requires at least three samples per axis")
+  }
+  let mut peak = m.intensity[zs[0] * m.nx() + xs[0]]
+  let mut bg = peak
+  let mut a = 0
+  let mut b = 0
+  for j in 0..<zs.len() {
+    for i in 0..<xs.len() {
+      let v = m.intensity[zs[j] * m.nx() + xs[i]]
+      if !v.is_finite() {
+        return Err("invalid intensity")
+      }
+      bg = bg.min(v)
+      if v > peak { a = i
+        b = j
+        peak = v
+      }
+    }
+  }
+  let (x, wx) = section(xs.iter().map(fn(i: Int) { m.qx[i] }).collect(), xs.iter().map(fn(i: Int) { m.intensity[zs[b] * m.nx() + i] }).collect(), a, bg)?
+  let (z, wz) = section(zs.iter().map(fn(j: Int) { m.qz[j] }).collect(), zs.iter().map(fn(j: Int) { m.intensity[j * m.nx() + xs[a]] }).collect(), b, bg)?
+  let in_plane = if x.abs() > 1e-12 { math.tau() * hk_factor(h, k, gamma)? / x.abs() } else { 0.0 }
+  let out_plane = if z.abs() > 1e-12 { math.tau() * l.to_f64().abs() / z.abs() } else { 0.0 }
+  Ok(RsmPeakAnalysis { qx_centroid: x, qz_centroid: z, peak_intensity: peak, fwhm_qx: wx, fwhm_qz: wz, h: h, k: k, l: l, a_inplane: in_plane, c_outplane: out_plane })
+}
+pub struct EpitaxialStrainResult {
+  pub a_film: F64, pub c_film: F64, pub a_sub: F64, pub c_sub: F64, pub eps_xx: F64, pub eps_zz: F64, pub relaxation_pct: F64, pub mismatch: F64,
+  pub pseudomorphic_line: ((F64, F64), (F64, F64)), pub relaxed_line: ((F64, F64), (F64, F64)),
+}
+pub fn epitaxial_relaxation(film: RsmPeakAnalysis, sub: RsmPeakAnalysis, bulk_a: F64, bulk_c: F64, gamma: F64) -> Result[EpitaxialStrainResult, String] {
+  let af = film.a_inplane
+  let cf = film.c_outplane
+  let a = sub.a_inplane
+  let c = sub.c_outplane
+  if !(bulk_a > 0.0 && bulk_c > 0.0 && af > 0.0 && cf > 0.0 && a > 0.0 && c > 0.0 && (bulk_a + bulk_c).is_finite()) {
+    return Err("expected asymmetric peaks and positive lattice lengths")
+  }
+  if (bulk_a - a).abs() < 1e-12 {
+    return Err("relaxation undefined at zero lattice mismatch")
+  }
+  let x = sub.qx_centroid
+  let z = sub.qz_centroid
+  let xb = math.tau() * hk_factor(sub.h, sub.k, gamma)? / bulk_a * (if x < 0.0 { -1.0 } else { 1.0 })
+  let zb = math.tau() * sub.l.to_f64().abs() / bulk_c * (if z < 0.0 { -1.0 } else { 1.0 })
+  let end = if (film.qz_centroid - z).abs() > (zb - z).abs() { film.qz_centroid } else { zb }
+  Ok(EpitaxialStrainResult { a_film: af, c_film: cf, a_sub: a, c_sub: c, eps_xx: (af - bulk_a) / bulk_a, eps_zz: (cf - bulk_c) / bulk_c, relaxation_pct: 100.0 * (af - a) / (bulk_a - a), mismatch: (bulk_a - a) / a, pseudomorphic_line: ((x, z), (x, end)), relaxed_line: ((x, z), (xb, zb)) })
+}
+
+pub struct PdfConfig {
+  pub r_min: F64, pub r_max: F64, pub r_step: F64, pub q_max: F64, pub q_damp: F64, pub delta1: F64, pub delta2: F64,
+}
+impl PdfConfig {
+  pub fn default() -> Self { PdfConfig { r_min: 1.0, r_max: 10.0, r_step: 0.02, q_max: 25.0, q_damp: 0.04, delta1: 0.0, delta2: 0.0 } }
+}
+pub struct PdfPattern { pub r: Array[F64], pub g_of_r: Array[F64], pub rdf_of_r: Array[F64], pub rho0: F64 }
+fn termination(d: F64, q: F64, extent: F64) -> F64 {
+  if d.abs() >= extent {
+    return 0.0
+  }
+  if d.abs() < 1e-12 {
+    return q / math.pi()
+  }
+  let u = d.abs() / extent
+  let window = if u <= 0.65 { 1.0 } else { 0.5 * (1.0 + (math.pi() * (u - 0.65) / 0.35).cos()) }
+  window * (q * d).sin() / (math.pi() * d)
+}
+/// X-ray weighted pair distribution G(r) in Å⁻². Uses isotropic displacements and a tapered odd-extension sinc for finite Qmax.
+pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPattern, String] {
+  let dr = config.r_step
+  let q = config.q_max
+  if !(config.r_min >= 0.0 && config.r_max > config.r_min && dr > 0.0 && dr <= config.r_max - config.r_min && q >= 0.0 && q * dr < math.pi() && config.q_damp >= 0.0 && (config.q_damp + config.delta1 + config.delta2).is_finite()) {
+    return Err("invalid PDF grid or Nyquist limit")
+  }
+  let half = if q > 0.0 { (24.0 * math.pi() / q).max(8.0).min(24.0) } else { 0.0 }
+  let extent = config.r_max + half + 1.0
+  if extent > 50.0 || extent / dr > 50000.0 {
+    return Err("PDF search or grid too large")
+  }
+  let atoms = crystal.expand(s, crystal.expand_options())?
+  let mut powers: Array[F64] = []
+  let mut u: Array[F64] = []
+  let mut multiplicity: Array[F64] = []
+  let mut count = 0.0
+  let mut sum = 0.0
+  for site in s.sites {
+    let power = crystal.lookup_form_factor(site.element)?.eval(0.0)? * site.occupancy
+    let displacement = crystal.b_iso_to_u_iso(site.b_iso)
+    let mut mult = 0.0
+    for atom in atoms { if atom.label == site.label { mult += 1.0 } }
+    powers = powers.push(power)
+    u = u.push(if displacement > 1e-5 { displacement } else { 0.004 })
+    multiplicity = multiplicity.push(mult)
+    count += mult * site.occupancy
+    sum += mult * power
+  }
+  if !(sum > 0.0 && count > 0.0) {
+    return Err("zero X-ray scattering power")
+  }
+  let rho = count / s.volume()
+  let n = (extent / dr).ceil().to_int().ok_or("invalid PDF grid")? + 1
+  let mut rdf = (0..<n).map(fn(i: Int) { 0.0 }).collect()
+  for i in 0..<s.sites.len() {
+    for neighbor in crystal.periodic_neighbors(s, s.sites[i].label, extent)? {
+      let distance = neighbor.distance
+      if distance < 0.1 { continue }
+      let mut j = 0
+      while j < s.sites.len() && s.sites[j].label != neighbor.label { j += 1 }
+      if j == s.sites.len() {
+        return Err("unknown pair site")
+      }
+      let corr = (1.0 - config.delta1 / distance - config.delta2 / (distance * distance)).max(0.05)
+      let sigma = ((u[i] + u[j]) * corr).sqrt()
+      let scale = multiplicity[i] * powers[i] * powers[j] * count / (sum * sum * sigma * math.tau().sqrt())
+      let lo = ((distance - 4.5 * sigma) / dr).floor().to_int().unwrap_or(1).max(1)
+      let hi = ((distance + 4.5 * sigma) / dr).ceil().to_int().unwrap_or(n - 1).min(n - 1)
+      for k in lo..=hi {
+        let t = (k.to_f64() * dr - distance) / sigma
+        rdf[k] = rdf[k] + scale * (-0.5 * t * t).exp()
+      }
+    }
+  }
+  let ideal = (0..<n).map(fn(i: Int) {
+    let r = i.to_f64() * dr
+    if i == 0 { 0.0 } else { rdf[i] / r - 4.0 * math.pi() * rho * r }
+  }).collect()
+  let last = ((config.r_max - config.r_min) / dr + 1e-9).floor().to_int().ok_or("invalid PDF output")?
+  let r = (0..=last).map(fn(i: Int) { config.r_min + i.to_f64() * dr }).collect()
+  let mut result: Array[F64] = []
+  let mut raw: Array[F64] = []
+  let span = (half / dr).ceil().to_int().unwrap_or(n)
+  for t in r {
+    let idx = (t / dr).round().to_int().unwrap_or(0).min(n - 1)
+    raw = raw.push(rdf[idx])
+    let mut g = ideal[idx]
+    if q > 0.0 {
+      g = 0.0
+      for k in (idx - span).max(1)..=(idx + span).min(n - 1) {
+        let z = k.to_f64() * dr
+        g += ideal[k] * (termination(t - z, q, half) - termination(t + z, q, half)) * dr
+      }
+    }
+    let damp = t * config.q_damp
+    result = result.push(g * (-0.5 * damp * damp).exp())
+  }
+  Ok(PdfPattern { r: r, g_of_r: result, rdf_of_r: raw, rho0: rho })
+}

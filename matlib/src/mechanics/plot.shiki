@@ -1,3 +1,5 @@
+import plot.journal as j
+import std.math
 import mechanics
 import plot as graph
 
@@ -11,4 +13,47 @@ pub fn stress_strain(curve: mechanics.StressStrainCurve, props: mechanics.Tensil
   let data = graph.line("Engineering", curve.strain.coordinates(), curve.stress_mpa.coordinates())
   let points = graph.scatter("Proof stress and UTS", [props.yield_strain, props.uniform_elongation].coordinates(), [props.yield_strength_mpa, props.uts_mpa].coordinates())
   graph.auto_panel("Strain", "Stress (MPa)", [data, points], false, false)
+}
+
+/// In-plane Young modulus. Angles in degrees increase counterclockwise from the first basis vector.
+pub fn render_elastic_polar_svg(angles: Array[F64], values: Array[F64], plane: String, preset: graph.JournalPreset) -> Result[String, String] {
+  if angles.len() != values.len() || angles.len() < 3 {
+    return Err("expected three or more polar samples")
+  }
+  let style = graph.PlotStyle.from_preset(preset, None)
+  let cx = style.width_pt / 2.0
+  let cy = style.height_pt / 2.0
+  let radius = cx.min(cy) - 23.0
+  let mut maximum = 0.0
+  for i in 0..<values.len() {
+    if !(values[i] >= 0.0 && values[i].is_finite() && angles[i].is_finite()) {
+      return Err("invalid polar sample")
+    }
+    maximum = maximum.max(values[i])
+  }
+  if maximum == 0.0 || radius < 30.0 {
+    return Err("invalid radial scale")
+  }
+  let step = j.compute_nice_ticks(0.0, maximum, 5, 1).step
+  let high = (maximum / step).ceil() * step
+  let mut svg = j.svg_begin(style) + j.label(cx, style.title_font_pt, style.title_font_pt, "middle", plane + "   *{E} (GPa)")
+  let point = fn(theta: F64, r: F64) { j.coord(cx + r * theta.cos(), cy - r * theta.sin()) }
+  let mut path = ""
+  for i in 0..<12 {
+    let t = math.deg_to_rad((i * 30).to_f64())
+    path = path + "M" + j.coord(cx, cy) + "L" + point(t, radius)
+    if i % 3 != 0 || i == 0 || i == 6 { svg = svg + j.label(cx + (radius + 11.0) * t.cos(), cy - (radius + 11.0) * t.sin() + 2.0, style.tick_font_pt, "middle", (i * 30).to_string() + "°") }
+  }
+  svg = svg + "<path d='" + path + "' stroke='#949494' stroke-width='0.45' stroke-dasharray='2 2'/>"
+  let mut line: Array[String] = []
+  for i in 0..<angles.len() { line = line.push(point(math.deg_to_rad(angles[i]), radius * values[i] / high)) }
+  for i in 1..=(high / step).round().to_int().unwrap_or(0) {
+    let v = i.to_f64() * step
+    let r = v / high * radius
+    svg = svg + "<circle cx='" + j.fmt_fixed(cx, 3) + "' cy='" + j.fmt_fixed(cy, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='none' stroke='#999' stroke-width='0.5'/>"
+    let offset = 0.92 * style.tick_font_pt
+    svg = svg + j.label(cx + 1.6, cy + r + offset, style.tick_font_pt, "start", j.fmt_tick(v, step))
+  }
+  let color = j.xml_escape(style.palette.series_color(0))
+  Ok(svg + "<path d='M" + line.join("L") + "Z' stroke='" + color + "' stroke-width='1' fill='" + color + "' fill-opacity='0.1'/></svg>")
 }

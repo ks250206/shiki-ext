@@ -1,3 +1,4 @@
+import plot as graph
 import mechanics as mech
 import mechanics.plot as charts
 import science.vector as vec
@@ -18,6 +19,7 @@ import science.vector as vec
   assert (m.young_extrema_gpa(50)?.anisotropy_ratio - 1.0).abs() < 1e-10
   let (angles, values) = m.young_polar_slice(n, t, 24)?
   assert angles[6] == 90.0 && (values[5] - 150.0).abs() < 1e-9
+  assert charts.render_elastic_polar_svg(angles, values, "(111)", graph.JournalPreset.NatureSingle)?.contains("GPa")
   let bad = mech.ElasticTensor.cubic(10.0, 20.0, 30.0)?
   assert !bad.is_born_stable() && bad.polycrystalline_moduli().is_err()
   Ok(())

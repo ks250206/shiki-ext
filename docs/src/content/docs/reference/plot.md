@@ -164,6 +164,18 @@ pub fn choose_y_multiplier(magnitude: F64) -> (F64, Int)
 pub fn compute_nice_ticks(a: F64, b: F64, count: Int, subdivisions: Int) -> AxisTicks
 ```
 
+### `label`
+
+```shiki
+pub fn label(x: F64, y: F64, size: F64, anchor: String, value: String) -> String
+```
+
+### `coord`
+
+```shiki
+pub fn coord(x: F64, y: F64) -> String
+```
+
 ### `draw_frame_and_ticks`
 
 ```shiki
@@ -365,13 +377,21 @@ pub fn svg(nx: Int, ny: Int, data: Array[F64], width: F64, height: F64, options:
 Pixel data remain at acquisition resolution. Labels and markers are vector elements.
 
 ```shiki
-pub fn paper(nx: Int, ny: Int, data: Array[F64], width: F64, height: F64, options: Options, preset: journal.JournalPreset) -> Result[String, String]
+pub fn paper(nx: Int, ny: Int, data: Array[F64], width: F64, height: F64, options: Options, preset: plot.journal.JournalPreset) -> Result[String, String]
 ```
 
 ### `sample_colormap_hex`
 
 ```shiki
 pub fn sample_colormap_hex(map: ColorMap, t: F64) -> Result[String, String]
+```
+
+### `field_svg`
+
+Rectangular map, first row at the bottom. Coordinates are pixel centers on uniform grids.
+
+```shiki
+pub fn field_svg(x: Array[F64], y: Array[F64], values: Array[F64], x_label: String, y_label: String, scale_label: String, preset: plot.journal.JournalPreset) -> Result[String, String]
 ```
 
 ## 再公開

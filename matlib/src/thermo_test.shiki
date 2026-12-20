@@ -1,3 +1,4 @@
+import plot as graph
 import thermo.plot as diagram
 import thermo
 
@@ -41,5 +42,13 @@ import thermo
   let gap = m.find_miscibility_gap(0.75 * tc)?.unwrap()
   assert (gap.spinodal_x1 - 0.25).abs() < 1.0e-10 && (gap.spinodal_x2 - 0.75).abs() < 1.0e-10
   assert gap.binodal_x1 < gap.spinodal_x1 && (gap.binodal_x1 + gap.binodal_x2 - 1.0).abs() < 1.0e-10
+  Ok(())
+}
+@test fn ternary_plot() -> Result[Unit, String] {
+  let pd = thermo.PhaseDiagram.build([thermo.PhaseEntry.new("A", "Li", 0.0)?, thermo.PhaseEntry.new("B", "Fe", 0.0)?, thermo.PhaseEntry.new("C", "O", 0.0)?, thermo.PhaseEntry.new("X", "LiFeO2", -1.0)?])?
+  assert diagram.render_ternary_phase_svg(pd, graph.JournalPreset.AcsSingle)?.contains("baseline-shift='sub'")
+  assert diagram.species_markup("SO42-") == "SO_{4}^{2-}"
+  assert diagram.species_markup("Fe2+") == "Fe^{2+}"
+  assert diagram.species_markup("HFeO2-") == "HFeO_{2}^{-}"
   Ok(())
 }

@@ -118,3 +118,75 @@ pub fn sample_colormap_hex(map: ColorMap, t: F64) -> Result[String, String] {
   }
   Ok("#" + bytes.hex(rgb(colors(map)?, t))?)
 }
+
+/// Rectangular map, first row at the bottom. Coordinates are pixel centers on uniform grids.
+pub fn field_svg(x: Array[F64], y: Array[F64], values: Array[F64], x_label: String, y_label: String, scale_label: String, preset: journal.JournalPreset) -> Result[String, String] {
+  let nx = x.len()
+  let ny = y.len()
+  if nx < 2 || ny < 2 || values.len() != nx * ny {
+    return Err("expected a rectangular grid")
+  }
+  for axis in [x, y] {
+    let step = axis[1] - axis[0]
+    if !(step > 0.0 && step.is_finite()) {
+      return Err("invalid pixel spacing")
+    }
+    for i in 1..<axis.len() { if !axis[i].is_finite() || (axis[i] - axis[i - 1] - step).abs() > step * 1e-6 {
+      return Err("expected evenly spaced centers")
+    }
+    }
+  }
+  let style = journal.PlotStyle.from_preset(preset, None)
+  let left = 6.0 * style.tick_font_pt
+  let top = 18.0
+  let w = style.width_pt - left - 54.0
+  let h = style.height_pt - top - 31.0
+  if w < 64.0 || h < 58.0 {
+    return Err("map too small")
+  }
+  let mut lo = values[0]
+  let mut hi = values[0]
+  for v in values {
+    if !v.is_finite() {
+      return Err("invalid map value")
+    }
+    lo = lo.min(v)
+    hi = hi.max(v)
+  }
+  if hi == lo {
+    return Err("constant field has no color range")
+  }
+  let pal = colors(Viridis)?
+  let mut ramp: Array[Array[Int]] = []
+  let mut bar: Array[Int] = []
+  for i in 0..<256 {
+    ramp = ramp.push(rgb(pal, i.to_f64() / 255.0))
+    for c in rgb(pal, 1.0 - i.to_f64() / 255.0) { bar = bar.push(c) }
+  }
+  let mut pixels: Array[Int] = []
+  for j in 0..<ny {
+    for i in 0..<nx {
+      let v = values[(ny - 1 - j) * nx + i]
+      let index = (255.0 * ((v - lo) / (hi - lo))).round().to_int().unwrap_or(0).min(255).max(0)
+      for c in ramp[index] { pixels = pixels.push(c) }
+    }
+  }
+  let frame = journal.AxisMap { x: field_axis(x, x_label), y: field_axis(y, y_label), log_x: false, log_y: false, left: left, top: top, width: w, height: h }
+  let right = left + w + 9.0
+  let mut s = journal.svg_begin(style)
+  s = s + "<image x='" + fmt(left) + "' y='" + fmt(top) + "' width='" + fmt(w) + "' height='" + fmt(h) + "' preserveAspectRatio='none' href='" + png(nx, ny, pixels)? + "'/>"
+  s = s + journal.draw_frame_and_ticks(frame, style, x_label, y_label, true)
+  s = s + "<image x='" + fmt(right) + "' y='" + fmt(top) + "' width='6' height='" + fmt(h) + "' preserveAspectRatio='none' href='" + png(1, 256, bar)? + "'/>"
+  let ticks = journal.compute_nice_ticks(lo, hi, 6, 1)
+  s = s + "<g font-size='" + fmt(style.tick_font_pt) + "'><text x='" + fmt(right + 10.0) + "' y='10' text-anchor='middle'>" + journal.render_sci_text(scale_label) + "</text>"
+  for v in ticks.major {
+    let at = top + (hi - v) / (hi - lo) * h
+    s = s + "<path stroke='#222' stroke-width='0.6' d='M" + fmt(right + 6.0) + " " + fmt(at) + "h2'/><text x='" + fmt(right + 10.0) + "' y='" + fmt(at + 2.3) + "'>" + journal.fmt_tick(v, ticks.step) + "</text>"
+  }
+  Ok(s + "</g></svg>")
+}
+fn field_axis(coords: Array[F64], name: String) -> chart.Axis {
+  let n = coords.len()
+  let d = 0.5 * (coords[1] - coords[0])
+  chart.Axis { label: name, low: coords[0] - d, high: coords[n - 1] + d, intervals: 5 }
+}

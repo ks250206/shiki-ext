@@ -174,14 +174,14 @@ impl FigurePanel {
   }
 }
 
-fn label(x: F64, y: F64, size: F64, anchor: String, value: String) -> String {
+pub fn label(x: F64, y: F64, size: F64, anchor: String, value: String) -> String {
   "<text x='" + f(x) + "' y='" + f(y) + "' font-size='" + f(size) + "' text-anchor='" + anchor + "'>" + render_sci_text(value) + "</text>"
 }
 fn path(d: String, stroke: String, width: F64, dash: String) -> String {
   let pattern = if dash.is_empty() { "" } else { " stroke-dasharray='" + dash + "'" }
   "<path d='" + d + "' fill='none' stroke='" + xml_escape(stroke) + "' stroke-width='" + f(width) + "'" + pattern + "/>"
 }
-fn coord(x: F64, y: F64) -> String { f(x) + " " + f(y) }
+pub fn coord(x: F64, y: F64) -> String { f(x) + " " + f(y) }
 fn log10(x: F64) -> F64 { x.ln() / 10.0.ln() }
 fn scaled(x: F64, log: Bool) -> F64 { if log { log10(x) } else { x } }
 fn interval(low: F64, high: F64, log: Bool, pad: F64) -> chart.Axis {
