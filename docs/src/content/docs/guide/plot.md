@@ -51,3 +51,37 @@ fn main() -> Result[Unit, String] effects { Console } {
 図の縦軸は mrad、解析結果の配列は rad です。上段で直線に見えても、下段で残差の偏りを確認してください。図のデータは説明用です。
 
 `matlib.eis.plot` は Nyquist と Bode、`matlib.xps.plot` は高結合エネルギーを左側にしたスペクトルを返します。`optics`、`sorption`、`thermal`、`mechanics`、`electrochem`、`xafs` でも、各モジュールの下の `.plot` を読み込みます。[関数と引数](../../reference/matlib/)
+
+## AFM の高さを描く
+
+2 つの突起と周期的な凹凸を持つ合成データです。96 × 64 画素の領域を 240 × 160 nm として表示します。下の線は 60 nm、右のカラーバーは高さです。
+
+```shiki
+import matlib.afm
+import matlib.afm.plot as surface
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let mut z: Array[F64] = []
+  for row in 0..<64 {
+    for col in 0..<96 {
+      let x = col.to_f64()
+      let y = row.to_f64()
+      let a = (x - 30.0).hypot(y - 26.0)
+      let b = (x - 65.0).hypot(y - 40.0)
+      let ripple = 0.2 * (0.6 * x + 0.2 * y).sin()
+      z = z.push(5.0 * (-a * a / 180.0).exp() + 3.0 * (-b * b / 90.0).exp() + ripple)
+    }
+  }
+  let im = afm.AfmImage.new(96, 64, 240.0, 160.0, z)?
+  println(surface.render_afm_svg(im, surface.AfmPlotConfig.default())?)
+  Ok(())
+}
+```
+
+<img src="../../surface.svg" alt="合成表面の高さと粗さ。Sa は 0.720 nm、Sq は 1.013 nm" />
+
+実測値の読み込みには `afm.parse_gsf_bytes` または `afm.from_ascii_grid` を使えます。傾斜を除いた表面粗さを表示する場合は `afm.level_plane(im)?` を描画関数に渡します。
+
+SEM は `matlib.sem` の `SemImage.from_image_bytes` に画像と 1 画素の長さ（nm）を渡します。スケール表示などが写っていたら、しきい値処理の前に `exclude_bottom_bar` で切り取ります。`analyze_particles` は上下左右で接する画素を 1 粒子として数えます。`matlib.sem.plot.render_sem_svg` には、各粒子の重心と面積から等価円を重ねる設定があります。
+
+両者は `plot.raster` を使い、画像を埋め込んだ SVG 文字列を返します。上の例をアプリの `src/main.shiki` に保存して `shiki run > surface.svg` で出力できます。

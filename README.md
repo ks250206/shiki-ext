@@ -6,9 +6,9 @@
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
-| [science](docs/src/content/docs/guide/science.md) | 数値計算、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
-| [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、多層膜、相図など | science、分野別の図に plot |
-| [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線と残差図、標準の SVG・対話表示・論文図 | 式標準のみ |
+| [science](docs/src/content/docs/guide/science.md) | 数値計算、自動微分、テンソル、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
+| [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
+| [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線、残差図、画像とカラーバー、標準の SVG・対話表示・論文図 | 式標準のみ |
 
 ## 試す
 
@@ -63,6 +63,6 @@ npm run build
 npm run dev
 ```
 
-API を変更したら `python3 scripts/reference.py`、図を変更したら `shiki run examples > docs/public/wh.svg` で更新します。サイトは Node.js 24 と Astro Starlight を使います。サブパスへのビルドには `SHIKI_BASE=/shiki-ext npm run build` を使います。
+API を変更したら `python3 scripts/reference.py`、回折の図は `shiki run examples > docs/public/wh.svg`、[AFM の図](docs/src/content/docs/guide/plot.md#afm-の高さを描く) はガイドの例から `docs/public/surface.svg` を更新します。サイトは Node.js 24 と Astro Starlight を使います。サブパスへのビルドには `SHIKI_BASE=/shiki-ext npm run build` を使います。
 
 [MIT](LICENSE) © 2026 ks250206

@@ -18,12 +18,239 @@ pub struct Roughness {
 }
 ```
 
+### `AfmImage`
+
+```shiki
+pub struct AfmImage {
+  pub nx: Int, pub ny: Int, pub width_nm: F64, pub height_nm: F64, pub z_nm: Array[F64],
+  invariant nx > 0 && ny > 0 && z_nm.len() / nx == ny && z_nm.len() % nx == 0 && width_nm > 0.0 && height_nm > 0.0
+}
+```
+
+### `SurfaceRoughness`
+
+```shiki
+pub struct SurfaceRoughness {
+  pub mean_nm: F64, pub sa_nm: F64, pub sq_nm: F64, pub sz_nm: F64, pub sp_nm: F64, pub sv_nm: F64,
+  pub skewness: F64, pub kurtosis: F64,
+}
+```
+
+### `LineProfile`
+
+```shiki
+pub struct LineProfile { pub distance_nm: Array[F64], pub height_nm: Array[F64] }
+```
+
+### `StepHeightResult`
+
+```shiki
+pub struct StepHeightResult { pub step_height_nm: F64, pub lower_terrace_nm: F64, pub upper_terrace_nm: F64 }
+```
+
+### `AfmGrain`
+
+```shiki
+pub struct AfmGrain {
+  pub id: Int, pub pixel_count: Int, pub area_nm2: F64, pub equiv_diameter_nm: F64, pub max_height_nm: F64,
+  pub mean_height_nm: F64, pub centroid_x_nm: F64, pub centroid_y_nm: F64,
+}
+```
+
+### `AfmGrainStats`
+
+```shiki
+pub struct AfmGrainStats {
+  pub threshold_nm: F64, pub grains: Array[AfmGrain], pub count: Int, pub coverage_pct: F64, pub mean_diameter_nm: F64, pub mean_height_nm: F64,
+}
+```
+
+### `HhcfResult`
+
+```shiki
+pub struct HhcfResult {
+  pub r_nm: Array[F64], pub h_r: Array[F64], pub sigma_nm: F64, pub xi_nm: F64, pub alpha: F64,
+}
+```
+
 ### `roughness`
 
 Mean, Sa, Sq and Sz for a flattened, pre-leveled height map in nm.
 
 ```shiki
 pub fn roughness(height_nm: Array[F64]) -> Result[Roughness, String]
+```
+
+### `to_ascii_grid`
+
+```shiki
+pub fn to_ascii_grid(im: AfmImage) -> String
+```
+
+### `to_gsf_bytes`
+
+```shiki
+pub fn to_gsf_bytes(im: AfmImage) -> Result[Array[Int], String]
+```
+
+### `from_ascii_grid`
+
+```shiki
+pub fn from_ascii_grid(text: String) -> Result[AfmImage, String]
+```
+
+### `parse_gsf_bytes`
+
+```shiki
+pub fn parse_gsf_bytes(data: Array[Int]) -> Result[AfmImage, String]
+```
+
+### `surface_roughness`
+
+Areal roughness. Kurtosis is the raw standardized fourth moment.
+
+```shiki
+pub fn surface_roughness(im: AfmImage) -> Result[SurfaceRoughness, String]
+```
+
+### `align_rows_median`
+
+```shiki
+pub fn align_rows_median(im: AfmImage) -> Result[AfmImage, String]
+```
+
+### `align_rows_poly`
+
+```shiki
+pub fn align_rows_poly(im: AfmImage, order: Int) -> Result[AfmImage, String]
+```
+
+### `level_polynomial`
+
+```shiki
+pub fn level_polynomial(im: AfmImage, order: Int) -> Result[AfmImage, String]
+```
+
+### `level_plane`
+
+```shiki
+pub fn level_plane(im: AfmImage) -> Result[AfmImage, String]
+```
+
+### `remove_scars`
+
+```shiki
+pub fn remove_scars(im: AfmImage, threshold_sigma: F64) -> Result[AfmImage, String]
+```
+
+### `extract_line_profile`
+
+Bilinear interpolation at pixel centers, with a transverse average and clamped edges.
+
+```shiki
+pub fn extract_line_profile(im: AfmImage, x0_nm: F64, y0_nm: F64, x1_nm: F64, y1_nm: F64, samples: Int, strip_width_px: Int) -> Result[LineProfile, String]
+```
+
+### `measure_step_height`
+
+```shiki
+pub fn measure_step_height(p: LineProfile, split_fraction: F64) -> Result[StepHeightResult, String]
+```
+
+### `detect_grains`
+
+```shiki
+pub fn detect_grains(im: AfmImage, threshold_nm: Option[F64], min_pixels: Int) -> Result[AfmGrainStats, String]
+```
+
+### `height_height_correlation`
+
+Mean squared height differences. With unequal pixel pitches use the fast scan direction.
+
+```shiki
+pub fn height_height_correlation(im: AfmImage, max_lag_px: Int) -> Result[HhcfResult, String]
+```
+
+## `matlib.afm.AfmImage`
+
+### `new`
+
+```shiki
+pub fn new(nx: Int, ny: Int, width_nm: F64, height_nm: F64, z_nm: Array[F64]) -> Result[Self, String]
+```
+
+### `from_gsf_bytes`
+
+```shiki
+pub fn from_gsf_bytes(data: Array[Int]) -> Result[Self, String]
+```
+
+### `from_ascii_grid`
+
+```shiki
+pub fn from_ascii_grid(text: String) -> Result[Self, String]
+```
+
+### `dx_nm`
+
+```shiki
+pub fn dx_nm(self: Self) -> F64
+```
+
+### `dy_nm`
+
+```shiki
+pub fn dy_nm(self: Self) -> F64
+```
+
+### `get`
+
+```shiki
+pub fn get(self: Self, x: Int, y: Int) -> Option[F64]
+```
+
+### `to_ascii_grid`
+
+```shiki
+pub fn to_ascii_grid(self: Self) -> String
+```
+
+### `to_gsf_bytes`
+
+Gwyddion Simple Field 1.0 with one to four NUL bytes and little-endian Float32 heights.
+
+```shiki
+pub fn to_gsf_bytes(self: Self) -> Result[Array[Int], String]
+```
+
+## `matlib.afm.plot`
+
+### `AfmPlotConfig`
+
+```shiki
+pub struct AfmPlotConfig {
+  pub title: String, pub colormap: plot.raster.ColorMap, pub show_scale_bar: Bool, pub show_roughness_badge: Bool,
+}
+```
+
+### `render_afm_svg`
+
+```shiki
+pub fn render_afm_svg(im: afm.AfmImage, cfg: AfmPlotConfig) -> Result[String, String]
+```
+
+### `line_profile`
+
+```shiki
+pub fn line_profile(line: afm.LineProfile) -> Result[plot.Panel, String]
+```
+
+## `matlib.afm.plot.AfmPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.battery`
@@ -1674,12 +1901,239 @@ pub fn temperature(shift_cm1: F64, stokes: F64, anti_stokes: F64, laser: Quantit
 
 ## `matlib.sem`
 
+### `SemImage`
+
+Grayscale pixels in row-major order, calibrated in nanometers per pixel.
+
+```shiki
+pub struct SemImage {
+  pub nx: Int, pub ny: Int, pub data: Array[F64], pub pixel_size_nm: F64,
+  invariant nx > 0 && ny > 0 && data.len() / nx == ny && data.len() % nx == 0 && pixel_size_nm > 0.0 && pixel_size_nm.is_finite()
+}
+```
+
+### `BinaryMask`
+
+```shiki
+pub struct BinaryMask {
+  pub nx: Int, pub ny: Int, pub data: Array[Bool],
+  invariant nx > 0 && ny > 0 && data.len() / nx == ny && data.len() % nx == 0
+}
+```
+
+### `SemParticle`
+
+```shiki
+pub struct SemParticle {
+  pub id: Int, pub pixel_count: Int, pub area_nm2: F64, pub perimeter_nm: F64, pub equiv_diameter_nm: F64,
+  pub centroid_x_px: F64, pub centroid_y_px: F64, pub major_axis_nm: F64, pub minor_axis_nm: F64,
+  pub aspect_ratio: F64, pub orientation_deg: F64, pub circularity: F64,
+}
+```
+
+### `SizeHistogram`
+
+```shiki
+pub struct SizeHistogram { pub bin_centers_nm: Array[F64], pub counts: Array[Int], pub lognorm_pdf: Array[F64] }
+```
+
+### `SemParticleStats`
+
+```shiki
+pub struct SemParticleStats {
+  pub particles: Array[SemParticle], pub count: Int, pub area_fraction_pct: F64, pub mean_diameter_nm: F64, pub std_diameter_nm: F64,
+  pub d10_nm: F64, pub d50_nm: F64, pub d90_nm: F64, pub lognorm_mu: F64, pub lognorm_sigma: F64, pub histogram: SizeHistogram,
+}
+```
+
+### `HeynGrainResult`
+
+```shiki
+pub struct HeynGrainResult {
+  pub total_line_length_um: F64, pub intercept_count: Int, pub mean_intercept_um: F64, pub astm_g: F64,
+}
+```
+
 ### `otsu`
 
 Otsu on 8-bit grayscale intensities. Foreground is strictly above threshold.
 
 ```shiki
 pub fn otsu(pixels: Array[Int]) -> Result[Int, String]
+```
+
+### `gaussian_blur`
+
+```shiki
+pub fn gaussian_blur(im: SemImage, sigma_px: F64) -> Result[SemImage, String]
+```
+
+### `median_filter`
+
+```shiki
+pub fn median_filter(im: SemImage, radius: Int) -> Result[SemImage, String]
+```
+
+### `percentile_contrast`
+
+```shiki
+pub fn percentile_contrast(im: SemImage, low_pct: F64, high_pct: F64) -> Result[SemImage, String]
+```
+
+### `sobel_edges`
+
+```shiki
+pub fn sobel_edges(im: SemImage) -> Result[SemImage, String]
+```
+
+### `otsu_threshold`
+
+```shiki
+pub fn otsu_threshold(im: SemImage) -> Result[F64, String]
+```
+
+### `threshold_binary`
+
+```shiki
+pub fn threshold_binary(im: SemImage, threshold: F64, invert: Bool) -> Result[BinaryMask, String]
+```
+
+### `adaptive_threshold`
+
+Rectangular local means via a summed-area table, clipped at the image boundary.
+
+```shiki
+pub fn adaptive_threshold(im: SemImage, radius: Int, offset: F64, invert: Bool) -> Result[BinaryMask, String]
+```
+
+### `dilate`
+
+```shiki
+pub fn dilate(m: BinaryMask, radius: Int) -> Result[BinaryMask, String]
+```
+
+### `erode`
+
+```shiki
+pub fn erode(m: BinaryMask, radius: Int) -> Result[BinaryMask, String]
+```
+
+### `morph_open`
+
+```shiki
+pub fn morph_open(m: BinaryMask, radius: Int) -> Result[BinaryMask, String]
+```
+
+### `morph_close`
+
+```shiki
+pub fn morph_close(m: BinaryMask, radius: Int) -> Result[BinaryMask, String]
+```
+
+### `fill_holes`
+
+```shiki
+pub fn fill_holes(m: BinaryMask) -> Result[BinaryMask, String]
+```
+
+### `analyze_particles`
+
+Four-connected particles. Crofton perimeter uses four directions. Ellipse moments include pixel variance.
+
+```shiki
+pub fn analyze_particles(mask: BinaryMask, pixel_size_nm: F64, min_pixels: Int, exclude_border: Bool, num_bins: Int) -> Result[SemParticleStats, String]
+```
+
+### `heyn_grain_size`
+
+Mean linear intercept on a grain-boundary mask. Contiguous boundary runs count once.
+
+```shiki
+pub fn heyn_grain_size(m: BinaryMask, pixel_size_nm: F64, num_lines: Int, include_diagonals: Bool) -> Result[HeynGrainResult, String]
+```
+
+## `matlib.sem.BinaryMask`
+
+### `new`
+
+```shiki
+pub fn new(nx: Int, ny: Int, data: Array[Bool]) -> Result[Self, String]
+```
+
+### `get`
+
+```shiki
+pub fn get(self: Self, x: Int, y: Int) -> Option[Bool]
+```
+
+## `matlib.sem.SemImage`
+
+### `new`
+
+```shiki
+pub fn new(nx: Int, ny: Int, data: Array[F64], pixel_size_nm: F64) -> Result[Self, String]
+```
+
+### `from_image_bytes`
+
+PNG/JPEG use the standard grayscale decoder. Unsigned grayscale TIFF retains its bit depth.
+
+```shiki
+pub fn from_image_bytes(bytes: Array[Int], pixel_size_nm: F64) -> Result[Self, String]
+```
+
+### `get`
+
+```shiki
+pub fn get(self: Self, x: Int, y: Int) -> Option[F64]
+```
+
+### `crop`
+
+```shiki
+pub fn crop(self: Self, x: Int, y: Int, width: Int, height: Int) -> Result[Self, String]
+```
+
+### `exclude_bottom_bar`
+
+```shiki
+pub fn exclude_bottom_bar(self: Self, fraction: F64) -> Result[Self, String]
+```
+
+### `to_png_bytes`
+
+```shiki
+pub fn to_png_bytes(self: Self) -> Result[Array[Int], String]
+```
+
+## `matlib.sem.plot`
+
+### `SemPlotConfig`
+
+```shiki
+pub struct SemPlotConfig {
+  pub title: String, pub show_scale_bar: Bool, pub particles_overlay: Option[sem.SemParticleStats],
+}
+```
+
+### `histogram`
+
+```shiki
+pub fn histogram(result: sem.SemParticleStats) -> Result[plot.Panel, String]
+```
+
+### `render_sem_svg`
+
+```shiki
+pub fn render_sem_svg(im: sem.SemImage, cfg: SemPlotConfig) -> Result[String, String]
+```
+
+## `matlib.sem.plot.SemPlotConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
 ```
 
 ## `matlib.sorption`

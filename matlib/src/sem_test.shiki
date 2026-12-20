@@ -1,0 +1,30 @@
+import sem
+import sem.plot as particle
+
+@test fn micrograph() -> Result[Unit, String] {
+  let data = [0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 1.0, 1.0, 1.0, 0.0,
+    0.0, 1.0, 0.0, 1.0, 0.0,
+    0.0, 1.0, 1.0, 1.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0]
+  let image = sem.SemImage.new(5, 5, data, 2.0)?
+  let restored = sem.SemImage.from_image_bytes(image.to_png_bytes()?, 2.0)?
+  assert restored.data == data && restored.exclude_bottom_bar(0.2)?.ny == 4
+  assert sem.sobel_edges(image)?.get(2, 2) == Some(0.0)
+  assert sem.median_filter(image, 1)?.get(2, 2) == Some(1.0)
+  let m = sem.threshold_binary(image, sem.otsu_threshold(image)?, false)?
+  assert m == sem.adaptive_threshold(image, 1, 0.0, false)?
+  let solid = sem.fill_holes(m)?
+  assert sem.erode(solid, 1)?.get(2, 2) == Some(true)
+  let result = sem.analyze_particles(solid, 2.0, 1, true, 3)?
+  let options = particle.SemPlotConfig { title: "A < B", show_scale_bar: true, particles_overlay: Some(result) }
+  let chart = particle.render_sem_svg(image, options)?
+  assert chart.contains("A &lt; B") && chart.contains("<circle")
+  assert result.count == 1 && result.particles[0].area_nm2 == 36.0
+  assert result.particles[0].aspect_ratio == 1.0 && result.particles[0].centroid_x_px == 2.0
+  assert result.histogram.counts == [0, 1, 0] && particle.histogram(result).is_ok()
+  assert sem.analyze_particles(m, 2.0, 9, true, 3)?.count == 0
+  let h = sem.heyn_grain_size(m, 2.0, 2, false)?
+  assert h.intercept_count == 4 && (h.mean_intercept_um - 0.005).abs() < 1e-12
+  Ok(())
+}

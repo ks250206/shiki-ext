@@ -31,6 +31,38 @@ Version of the Shiki package.
 pub fn version() -> String
 ```
 
+## `plot.raster`
+
+### `ColorMap`
+
+```shiki
+pub enum ColorMap { Gray, Viridis }
+```
+
+### `Marker`
+
+```shiki
+pub struct Marker { pub x: F64, pub y: F64, pub radius: F64 }
+```
+
+### `Options`
+
+```shiki
+pub struct Options {
+  pub title: String, pub palette: ColorMap, pub scale: Bool, pub xy_unit: String, pub value_unit: String,
+  pub caption: String, pub markers: Array[Marker],
+}
+```
+
+### `svg`
+
+Self-contained SVG. Markers use physical coordinates measured from the top left.
+The data and the color bar use the same interpolated lookup table.
+
+```shiki
+pub fn svg(nx: Int, ny: Int, data: Array[F64], width: F64, height: F64, options: Options) -> Result[String, String]
+```
+
 ## 再公開
 
 - `plot` ← `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`

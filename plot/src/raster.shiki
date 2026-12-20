@@ -1,0 +1,96 @@
+import std.image
+import std.bytes
+import std.plot as chart
+
+pub enum ColorMap { Gray, Viridis }
+pub struct Marker { pub x: F64, pub y: F64, pub radius: F64 }
+pub struct Options {
+  pub title: String, pub palette: ColorMap, pub scale: Bool, pub xy_unit: String, pub value_unit: String,
+  pub caption: String, pub markers: Array[Marker],
+}
+
+fn escape(s: String) -> String {
+  s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+fn fmt(v: F64) -> String {
+  if v.abs() < 0.001 || v.abs() >= 100000.0 {
+    return v.to_string()
+  }
+  v.to_fixed(3).unwrap_or("?")
+}
+fn colors(palette: ColorMap) -> Result[Array[Array[Int]], String] {
+  let mut out: Array[Array[Int]] = []
+  if palette == Gray {
+    return Ok([[0, 0, 0], [255, 255, 255]])
+  }
+  for s in chart.viridis() { out = out.push(bytes.from_hex(s.substring(1, 7).unwrap_or(""))?) }
+  Ok(out)
+}
+fn rgb(palette: Array[Array[Int]], t: F64) -> Array[Int] {
+  let p = t.max(0.0).min(1.0) * (palette.len() - 1).to_f64()
+  let i = p.floor().to_int().unwrap_or(0).min(palette.len() - 2)
+  let x = p - i.to_f64()
+  let mut color: Array[Int] = []
+  for k in 0..<3 {
+    let v = (1.0 - x) * palette[i][k].to_f64() + x * palette[i + 1][k].to_f64()
+    color = color.push(v.round().to_int().unwrap_or(0))
+  }
+  color
+}
+fn png(nx: Int, ny: Int, pixels: Array[Int]) -> Result[String, String] {
+  Ok("data:image/png;base64," + bytes.base64(image.png(image.rgb(nx, ny, pixels)?)?)?)
+}
+
+/// Self-contained SVG. Markers use physical coordinates measured from the top left.
+/// The data and the color bar use the same interpolated lookup table.
+pub fn svg(nx: Int, ny: Int, data: Array[F64], width: F64, height: F64, options: Options) -> Result[String, String] {
+  if !(nx > 0 && ny > 0 && data.len() / nx == ny && data.len() % nx == 0 && width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+    return Err("invalid raster dimensions")
+  }
+  let mut lo = data[0]
+  let mut hi = lo
+  for v in data {
+    if !v.is_finite() {
+      return Err("invalid raster value")
+    }
+    lo = lo.min(v)
+    hi = hi.max(v)
+  }
+  let palette = colors(options.palette)?
+  let mut ramp: Array[Array[Int]] = []
+  let mut bar: Array[Int] = []
+  for i in 0..<256 {
+    ramp = ramp.push(rgb(palette, i.to_f64() / 255.0))
+    for c in rgb(palette, 1.0 - i.to_f64() / 255.0) { bar = bar.push(c) }
+  }
+  let mut pixels: Array[Int] = []
+  for v in data {
+    let t = if hi == lo { 0.5 } else { (v - lo) / (hi - lo) }
+    let index = (255.0 * t).round().to_int().unwrap_or(0).min(255).max(0)
+    for c in ramp[index] { pixels = pixels.push(c) }
+  }
+  let scale = 560.0 / width.max(height)
+  let w = scale * width
+  let h = scale * height
+  if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+    return Err("invalid raster geometry")
+  }
+  let x = 24.0 + (560.0 - w) / 2.0
+  let right = x + w + 18.0
+  let base = h + 54.0
+  let mut s = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 760 " + fmt(base + 84.0) + "' font-family='sans-serif' font-size='14' fill='#182436'><rect width='100%' height='100%' fill='white'/>"
+  s = s + "<text x='24' y='31' font-size='19' font-weight='600'>" + escape(options.title) + "</text>"
+  s = s + "<image x='" + fmt(x) + "' y='54' width='" + fmt(w) + "' height='" + fmt(h) + "' preserveAspectRatio='none' href='" + png(nx, ny, pixels)? + "'/>"
+  s = s + "<image x='" + fmt(right) + "' y='54' width='15' height='" + fmt(h) + "' preserveAspectRatio='none' href='" + png(1, 256, bar)? + "'/>"
+  s = s + "<text x='" + fmt(right + 23.0) + "' y='65'>" + fmt(hi) + " " + escape(options.value_unit) + "</text><text x='" + fmt(right + 23.0) + "' y='" + fmt(base) + "'>" + fmt(lo) + "</text>"
+  for p in options.markers {
+    if !(p.x.is_finite() && p.y.is_finite() && p.radius.is_finite() && p.radius > 0.0) {
+      return Err("invalid marker")
+    }
+    s = s + "<circle cx='" + fmt(x + p.x * scale) + "' cy='" + fmt(54.0 + p.y * scale) + "' r='" + fmt(p.radius * scale) + "' fill='none' stroke='#fa6543' stroke-width='1.5'/>"
+  }
+  if options.scale {
+    s = s + "<rect x='" + fmt(x) + "' y='" + fmt(base + 17.0) + "' width='" + fmt(w * 0.25) + "' height='4'/><text x='" + fmt(x + w * 0.25 + 10.0) + "' y='" + fmt(base + 24.0) + "'>" + fmt(width * 0.25) + " " + escape(options.xy_unit) + "</text>"
+  }
+  Ok(s + "<text x='24' y='" + fmt(base + 58.0) + "'>" + escape(options.caption) + "</text></svg>")
+}

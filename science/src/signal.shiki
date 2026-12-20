@@ -1,3 +1,4 @@
+import std.stats
 pub import std.signal.{Peak, find_peaks, savitzky_golay, PeakOptions, default_peak_options, find_peaks_with, SavitzkyGolayOptions, default_savgol_options, savitzky_golay_with}
 pub import std.dsp.{Biquad, Spectrum, WelchOptions, default_welch_options, butterworth_lowpass, butterworth_highpass, butterworth_bandpass, filter_iir, filtfilt, convolve, correlate, moving_average, median_filter, welch_psd, stft_magnitude, resample_linear}
 import banded
@@ -113,4 +114,182 @@ pub fn asls(y: Array[F64], lambda: F64, p: F64, max_iterations: Int) -> Result[B
     }
   }
   Err("AsLS weights did not converge")
+}
+
+pub struct ConnectedComponents2D {
+  pub labels: Array[Int], pub num_components: Int, pub areas: Array[Int],
+}
+
+fn dimensions(n: Int, rows: Int, cols: Int) -> Bool {
+  rows > 0 && cols > 0 && n / cols == rows && n % cols == 0
+}
+
+/// Labels start at one in row-major discovery order. Background has label zero.
+pub fn connected_components2d(mask: Array[Bool], rows: Int, cols: Int, connectivity8: Bool) -> Result[ConnectedComponents2D, String] {
+  if !dimensions(mask.len(), rows, cols) {
+    return Err("invalid mask dimensions")
+  }
+  let mut labels = (0..<mask.len()).map(fn(i: Int) { 0 }).collect()
+  let mut areas: Array[Int] = []
+  for start in 0..<mask.len() {
+    if !mask[start] || labels[start] != 0 { continue }
+    let label = areas.len() + 1
+    labels[start] = label
+    let mut queue = [start]
+    let mut head = 0
+    while head < queue.len() {
+      let p = queue[head]
+      head += 1
+      let x = p % cols
+      let y = p / cols
+      for dy in -1..=1 {
+        for dx in -1..=1 {
+          if !connectivity8 && dx != 0 && dy != 0 { continue }
+          if x + dx < 0 || x + dx >= cols || y + dy < 0 || y + dy >= rows { continue }
+          let k = p + dy * cols + dx
+          if mask[k] && labels[k] == 0 { labels[k] = label
+            queue = queue.push(k)
+          }
+        }
+      }
+    }
+    areas = areas.push(queue.len())
+  }
+  Ok(ConnectedComponents2D { labels: labels, num_components: areas.len(), areas: areas })
+}
+
+fn morph_pass(a: Array[F64], width: Int, stride: Int, radius: Int, largest: Bool) -> Array[F64] {
+  let mut out = a
+  for i in 0..<a.len() {
+    let x = (i / stride) % width
+    let mut v = a[i]
+    for j in (x - radius).max(0)..=(x + radius).min(width - 1) {
+      let y = a[i + (j - x) * stride]
+      v = if largest { v.max(y) } else { v.min(y) }
+    }
+    out[i] = v
+  }
+  out
+}
+fn morph(a: Array[F64], rows: Int, cols: Int, radius: Int, largest: Bool) -> Result[Array[F64], String] {
+  if !dimensions(a.len(), rows, cols) || radius < 0 || !a.iter().all(fn(x: F64) { x.is_finite() }) {
+    return Err("invalid morphology arguments")
+  }
+  let r = radius.min(rows.max(cols))
+  Ok(morph_pass(morph_pass(a, cols, 1, r, largest), rows, cols, r, largest))
+}
+pub fn erode2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String] { morph(a, rows, cols, radius, false) }
+pub fn dilate2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String] { morph(a, rows, cols, radius, true) }
+pub fn opening2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String] { dilate2d(erode2d(a, rows, cols, radius)?, rows, cols, radius) }
+pub fn closing2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String] { erode2d(dilate2d(a, rows, cols, radius)?, rows, cols, radius) }
+
+/// Maximize between-class variance, taking the center of a flat maximum.
+pub fn otsu_threshold(data: Array[F64], bins: Int) -> Result[F64, String] {
+  if data.is_empty() || bins < 2 || bins > 1048576 {
+    return Err("invalid Otsu input")
+  }
+  let mut lo = data[0]
+  let mut hi = lo
+  for v in data {
+    if !v.is_finite() {
+      return Err("nonfinite intensity")
+    }
+    lo = lo.min(v)
+    hi = hi.max(v)
+  }
+  if lo == hi {
+    return Ok(lo)
+  }
+  let mut hist = (0..<bins).map(fn(i: Int) { 0.0 }).collect()
+  let mut sum = 0.0
+  let steps = (bins - 1).to_f64()
+  for v in data {
+    let b = ((v - lo) / (hi - lo) * steps).round().to_int().unwrap_or(-1)
+    if b < 0 || b >= bins {
+      return Err("invalid intensity range")
+    }
+    hist[b] = hist[b] + 1.0
+    sum += b.to_f64()
+  }
+  let mut count = 0.0
+  let mut total = 0.0
+  let mut best = -1.0
+  let mut indices = 0.0
+  let mut ties = 0.0
+  for b in 0..<(bins - 1) {
+    count += hist[b]
+    total += b.to_f64() * hist[b]
+    let rest = data.len().to_f64() - count
+    if count == 0.0 || rest == 0.0 { continue }
+    let d = total / count - (sum - total) / rest
+    let v = count * rest * d * d
+    if v > best {
+      best = v
+      ties = 1.0
+      indices = b.to_f64() + 0.5
+    } else if (v - best).abs() <= 1e-12 * best {
+      indices += b.to_f64() + 0.5
+      ties += 1.0
+    }
+  }
+  Ok(lo + (hi - lo) * (indices / ties) / steps)
+}
+
+fn reflect(i: Int, n: Int) -> Int {
+  let k = ((i % (2 * n)) + 2 * n) % (2 * n)
+  if k < n { k } else { 2 * n - k - 1 }
+}
+fn blur_axis(data: Array[F64], n: Int, stride: Int, sigma: F64, truncate: F64) -> Result[Array[F64], String] {
+  let radius = (truncate * sigma).round().to_int().unwrap_or(-1)
+  if !(sigma > 0.0 && truncate > 0.0 && radius >= 0 && radius <= 1048576) {
+    return Err("invalid Gaussian width")
+  }
+  let mut weights: Array[F64] = []
+  let mut total = 0.0
+  for j in (-radius)..=radius {
+    let z = j.to_f64() / sigma
+    let w = (-0.5 * z * z).exp()
+    weights = weights.push(w)
+    total += w
+  }
+  let mut out = data
+  for i in 0..<data.len() {
+    let p = (i / stride) % n
+    let mut v = 0.0
+    for j in (-radius)..=radius {
+      let q = reflect(p + j, n)
+      v += data[i + (q - p) * stride] * (weights[j + radius] / total)
+    }
+    out[i] = v
+  }
+  Ok(out)
+}
+pub fn gaussian_filter1d(data: Array[F64], sigma: F64, truncate: F64) -> Result[Array[F64], String] {
+  if data.is_empty() || !data.iter().all(fn(x: F64) { x.is_finite() }) {
+    return Err("expected nonempty finite input")
+  }
+  blur_axis(data, data.len(), 1, sigma, truncate)
+}
+/// Row-major image with reflected boundaries, horizontal and vertical sigmas in pixels.
+pub fn gaussian_filter2d(data: Array[F64], rows: Int, cols: Int, sy: F64, sx: F64, truncate: F64) -> Result[Array[F64], String] {
+  if !dimensions(data.len(), rows, cols) || !data.iter().all(fn(x: F64) { x.is_finite() }) {
+    return Err("invalid image")
+  }
+  blur_axis(blur_axis(data, cols, 1, sx, truncate)?, rows, cols, sy, truncate)
+}
+pub fn median_filter2d(data: Array[F64], rows: Int, cols: Int, h: Int, w: Int) -> Result[Array[F64], String] {
+  if !dimensions(data.len(), rows, cols) || h <= 0 || w <= 0 || h % 2 == 0 || w % 2 == 0 {
+    return Err("expected an image and odd positive kernel sizes")
+  }
+  let mut out: Array[F64] = []
+  for i in 0..<data.len() {
+    let mut window: Array[F64] = []
+    for dy in (-(h / 2))..=(h / 2) {
+      for dx in (-(w / 2))..=(w / 2) {
+        window = window.push(data[reflect(i / cols + dy, rows) * cols + reflect(i % cols + dx, cols)])
+      }
+    }
+    out = out.push(stats.median(window)?)
+  }
+  Ok(out)
 }

@@ -28,3 +28,7 @@ for guide in sorted((root / "docs/src/content/docs").glob("**/guide/*.md")):
             print(guide.name, packages, result[:36])
             if output and result.strip() != output.strip():
                 raise ValueError(f"{guide}: expected {output!r}, got {result!r}")
+            if "surface.render_afm_svg(" in source:
+                expected_image = root / "docs/public/surface.svg"
+                if expected_image.read_text().strip() != result.strip():
+                    raise ValueError(f"{guide}: update {expected_image.name} from the AFM example")

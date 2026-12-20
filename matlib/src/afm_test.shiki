@@ -1,0 +1,31 @@
+import afm.plot as profile
+import afm
+
+@test fn afm_formats() -> Result[Unit, String] {
+  let z = afm.from_ascii_grid("XReal = 0.004\nYReal = 0.002\nXYUnits = um\nZUnits = pm\n0 0 2000 2000\n0 0 2000 2000\n")?
+  assert z.dx_nm() == 1.0 && z.dy_nm() == 1.0
+  let raw = z.to_gsf_bytes()?
+  assert profile.render_afm_svg(z, profile.AfmPlotConfig.default())?.contains("Sq = 1.000 nm")
+  assert afm.AfmImage.from_gsf_bytes(raw)? == z
+  assert afm.parse_gsf_bytes(raw.slice(0, raw.len() - 1).unwrap_or([])).is_err()
+  assert afm.AfmImage.from_ascii_grid(z.to_ascii_grid())? == z
+  let r = afm.surface_roughness(z)?
+  assert r.sq_nm == 1.0 && r.kurtosis == 1.0 && r.skewness == 0.0
+  let line = afm.extract_line_profile(z, 0.5, 0.5, 3.5, 0.5, 4, 1)?
+  assert afm.measure_step_height(line, 0.5)?.step_height_nm == 2.0
+  let grains = afm.detect_grains(z, None, 2)?
+  assert grains.count == 1 && grains.coverage_pct == 50.0
+  assert grains.grains[0].centroid_x_nm == 3.0 && grains.grains[0].area_nm2 == 4.0
+  Ok(())
+}
+@test fn afm_plane() -> Result[Unit, String] {
+  let z = afm.from_ascii_grid("1 2 3\n4 5 6\n7 8 9")?
+  assert afm.surface_roughness(afm.level_plane(z)?)?.sq_nm < 1e-10
+  assert afm.surface_roughness(afm.align_rows_poly(z, 1)?)?.sq_nm < 1e-10
+  assert afm.align_rows_median(z)?.get(1, 1) == Some(0.0)
+  assert afm.remove_scars(z, 3.0)? == z
+  let h = afm.height_height_correlation(z, 2)?
+  assert h.h_r == [5.0, 20.0] && h.xi_nm > 1.0 && h.xi_nm < 2.0
+  assert afm.from_ascii_grid("1 2\n1").is_err()
+  Ok(())
+}

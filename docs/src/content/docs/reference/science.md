@@ -1718,6 +1718,14 @@ pub struct HalfHeight {
 }
 ```
 
+### `ConnectedComponents2D`
+
+```shiki
+pub struct ConnectedComponents2D {
+  pub labels: Array[Int], pub num_components: Int, pub areas: Array[Int],
+}
+```
+
 ### `snip`
 
 Decreasing-window SNIP for evenly spaced samples, without the LLS transform.
@@ -1741,6 +1749,66 @@ Each row [1,-2,1] of D contributes one 3x3 block to lambda DᵀD.
 
 ```shiki
 pub fn asls(y: Array[F64], lambda: F64, p: F64, max_iterations: Int) -> Result[Baseline, String]
+```
+
+### `connected_components2d`
+
+Labels start at one in row-major discovery order. Background has label zero.
+
+```shiki
+pub fn connected_components2d(mask: Array[Bool], rows: Int, cols: Int, connectivity8: Bool) -> Result[ConnectedComponents2D, String]
+```
+
+### `erode2d`
+
+```shiki
+pub fn erode2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String]
+```
+
+### `dilate2d`
+
+```shiki
+pub fn dilate2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String]
+```
+
+### `opening2d`
+
+```shiki
+pub fn opening2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String]
+```
+
+### `closing2d`
+
+```shiki
+pub fn closing2d(a: Array[F64], rows: Int, cols: Int, radius: Int) -> Result[Array[F64], String]
+```
+
+### `otsu_threshold`
+
+Maximize between-class variance, taking the center of a flat maximum.
+
+```shiki
+pub fn otsu_threshold(data: Array[F64], bins: Int) -> Result[F64, String]
+```
+
+### `gaussian_filter1d`
+
+```shiki
+pub fn gaussian_filter1d(data: Array[F64], sigma: F64, truncate: F64) -> Result[Array[F64], String]
+```
+
+### `gaussian_filter2d`
+
+Row-major image with reflected boundaries, horizontal and vertical sigmas in pixels.
+
+```shiki
+pub fn gaussian_filter2d(data: Array[F64], rows: Int, cols: Int, sy: F64, sx: F64, truncate: F64) -> Result[Array[F64], String]
+```
+
+### `median_filter2d`
+
+```shiki
+pub fn median_filter2d(data: Array[F64], rows: Int, cols: Int, h: Int, w: Int) -> Result[Array[F64], String]
 ```
 
 ## `science.spatial`

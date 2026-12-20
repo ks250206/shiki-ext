@@ -1,0 +1,22 @@
+import afm
+import plot as graph
+import plot.raster
+
+pub struct AfmPlotConfig {
+  pub title: String, pub colormap: raster.ColorMap, pub show_scale_bar: Bool, pub show_roughness_badge: Bool,
+}
+impl AfmPlotConfig {
+  pub fn default() -> Self { AfmPlotConfig { title: "AFM", colormap: raster.ColorMap.Viridis, show_scale_bar: true, show_roughness_badge: true } }
+}
+pub fn render_afm_svg(im: afm.AfmImage, cfg: AfmPlotConfig) -> Result[String, String] {
+  let mut caption = ""
+  if cfg.show_roughness_badge {
+    let r = afm.surface_roughness(im)?
+    caption = "Sa = " + r.sa_nm.to_fixed(3).unwrap_or("?") + " nm     Sq = " + r.sq_nm.to_fixed(3).unwrap_or("?") + " nm"
+  }
+  let opts = raster.Options { title: cfg.title, palette: cfg.colormap, scale: cfg.show_scale_bar, xy_unit: "nm", value_unit: "nm", caption: caption, markers: [] }
+  raster.svg(im.nx, im.ny, im.z_nm, im.width_nm, im.height_nm, opts)
+}
+pub fn line_profile(line: afm.LineProfile) -> Result[graph.Panel, String] {
+  graph.curve("Distance (nm)", "Height (nm)", "AFM profile", line.distance_nm, line.height_nm)
+}
