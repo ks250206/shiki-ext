@@ -1,3 +1,349 @@
 pub import std.stats.{Test, Regression, mean, variance, std, sem, quantile, median, rank, ln_gamma, beta_inc, gamma_inc, normal_cdf, t_two_sided, t_cdf, ttest_1samp, ttest_ind, ttest_rel, pearson, spearman, linregress, sample_continuous, sample_discrete, Normal, normal, standard_normal, StudentT, student_t, Chi2, chi2, FDist, f_dist, Gamma, gamma_dist, gamma_scale, Beta, beta_dist, Exponential, exponential, LogNormal, log_normal, Uniform, uniform_dist, Binomial, binomial, Poisson, poisson, Geometric, geometric, chi2_gof_ddof, chi2_gof, chi2_independence_with, chi2_independence, anova_oneway, mann_whitney_u, wilcoxon_1samp, wilcoxon, kruskal_wallis, ks_1samp, ks_2samp, bonferroni, holm, benjamini_hochberg, BandwidthRule, Kde, kde, BootstrapInterval, bootstrap_ci, McmcOptions, mcmc_options, McmcChain, metropolis_hastings, HmcOptions, hmc_options, hmc, from_dimensionless, as_dimensionless}
 pub import std.ml.{mae, rmse, r2, regression_scores, RegressionMetrics}
 pub import std.math.{sigmoid, log_sum_exp}
+import std.stats as dist
+import std.math
+import std.linalg
+import numeric
+
+/// Immutable Welford accumulator. Reassign the result of update or merge.
+pub struct OnlineStats {
+  n: Int, average: F64, m2: F64, minimum: F64, maximum: F64,
+}
+impl OnlineStats {
+  pub fn new() -> Self { OnlineStats { n: 0, average: 0.0, m2: 0.0, minimum: 0.0, maximum: 0.0 } }
+  pub fn count(self: Self) -> Int { self.n }
+  pub fn mean(self: Self) -> Result[F64, String] {
+    if self.n == 0 { Err("empty sample") } else { Ok(self.average) }
+  }
+  pub fn min(self: Self) -> Result[F64, String] {
+    if self.n == 0 { Err("empty sample") } else { Ok(self.minimum) }
+  }
+  pub fn max(self: Self) -> Result[F64, String] {
+    if self.n == 0 { Err("empty sample") } else { Ok(self.maximum) }
+  }
+  pub fn variance(self: Self, ddof: Int) -> Result[F64, String] {
+    if ddof < 0 || self.n <= ddof {
+      return Err("invalid degrees of freedom")
+    }
+    Ok(self.m2 / (self.n - ddof).to_f64())
+  }
+  pub fn std(self: Self, ddof: Int) -> Result[F64, String] { Ok(self.variance(ddof)?.sqrt()) }
+  pub fn merge(self: Self, b: Self) -> Result[Self, String] {
+    if self.n == 0 {
+      return Ok(b)
+    }
+    if b.n == 0 {
+      return Ok(self)
+    }
+    if self.n > Int.MAX - b.n {
+      return Err("count overflow")
+    }
+    let n = self.n + b.n
+    let d = b.average - self.average
+    let ratio = b.n.to_f64() / n.to_f64()
+    let v = self.m2 + b.m2 + d * (d * ratio) * self.n.to_f64()
+    let mean = self.average + d * ratio
+    if !v.is_finite() || !mean.is_finite() {
+      return Err("moment overflow")
+    }
+    Ok(OnlineStats { n: n, average: mean, m2: v, minimum: self.minimum.min(b.minimum), maximum: self.maximum.max(b.maximum) })
+  }
+  pub fn update(self: Self, x: F64) -> Result[Self, String] {
+    if !x.is_finite() {
+      return Err("non-finite observation")
+    }
+    self.merge(OnlineStats { n: 1, average: x, m2: 0.0, minimum: x, maximum: x })
+  }
+}
+
+pub struct EmaTracker { alpha: F64, average: Option[F64], var: F64 }
+impl EmaTracker {
+  pub fn new(alpha: F64) -> Result[Self, String] {
+    if !(alpha > 0.0 && alpha <= 1.0) {
+      return Err("smoothing factor outside (0,1]")
+    }
+    Ok(EmaTracker { alpha: alpha, average: None, var: 0.0 })
+  }
+  pub fn update(self: Self, x: F64) -> Result[Self, String] {
+    if !x.is_finite() {
+      return Err("non-finite observation")
+    }
+    let avg = self.average.unwrap_or(x)
+    let d = x - avg
+    let v = if self.alpha == 1.0 { 0.0 } else { (1.0 - self.alpha) * (self.var + self.alpha * d * d) }
+    if !v.is_finite() {
+      return Err("variance overflow")
+    }
+    Ok(EmaTracker { alpha: self.alpha, average: Some(if self.alpha == 1.0 { x } else { avg + self.alpha * d }), var: v })
+  }
+  pub fn mean(self: Self) -> Result[F64, String] { self.average.ok_or("empty sample") }
+  pub fn variance(self: Self) -> Result[F64, String] {
+    if self.average == None {
+      return Err("empty sample")
+    }
+    Ok(self.var)
+  }
+  pub fn std(self: Self) -> Result[F64, String] { Ok(self.variance()?.sqrt()) }
+}
+
+pub struct LinRegressResult { pub slope: F64, pub intercept: F64, pub r_value: F64, pub p_value: F64, pub std_err: F64 }
+pub struct OnlineLinRegress { x0: F64, y0: F64, x: OnlineStats, y: OnlineStats, xy: F64 }
+impl OnlineLinRegress {
+  pub fn new() -> Self { OnlineLinRegress { x0: 0.0, y0: 0.0, x: OnlineStats.new(), y: OnlineStats.new(), xy: 0.0 } }
+  pub fn count(self: Self) -> Int { self.x.n }
+  pub fn reset(self: Self) -> Self { OnlineLinRegress.new() }
+  pub fn update(self: Self, x: F64, y: F64) -> Result[Self, String] {
+    let x0 = if self.count() == 0 { x } else { self.x0 }
+    let y0 = if self.count() == 0 { y } else { self.y0 }
+    let xs = self.x.update(x - x0)?
+    let ys = self.y.update(y - y0)?
+    let xy = self.xy + (x - x0 - self.x.average) * (y - y0 - ys.average)
+    if !xy.is_finite() {
+      return Err("covariance overflow")
+    }
+    Ok(OnlineLinRegress { x0: x0, y0: y0, x: xs, y: ys, xy: xy })
+  }
+  pub fn slope(self: Self) -> Result[F64, String] {
+    if self.x.m2 <= 0.0 {
+      return Err("need distinct abscissae")
+    }
+    Ok(self.xy / self.x.m2)
+  }
+  pub fn intercept(self: Self) -> Result[F64, String] {
+    Ok(self.y0 + self.y.average - self.slope()? * (self.x0 + self.x.average))
+  }
+  pub fn r_squared(self: Self) -> Result[F64, String] {
+    let b = self.slope()?
+    Ok(if self.y.m2 == 0.0 { 1.0 } else { (b * self.xy / self.y.m2).max(0.0).min(1.0) })
+  }
+  pub fn try_fit(self: Self) -> Option[(F64, F64, F64)] {
+    if self.x.m2 <= 0.0 {
+      return None
+    }
+    Some((self.slope().unwrap(), self.intercept().unwrap(), self.r_squared().unwrap()))
+  }
+  pub fn finish(self: Self) -> Result[LinRegressResult, String] {
+    if self.count() < 3 {
+      return Err("at least three pairs required for inference")
+    }
+    let b = self.slope()?
+    let df = (self.count() - 2).to_f64()
+    let sse = (self.y.m2 - b * self.xy).max(0.0)
+    let se = (sse / df / self.x.m2).sqrt()
+    let r = if self.y.m2 == 0.0 { 0.0 } else { (self.xy / self.x.m2.sqrt() / self.y.m2.sqrt()).max(-1.0).min(1.0) }
+    let p = if self.y.m2 == 0.0 { 1.0 } else if se == 0.0 { 0.0 } else { dist.t_two_sided(b.abs() / se, df)? }
+    Ok(LinRegressResult { slope: b, intercept: self.intercept()?, r_value: r, p_value: p, std_err: se })
+  }
+}
+
+pub fn covariance(a: Array[F64], b: Array[F64], ddof: Int) -> Result[F64, String] {
+  if a.len() != b.len() || ddof < 0 || a.len() <= ddof {
+    return Err("invalid covariance dimensions")
+  }
+  let mut state = OnlineLinRegress.new()
+  for i in 0..<a.len() { state = state.update(a[i], b[i])? }
+  Ok(state.xy / (a.len() - ddof).to_f64())
+}
+/// Observations occupy rows and features occupy columns.
+pub fn cov_matrix(a: linalg.Matrix, ddof: Int) -> Result[linalg.Matrix, String] {
+  let cols = a.transpose()?.to_rows()
+  let mut flat: Array[F64] = []
+  for x in cols {
+    for y in cols { flat = flat.push(covariance(x, y, ddof)?) }
+  }
+  linalg.from_flat(cols.len(), cols.len(), flat)
+}
+
+pub fn log_softmax(x: Array[F64]) -> Result[Array[F64], String] {
+  if x.len() == 0 {
+    return Err("empty logits")
+  }
+  let mut largest = x[0]
+  for v in x { largest = largest.max(v) }
+  let peak = largest
+  let shifted = x.iter().map(fn(v: F64) { v - peak }).collect()
+  let normalizer = math.log_sum_exp(shifted)?
+  Ok(shifted.iter().map(fn(v: F64) { v - normalizer }).collect())
+}
+pub fn softmax(x: Array[F64]) -> Result[Array[F64], String] {
+  Ok(log_softmax(x)?.iter().map(fn(v: F64) { v.exp() }).collect())
+}
+pub fn softplus(x: F64) -> Result[F64, String] { Ok(x.max(0.0) + math.ln_1p((-x.abs()).exp())?) }
+
+fn entropy(p: Array[F64], q: Array[F64], kl: Bool) -> Result[F64, String] {
+  if p.len() != q.len() || (numeric.compensated_sum(p)? - 1.0).abs() > 1.0e-9 || (numeric.compensated_sum(q)? - 1.0).abs() > 1.0e-9 {
+    return Err("expected equal-length probability vectors")
+  }
+  let mut terms: Array[F64] = []
+  for i in 0..<p.len() {
+    if p[i] < 0.0 || q[i] < 0.0 || (p[i] > 0.0 && q[i] == 0.0) {
+      return Err("invalid support or divergent entropy")
+    }
+    if p[i] > 0.0 { terms = terms.push(p[i] * ((if kl { p[i].ln() } else { 0.0 }) - q[i].ln())) }
+  }
+  numeric.compensated_sum(terms)
+}
+pub fn cross_entropy(p: Array[F64], q: Array[F64]) -> Result[F64, String] { entropy(p, q, false) }
+pub fn kl_divergence(p: Array[F64], q: Array[F64]) -> Result[F64, String] { entropy(p, q, true) }
+
+pub fn accuracy_score(y: Array[Int], pred: Array[Int]) -> Result[F64, String] {
+  if y.len() == 0 || y.len() != pred.len() {
+    return Err("invalid labels")
+  }
+  let mut correct = 0
+  for i in 0..<y.len() { if y[i] == pred[i] { correct += 1 } }
+  Ok(correct.to_f64() / y.len().to_f64())
+}
+pub fn f1_score(y: Array[Int], pred: Array[Int], positive: Int) -> Result[F64, String] {
+  if y.len() == 0 || y.len() != pred.len() {
+    return Err("invalid labels")
+  }
+  let mut tp = 0
+  let mut count = 0
+  for i in 0..<y.len() {
+    if y[i] == positive { count += 1 }
+    if pred[i] == positive { count += 1 }
+    if y[i] == positive && pred[i] == positive { tp += 1 }
+  }
+  Ok(if count == 0 { 0.0 } else { 2.0 * tp.to_f64() / count.to_f64() })
+}
+pub fn confusion_matrix(y: Array[Int], pred: Array[Int], classes: Int) -> Result[Array[Array[Int]], String] {
+  if classes <= 0 || y.len() == 0 || y.len() != pred.len() {
+    return Err("invalid labels")
+  }
+  let zeros = (0..<classes).map(fn(i: Int) { 0 }).collect()
+  let mut result = (0..<classes).map(fn(i: Int) { zeros }).collect()
+  for i in 0..<y.len() {
+    let a = y[i]
+    let b = pred[i]
+    if a < 0 || b < 0 || a >= classes || b >= classes {
+      return Err("class out of range")
+    }
+    let mut row = result[a]
+    row[b] = row[b] + 1
+    result[a] = row
+  }
+  Ok(result)
+}
+/// Binary ROC area from the rank sum, assigning half credit for ties.
+pub fn roc_auc_score(y: Array[Int], scores: Array[F64]) -> Result[F64, String] {
+  if y.len() != scores.len() {
+    return Err("length mismatch")
+  }
+  let ranks = dist.rank(scores)?
+  let mut sum = 0.0
+  let mut n = 0.0
+  for i in 0..<y.len() {
+    if y[i] == 1 {
+      n += 1.0
+      sum += ranks[i]
+    } else if y[i] != 0 {
+      return Err("expected binary labels")
+    }
+  }
+  let m = y.len().to_f64() - n
+  if m == 0.0 || n == 0.0 {
+    return Err("both classes required")
+  }
+  Ok((sum - n * (n + 1.0) / 2.0) / (n * m))
+}
+
+fn weibull_domain(x: F64, shape: F64, scale: F64) -> Result[Unit, String] {
+  if !(x.is_finite() && shape > 0.0 && scale > 0.0 && shape.is_finite() && scale.is_finite()) {
+    return Err("invalid Weibull parameters")
+  }
+  Ok(())
+}
+pub fn weibull_cdf(x: F64, shape: F64, scale: F64) -> Result[F64, String] {
+  weibull_domain(x, shape, scale)?
+  if x <= 0.0 {
+    return Ok(0.0)
+  }
+  let t = (x / scale).pow(shape)
+  if !t.is_finite() {
+    return Ok(1.0)
+  }
+  Ok(-math.expm1(-t)?)
+}
+pub fn weibull_pdf(x: F64, shape: F64, scale: F64) -> Result[F64, String] {
+  weibull_domain(x, shape, scale)?
+  if x < 0.0 {
+    return Ok(0.0)
+  }
+  if x == 0.0 {
+    if shape < 1.0 {
+      return Err("singular density")
+    }
+    return Ok(if shape == 1.0 { 1.0 / scale } else { 0.0 })
+  }
+  let u = x.ln() - scale.ln()
+  let t = (shape * u).exp()
+  if !t.is_finite() {
+    return Ok(0.0)
+  }
+  Ok((shape.ln() - scale.ln() + (shape - 1.0) * u - t).exp())
+}
+pub fn weibull_ppf(p: F64, shape: F64, scale: F64) -> Result[F64, String] {
+  weibull_domain(p, shape, scale)?
+  if !(p >= 0.0 && p < 1.0) {
+    return Err("expected 0 <= probability < 1")
+  }
+  Ok(scale * (-math.ln_1p(-p)?).pow(1.0 / shape))
+}
+
+pub enum Scaling { Standard, Robust, MinMax(F64, F64) }
+pub struct Scaler { pub center: Array[F64], pub scale: Array[F64], pub offset: F64 }
+impl Scaler {
+  /// Fit columns. Robust uses median and IQR. Standard uses population variance.
+  pub fn fit(x: linalg.Matrix, mode: Scaling) -> Result[Self, String] {
+    let mut center: Array[F64] = []
+    let mut scale: Array[F64] = []
+    let mut offset = 0.0
+    for col in x.transpose()?.to_rows() {
+      let (c, s) = match mode {
+        Standard => (dist.mean(col)?, dist.std(col, 0)?),
+        Robust => (dist.median(col)?, dist.quantile(col, 0.75)? - dist.quantile(col, 0.25)?),
+        MinMax(a, b) => {
+          if !(b > a && (b - a).is_finite()) {
+            return Err("invalid target interval")
+          }
+          offset = a
+          let low = dist.quantile(col, 0.0)?
+          (low, (dist.quantile(col, 1.0)? - low) / (b - a))
+        },
+      }
+      center = center.push(c)
+      scale = scale.push(if s == 0.0 { 1.0 } else { s })
+    }
+    Ok(Scaler { center: center, scale: scale, offset: offset })
+  }
+  fn apply(self: Self, x: Array[F64], inverse: Bool) -> Result[Array[F64], String] {
+    if x.len() != self.center.len() || self.scale.len() != x.len() {
+      return Err("wrong feature count")
+    }
+    let mut result: Array[F64] = []
+    for i in 0..<x.len() {
+      if self.scale[i] <= 0.0 {
+        return Err("nonpositive scale")
+      }
+      let v = if inverse { (x[i] - self.offset) * self.scale[i] + self.center[i] } else { (x[i] - self.center[i]) / self.scale[i] + self.offset }
+      if !v.is_finite() {
+        return Err("non-finite feature")
+      }
+      result = result.push(v)
+    }
+    Ok(result)
+  }
+  pub fn transform_row(self: Self, x: Array[F64]) -> Result[Array[F64], String] { self.apply(x, false) }
+  pub fn transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String] {
+    let mut rows: Array[Array[F64]] = []
+    for r in x.to_rows() { rows = rows.push(self.apply(r, false)?) }
+    linalg.from_rows(rows)
+  }
+  pub fn inverse_transform(self: Self, x: linalg.Matrix) -> Result[linalg.Matrix, String] {
+    let mut rows: Array[Array[F64]] = []
+    for r in x.to_rows() { rows = rows.push(self.apply(r, true)?) }
+    linalg.from_rows(rows)
+  }
+}

@@ -1,0 +1,17 @@
+import plot as graph
+import tem
+
+fn axis(label: String, extent: F64) -> graph.Axis { graph.Axis { label: label, low: -extent, high: extent, intervals: 4 } }
+
+/// Spot positions on the detector plane. Relative intensities are in pattern.spots.
+pub fn saed(pattern: tem.SaedPattern) -> Result[graph.Panel, String] {
+  let x = pattern.spots.iter().map(fn(s: tem.SaedSpot) { s.gx }).collect()
+  let y = pattern.spots.iter().map(fn(s: tem.SaedSpot) { s.gy }).collect()
+  graph.panel(axis("gₓ (Å⁻¹)", pattern.g_max), axis("gᵧ (Å⁻¹)", pattern.g_max), [graph.scatter("SAED", x.coordinates(), y.coordinates())])
+}
+
+pub fn stereogram(p: tem.Stereogram) -> Result[graph.Panel, String] {
+  let x = p.poles.iter().map(fn(s: tem.StereogramPole) { s.x }).collect()
+  let y = p.poles.iter().map(fn(s: tem.StereogramPole) { s.y }).collect()
+  graph.panel(axis("x", 1.0), axis("y", 1.0), [graph.scatter(p.center_label, x.coordinates(), y.coordinates())])
+}

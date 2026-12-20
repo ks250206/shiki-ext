@@ -1,3 +1,4 @@
+import composition as chem
 pub import elements.{Element}
 // Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
 // Crystal structures (ADR 0071): symmetry operations, CIF reading, expansion
@@ -11,11 +12,8 @@ import std.constants
 import science
 import spectroscopy as spec
 
-pub struct Vec3 {
-  pub x: F64,
-  pub y: F64,
-  pub z: F64,
-}
+pub import science.vector.{Vec3}
+pub import spectroscopy.{Lattice, CrystalSystem}
 
 fn add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
 fn sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
@@ -277,13 +275,8 @@ pub struct Structure {
 }
 
 fn metric(l: spec.Lattice) -> Array[F64] {
-  let ca = math.deg_to_rad(l.alpha_deg).cos()
-  let cb = math.deg_to_rad(l.beta_deg).cos()
-  let cg = math.deg_to_rad(l.gamma_deg).cos()
-  let sg = math.deg_to_rad(l.gamma_deg).sin()
-  let v = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg).max(0.0).sqrt()
-  // a along x, b in the xy plane.
-  [l.a, l.b * cg, l.c * cb, 0.0, l.b * sg, l.c * (ca - cb * cg) / sg, 0.0, 0.0, l.c * v / sg]
+  let m = l.basis()
+  [m.a.x, m.a.y, m.a.z, m.b.x, m.b.y, m.b.z, m.c.x, m.c.y, m.c.z]
 }
 
 fn cartesian(m: Array[F64], p: Vec3) -> Vec3 {
@@ -291,22 +284,6 @@ fn cartesian(m: Array[F64], p: Vec3) -> Vec3 {
 }
 
 fn norm(p: Vec3) -> F64 { (p.x * p.x + p.y * p.y + p.z * p.z).sqrt() }
-
-// Shortest distance between two fractional positions over lattice translations
-// of -1..1 after reducing the difference to [-0.5, 0.5).
-fn periodic_distance(m: Array[F64], a: Vec3, b: Vec3) -> F64 {
-  let d = sub(a, b)
-  let r = Vec3 { x: d.x - d.x.round(), y: d.y - d.y.round(), z: d.z - d.z.round() }
-  let mut best = norm(cartesian(m, r))
-  for i in -1..=1 {
-    for j in -1..=1 {
-      for k in -1..=1 {
-        best = best.min(norm(cartesian(m, Vec3 { x: r.x + i.to_f64(), y: r.y + j.to_f64(), z: r.z + k.to_f64() })))
-      }
-    }
-  }
-  best
-}
 
 impl Structure {
   // Unit-cell volume in Angstrom^3.
@@ -691,19 +668,7 @@ pub fn reflections(s: Structure, options: DiffractionOptions) -> Result[Array[Re
 // Neutral-atom X-ray scattering factor f0 (electrons) at s = sin(theta) /
 // lambda (1/Angstrom, 0 to 6).
 pub fn scattering_factor(element: String, s: F64) -> Result[F64, String] {
-  if !(s >= 0.0) || s > 6.0 {
-    return Err("s = sin(theta)/lambda must be in [0, 6]")
-  }
-  for entry in scattering_table() {
-    let (symbol, c) = entry
-    if symbol == element {
-      let s2 = s * s
-      let mut f = c[10]
-      for i in 0..<5 { f += c[i] * (-c[5 + i] * s2).exp() }
-      return Ok(f)
-    }
-  }
-  Err("no scattering factor for element " + element)
+  lookup_form_factor(element)?.eval(s)
 }
 
 pub struct Amplitude {
@@ -1474,4 +1439,124 @@ pub fn density_g_cm3(s: Structure) -> Result[F64, String] {
     return Err("invalid crystal density")
   }
   Ok(density)
+}
+
+pub fn crystal_system_from_number(n: Int) -> Result[spec.CrystalSystem, String] {
+  if n < 1 || n > 230 {
+    return Err("space group number must be in 1..230")
+  }
+  if n <= 2 {
+    return Ok(spec.CrystalSystem.Triclinic)
+  }
+  if n <= 15 {
+    return Ok(spec.CrystalSystem.Monoclinic)
+  }
+  if n <= 74 {
+    return Ok(spec.CrystalSystem.Orthorhombic)
+  }
+  if n <= 142 {
+    return Ok(spec.CrystalSystem.Tetragonal)
+  }
+  if n <= 167 {
+    return Ok(spec.CrystalSystem.Trigonal)
+  }
+  if n <= 194 {
+    return Ok(spec.CrystalSystem.Hexagonal)
+  }
+  Ok(spec.CrystalSystem.Cubic)
+}
+pub fn b_iso_to_u_iso(b: F64) -> F64 { b / (8.0 * math.pi() * math.pi()) }
+pub fn u_iso_to_b_iso(u: F64) -> F64 { u * 8.0 * math.pi() * math.pi() }
+pub fn wrap_unit(p: Vec3) -> Vec3 { wrap3(p) }
+
+impl Operation {
+  pub fn det(self: Self) -> Int { det(self.rotation) }
+  pub fn trace(self: Self) -> Int { self.rotation[0] + self.rotation[4] + self.rotation[8] }
+  pub fn apply_frac_wrapped(self: Self, p: Vec3) -> Vec3 { wrap3(self.apply(p)) }
+  pub fn apply_hkl(self: Self, h: Int, k: Int, l: Int) -> (Int, Int, Int) {
+    let v = turn([h, k, l], self.rotation)
+    (v[0], v[1], v[2])
+  }
+  pub fn inversion() -> Result[Self, String] { parse_operation("-x,-y,-z") }
+  pub fn is_identity(self: Self) -> Bool { self == identity() }
+  pub fn is_inversion_rotation(self: Self) -> Bool { self.rotation == [-1, 0, 0, 0, -1, 0, 0, 0, -1] }
+  pub fn is_pure_translation(self: Self) -> Bool { self.rotation == identity().rotation }
+  pub fn phase_cycles(self: Self, h: Int, k: Int, l: Int) -> F64 {
+    let t = self.translation
+    h.to_f64() * t.x + k.to_f64() * t.y + l.to_f64() * t.z
+  }
+  pub fn phase_radians(self: Self, h: Int, k: Int, l: Int) -> F64 { math.tau() * self.phase_cycles(h, k, l) }
+  pub fn inverse(self: Self) -> Result[Self, String] {
+    let r = self.rotation
+    let d = self.det()
+    let inv = (0..<9).map(fn(k: Int) {
+      let i = k / 3
+      let j = k % 3
+      let a = 3 * ((j + 1) % 3)
+      let b = 3 * ((j + 2) % 3)
+      let c = (i + 1) % 3
+      let e = (i + 2) % 3
+      d * (r[a + c] * r[b + e] - r[a + e] * r[b + c])
+    }).collect()
+    Operation.try_from(inv, wrap3(rotate(inv, self.translation).scale(-1.0)))
+  }
+}
+
+impl Structure {
+  pub fn num_sites(self: Self) -> Int { self.sites.len() }
+  pub fn is_systematically_absent(self: Self, h: Int, k: Int, l: Int) -> Bool { absent([h, k, l], self.operations) }
+  pub fn equivalent_hkls(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Array[(Int, Int, Int)] {
+    let mut out: Array[(Int, Int, Int)] = []
+    for op in self.operations {
+      let v = op.apply_hkl(h, k, l)
+      if !out.contains(v) { out = out.push(v) }
+      let (a, b, c) = v
+      let opposite = (-a, -b, -c)
+      if include_friedel && !out.contains(opposite) { out = out.push(opposite) }
+    }
+    out
+  }
+  pub fn multiplicity_hkl(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Int {
+    self.equivalent_hkls(h, k, l, include_friedel).len()
+  }
+  pub fn composition(self: Self) -> Result[chem.Composition, String] {
+    let atoms = expand(self, expand_options())?
+    chem.Composition.from_amounts(atoms.iter().map(fn(atom: Atom) { (atom.element, atom.occupancy) }).collect())
+  }
+  pub fn unit_cell_molar_mass(self: Self) -> Result[F64, String] { Ok(self.composition()?.molar_mass()) }
+}
+
+/// Waasmaier–Kirfel coefficients in order a1..a5, b1..b5, c.
+pub struct FormFactorCoeffs { values: Array[F64] }
+pub fn lookup_form_factor(symbol: String) -> Result[FormFactorCoeffs, String] {
+  for entry in scattering_table() {
+    let (name, c) = entry
+    if name == symbol {
+      return Ok(FormFactorCoeffs { values: c })
+    }
+  }
+  Err("no scattering factor for element " + symbol)
+}
+impl FormFactorCoeffs {
+  pub fn eval(self: Self, s: F64) -> Result[F64, String] {
+    if !(s >= 0.0 && s <= 6.0) {
+      return Err("s outside [0,6]")
+    }
+    let mut f = self.values[10]
+    for i in 0..<5 { f += self.values[i] * (-self.values[i + 5] * s * s).exp() }
+    Ok(f)
+  }
+  /// Evaluate (f(0)-f(s))/s² with a continuous limit at zero.
+  pub fn difference_quotient(self: Self, s: F64) -> Result[F64, String] {
+    if !(s >= 0.0 && s <= 6.0) {
+      return Err("s outside [0,6]")
+    }
+    let mut sum = 0.0
+    for i in 0..<5 {
+      let b = self.values[i + 5]
+      let factor = if s < 1.0e-9 { b } else { -math.expm1(-b * s * s)? / (s * s) }
+      sum += self.values[i] * factor
+    }
+    Ok(sum)
+  }
 }

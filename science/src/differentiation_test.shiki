@@ -1,0 +1,38 @@
+import uncertainty
+import matrix
+import autodiff as ad
+import sparse
+
+@test fn directional_derivatives() -> Result[Unit, String] {
+  let x = [2.0, 3.0]
+  let f = fn(a: Array[ad.Dual]) { a[0].mul(a[0]).mul(a[1]).add(a[1].mul(a[1])) }
+  let g = fn(a: Array[F64]) { a[0] * a[0] * a[1] + a[1] * a[1] }
+  assert ad.forward_gradient(f, x)? == ad.reverse_gradient(g, x)?
+  assert ad.hessian(g, x)?.to_flat() == [6.0, 4.0, 4.0, 2.0]
+  let (_, grad) = ad.vjp(fn(p: Array[F64]) { [p[0] * p[1], p[0]] }, x, [2.0, 1.0])?
+  assert grad == [7.0, 4.0]
+  Ok(())
+}
+@test fn sparse_derivatives() -> Result[Unit, String] {
+  let f = fn(a: Array[ad.Dual]) { [a[0].mul(a[1]), a[1].add(a[2])] }
+  let pattern = [[0, 1], [1, 2]]
+  let (size, _) = ad.graph_color_columns(3, pattern)?
+  assert size == 2
+  let (value, j) = ad.sparse_jacobian(f, [2.0, 3.0, 4.0], pattern)?
+  assert value == [6.0, 7.0] && sparse.mul(j, [1.0, 2.0, 3.0])? == [7.0, 5.0]
+  Ok(())
+}
+
+@test fn uncertainty_summary() -> Result[Unit, String] {
+  let sum = fn(x: Array[F64]) { x[0] + x[1] }
+  let y = uncertainty.propagate_correlated(sum, [1.0, 2.0], matrix.from_rows([[1.0, -1.0], [-1.0, 1.0]])?)?
+  assert y.sigma == 0.0 && y.value == 3.0
+  assert uncertainty.propagate_correlated(sum, [1.0, 2.0], matrix.from_rows([[1.0, 2.0], [2.0, 1.0]])?).is_err()
+  let mc = uncertainty.monte_carlo_propagate(sum, [1.0, 2.0], [0.0, 0.0], 30, 7)?
+  assert mc.mean == 3.0 && mc.std_dev == 0.0
+  let bs = uncertainty.bootstrap_statistic([1.0, 1.0], sum, 32, 1)?
+  assert bs.ci_low == 2.0 && bs.ci_high == 2.0
+  let si = uncertainty.sobol_sensitivity(fn(x: Array[F64]) { x[0] }, [0.0, 0.0], [1.0, 1.0], 256, 12)?
+  assert si.total_order[1] == 0.0 && (si.total_order[0] - 1.0).abs() < 0.2
+  Ok(())
+}

@@ -1,0 +1,43 @@
+import crystal as cell
+import science.vector as vec
+import tem
+import tem.plot as diffraction
+
+@test fn reciprocal_lattice() -> Result[Unit, String] {
+  let lat = cell.Lattice.hexagonal(3.0, 5.0)?
+  let p = vec.Vec3.new(0.1, 0.2, 0.3)
+  assert lat.cart_to_frac(lat.frac_to_cart(p))?.distance(p) < 1e-12
+  let g = tem.reciprocal_vector_cart(lat, 1, 2, 3)?
+  assert (g.norm() * lat.d_spacing(1, 2, 3)? - 1.0).abs() < 1e-12
+  assert (g.dot(lat.b_vec()) - 2.0).abs() < 1e-12
+  assert (lat.reciprocal()?.reciprocal()?.c - 5.0).abs() < 1e-12
+  assert (tem.interdirectional_angle_deg(lat, (1, 0, 0), (0, 1, 0))? - 120.0).abs() < 1e-10
+  assert (tem.interplanar_angle_deg(lat, (1, 0, 0), (0, 1, 0))? - 60.0).abs() < 1e-10
+  let d = lat.periodic_distance(vec.Vec3.zero(), vec.Vec3.new(0.48, -0.49, 0.0))?
+  assert d < 1.6
+  let op = cell.parse_operation("-y,x-y,z+1/3")?
+  assert op.det() == 1 && op.compose(op.inverse()?)?.is_identity()
+  assert op.inverse()?.apply_frac_wrapped(op.apply(p)).distance(p) < 1e-12
+  Ok(())
+}
+
+@test fn electron_diffraction() -> Result[Unit, String] {
+  let iron = cell.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
+  assert iron.is_systematically_absent(1, 0, 0) && !iron.is_systematically_absent(1, 1, 0)
+  assert iron.multiplicity_hkl(1, 1, 0, true) == 12
+  assert (iron.unit_cell_molar_mass()? - 111.69).abs() < 1e-6
+  assert (tem.electron_wavelength_angstrom(200.0)? - 0.02508).abs() < 1e-5
+  let fe = cell.Element.from_symbol("Fe")?
+  assert (tem.electron_form_factor(fe, 0.0)? - tem.electron_form_factor(fe, 1e-7)?).abs() < 1e-9
+  let cfg = tem.SaedConfig { voltage_kv: 200.0, g_max: 0.55, max_excitation_error: 0.025, foil_thickness_angstrom: 120.0, max_laue_zone: 0, x_ref_hkl: Some((1, 1, 0)), min_rel_intensity: 0.2 }
+  let saed = tem.simulate_saed(iron, (0, 0, 1), cfg)?
+  assert saed.spots.len() == 4 && diffraction.saed(saed).is_ok()
+  assert tem.simulate_saed(iron, (0, 0, 0), cfg).is_err()
+  for spot in saed.spots {
+    assert (spot.rel_intensity - 100.0).abs() < 1e-8
+  }
+  let p = tem.stereographic_projection(iron.lattice, (0, 0, 1), tem.Direction, tem.PlaneNormal, 1, None)?
+  assert p.poles.len() == 17 && diffraction.stereogram(p).is_ok()
+  assert tem.wulff_net_curves(15.0, 60)?.len() == 22
+  Ok(())
+}

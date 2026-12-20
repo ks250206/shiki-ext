@@ -1,3 +1,6 @@
+import crystal
+import science.vector as vec
+import std.math
 import std.constants
 
 /// Relativistic de Broglie wavelength at positive accelerating voltage.
@@ -13,4 +16,218 @@ pub fn electron_wavelength(voltage: Quantity[F64, Volt]) -> Result[Quantity[F64,
     return Err("invalid electron momentum")
   }
   Ok(Quantity[F64, Meter](constants.h().value() / momentum))
+}
+
+pub fn electron_wavelength_angstrom(voltage_kv: F64) -> Result[F64, String] {
+  Ok(electron_wavelength(Quantity[F64, Volt](1000.0 * voltage_kv))?.value() * 1.0e10)
+}
+
+/// Mott–Bethe scattering amplitude for a neutral atom. s = sin(θ)/λ in Å⁻¹.
+pub fn electron_form_factor(element: crystal.Element, s: F64) -> Result[F64, String] {
+  Ok(0.023933754 * crystal.lookup_form_factor(element.symbol)?.difference_quotient(s)?.max(0.0))
+}
+
+fn indices(index: (Int, Int, Int)) -> vec.Vec3 {
+  let (h, k, l) = index
+  vec.Vec3.new(h.to_f64(), k.to_f64(), l.to_f64())
+}
+
+/// Reciprocal vector in Å⁻¹ without a 2π factor.
+pub fn reciprocal_vector_cart(lat: crystal.Lattice, h: Int, k: Int, l: Int) -> Result[vec.Vec3, String] {
+  lat.basis().transpose().solve(indices((h, k, l)))
+}
+
+pub fn interdirectional_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String] {
+  Ok(math.rad_to_deg(lat.frac_to_cart(indices(a)).angle(lat.frac_to_cart(indices(b)))?))
+}
+
+pub fn interplanar_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String] {
+  let r = lat.basis().inv()?.transpose()
+  Ok(math.rad_to_deg(r.mul_vec3(indices(a)).angle(r.mul_vec3(indices(b)))?))
+}
+
+pub struct SaedConfig {
+  pub voltage_kv: F64,
+  pub g_max: F64,
+  pub max_excitation_error: F64,
+  pub foil_thickness_angstrom: F64,
+  pub max_laue_zone: Int,
+  pub x_ref_hkl: Option[(Int, Int, Int)],
+  pub min_rel_intensity: F64,
+}
+
+impl SaedConfig {
+  pub fn default() -> Self {
+    SaedConfig { voltage_kv: 200.0, g_max: 1.2, max_excitation_error: 0.025, foil_thickness_angstrom: 120.0, max_laue_zone: 0, x_ref_hkl: None, min_rel_intensity: 0.2 }
+  }
+}
+
+pub struct SaedSpot {
+  pub h: Int, pub k: Int, pub l: Int, pub laue_zone: Int,
+  pub gx: F64, pub gy: F64, pub g_norm: F64, pub d_spacing: F64,
+  pub excitation_error: F64, pub f_sq: F64, pub rel_intensity: F64,
+}
+pub struct SaedPattern {
+  pub zone_axis: (Int, Int, Int), pub voltage_kv: F64, pub wavelength_angstrom: F64, pub g_max: F64,
+  pub detector_x: vec.Vec3, pub detector_y: vec.Vec3, pub beam_dir: vec.Vec3,
+  pub spots: Array[SaedSpot],
+}
+
+fn projected(v: vec.Vec3, n: vec.Vec3) -> Result[vec.Vec3, String] {
+  let p = v.sub(n.scale(v.dot(n)))
+  if p.norm() <= 1e-12 * v.norm() {
+    return Err("reference parallel to viewing axis")
+  }
+  p.normalize()
+}
+
+fn miller_bound(length: F64, g: F64) -> Result[Int, String] {
+  let m = (length * g).ceil().to_int().unwrap_or(-1)
+  if m < 0 || m > 10000 {
+    return Err("invalid Miller index range")
+  }
+  Ok(m)
+}
+
+/// Kinematic diffraction with isotropic Debye–Waller factors and a finite slab.
+pub fn simulate_saed(s: crystal.Structure, zone: (Int, Int, Int), cfg: SaedConfig) -> Result[SaedPattern, String] {
+  let wavelength = electron_wavelength_angstrom(cfg.voltage_kv)?
+  let t = cfg.foil_thickness_angstrom
+  if !(cfg.g_max > 0.0 && cfg.max_excitation_error.is_finite() && cfg.max_excitation_error >= 0.0 && t.is_finite() && t >= 0.0 && cfg.max_laue_zone >= 0 && cfg.min_rel_intensity >= 0.0 && cfg.min_rel_intensity <= 100.0) {
+    return Err("invalid SAED configuration")
+  }
+  let (u, v, w) = zone
+  let lat = s.lattice
+  let beam = lat.frac_to_cart(indices(zone)).normalize()?
+  let r = lat.basis().inv()?.transpose()
+  let sites = crystal.expand(s, crystal.expand_options())?
+  let mut factors: Array[crystal.FormFactorCoeffs] = []
+  for site in sites { factors = factors.push(crystal.lookup_form_factor(site.element)?) }
+  let a = miller_bound(lat.a, cfg.g_max)?
+  let b = miller_bound(lat.b, cfg.g_max)?
+  let c = miller_bound(lat.c, cfg.g_max)?
+  if (2 * a + 1) * (2 * b + 1) * (2 * c + 1) > 10000000 {
+    return Err("too many candidate reflections")
+  }
+  let mut raw: Array[(Int, Int, Int, Int, vec.Vec3, F64, F64, F64)] = []
+  let mut peak = 0.0
+  let mut best = if beam.x.abs() < 0.9 { vec.Vec3.unit_x() } else { vec.Vec3.unit_y() }
+  let mut shortest = cfg.g_max + 1.0
+  for h in (-a)..<(a + 1) {
+    for k in (-b)..<(b + 1) {
+      for l in (-c)..<(c + 1) {
+        if h == 0 && k == 0 && l == 0 { continue }
+        let zone_number = h * u + k * v + l * w
+        if zone_number.abs() > cfg.max_laue_zone { continue }
+        let hkl = indices((h, k, l))
+        let g = r.mul_vec3(hkl)
+        let length = g.norm()
+        let sg = -g.dot(beam) - 0.5 * wavelength * g.norm_sq()
+        if length > cfg.g_max + 1e-12 || sg.abs() > cfg.max_excitation_error || s.is_systematically_absent(h, k, l) { continue }
+        let q = 0.5 * length
+        let mut re = 0.0
+        let mut im = 0.0
+        for i in 0..<sites.len() {
+          let site = sites[i]
+          let amp = 0.023933754 * factors[i].difference_quotient(q)?.max(0.0) * site.occupancy * (-site.b_iso * q * q).exp()
+          let phase = math.tau() * hkl.dot(site.position)
+          re += amp * phase.cos()
+          im += amp * phase.sin()
+        }
+        let f2 = re * re + im * im
+        let x = math.pi() * t * sg
+        let sinc = if x.abs() < 1.0e-9 { 1.0 } else { x.sin() / x }
+        let intensity = f2 * sinc * sinc
+        if !intensity.is_finite() {
+          return Err("invalid SAED intensity")
+        }
+        peak = peak.max(intensity)
+        if length < shortest && g.cross(beam).norm() > 1e-10 {
+          best = g
+          shortest = length
+        }
+        raw = raw.push((h, k, l, zone_number, g, sg, f2, intensity))
+      }
+    }
+  }
+  let seed = match cfg.x_ref_hkl { Some(reflection) => r.mul_vec3(indices(reflection)), None => best }
+  let dx = projected(seed, beam)?
+  let dy = beam.cross(dx).normalize()?
+  let mut spots: Array[SaedSpot] = []
+  for entry in raw {
+    let (h, k, l, zone_number, g, sg, f2, intensity) = entry
+    let rel = if peak > 0.0 { 100.0 * (intensity / peak) } else { 0.0 }
+    if rel < cfg.min_rel_intensity { continue }
+    spots = spots.push(SaedSpot { h: h, k: k, l: l, laue_zone: zone_number, gx: g.dot(dx), gy: g.dot(dy), g_norm: g.norm(), d_spacing: 1.0 / g.norm(), excitation_error: sg, f_sq: f2, rel_intensity: rel })
+  }
+  Ok(SaedPattern { zone_axis: zone, voltage_kv: cfg.voltage_kv, wavelength_angstrom: wavelength, g_max: cfg.g_max, detector_x: dx, detector_y: dy, beam_dir: beam, spots: spots })
+}
+
+pub enum PoleKind { PlaneNormal, Direction }
+pub struct StereogramPole {
+  pub h: Int, pub k: Int, pub l: Int, pub kind: PoleKind, pub label: String,
+  pub x: F64, pub y: F64, pub polar_angle_deg: F64,
+}
+pub struct Stereogram {
+  pub center_label: String, pub center_kind: PoleKind, pub poles: Array[StereogramPole],
+}
+fn pole_label(index: (Int, Int, Int), kind: PoleKind) -> String {
+  let (h, k, l) = index
+  let text = h.to_string() + " " + k.to_string() + " " + l.to_string()
+  match kind { PlaneNormal => "(" + text + ")", Direction => "[" + text + "]" }
+}
+
+/// Project primitive upper-hemisphere poles onto the equatorial disk.
+pub fn stereographic_projection(lat: crystal.Lattice, center: (Int, Int, Int), center_kind: PoleKind, pole_kind: PoleKind, max_index: Int, north_ref: Option[(Int, Int, Int)]) -> Result[Stereogram, String] {
+  if max_index < 1 || max_index > 100 {
+    return Err("invalid pole index limit")
+  }
+  let direct = lat.basis()
+  let reciprocal = direct.inv()?.transpose()
+  let axes = match center_kind { PlaneNormal => reciprocal, Direction => direct }
+  let poles_basis = match pole_kind { PlaneNormal => reciprocal, Direction => direct }
+  let ez = axes.mul_vec3(indices(center)).normalize()?
+  let c = reciprocal.mul_vec3(vec.Vec3.unit_z())
+  let north = match north_ref {
+    Some(n) => axes.mul_vec3(indices(n)),
+    None => if c.cross(ez).norm() > 1e-6 * c.norm() { c } else { reciprocal.mul_vec3(vec.Vec3.unit_y()) },
+  }
+  let ey = projected(north, ez)?
+  let ex = ey.cross(ez).normalize()?
+  let mut poles: Array[StereogramPole] = []
+  for h in (-max_index)..<(max_index + 1) {
+    for k in (-max_index)..<(max_index + 1) {
+      for l in (-max_index)..<(max_index + 1) {
+        if math.gcd(math.gcd(h, k)?, l)? != 1 { continue }
+        let v = poles_basis.mul_vec3(indices((h, k, l))).normalize()?
+        let z = v.dot(ez)
+        if z < -1.0e-10 { continue }
+        poles = poles.push(StereogramPole { h: h, k: k, l: l, kind: pole_kind, label: pole_label((h, k, l), pole_kind), x: v.dot(ex) / (1.0 + z), y: v.dot(ey) / (1.0 + z), polar_angle_deg: math.rad_to_deg(v.angle(ez)?) })
+      }
+    }
+  }
+  Ok(Stereogram { center_label: pole_label(center, center_kind), center_kind: center_kind, poles: poles })
+}
+
+pub fn wulff_net_curves(step_deg: F64, samples: Int) -> Result[Array[Array[(F64, F64)]], String] {
+  if !(step_deg > 1.0 && step_deg < 180.0 && samples >= 2) {
+    return Err("invalid Wulff net sampling")
+  }
+  let mut curves: Array[Array[(F64, F64)]] = []
+  for meridian in [true, false] {
+    let mut angle = -90.0 + step_deg
+    while angle < 89.5 {
+      let fixed = math.deg_to_rad(angle)
+      let mut points: Array[(F64, F64)] = []
+      for i in 0..<(samples + 1) {
+        let moving = math.pi() * (i.to_f64() / samples.to_f64() - 0.5)
+        let (lon, lat) = if meridian { (fixed, moving) } else { (moving, fixed) }
+        let d = 1.0 + lat.cos() * lon.cos()
+        points = points.push((lat.cos() * lon.sin() / d, lat.sin() / d))
+      }
+      curves = curves.push(points)
+      angle += step_deg
+    }
+  }
+  Ok(curves)
 }

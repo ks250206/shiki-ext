@@ -355,16 +355,6 @@ pub fn new(name: String, formula: String, purity: F64, excess: F64) -> Result[Se
 
 ## `matlib.crystal`
 
-### `Vec3`
-
-```shiki
-pub struct Vec3 {
-  pub x: F64,
-  pub y: F64,
-  pub z: F64,
-}
-```
-
 ### `Operation`
 
 ```shiki
@@ -487,6 +477,14 @@ pub struct Measurement {
 }
 ```
 
+### `FormFactorCoeffs`
+
+Waasmaier–Kirfel coefficients in order a1..a5, b1..b5, c.
+
+```shiki
+pub struct FormFactorCoeffs { /* private fields */ }
+```
+
 ### `identity`
 
 ```shiki
@@ -573,6 +571,36 @@ Expand the asymmetric unit and weight atomic masses by site occupancy.
 pub fn density_g_cm3(s: Structure) -> Result[F64, String]
 ```
 
+### `crystal_system_from_number`
+
+```shiki
+pub fn crystal_system_from_number(n: Int) -> Result[spectroscopy.CrystalSystem, String]
+```
+
+### `b_iso_to_u_iso`
+
+```shiki
+pub fn b_iso_to_u_iso(b: F64) -> F64
+```
+
+### `u_iso_to_b_iso`
+
+```shiki
+pub fn u_iso_to_b_iso(u: F64) -> F64
+```
+
+### `wrap_unit`
+
+```shiki
+pub fn wrap_unit(p: Vec3) -> Vec3
+```
+
+### `lookup_form_factor`
+
+```shiki
+pub fn lookup_form_factor(symbol: String) -> Result[FormFactorCoeffs, String]
+```
+
 ## `matlib.crystal.Amplitude`
 
 ### `intensity`
@@ -581,7 +609,29 @@ pub fn density_g_cm3(s: Structure) -> Result[F64, String]
 pub fn intensity(self: Self) -> F64
 ```
 
+## `matlib.crystal.FormFactorCoeffs`
+
+### `eval`
+
+```shiki
+pub fn eval(self: Self, s: F64) -> Result[F64, String]
+```
+
+### `difference_quotient`
+
+Evaluate (f(0)-f(s))/s² with a continuous limit at zero.
+
+```shiki
+pub fn difference_quotient(self: Self, s: F64) -> Result[F64, String]
+```
+
 ## `matlib.crystal.Operation`
+
+### `inversion`
+
+```shiki
+pub fn inversion() -> Result[Self, String]
+```
 
 ### `apply`
 
@@ -599,6 +649,66 @@ pub fn compose(self: Self, other: Operation) -> Result[Operation, String]
 
 ```shiki
 pub fn to_xyz(self: Self) -> String
+```
+
+### `det`
+
+```shiki
+pub fn det(self: Self) -> Int
+```
+
+### `trace`
+
+```shiki
+pub fn trace(self: Self) -> Int
+```
+
+### `apply_frac_wrapped`
+
+```shiki
+pub fn apply_frac_wrapped(self: Self, p: Vec3) -> Vec3
+```
+
+### `apply_hkl`
+
+```shiki
+pub fn apply_hkl(self: Self, h: Int, k: Int, l: Int) -> (Int, Int, Int)
+```
+
+### `is_identity`
+
+```shiki
+pub fn is_identity(self: Self) -> Bool
+```
+
+### `is_inversion_rotation`
+
+```shiki
+pub fn is_inversion_rotation(self: Self) -> Bool
+```
+
+### `is_pure_translation`
+
+```shiki
+pub fn is_pure_translation(self: Self) -> Bool
+```
+
+### `phase_cycles`
+
+```shiki
+pub fn phase_cycles(self: Self, h: Int, k: Int, l: Int) -> F64
+```
+
+### `phase_radians`
+
+```shiki
+pub fn phase_radians(self: Self, h: Int, k: Int, l: Int) -> F64
+```
+
+### `inverse`
+
+```shiki
+pub fn inverse(self: Self) -> Result[Self, String]
 ```
 
 ## `matlib.crystal.Structure`
@@ -619,6 +729,42 @@ pub fn to_cartesian(self: Self, p: Vec3) -> Vec3
 
 ```shiki
 pub fn formula(self: Self) -> String
+```
+
+### `num_sites`
+
+```shiki
+pub fn num_sites(self: Self) -> Int
+```
+
+### `is_systematically_absent`
+
+```shiki
+pub fn is_systematically_absent(self: Self, h: Int, k: Int, l: Int) -> Bool
+```
+
+### `equivalent_hkls`
+
+```shiki
+pub fn equivalent_hkls(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Array[(Int, Int, Int)]
+```
+
+### `multiplicity_hkl`
+
+```shiki
+pub fn multiplicity_hkl(self: Self, h: Int, k: Int, l: Int, include_friedel: Bool) -> Int
+```
+
+### `composition`
+
+```shiki
+pub fn composition(self: Self) -> Result[composition.Composition, String]
+```
+
+### `unit_cell_molar_mass`
+
+```shiki
+pub fn unit_cell_molar_mass(self: Self) -> Result[F64, String]
 ```
 
 ## `matlib.discovery`
@@ -1396,6 +1542,12 @@ pub struct Atom {
 }
 ```
 
+### `CrystalSystem`
+
+```shiki
+pub enum CrystalSystem { Triclinic, Monoclinic, Orthorhombic, Tetragonal, Trigonal, Hexagonal, Cubic }
+```
+
 ### `cubic_lattice`
 
 ```shiki
@@ -1474,7 +1626,214 @@ pub fn atomic_mass(symbol: String) -> Option[F64]
 pub fn parse_xyz(text: String) -> Result[Array[Atom], String]
 ```
 
+## `matlib.spectroscopy.Lattice`
+
+### `from_parameters`
+
+```shiki
+pub fn from_parameters(a: F64, b: F64, c: F64, alpha: F64, beta: F64, gamma: F64) -> Result[Self, String]
+```
+
+### `cubic`
+
+```shiki
+pub fn cubic(a: F64) -> Result[Self, String]
+```
+
+### `tetragonal`
+
+```shiki
+pub fn tetragonal(a: F64, c: F64) -> Result[Self, String]
+```
+
+### `orthorhombic`
+
+```shiki
+pub fn orthorhombic(a: F64, b: F64, c: F64) -> Result[Self, String]
+```
+
+### `monoclinic`
+
+```shiki
+pub fn monoclinic(a: F64, b: F64, c: F64, beta: F64) -> Result[Self, String]
+```
+
+### `hexagonal`
+
+```shiki
+pub fn hexagonal(a: F64, c: F64) -> Result[Self, String]
+```
+
+### `rhombohedral`
+
+```shiki
+pub fn rhombohedral(a: F64, alpha: F64) -> Result[Self, String]
+```
+
+### `from_vectors`
+
+Preserve the metric. The Cartesian frame always has a on x and b in xy.
+
+```shiki
+pub fn from_vectors(a: science.vector.Vec3, b: science.vector.Vec3, c: science.vector.Vec3) -> Result[Self, String]
+```
+
+### `basis`
+
+Basis vectors in columns, so Cartesian positions equal basis * fractional.
+
+```shiki
+pub fn basis(self: Self) -> matrix.Mat3
+```
+
+### `a_vec`
+
+```shiki
+pub fn a_vec(self: Self) -> science.vector.Vec3
+```
+
+### `b_vec`
+
+```shiki
+pub fn b_vec(self: Self) -> science.vector.Vec3
+```
+
+### `c_vec`
+
+```shiki
+pub fn c_vec(self: Self) -> science.vector.Vec3
+```
+
+### `to_linalg_matrix`
+
+```shiki
+pub fn to_linalg_matrix(self: Self) -> Result[matrix.Matrix, String]
+```
+
+### `frac_to_cart`
+
+```shiki
+pub fn frac_to_cart(self: Self, v: science.vector.Vec3) -> science.vector.Vec3
+```
+
+### `cart_to_frac`
+
+```shiki
+pub fn cart_to_frac(self: Self, v: science.vector.Vec3) -> Result[science.vector.Vec3, String]
+```
+
+### `frac_norm_sq`
+
+```shiki
+pub fn frac_norm_sq(self: Self, v: science.vector.Vec3) -> F64
+```
+
+### `reciprocal`
+
+Crystallographic reciprocal basis, without a factor of 2π.
+
+```shiki
+pub fn reciprocal(self: Self) -> Result[Self, String]
+```
+
+### `reciprocal_length_sq`
+
+```shiki
+pub fn reciprocal_length_sq(self: Self, h: Int, k: Int, l: Int) -> Result[F64, String]
+```
+
+### `d_spacing`
+
+```shiki
+pub fn d_spacing(self: Self, h: Int, k: Int, l: Int) -> Result[F64, String]
+```
+
+### `sin_theta_over_lambda`
+
+```shiki
+pub fn sin_theta_over_lambda(self: Self, h: Int, k: Int, l: Int) -> Result[F64, String]
+```
+
+### `minimum_image`
+
+Fractional displacement from a to the closest periodic image of b,
+and distance in Å. Bound each successive coordinate by the current
+Cartesian distance, including for skew unit cells.
+
+```shiki
+pub fn minimum_image(self: Self, a: science.vector.Vec3, b: science.vector.Vec3) -> Result[(science.vector.Vec3, F64), String]
+```
+
+### `periodic_distance`
+
+```shiki
+pub fn periodic_distance(self: Self, a: science.vector.Vec3, b: science.vector.Vec3) -> Result[F64, String]
+```
+
+### `matches_crystal_system`
+
+```shiki
+pub fn matches_crystal_system(self: Self, system: CrystalSystem, length_tol: F64, angle_tol: F64) -> Bool
+```
+
 ## `matlib.tem`
+
+### `SaedConfig`
+
+```shiki
+pub struct SaedConfig {
+  pub voltage_kv: F64,
+  pub g_max: F64,
+  pub max_excitation_error: F64,
+  pub foil_thickness_angstrom: F64,
+  pub max_laue_zone: Int,
+  pub x_ref_hkl: Option[(Int, Int, Int)],
+  pub min_rel_intensity: F64,
+}
+```
+
+### `SaedSpot`
+
+```shiki
+pub struct SaedSpot {
+  pub h: Int, pub k: Int, pub l: Int, pub laue_zone: Int,
+  pub gx: F64, pub gy: F64, pub g_norm: F64, pub d_spacing: F64,
+  pub excitation_error: F64, pub f_sq: F64, pub rel_intensity: F64,
+}
+```
+
+### `SaedPattern`
+
+```shiki
+pub struct SaedPattern {
+  pub zone_axis: (Int, Int, Int), pub voltage_kv: F64, pub wavelength_angstrom: F64, pub g_max: F64,
+  pub detector_x: science.vector.Vec3, pub detector_y: science.vector.Vec3, pub beam_dir: science.vector.Vec3,
+  pub spots: Array[SaedSpot],
+}
+```
+
+### `PoleKind`
+
+```shiki
+pub enum PoleKind { PlaneNormal, Direction }
+```
+
+### `StereogramPole`
+
+```shiki
+pub struct StereogramPole {
+  pub h: Int, pub k: Int, pub l: Int, pub kind: PoleKind, pub label: String,
+  pub x: F64, pub y: F64, pub polar_angle_deg: F64,
+}
+```
+
+### `Stereogram`
+
+```shiki
+pub struct Stereogram {
+  pub center_label: String, pub center_kind: PoleKind, pub poles: Array[StereogramPole],
+}
+```
 
 ### `electron_wavelength`
 
@@ -1482,6 +1841,86 @@ Relativistic de Broglie wavelength at positive accelerating voltage.
 
 ```shiki
 pub fn electron_wavelength(voltage: Quantity[F64, Volt]) -> Result[Quantity[F64, Meter], String]
+```
+
+### `electron_wavelength_angstrom`
+
+```shiki
+pub fn electron_wavelength_angstrom(voltage_kv: F64) -> Result[F64, String]
+```
+
+### `electron_form_factor`
+
+Mott–Bethe scattering amplitude for a neutral atom. s = sin(θ)/λ in Å⁻¹.
+
+```shiki
+pub fn electron_form_factor(element: crystal.Element, s: F64) -> Result[F64, String]
+```
+
+### `reciprocal_vector_cart`
+
+Reciprocal vector in Å⁻¹ without a 2π factor.
+
+```shiki
+pub fn reciprocal_vector_cart(lat: crystal.Lattice, h: Int, k: Int, l: Int) -> Result[science.vector.Vec3, String]
+```
+
+### `interdirectional_angle_deg`
+
+```shiki
+pub fn interdirectional_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String]
+```
+
+### `interplanar_angle_deg`
+
+```shiki
+pub fn interplanar_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String]
+```
+
+### `simulate_saed`
+
+Kinematic diffraction with isotropic Debye–Waller factors and a finite slab.
+
+```shiki
+pub fn simulate_saed(s: crystal.Structure, zone: (Int, Int, Int), cfg: SaedConfig) -> Result[SaedPattern, String]
+```
+
+### `stereographic_projection`
+
+Project primitive upper-hemisphere poles onto the equatorial disk.
+
+```shiki
+pub fn stereographic_projection(lat: crystal.Lattice, center: (Int, Int, Int), center_kind: PoleKind, pole_kind: PoleKind, max_index: Int, north_ref: Option[(Int, Int, Int)]) -> Result[Stereogram, String]
+```
+
+### `wulff_net_curves`
+
+```shiki
+pub fn wulff_net_curves(step_deg: F64, samples: Int) -> Result[Array[Array[(F64, F64)]], String]
+```
+
+## `matlib.tem.SaedConfig`
+
+### `default`
+
+```shiki
+pub fn default() -> Self
+```
+
+## `matlib.tem.plot`
+
+### `saed`
+
+Spot positions on the detector plane. Relative intensities are in pattern.spots.
+
+```shiki
+pub fn saed(pattern: tem.SaedPattern) -> Result[plot.Panel, String]
+```
+
+### `stereogram`
+
+```shiki
+pub fn stereogram(p: tem.Stereogram) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.thermal`
@@ -3018,6 +3457,8 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib` ← `xrr` · `qz`, `fresnel`
 - `matlib.composition` ← `elements` · `ElementProperty`, `lookup_element_property`, `lookup_element_property_by_z`, `shannon_ionic_radius`
 - `matlib.crystal` ← `elements` · `Element`
+- `matlib.crystal` ← `science.vector` · `Vec3`
+- `matlib.crystal` ← `spectroscopy` · `Lattice`, `CrystalSystem`
 - `matlib.optics` ← `science.units` · `ev_to_wavelength_nm`
 - `matlib.thermo` ← `thermo.aqueous` · `EllinghamLine`, `ellingham_crossover_temp_k`, `water_her_potential_v`, `water_oer_potential_v`, `PourbaixSpecies`, `PourbaixGrid`, `dominant_pourbaix_species`, `compute_pourbaix_diagram`
 - `matlib.thermo` ← `thermo.phase` · `VoltageStep`, `VoltageProfile`, `compute_voltage_profile`, `PhaseEntry`, `PhaseDiagram`, `DecompositionProduct`, `HullStability`, `GrandPotentialEntry`, `GrandPotentialResult`
@@ -3025,5 +3466,5 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib.xps` ← `xps.orbitals` · `XpsSource`, `OrbitalRef`, `lookup_orbital`, `lookup_orbital_rsf`, `QuantificationInput`, `QuantificationResult`, `quantify_atomic_percent`
 - `matlib.xps` ← `xps.profiles` · `Lineshape`, `PeakSpec`, `add_spin_orbit_doublet`, `eval_lineshape`, `gaussian`, `lorentzian`, `gl_profile`, `sgl_profile`, `asymmetric_gl_profile`, `faddeeva`, `erf`, `erfc`, `erfcx`, `doniach_sunjic_raw`, `doniach_sunjic_voigt`, `voigt_profile`, `voigt_fwhm`
 - `matlib.xps.profiles` ← `science.special` · `erf`, `erfc`, `erfcx`
-- `matlib.xrd` ← `crystal` · `structure_factor`, `reflections`, `DiffractionOptions`, `PatternPeak`
+- `matlib.xrd` ← `crystal` · `FormFactorCoeffs`, `lookup_form_factor`, `structure_factor`, `reflections`, `DiffractionOptions`, `PatternPeak`
 - `matlib.xrr` ← `xrr.scattering` · `lookup_neutron_scattering_length_fm`

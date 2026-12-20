@@ -1,1 +1,170 @@
 pub import std.linalg.{Matrix, from_rows, from_flat, identity, diagonal, zeros}
+import std.linalg
+import vector
+import complex
+
+pub struct Mat3 {
+  pub a: vector.Vec3,
+  pub b: vector.Vec3,
+  pub c: vector.Vec3,
+}
+impl Mat3 {
+  pub fn from_rows(a: vector.Vec3, b: vector.Vec3, c: vector.Vec3) -> Self { Mat3 { a: a, b: b, c: c } }
+  pub fn new(a: F64, b: F64, c: F64, d: F64, e: F64, f: F64, g: F64, h: F64, i: F64) -> Self {
+    Mat3.from_rows(vector.Vec3.new(a, b, c), vector.Vec3.new(d, e, f), vector.Vec3.new(g, h, i))
+  }
+  pub fn diag(x: F64, y: F64, z: F64) -> Self { Mat3.new(x, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, z) }
+  pub fn zero() -> Self { Mat3.diag(0.0, 0.0, 0.0) }
+  pub fn identity() -> Self { Mat3.diag(1.0, 1.0, 1.0) }
+  pub fn from_cols(a: vector.Vec3, b: vector.Vec3, c: vector.Vec3) -> Self { Mat3.from_rows(a, b, c).transpose() }
+  pub fn transpose(self: Self) -> Self {
+    Mat3.new(self.a.x, self.b.x, self.c.x, self.a.y, self.b.y, self.c.y, self.a.z, self.b.z, self.c.z)
+  }
+  pub fn to_matrix(self: Self) -> Result[linalg.Matrix, String] {
+    linalg.from_rows([self.a.to_array(), self.b.to_array(), self.c.to_array()])
+  }
+  pub fn row(self: Self, i: Int) -> Option[vector.Vec3] { [self.a, self.b, self.c].get(i) }
+  pub fn col(self: Self, i: Int) -> Option[vector.Vec3] { self.transpose().row(i) }
+  pub fn trace(self: Self) -> F64 { self.a.x + self.b.y + self.c.z }
+  pub fn det(self: Self) -> F64 { self.a.dot(self.b.cross(self.c)) }
+  pub fn frobenius_norm(self: Self) -> F64 { self.a.norm().hypot(self.b.norm()).hypot(self.c.norm()) }
+  pub fn scale(self: Self, k: F64) -> Self { Mat3.from_rows(self.a.scale(k), self.b.scale(k), self.c.scale(k)) }
+  pub fn mul_vec3(self: Self, v: vector.Vec3) -> vector.Vec3 { vector.Vec3.new(self.a.dot(v), self.b.dot(v), self.c.dot(v)) }
+  pub fn mul(self: Self, b: Self) -> Self {
+    let t = b.transpose()
+    Mat3.from_cols(self.mul_vec3(t.a), self.mul_vec3(t.b), self.mul_vec3(t.c))
+  }
+  pub fn inv(self: Self) -> Result[Self, String] {
+    let m = linalg.inv(self.to_matrix()?)?.to_flat()
+    Ok(Mat3.new(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]))
+  }
+  pub fn solve(self: Self, v: vector.Vec3) -> Result[vector.Vec3, String] {
+    let x = linalg.solve(self.to_matrix()?, v.to_array())?
+    Ok(vector.Vec3.new(x[0], x[1], x[2]))
+  }
+  pub fn approx_eq(self: Self, b: Self, rtol: F64, atol: F64) -> Bool {
+    self.a.approx_eq(b.a, rtol, atol) && self.b.approx_eq(b.b, rtol, atol) && self.c.approx_eq(b.c, rtol, atol)
+  }
+}
+
+pub struct ComplexMatrix {
+  m: Int, n: Int, data: Array[Complex[F64]],
+}
+impl ComplexMatrix {
+  pub fn rows(self: Self) -> Int { self.m }
+  pub fn cols(self: Self) -> Int { self.n }
+  pub fn from_rows(rows: Array[Array[Complex[F64]]]) -> Result[Self, String] {
+    if rows.len() == 0 || rows[0].len() == 0 {
+      return Err("empty matrix")
+    }
+    let n = rows[0].len()
+    let mut data: Array[Complex[F64]] = []
+    for r in rows {
+      if r.len() != n {
+        return Err("ragged matrix")
+      }
+      for v in r {
+        if !v.is_finite() {
+          return Err("non-finite entry")
+        }
+        data = data.push(v)
+      }
+    }
+    Ok(ComplexMatrix { m: rows.len(), n: n, data: data })
+  }
+  pub fn from_real(x: linalg.Matrix) -> Self {
+    ComplexMatrix { m: x.row_count(), n: x.col_count(), data: x.to_flat().iter().map(complex.from_real).collect() }
+  }
+  pub fn from_real_imag(re: linalg.Matrix, im: linalg.Matrix) -> Result[Self, String] {
+    if re.row_count() != im.row_count() || re.col_count() != im.col_count() {
+      return Err("shape mismatch")
+    }
+    let a = re.to_flat()
+    let b = im.to_flat()
+    Ok(ComplexMatrix { m: re.row_count(), n: re.col_count(), data: (0..<a.len()).map(fn(i: Int) { Complex(a[i], b[i]) }).collect() })
+  }
+  pub fn identity(n: Int) -> Result[Self, String] { Ok(ComplexMatrix.from_real(linalg.identity(n)?)) }
+  pub fn zeros(m: Int, n: Int) -> Result[Self, String] { Ok(ComplexMatrix.from_real(linalg.zeros(m, n)?)) }
+  pub fn raw_re(self: Self) -> Array[F64] { self.data.iter().map(fn(z: Complex[F64]) { z.real() }).collect() }
+  pub fn raw_im(self: Self) -> Array[F64] { self.data.iter().map(fn(z: Complex[F64]) { z.imag() }).collect() }
+  pub fn real_part(self: Self) -> Result[linalg.Matrix, String] { linalg.from_flat(self.m, self.n, self.raw_re()) }
+  pub fn imag_part(self: Self) -> Result[linalg.Matrix, String] { linalg.from_flat(self.m, self.n, self.raw_im()) }
+  pub fn get(self: Self, i: Int, j: Int) -> Option[Complex[F64]] {
+    if i < 0 || i >= self.m || j < 0 || j >= self.n { None } else { Some(self.data[i * self.n + j]) }
+  }
+  pub fn with_set(self: Self, i: Int, j: Int, x: Complex[F64]) -> Result[Self, String] {
+    if self.get(i, j) == None || !x.is_finite() {
+      return Err("invalid entry")
+    }
+    let mut d = self.data
+    d[i * self.n + j] = x
+    Ok(ComplexMatrix { m: self.m, n: self.n, data: d })
+  }
+  pub fn transpose(self: Self) -> Self {
+    let d = (0..<self.data.len()).map(fn(i: Int) { self.data[(i % self.m) * self.n + i / self.m] }).collect()
+    ComplexMatrix { m: self.n, n: self.m, data: d }
+  }
+  pub fn conj(self: Self) -> Self {
+    ComplexMatrix { m: self.m, n: self.n, data: self.data.iter().map(fn(z: Complex[F64]) { z.conj() }).collect() }
+  }
+  pub fn adjoint(self: Self) -> Self { self.transpose().conj() }
+  pub fn is_hermitian(self: Self, tol: F64) -> Bool {
+    if self.m != self.n || !(tol >= 0.0 && tol.is_finite()) {
+      return false
+    }
+    for i in 0..<self.m {
+      for j in 0..=i {
+        if !((self.data[i * self.n + j] - self.data[j * self.n + i].conj()).abs() <= tol) {
+          return false
+        }
+      }
+    }
+    true
+  }
+  pub fn add(self: Self, b: Self) -> Result[Self, String] {
+    if self.m != b.m || self.n != b.n {
+      return Err("shape mismatch")
+    }
+    let d = (0..<self.data.len()).map(fn(i: Int) { self.data[i] + b.data[i] }).collect()
+    Ok(ComplexMatrix { m: self.m, n: self.n, data: d })
+  }
+  pub fn sub(self: Self, b: Self) -> Result[Self, String] { self.add(b.scale_real(-1.0)) }
+  pub fn scale(self: Self, k: Complex[F64]) -> Self {
+    ComplexMatrix { m: self.m, n: self.n, data: self.data.iter().map(fn(z: Complex[F64]) { z * k }).collect() }
+  }
+  pub fn scale_real(self: Self, k: F64) -> Self { self.scale(complex.from_real(k)) }
+  pub fn trace(self: Self) -> Result[Complex[F64], String] {
+    if self.m != self.n {
+      return Err("expected square matrix")
+    }
+    let mut value = complex.zero()
+    for i in 0..<self.n { value = value + self.data[i * self.n + i] }
+    Ok(value)
+  }
+  pub fn frobenius_norm(self: Self) -> F64 {
+    let mut norm = 0.0
+    for v in self.data { norm = norm.hypot(v.abs()) }
+    norm
+  }
+  pub fn mat_vec(self: Self, x: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String] {
+    if x.len() != self.n {
+      return Err("shape mismatch")
+    }
+    let mut result: Array[Complex[F64]] = []
+    for i in 0..<self.m {
+      let mut y = complex.zero()
+      for j in 0..<self.n { y = y + self.data[i * self.n + j] * x[j] }
+      result = result.push(y)
+    }
+    Ok(result)
+  }
+  pub fn mat_mul(self: Self, b: Self) -> Result[Self, String] {
+    if self.n != b.m {
+      return Err("shape mismatch")
+    }
+    let t = b.transpose()
+    let mut cols: Array[Array[Complex[F64]]] = []
+    for i in 0..<t.m { cols = cols.push(self.mat_vec(t.data.slice(i * t.n, (i + 1) * t.n).unwrap_or([]))?) }
+    Ok(ComplexMatrix.from_rows(cols)?.transpose())
+  }
+}

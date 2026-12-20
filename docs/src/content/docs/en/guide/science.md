@@ -62,3 +62,26 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```text
 0.666667
 ```
+
+## Gradients and measurement errors
+
+Use Shiki’s reverse-mode differentiation to compute the partial derivatives in input order.
+
+```shiki
+import science.autodiff as ad
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let f = fn(x: Array[F64]) { x[0] * x[0] * x[1] + x[1] * x[1] }
+  let (_, gradient) = ad.reverse_gradient(f, [2.0, 3.0])?
+  println(gradient[0].to_fixed(1).unwrap_or("?"))
+  println(gradient[1].to_fixed(1).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+12.0
+10.0
+```
+
+`ad.hessian` returns a matrix of second derivatives. For correlated measurements, pass the same function and inputs along with the covariance matrix to `science.uncertainty.propagate_correlated` for a first-order estimate of standard uncertainty.

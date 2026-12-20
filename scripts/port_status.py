@@ -15,12 +15,13 @@ repos = {"science": "moonScienceCore", "matlib": "moonMatlib"}
 # the implementation belongs to another module.
 moves = {
     "fft": "fft_in_place=fft ifft_in_place=ifft FftPlan.fft_into=FftPlan.forward FftPlan.ifft_into=FftPlan.inverse FftPlan.transform_split_in_place=FftPlan.transform_split",
-    "uncertainty": "UFloat=Uncertain UFloat.new=new UFloat.exact=exact monte_carlo_propagate=monte_carlo",
+    "uncertainty": "UFloat=Uncertain UFloat.new=new UFloat.exact=exact",
     "numeric": "neumaier_sum=compensated_sum",
     "vector": "Vector.from_fixed=Vector.new Vector.axpy_in_place=Vector.axpy Vector.scale_in_place=Vector.scale Vector.set_in_place=Vector.with_set Vector.unsafe_get=Vector.get",
     "graph": "Graph.add_edge=add_edge Graph.new=directed ShortestPathResult.reconstruct_path=reconstruct_path",
     "linalg": "lstsq=least_squares eigh=jacobi_eigen eig_values=eigvals solve_vector=solve solve_symmetric_pentadiagonal=science.banded.solve_pentadiagonal solve_tridiagonal=science.sparse.tridiagonal_solve",
-    "matrix": "Matrix.new=from_flat Matrix.from_fixed=from_flat Matrix.from_rows=from_rows Matrix.identity=identity Matrix.diag=diagonal Matrix.zeros=zeros",
+    "geometry": "Quaternion.new=quaternion Quaternion.from_axis_angle=quaternion_from_axis_angle Quaternion.identity=identity Quaternion.inv=inv Quaternion.slerp=slerp Quaternion.from_euler_zyx=from_euler_zyx Quaternion.from_rotation_matrix=from_rotation_matrix Quaternion.to_rotation_matrix=to_rotation_matrix",
+    "matrix": "ComplexMatrix.set=ComplexMatrix.with_set ComplexMatrix.unsafe_get_im=ComplexMatrix.get ComplexMatrix.unsafe_get_re=ComplexMatrix.get ComplexMatrix.unsafe_set_parts=ComplexMatrix.with_set Matrix.new=from_flat Matrix.from_fixed=from_flat Matrix.from_rows=from_rows Matrix.identity=identity Matrix.diag=diagonal Matrix.zeros=zeros",
     "signal": "baseline_als=asls baseline_snip=snip butter_lowpass=butterworth_lowpass butter_highpass=butterworth_highpass butter_bandpass=butterworth_bandpass median_filter1d=median_filter savgol_filter=savitzky_golay welch=welch_psd",
     "special": "betainc=regularized_incomplete_beta gammainc=regularized_incomplete_gamma_p",
     "stats": "adjust_pvalues_bh=benjamini_hochberg adjust_pvalues_holm=holm chi2_test=chi2_gof kde_1d=kde logsumexp=log_sum_exp mae_score=mae r2_score=r2 rmse_score=rmse std_dev=std spearman_r=spearman pearson_r=pearson student_t_cdf=t_cdf",
@@ -30,9 +31,9 @@ moves = {
     "optimize": "l_bfgs_b=lbfgsb",
     "ode": "rk45_events=rk45_solve",
     "interpolate": "interp1d_linear=interpolate",
-    "crystal": "parse_cif=from_cif parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SpaceGroup.from_hm=space_group SpaceGroup.from_number=space_group SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
+    "crystal": "SymOp.apply_frac=Operation.apply SpaceGroup.is_systematically_absent=Structure.is_systematically_absent SpaceGroup.equivalent_hkls=Structure.equivalent_hkls SpaceGroup.multiplicity_hkl=Structure.multiplicity_hkl CrystalStructure.unit_cell_composition=Structure.composition parse_cif=from_cif parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SpaceGroup.from_hm=space_group SpaceGroup.from_number=space_group SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
     "xps": "XpsSpectrum=Spectrum XpsSpectrum.length=Spectrum.len XpsSpectrum.shift_energy=Spectrum.shift XpsSpectrum.slice=Spectrum.crop parse_vamas=from_vamas fit_xps=fit shirley_background=shirley XpsFitOptions.default=fit_options XpsFitOptions=FitOptions",
-    "xrd": "generate_reflection_indices=reflections generate_reflections=matlib.crystal.pattern scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
+    "xrd": "FormFactorCoeffs.eval=matlib.crystal.FormFactorCoeffs.eval generate_reflection_indices=reflections generate_reflections=matlib.crystal.pattern scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
     "xrr": "two_theta_to_qz=qz",
     "optics": "fit_tauc_bandgap=tauc ev_to_wavelength_nm=science.units.ev_to_wavelength_nm",
     "thermal": "kissinger_analysis=kissinger",
@@ -40,13 +41,14 @@ moves = {
     "electrochem": "fit_tafel=tafel",
     "mechanics": "fit_hollomon=hollomon",
     "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum CircuitElement=Circuit",
-    "plot": "plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
+    "plot": "render_saed_svg=matlib.tem.plot.saed render_stereogram_svg=matlib.tem.plot.stereogram plot_rietveld_svg=matlib.xrd.plot.rietveld plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld plot_xrd_stack_svg=matlib.xrd.plot.stack render_eis_drt_svg=matlib.eis.plot.drt render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
 }
 # Methods inherited through standard types, language operations, and fields.
 members = {
     "complex": "Complex=builtin.Complex Complex.new=builtin.Complex Complex.norm=builtin.Complex.abs Complex.arg=builtin.Complex.arg Complex.is_finite=builtin.Complex.is_finite Complex.conj=builtin.Complex.conj",
     "vector": "Vector.copy=assignment",
-    "matrix": "Matrix.copy=assignment",
+    "geometry": "Quaternion.norm=science.geometry.Quaternion.norm Quaternion.normalize=science.geometry.Quaternion.normalize Quaternion.rotate_vec3=science.geometry.Quaternion.rotate_vec3 Quaternion.conj=science.geometry.Quaternion.conjugate",
+    "matrix": "Matrix.copy=assignment ComplexMatrix.copy=assignment",
     "composition": "Composition.elements=matlib.composition.Composition.elements Composition.atomic_fractions=matlib.composition.Composition.atomic_fractions",
     "xps": "XpsSpectrum.new=matlib.xps.Spectrum.try_from",
     "uncertainty": "UFloat.ln=science.uncertainty.Uncertain.ln UFloat.exp=science.uncertainty.Uncertain.exp UFloat.sqrt=science.uncertainty.Uncertain.sqrt UFloat.pow=science.uncertainty.Uncertain.pow",
@@ -89,6 +91,11 @@ def lookup(pkg, module, original):
         target = target.replace("Quantity","DynamicQuantity")
     if not target.startswith(("science.","matlib.","plot.")):
         target = ".".join(filter(None,(pkg,module,target)))
+    if module == "crystal":
+        target = target.replace("CrystalStructure.", "Structure.").replace("SymOp.", "Operation.")
+        target = target.replace("matlib.crystal.Lattice.", "matlib.spectroscopy.Lattice.")
+    if module == "stats":
+        target = re.sub(r"(Standard|Robust|MinMax)Scaler", "Scaler", target)
     if module == "eis":
         target = target.replace("EisSpectrum.", "Spectrum.")
     if module == "xps":

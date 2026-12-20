@@ -94,3 +94,28 @@ fn main() -> Result[Unit, String] effects { Console } {
 `matlib.eis` の `log_freq_grid` は Hz の物理量の配列を返します。`compute_drt` は緩和時間の対数に対して非負の分布を求めます。平滑化の強さと格子数を変えてピーク位置の安定性を確認してください。`kramers_kronig_check` の `is_valid` は平均絶対相対残差が指定した閾値以内という意味です。
 
 `matlib.xps` で線源を指定すると、`lookup_orbital_rsf` が C 1s を 1 とした Scofield 感度係数を返します。Mg Kα 以外は Al Kα の値を使います。装置固有の値は `QuantificationInput` の `rsf_override` で指定してください。`quantify_atomic_percent` は透過率補正と運動エネルギーのべき乗による補正後に百分率へ換算します。指数 0 で後者を省略できます。
+
+## 電子線回折と方位
+
+六方格子で [100] と [010] がなす角度を求め、(100) と (010) の面法線がなす角度と比較します。実格子と逆格子で基底が異なるため、同じ指数でも角度が変わります。
+
+```shiki
+import matlib.crystal
+import matlib.tem
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cell = crystal.Lattice.hexagonal(3.0, 5.0)?
+  let a = (1, 0, 0)
+  let b = (0, 1, 0)
+  println(tem.interdirectional_angle_deg(cell, a, b)?.to_fixed(1).unwrap_or("?"))
+  println(tem.interplanar_angle_deg(cell, a, b)?.to_fixed(1).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+120.0
+60.0
+```
+
+`tem.simulate_saed(structure, (0, 0, 1), tem.SaedConfig.default())` は 200 kV で [001] 方向から見た制限視野電子回折を計算します。逆格子ベクトルは 2π を含まない Å⁻¹、厚さは Å、強度は最強点を 100 とした相対値です。等方性温度因子と有限厚さを使った運動学的近似で、多重散乱は扱いません。`matlib.tem.plot.saed` は点の位置を描きます。

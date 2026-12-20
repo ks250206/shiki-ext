@@ -1,6 +1,6 @@
 # MoonBit 版からの API 移植状況
 
-[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の `pkg.generated.mbti` を基にしています。公開関数・メソッド 1,865 件のうち 1,261 件に対応先がありません。型・定数・公開値は TSV に併記し、下表の件数からは除いています。
+[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の `pkg.generated.mbti` を基にしています。公開関数・メソッド 1,865 件のうち 1,052 件に対応先がありません。型・定数・公開値は TSV に併記し、下表の件数からは除いています。
 
 - `shiki` は式で実装した同名 API または移植先候補です。
 - `std` は拡張パッケージから再公開した標準の機能です。
@@ -12,21 +12,21 @@
 | 参照元 | 関数計 | shiki | std | idiom | open |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | moonScienceCore | 1 | 1 | 0 | 0 | 0 |
-| moonScienceCore/autodiff | 81 | 0 | 0 | 0 | 81 |
+| moonScienceCore/autodiff | 81 | 21 | 0 | 0 | 60 |
 | moonScienceCore/bayes | 22 | 0 | 2 | 0 | 20 |
 | moonScienceCore/blas | 13 | 0 | 0 | 0 | 13 |
 | moonScienceCore/complex | 30 | 25 | 0 | 5 | 0 |
 | moonScienceCore/control | 32 | 0 | 0 | 0 | 32 |
 | moonScienceCore/fft | 38 | 35 | 3 | 0 | 0 |
 | moonScienceCore/fit | 36 | 0 | 0 | 0 | 36 |
-| moonScienceCore/geometry | 22 | 0 | 0 | 0 | 22 |
+| moonScienceCore/geometry | 22 | 17 | 1 | 4 | 0 |
 | moonScienceCore/gpu | 113 | 0 | 0 | 0 | 113 |
 | moonScienceCore/graph | 10 | 3 | 7 | 0 | 0 |
 | moonScienceCore/integrate | 14 | 13 | 1 | 0 | 0 |
 | moonScienceCore/interpolate | 30 | 0 | 1 | 0 | 29 |
 | moonScienceCore/io | 28 | 2 | 0 | 0 | 26 |
-| moonScienceCore/linalg | 53 | 1 | 18 | 0 | 34 |
-| moonScienceCore/matrix | 92 | 0 | 6 | 19 | 67 |
+| moonScienceCore/linalg | 53 | 12 | 18 | 0 | 23 |
+| moonScienceCore/matrix | 92 | 46 | 6 | 20 | 20 |
 | moonScienceCore/mesh | 21 | 0 | 0 | 0 | 21 |
 | moonScienceCore/numeric | 19 | 17 | 2 | 0 | 0 |
 | moonScienceCore/ode | 10 | 0 | 3 | 0 | 7 |
@@ -38,31 +38,31 @@
 | moonScienceCore/sparse | 41 | 0 | 2 | 0 | 39 |
 | moonScienceCore/spatial | 18 | 0 | 0 | 0 | 18 |
 | moonScienceCore/special | 50 | 7 | 10 | 0 | 33 |
-| moonScienceCore/stats | 119 | 0 | 22 | 18 | 79 |
+| moonScienceCore/stats | 119 | 47 | 22 | 18 | 32 |
 | moonScienceCore/tensor | 58 | 0 | 2 | 0 | 56 |
-| moonScienceCore/uncertainty | 10 | 0 | 3 | 4 | 3 |
+| moonScienceCore/uncertainty | 10 | 4 | 2 | 4 | 0 |
 | moonScienceCore/units | 46 | 44 | 2 | 0 | 0 |
 | moonScienceCore/vector | 59 | 58 | 0 | 1 | 0 |
 | moonMatlib | 1 | 1 | 0 | 0 | 0 |
 | moonMatlib/afm | 22 | 0 | 0 | 0 | 22 |
 | moonMatlib/composition | 37 | 35 | 0 | 2 | 0 |
-| moonMatlib/crystal | 125 | 14 | 0 | 0 | 111 |
+| moonMatlib/crystal | 125 | 59 | 0 | 0 | 66 |
 | moonMatlib/discovery | 19 | 0 | 0 | 0 | 19 |
 | moonMatlib/eis | 15 | 15 | 0 | 0 | 0 |
 | moonMatlib/electrochem | 23 | 1 | 0 | 0 | 22 |
 | moonMatlib/mechanics | 24 | 2 | 0 | 0 | 22 |
 | moonMatlib/optics | 21 | 21 | 0 | 0 | 0 |
-| moonMatlib/plot | 82 | 12 | 0 | 0 | 70 |
+| moonMatlib/plot | 82 | 14 | 0 | 0 | 68 |
 | moonMatlib/raman | 24 | 0 | 0 | 0 | 24 |
 | moonMatlib/sem | 23 | 0 | 0 | 0 | 23 |
 | moonMatlib/sorption | 21 | 1 | 0 | 0 | 20 |
-| moonMatlib/tem | 9 | 0 | 0 | 0 | 9 |
+| moonMatlib/tem | 9 | 9 | 0 | 0 | 0 |
 | moonMatlib/thermal | 15 | 1 | 0 | 0 | 14 |
 | moonMatlib/thermo | 28 | 28 | 0 | 0 | 0 |
 | moonMatlib/xafs | 23 | 0 | 0 | 0 | 23 |
 | moonMatlib/xps | 44 | 40 | 0 | 1 | 3 |
-| moonMatlib/xrd | 60 | 31 | 0 | 0 | 29 |
+| moonMatlib/xrd | 60 | 33 | 0 | 0 | 27 |
 | moonMatlib/xrr | 20 | 19 | 0 | 1 | 0 |
-| 計 | 1865 | 431 | 107 | 66 | 1261 |
+| 計 | 1865 | 635 | 107 | 71 | 1052 |
 
 更新時は参照版の `moonScienceCore` と `moonMatlib` をこのリポジトリの隣に置き、`python3 scripts/port_status.py` を実行します。

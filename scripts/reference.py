@@ -1,9 +1,18 @@
 """Regenerate the API pages from the installed Shiki CLI."""
 import json
+import re
 from pathlib import Path
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
+aliases = {"graph":"plot", "spec":"spectroscopy", "vec":"science.vector", "mat":"science.matrix",
+           "la":"std.linalg", "geom":"std.geometry", "chem":"composition", "cx":"science.complex"}
+
+
+def signature(item):
+    return re.sub(r"\b(\w+)\.", lambda m: aliases.get(m[1], m[1])+".", item["signature"])
+
+
 for package in ("science", "matlib", "plot"):
     api = json.loads(subprocess.check_output(
         ["shiki", "doc", package, "--format", "json"], cwd=root
@@ -25,7 +34,7 @@ for package in ("science", "matlib", "plot"):
                 out.extend([f"### `{name}`", ""])
                 if item["documentation"]:
                     out.extend([item["documentation"], ""])
-                out.extend(["```shiki", item["signature"].replace("graph.", "plot.").replace("spec.", "spectroscopy."), "```", ""])
+                out.extend(["```shiki", signature(item), "```", ""])
         out.extend(["## Re-exports" if locale else "## 再公開", ""])
         exports = {}
         for entry in api["reexports"]:

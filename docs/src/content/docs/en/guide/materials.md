@@ -85,3 +85,28 @@ Build an `xrd.PhaseSpec` from a `matlib.crystal.Structure`, diffraction settings
 `matlib.eis.log_freq_grid` produces an array of quantities in Hz. `compute_drt` estimates a nonnegative density over log relaxation time. Check sensitivity to smoothing and grid size. In `kramers_kronig_check`, `is_valid` means the mean absolute relative residual falls within the selected threshold.
 
 `matlib.xps.lookup_orbital_rsf` returns Scofield sensitivity factors relative to C 1s. Sources other than Mg Kα use the Al Kα table. Supply instrument-specific values with `QuantificationInput.rsf_override`. `quantify_atomic_percent` corrects for transmission and a power law in kinetic energy before normalization. Set the exponent to zero to omit the energy correction.
+
+## Electron diffraction and orientation
+
+Compare the angle between [100] and [010] with the angle between the normals to (100) and (010) in a hexagonal cell. The same indices give different angles in direct and reciprocal space.
+
+```shiki
+import matlib.crystal
+import matlib.tem
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cell = crystal.Lattice.hexagonal(3.0, 5.0)?
+  let a = (1, 0, 0)
+  let b = (0, 1, 0)
+  println(tem.interdirectional_angle_deg(cell, a, b)?.to_fixed(1).unwrap_or("?"))
+  println(tem.interplanar_angle_deg(cell, a, b)?.to_fixed(1).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+120.0
+60.0
+```
+
+`tem.simulate_saed(structure, (0, 0, 1), tem.SaedConfig.default())` computes selected-area diffraction along [001] at 200 kV. Reciprocal vectors are in Å⁻¹ without 2π, thickness is in Å, and the strongest spot has intensity 100. This kinematic model includes isotropic thermal motion and finite thickness. It omits multiple scattering. Use `matlib.tem.plot.saed` to plot spot positions.

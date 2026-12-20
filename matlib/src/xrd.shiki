@@ -2,7 +2,7 @@ import science
 import science.io
 import science.optimize
 import crystal
-pub import crystal.{structure_factor, reflections, DiffractionOptions, PatternPeak}
+pub import crystal.{FormFactorCoeffs, lookup_form_factor, structure_factor, reflections, DiffractionOptions, PatternPeak}
 import std.math
 
 pub enum Broadening { Gaussian, Lorentzian, VoigtApprox }

@@ -1,1 +1,151 @@
 pub import std.linalg.{Matrix, LuFactor, QrFactor, Eigen, from_flat, from_rows, zeros, identity, diagonal, lu, lu_solve, solve, det, inv, cholesky, solve_lower, solve_upper, cholesky_solve, qr, least_squares, jacobi_eigen, ComplexEigen, eigvals, eig, SvdFactor, SvdTolerance, rcond, atol, svd, pinv, pinv_with, rank, rank_with, cond, cond_with}
+import std.linalg as la
+import matrix as mat
+import complex
+
+/// Reuse a single LU factorization for all columns of b.
+pub fn solve_matrix(a: la.Matrix, b: la.Matrix) -> Result[la.Matrix, String] {
+  let f = la.lu(a)?
+  let mut cols: Array[Array[F64]] = []
+  for col in b.transpose()?.to_rows() { cols = cols.push(la.lu_solve(f, col)?) }
+  la.from_rows(cols)?.transpose()
+}
+
+/// Matrix exponential by scaling, a convergent Taylor series and squaring.
+pub fn expm(a: la.Matrix) -> Result[la.Matrix, String] {
+  if !a.is_square() {
+    return Err("square matrix required")
+  }
+  let mut scaled = a
+  let mut count = 0
+  while scaled.frobenius_norm() > 0.5 {
+    scaled = scaled.scale(0.5)?
+    count += 1
+  }
+  let mut sum = la.identity(a.row_count())?
+  let mut term = sum
+  for j in 1..=32 {
+    term = term.matmul(scaled)?.scale(1.0 / j.to_f64())?
+    sum = sum.add(term)?
+    if term.frobenius_norm() < F64.EPSILON { break }
+  }
+  for _ in 0..<count { sum = sum.matmul(sum)? }
+  Ok(sum)
+}
+pub fn polar(a: la.Matrix) -> Result[(la.Matrix, la.Matrix), String] {
+  let f = la.svd(a)?
+  let q = f.u.matmul(f.vt)?
+  let h = f.vt.transpose()?.matmul(la.diagonal(f.s)?)?.matmul(f.vt)?
+  Ok((q, h))
+}
+
+// A+iB acts on [x,y] by [[A,-B],[B,A]]. Use this isometry to reuse
+// the standard real solvers, preserving singular values in equal pairs.
+fn block(a: mat.ComplexMatrix) -> Result[la.Matrix, String] {
+  let re = a.raw_re()
+  let im = a.raw_im()
+  let m = a.rows()
+  let n = a.cols()
+  let mut entries: Array[F64] = []
+  for i in 0..<(2 * m) {
+    for j in 0..<(2 * n) {
+      let k = (i % m) * n + j % n
+      let v = if (i < m) == (j < n) { re[k] } else if i < m { -im[k] } else { im[k] }
+      entries = entries.push(v)
+    }
+  }
+  la.from_flat(2 * m, 2 * n, entries)
+}
+fn unblock(b: la.Matrix) -> Result[mat.ComplexMatrix, String] {
+  let m = b.row_count() / 2
+  let n = b.col_count() / 2
+  let a = b.to_flat()
+  let mut rows: Array[Array[Complex[F64]]] = []
+  for i in 0..<m {
+    let mut row: Array[Complex[F64]] = []
+    for j in 0..<n { row = row.push(Complex(a[2 * n * i + j], a[2 * n * (i + m) + j])) }
+    rows = rows.push(row)
+  }
+  mat.ComplexMatrix.from_rows(rows)
+}
+pub fn solve_complex_matrix(a: mat.ComplexMatrix, b: mat.ComplexMatrix) -> Result[mat.ComplexMatrix, String] {
+  unblock(solve_matrix(block(a)?, block(b)?)?)
+}
+pub fn solve_complex(a: mat.ComplexMatrix, b: Array[Complex[F64]]) -> Result[Array[Complex[F64]], String] {
+  if a.rows() != b.len() {
+    return Err("right-hand side length mismatch")
+  }
+  let mut rhs = b.iter().map(fn(z: Complex[F64]) { z.real() }).collect()
+  for z in b { rhs = rhs.push(z.imag()) }
+  let x = la.solve(block(a)?, rhs)?
+  Ok((0..<b.len()).map(fn(i: Int) { Complex(x[i], x[i + b.len()]) }).collect())
+}
+pub fn inv_complex(a: mat.ComplexMatrix) -> Result[mat.ComplexMatrix, String] { unblock(la.inv(block(a)?)?) }
+pub fn pinv_complex(a: mat.ComplexMatrix, rcond: F64) -> Result[mat.ComplexMatrix, String] {
+  unblock(la.pinv_with(block(a)?, la.rcond(rcond)?)?)
+}
+pub fn lstsq_complex(a: mat.ComplexMatrix, b: Array[Complex[F64]], rcond: F64) -> Result[Array[Complex[F64]], String] {
+  pinv_complex(a, rcond)?.mat_vec(b)
+}
+pub fn polar_complex(a: mat.ComplexMatrix) -> Result[(mat.ComplexMatrix, mat.ComplexMatrix), String] {
+  let (q, h) = polar(block(a)?)?
+  Ok((unblock(q)?, unblock(h)?))
+}
+
+pub fn cholesky_complex(a: mat.ComplexMatrix) -> Result[mat.ComplexMatrix, String] {
+  if !a.is_hermitian(1.0e-12 * a.frobenius_norm()) {
+    return Err("expected Hermitian matrix")
+  }
+  let n = a.rows()
+  let mut rows: Array[Array[Complex[F64]]] = []
+  for i in 0..<n {
+    let mut r = (0..<n).map(fn(k: Int) { complex.zero() }).collect()
+    for j in 0..=i {
+      let mut z = a.get(i, j).unwrap()
+      for k in 0..<j {
+        let other = if j == i { r[k] } else { rows[j][k] }
+        z = z - r[k] * other.conj()
+      }
+      if i == j {
+        if z.real() <= 0.0 {
+          return Err("not positive definite")
+        }
+        r[j] = Complex(z.real().sqrt(), 0.0)
+      } else { r[j] = z / rows[j][j] }
+    }
+    rows = rows.push(r)
+  }
+  mat.ComplexMatrix.from_rows(rows)
+}
+pub fn det_complex(a: mat.ComplexMatrix) -> Result[Complex[F64], String] {
+  let n = a.rows()
+  if n != a.cols() {
+    return Err("expected square matrix")
+  }
+  let mut rows = (0..<n).map(fn(i: Int) { (0..<n).map(fn(j: Int) { a.get(i, j).unwrap() }).collect() }).collect()
+  let mut product = complex.one()
+  for k in 0..<n {
+    let mut pivot = k
+    for i in (k + 1)..<n { if rows[i][k].abs() > rows[pivot][k].abs() { pivot = i } }
+    if rows[pivot][k].abs() == 0.0 {
+      return Ok(complex.zero())
+    }
+    if pivot != k {
+      let old = rows[k]
+      rows[k] = rows[pivot]
+      rows[pivot] = old
+      product = complex.scale(product, -1.0)
+    }
+    product = product * rows[k][k]
+    for i in (k + 1)..<n {
+      let mut r = rows[i]
+      let ratio = r[k] / rows[k][k]
+      for j in (k + 1)..<n { r[j] = r[j] - ratio * rows[k][j] }
+      rows[i] = r
+    }
+  }
+  if !product.is_finite() {
+    return Err("determinant overflow")
+  }
+  Ok(product)
+}

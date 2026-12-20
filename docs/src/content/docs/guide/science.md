@@ -66,3 +66,26 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```text
 0.666667
 ```
+
+## 勾配と測定誤差
+
+式の逆方向自動微分を使い、2 変数の関数の偏微分を入力順に求めます。
+
+```shiki
+import science.autodiff as ad
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let f = fn(x: Array[F64]) { x[0] * x[0] * x[1] + x[1] * x[1] }
+  let (_, gradient) = ad.reverse_gradient(f, [2.0, 3.0])?
+  println(gradient[0].to_fixed(1).unwrap_or("?"))
+  println(gradient[1].to_fixed(1).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+12.0
+10.0
+```
+
+`ad.hessian` は二階偏微分を行列で返します。測定値に相関があるときは、同じ関数と入力に共分散行列を添えて `science.uncertainty.propagate_correlated` に渡すと、一次近似で標準不確かさを求められます。
