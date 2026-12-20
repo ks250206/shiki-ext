@@ -1,0 +1,86 @@
+// Complex[F64] keeps native arithmetic, conjugation, norm and argument.
+import numeric
+import std.math
+
+pub fn zero() -> Complex[F64] { Complex(0.0, 0.0) }
+pub fn one() -> Complex[F64] { Complex(1.0, 0.0) }
+pub fn i() -> Complex[F64] { Complex(0.0, 1.0) }
+pub fn from_real(x: F64) -> Complex[F64] { Complex(x, 0.0) }
+pub fn from_imag(y: F64) -> Complex[F64] { Complex(0.0, y) }
+pub fn from_polar(r: F64, theta: F64) -> Complex[F64] { Complex(r * theta.cos(), r * theta.sin()) }
+pub fn to_polar(z: Complex[F64]) -> (F64, F64) { (z.abs(), z.arg()) }
+pub fn norm_sq(z: Complex[F64]) -> F64 { z.real() * z.real() + z.imag() * z.imag() }
+pub fn scale(z: Complex[F64], a: F64) -> Complex[F64] { Complex(a * z.real(), a * z.imag()) }
+pub fn inv(z: Complex[F64]) -> Complex[F64] { one() / z }
+
+pub fn approx_eq(a: Complex[F64], b: Complex[F64], rtol: F64, atol: F64) -> Bool {
+  numeric.approx_eq(a.real(), b.real(), rtol, atol) && numeric.approx_eq(a.imag(), b.imag(), rtol, atol)
+}
+
+/// Principal square root, avoiding cancellation and overflow in |z| + |x|.
+pub fn sqrt(z: Complex[F64]) -> Complex[F64] {
+  let x = z.real()
+  let y = z.imag()
+  let s = x.abs().max(y.abs())
+  if s == 0.0 {
+    return zero()
+  }
+  let a = x.abs() / s
+  let u = s.sqrt() * (0.5 * (a.hypot(y / s) + a)).sqrt()
+  if x >= 0.0 { Complex(u, y / (2.0 * u)) } else {
+    Complex(y.abs() / (2.0 * u), if y < 0.0 { -u } else { u })
+  }
+}
+
+pub fn exp(z: Complex[F64]) -> Complex[F64] { from_polar(z.real().exp(), z.imag()) }
+pub fn ln(z: Complex[F64]) -> Complex[F64] { Complex(z.abs().ln(), z.arg()) }
+pub fn pow(z: Complex[F64], exponent: Complex[F64]) -> Complex[F64] {
+  if exponent.abs() == 0.0 {
+    return one()
+  }
+  if z.abs() == 0.0 {
+    return zero()
+  }
+  exp(exponent * ln(z))
+}
+pub fn pow_real(z: Complex[F64], exponent: F64) -> Complex[F64] {
+  from_polar(z.abs().pow(exponent), z.arg() * exponent)
+}
+
+pub fn sin(z: Complex[F64]) -> Complex[F64] {
+  Complex(z.real().sin() * z.imag().cosh(), z.real().cos() * z.imag().sinh())
+}
+pub fn cos(z: Complex[F64]) -> Complex[F64] {
+  Complex(z.real().cos() * z.imag().cosh(), -z.real().sin() * z.imag().sinh())
+}
+pub fn tan(z: Complex[F64]) -> Complex[F64] {
+  if z.imag().abs() > 20.0 {
+    return from_imag(numeric.sign(z.imag()))
+  }
+  sin(z) / cos(z)
+}
+pub fn sinh(z: Complex[F64]) -> Complex[F64] { sin(i() * z) * from_imag(-1.0) }
+pub fn cosh(z: Complex[F64]) -> Complex[F64] { cos(i() * z) }
+pub fn tanh(z: Complex[F64]) -> Complex[F64] { tan(i() * z) * from_imag(-1.0) }
+
+pub fn asin(z: Complex[F64]) -> Complex[F64] {
+  let x = z.real().abs()
+  let y = z.imag().abs()
+  let r = (x + 1.0).hypot(y)
+  let s = (x - 1.0).hypot(y)
+  let a = (0.5 * r + 0.5 * s).max(1.0)
+  let angle = if a > 1.0e8 { z.real().atan2(y) } else { (z.real() / a).max(-1.0).min(1.0).asin() }
+  let magnitude = if a > 1.0e8 { a.ln() + math.ln2() } else {
+    let d = if x < 1.0 {
+      0.5 * (y * y / (r + (1.0 + x)) + y * y / (s + (1.0 - x)))
+    } else { 0.5 * (x - 1.0 + s + y * y / (r + x + 1.0)) }
+    math.ln_1p(d + (d * (a + 1.0)).sqrt()).unwrap_or(a.ln())
+  }
+  Complex(angle, if z.imag() < 0.0 { -magnitude } else { magnitude })
+}
+
+pub fn acos(z: Complex[F64]) -> Complex[F64] { from_real(0.5 * math.pi()) - asin(z) }
+pub fn atan(z: Complex[F64]) -> Complex[F64] {
+  let iz = i() * z
+  from_imag(0.5) * ln((one() - iz) / (one() + iz))
+}

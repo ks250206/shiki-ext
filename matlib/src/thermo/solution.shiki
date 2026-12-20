@@ -1,0 +1,133 @@
+import std.constants
+import std.math
+import science.spatial
+
+pub fn ideal_mixing_gibbs_j_mol(x: F64, t: F64) -> Result[F64, String] {
+  if !(t.is_finite() && t > 0.0 && x >= 0.0 && x <= 1.0) {
+    return Err("expected a mole fraction and a positive temperature")
+  }
+  if x == 0.0 || x == 1.0 {
+    return Ok(0.0)
+  }
+  Ok(constants.R().value() * t * (x * x.ln() + (1.0 - x) * math.ln_1p(-x)?))
+}
+pub fn regular_solution_critical_temp_k(omega: F64) -> Result[F64, String] {
+  if !(omega > 0.0 && omega.is_finite()) {
+    return Err("expected a positive interaction energy")
+  }
+  Ok(omega / (2.0 * constants.R().value()))
+}
+
+pub struct MiscibilityGap {
+  pub temp_k: F64,
+  pub binodal_x1: F64, pub binodal_x2: F64,
+  pub spinodal_x1: F64, pub spinodal_x2: F64,
+}
+pub struct RedlichKisterModel {
+  l0: Array[F64],
+  l1: Array[F64],
+}
+impl RedlichKisterModel {
+  pub fn new(l0: Array[F64], l1: Array[F64]) -> Result[Self, String] {
+    let mut base = l0
+    let mut slope = l1
+    while base.len() < slope.len() { base = base.push(0.0) }
+    while slope.len() < base.len() { slope = slope.push(0.0) }
+    for i in 0..<base.len() {
+      if !base[i].is_finite() || !slope[i].is_finite() {
+        return Err("non-finite interaction")
+      }
+    }
+    Ok(RedlichKisterModel { l0: base, l1: slope })
+  }
+  pub fn regular(omega: F64) -> Result[Self, String] { Self.new([omega], []) }
+  // Horner recursion for the excess polynomial and its first two derivatives.
+  fn excess(self: Self, x: F64, t: F64) -> (F64, F64, F64) {
+    let z = 2.0 * x - 1.0
+    let mut p = 0.0
+    let mut d = 0.0
+    let mut dd = 0.0
+    for j in 0..<self.l0.len() {
+      let i = self.l0.len() - 1 - j
+      dd = z * dd + 4.0 * d
+      d = z * d + 2.0 * p
+      p = z * p + self.l0[i] + t * self.l1[i]
+    }
+    let a = x * (1.0 - x)
+    (a * p, a * d - z * p, a * dd - 2.0 * z * d - 2.0 * p)
+  }
+  pub fn excess_gibbs_j_mol(self: Self, x: F64, t: F64) -> F64 {
+    let (g, _, _) = self.excess(x, t)
+    g
+  }
+  pub fn mixing_gibbs_j_mol(self: Self, x: F64, t: F64) -> Result[F64, String] {
+    Ok(ideal_mixing_gibbs_j_mol(x, t)? + self.excess_gibbs_j_mol(x, t))
+  }
+  fn slope(self: Self, x: F64, t: F64) -> F64 {
+    let (_, d, _) = self.excess(x, t)
+    constants.R().value() * t * (x / (1.0 - x)).ln() + d
+  }
+  pub fn d2g_dx2_j_mol(self: Self, x: F64, t: F64) -> Result[F64, String] {
+    if !(x > 0.0 && x < 1.0 && t > 0.0 && t.is_finite()) {
+      return Err("expected an interior mole fraction and a positive temperature")
+    }
+    let (_, _, dd) = self.excess(x, t)
+    Ok(constants.R().value() * t / (x * (1.0 - x)) + dd)
+  }
+  fn spinodal(self: Self, t: F64, outside: F64, inside: F64) -> Result[F64, String] {
+    let mut a = outside
+    let mut b = inside
+    for _ in 0..<55 {
+      let x = (a + b) / 2.0
+      if x == a || x == b { break }
+      if self.d2g_dx2_j_mol(x, t)? < 0.0 { b = x } else { a = x }
+    }
+    Ok((a + b) / 2.0)
+  }
+  /// Select the widest tie line on a 512-interval grid, then refine its
+  /// common tangent. Gaps narrower than the initial mesh may be missed.
+  pub fn find_miscibility_gap(self: Self, t: F64) -> Result[Option[MiscibilityGap], String] {
+    let x = math.linspace(0.0, 1.0, 513)?
+    let mut g: Array[F64] = []
+    for v in x { g = g.push(self.mixing_gibbs_j_mol(v, t)?) }
+    let hull = spatial.lower_hull(x, g)?
+    let mut left = 0
+    let mut right = 1
+    for i in 1..<hull.len() {
+      if hull[i] - hull[i - 1] > right - left {
+        left = hull[i - 1]
+        right = hull[i]
+      }
+    }
+    if right - left < 2 {
+      return Ok(None)
+    }
+    let mut lo = right
+    let mut hi = left
+    for i in 1..<512 {
+      if i >= left && i <= right && self.d2g_dx2_j_mol(x[i], t)? < 0.0 {
+        if i < lo { lo = i }
+        if i > hi { hi = i }
+      }
+    }
+    if hi < lo {
+      return Ok(None)
+    }
+    let s1 = self.spinodal(t, x[lo - 1], x[lo])?
+    let s2 = self.spinodal(t, x[hi + 1], x[hi])?
+    let mut a = x[left].min(0.95 * s1).max(1.0e-15)
+    let mut b = x[right].max(s2 + 0.05 * (1.0 - s2)).min(1.0 - 1.0e-15)
+    for _ in 0..<100 {
+      let m = (self.mixing_gibbs_j_mol(b, t)? - self.mixing_gibbs_j_mol(a, t)?) / (b - a)
+      let da = (self.slope(a, t) - m) / self.d2g_dx2_j_mol(a, t)?
+      let db = (self.slope(b, t) - m) / self.d2g_dx2_j_mol(b, t)?
+      if da.abs().max(db.abs()) < 1.0e-13 {
+        return Ok(Some(MiscibilityGap { temp_k: t, binodal_x1: a, binodal_x2: b, spinodal_x1: s1, spinodal_x2: s2 }))
+      }
+      a = (a - da).max(a * 0.5).min((s1 + a) * 0.5)
+      b = (b - db).min((1.0 + b) * 0.5).max((s2 + b) * 0.5)
+      if a <= 0.0 || b >= 1.0 { break }
+    }
+    Err("common tangent did not converge")
+  }
+}

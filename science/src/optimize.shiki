@@ -1,0 +1,3 @@
+pub import std.optimize.{RootOptions, default_root_options, RootResult, MinimizeOptions, default_minimize_options, OptResult, DeOptions, default_de_options, SimplexSolution, bisect, brent, newton, bfgs, nelder_mead, differential_evolution, simplex_eq, simplex, LbfgsbOptions, default_lbfgsb_options, ConstrainedOptions, default_constrained_options, ConstrainedResult, lbfgsb, lbfgsb_with_grad, minimize_constrained, minimize_constrained_with_grad}
+pub import std.numeric.{FitOptions, CurveFit, fit_options, curve_fit, fit_options_bounded, curve_fit_bounded, curve_fit_with}
+pub import least_squares.{nnls, NnlsResult, Parameter, LeastSquaresResult, levenberg_marquardt}

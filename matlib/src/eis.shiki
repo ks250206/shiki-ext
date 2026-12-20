@@ -1,0 +1,705 @@
+// Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
+import std.math
+import science.complex as cx
+import science.optimize
+import science.matrix
+import std.linalg
+
+pub struct Row { pub frequency_hz: F64, pub real_ohm: F64, pub imag_ohm: F64 }
+
+pub struct Point {
+  pub frequency_hz: F64,
+  pub real_ohm: F64,
+  pub imag_ohm: F64,
+  pub nyquist_y_ohm: F64,
+  pub magnitude_ohm: F64,
+  pub phase_deg: F64,
+}
+
+pub struct Fit {
+  pub series_ohm: F64,
+  pub parallel_ohm: F64,
+  pub capacitance_f: F64,
+  pub peak_hz: F64,
+  pub rms_ohm: F64,
+}
+
+pub struct Spectrum { pub points: Array[Point], pub fit: Option[Fit] }
+
+fn measured(r: Row) -> Complex[Quantity[F64, Ohm]] {
+  Complex(Quantity[F64, Ohm](r.real_ohm), Quantity[F64, Ohm](r.imag_ohm))
+}
+
+fn plot_point(r: Row) -> Point {
+  let z = measured(r)
+  Point {
+    frequency_hz: r.frequency_hz,
+    real_ohm: z.real().value(),
+    imag_ohm: z.imag().value(),
+    nyquist_y_ohm: -z.imag().value(),
+    magnitude_ohm: z.abs().value(),
+    phase_deg: z.arg() * (180.0 / 3.141592653589793),
+  }
+}
+
+// For Rs + Rp / (1 + j f/fp), real = Rs + fp * (-imag/f).
+// Fit that line by centered least squares, then estimate Rp by averaging.
+pub fn fit_rc(rows: Array[Row]) -> Result[Fit, String] {
+  if rows.len() < 3 {
+    return Err("RC fit requires at least three frequencies")
+  }
+  validate(rows)?
+  fit_validated(rows)
+}
+
+fn fit_validated(rows: Array[Row]) -> Result[Fit, String] {
+  let n = rows.len().to_f64()
+  let mut sum_x = 0.0
+  let mut sum_u = 0.0
+  for r in rows {
+    sum_x = sum_x + r.real_ohm
+    sum_u = sum_u - r.imag_ohm / r.frequency_hz
+  }
+  let x = sum_x / n
+  let u = sum_u / n
+  let mut cov = 0.0
+  let mut variance = 0.0
+  for r in rows {
+    let du = -r.imag_ohm / r.frequency_hz - u
+    cov = cov + (r.real_ohm - x) * du
+    variance = variance + du * du
+  }
+  if !variance.is_finite() || variance <= 0.0 {
+    return Err("degenerate RC spectrum")
+  }
+  let peak = cov / variance
+  if !peak.is_finite() || peak <= 0.0 {
+    return Err("invalid RC peak frequency")
+  }
+  // An ideal parallel RC has zero intercept. Subtracting two almost equal
+  // terms can put the fitted value a few ulps below zero.
+  let intercept = x - peak * u
+  if !intercept.is_finite() || intercept < -16.0 * F64.EPSILON * x.abs() {
+    return Err("invalid series resistance")
+  }
+  let series = if intercept < 0.0 { 0.0 } else { intercept }
+  let mut sum_r = 0.0
+  for r in rows {
+    sum_r = sum_r + (r.real_ohm - series - r.imag_ohm * (r.frequency_hz / peak))
+  }
+  let rp = Quantity[F64, Ohm](sum_r / n)
+  if !rp.is_finite() || rp.value() <= 0.0 {
+    return Err("invalid parallel resistance")
+  }
+  let f = Quantity[F64, Hz](peak)
+  let tau: Quantity[F64, Second] = Quantity[F64, One](1.0) / (6.283185307179586 * f)
+  let c: Quantity[F64, Farad] = tau / rp
+  if !c.is_finite() || c.value() <= 0.0 {
+    return Err("invalid capacitance")
+  }
+  let offset = Complex(Quantity[F64, Ohm](series), Quantity[F64, Ohm](0.0))
+  let mut error = 0.0
+  for r in rows {
+    let model = offset + rp / Complex(1.0, r.frequency_hz / peak)
+    let delta = (measured(r) - model).abs().value()
+    error = error + delta * delta
+  }
+  let rms = (error / n).sqrt()
+  if !rms.is_finite() {
+    return Err("non-finite model residual")
+  }
+  Ok(Fit { series_ohm: series, parallel_ohm: rp.value(), capacitance_f: c.value(), peak_hz: peak, rms_ohm: rms })
+}
+
+fn validate(rows: Array[Row]) -> Result[Unit, String] {
+  if rows.is_empty() {
+    return Err("empty spectrum")
+  }
+  let mut previous = 0.0
+  let mut increasing = false
+  for i in 0..<rows.len() {
+    let r = rows[i]
+    let f = r.frequency_hz
+    if !f.is_finite() || f <= 0.0 {
+      return Err("CSV record " + (i + 2).to_string() + ": frequency must be positive")
+    }
+    if i == 1 { increasing = f > previous }
+    if i > 0 && (f == previous || (f > previous) != increasing) {
+      return Err("CSV record " + (i + 2).to_string() + ": expected strictly monotonic frequencies")
+    }
+    let norm = measured(r).abs()
+    if !norm.is_finite() || norm.value() == 0.0 {
+      return Err("CSV record " + (i + 2).to_string() + ": expected finite nonzero magnitude")
+    }
+    previous = f
+  }
+  Ok(())
+}
+
+pub fn point(row: Row) -> Result[Point, String] {
+  validate([row])?
+  Ok(plot_point(row))
+}
+
+pub fn analyze(text: String, estimate: Bool) -> Result[Spectrum, String] {
+  let rows: Array[Row] = Csv.decode(text)?
+  validate(rows)?
+  if estimate && rows.len() < 3 {
+    return Err("RC fit requires at least three frequencies")
+  }
+  let fit = if estimate { Some(fit_validated(rows)?) } else { None }
+  Ok(Spectrum { points: rows.iter().map(plot_point).collect(), fit: fit })
+}
+
+pub fn report(text: String, estimate: Bool) -> Result[String, String] {
+  Json.encode(analyze(text, estimate)?)
+}
+
+// Q and sigma are referenced to an angular frequency of 1 rad/s.
+// Q is the magnitude of admittance there. Sigma is Re(Z) there.
+pub enum Circuit {
+  R(Quantity[F64, Ohm]),
+  C(Quantity[F64, Farad]),
+  L(Quantity[F64, Henry]),
+  Cpe(Quantity[F64, Siemens], Quantity[F64, One]),
+  Warburg(Quantity[F64, Ohm]),
+  WarburgFiniteShort(Quantity[F64, Ohm], Quantity[F64, Second]),
+  WarburgFiniteOpen(Quantity[F64, Ohm], Quantity[F64, Second]),
+  Series(Circuit, Circuit),
+  Parallel(Circuit, Circuit),
+}
+
+pub enum Weighting {
+  Uniform,
+  Modulus,
+  Coefficients(Array[F64]),
+}
+
+pub struct Estimate {
+  pub parameters: Circuit,
+  pub standard_errors: Circuit,
+  pub residuals: Array[Complex[Quantity[F64, Ohm]]],
+  pub rms: Quantity[F64, Ohm],
+  pub iterations: Int,
+}
+
+// Postfix traversal keeps each independently fitted element in source order.
+struct Plan { ops: Array[Int], values: Array[F64] }
+
+fn join(a: Circuit, b: Circuit, op: Int) -> Result[Plan, String] {
+  let left = plan(a)?
+  let right = plan(b)?
+  if left.values.len() + right.values.len() > 16 {
+    return Err("expected at most 16 circuit parameters")
+  }
+  let mut ops = left.ops
+  let mut values = left.values
+  for code in right.ops { ops = ops.push(code) }
+  for x in right.values { values = values.push(x) }
+  Ok(Plan { ops: ops.push(op), values: values })
+}
+
+fn plan(circuit: Circuit) -> Result[Plan, String] {
+  match circuit {
+    R(r) => Ok(Plan { ops: [0], values: [r.value()] }),
+    C(c) => Ok(Plan { ops: [1], values: [c.value()] }),
+    L(l) => Ok(Plan { ops: [2], values: [l.value()] }),
+    Cpe(q, alpha) => Ok(Plan { ops: [3], values: [q.value(), alpha.value()] }),
+    Warburg(w) => Ok(Plan { ops: [4], values: [w.value()] }),
+    WarburgFiniteShort(r, t) => Ok(Plan { ops: [7], values: [r.value(), t.value()] }),
+    WarburgFiniteOpen(r, t) => Ok(Plan { ops: [8], values: [r.value(), t.value()] }),
+    Series(a, b) => join(a, b, 5),
+    Parallel(a, b) => join(a, b, 6),
+  }
+}
+
+// Restore the original topology and units for estimates and standard errors.
+fn restore(circuit: Circuit, values: Array[F64], i: Int) -> (Circuit, Int) {
+  match circuit {
+    R(_) => (R(Quantity[F64, Ohm](values[i])), i + 1),
+    C(_) => (C(Quantity[F64, Farad](values[i])), i + 1),
+    L(_) => (L(Quantity[F64, Henry](values[i])), i + 1),
+    Cpe(_, _) => (Cpe(Quantity[F64, Siemens](values[i]), Quantity[F64, One](values[i + 1])), i + 2),
+    Warburg(_) => (Warburg(Quantity[F64, Ohm](values[i])), i + 1),
+    WarburgFiniteShort(_, _) => (WarburgFiniteShort(Quantity[F64, Ohm](values[i]), Quantity[F64, Second](values[i + 1])), i + 2),
+    WarburgFiniteOpen(_, _) => (WarburgFiniteOpen(Quantity[F64, Ohm](values[i]), Quantity[F64, Second](values[i + 1])), i + 2),
+    Series(a, b) => {
+      let (left, j) = restore(a, values, i)
+      let (right, k) = restore(b, values, j)
+      (Series(left, right), k)
+    },
+    Parallel(a, b) => {
+      let (left, j) = restore(a, values, i)
+      let (right, k) = restore(b, values, j)
+      (Parallel(left, right), k)
+    },
+  }
+}
+
+// Sensitivities are with respect to log(value), except for the CPE exponent.
+struct Response {
+  z: Complex[F64],
+  derivatives: Array[Complex[F64]],
+}
+
+fn response(p: Plan, hz: F64) -> Result[Response, String] {
+  let omega = math.tau() * hz
+  if !omega.is_finite() || omega <= 0.0 {
+    return Err("expected positive finite frequency")
+  }
+  let mut stack: Array[Response] = []
+  let mut depth = 0
+  let mut index = 0
+  for op in p.ops {
+    let mut z = Complex(0.0, 0.0)
+    let mut dz: Array[Complex[F64]] = []
+    if op >= 7 {
+      let r = p.values[index]
+      let tau = p.values[index + 1]
+      if !(r > 0.0 && tau > 0.0 && r.is_finite() && (omega * tau).is_finite()) {
+        return Err("invalid diffusion resistance or time")
+      }
+      let u = (0.5 * omega * tau).sqrt()
+      let w = Complex(u, u)
+      let t = if u > 20.0 { cx.one() } else { cx.tanh(w) }
+      let f = if op == 7 { t } else { cx.inv(t) }
+      z = cx.scale(f / w, r)
+      let slope = cx.scale(cx.scale(cx.one() - f * f, r) - z, 0.5)
+      dz = [z, slope]
+      index += 2
+    } else if op <= 4 {
+      let v = p.values[index]
+      if !v.is_finite() || v <= 0.0 {
+        return Err("expected finite positive circuit parameters")
+      }
+      index += 1
+      if op == 0 { z = Complex(v, 0.0) }
+      if op == 1 { z = Complex(0.0, -1.0 / v / omega) }
+      if op == 2 { z = Complex(0.0, omega * v) }
+      if op == 3 {
+        let alpha = p.values[index]
+        if !(alpha > 0.0 && alpha <= 1.0) {
+          return Err("expected CPE exponent in (0,1]")
+        }
+        let angle = -alpha * math.pi() / 2.0
+        let magnitude = (-v.ln() - alpha * omega.ln()).exp()
+        z = Complex(magnitude * angle.cos(), magnitude * angle.sin())
+        index += 1
+      }
+      if op == 4 { z = Complex(v / omega.sqrt(), -v / omega.sqrt()) }
+      let derivative = if op == 1 || op == 3 { Complex(-z.real(), -z.imag()) } else { z }
+      dz = dz.push(derivative)
+      if op == 3 { dz = dz.push(z * Complex(-omega.ln(), -math.pi() / 2.0)) }
+    } else {
+      let a = stack[depth - 2]
+      let b = stack[depth - 1]
+      depth -= 2
+      let sum = a.z + b.z
+      if op == 5 {
+        z = sum
+        dz = a.derivatives
+        for v in b.derivatives { dz = dz.push(v) }
+      } else {
+        if sum.abs() == 0.0 {
+          return Err("singular parallel circuit")
+        }
+        let left = b.z / sum
+        let right = a.z / sum
+        z = a.z * left
+        for v in a.derivatives { dz = dz.push(left * left * v) }
+        for v in b.derivatives { dz = dz.push(right * right * v) }
+      }
+    }
+    if !z.is_finite() {
+      return Err("non-finite impedance")
+    }
+    let entry = Response { z: z, derivatives: dz }
+    if depth == stack.len() { stack = stack.push(entry) } else { stack[depth] = entry }
+    depth += 1
+  }
+  Ok(stack[0])
+}
+
+pub fn impedance(circuit: Circuit, frequency: Quantity[F64, Hz]) -> Result[Complex[Quantity[F64, Ohm]], String] {
+  let z = response(plan(circuit)?, frequency.value())?.z
+  Ok(Complex(Quantity[F64, Ohm](z.real()), Quantity[F64, Ohm](z.imag())))
+}
+
+struct Normal {
+  cost: F64,
+  rms: F64,
+  residuals: Array[Complex[Quantity[F64, Ohm]]],
+  scale: Array[F64],
+  matrix: Array[F64],
+  rhs: Array[F64],
+}
+
+fn inner(a: Complex[F64], b: Complex[F64]) -> F64 {
+  a.real() * b.real() + a.imag() * b.imag()
+}
+
+fn normal(p: Plan, rows: Array[Row], weights: Array[F64]) -> Result[Normal, String] {
+  let n = p.values.len()
+  let mut a = (0..<(n * n)).map(fn(i: Int) { 0.0 }).collect()
+  let mut b = (0..<n).map(fn(i: Int) { 0.0 }).collect()
+  let mut residuals: Array[Complex[Quantity[F64, Ohm]]] = []
+  let mut cost = 0.0
+  let mut sum = 0.0
+  for k in 0..<rows.len() {
+    let row = rows[k]
+    let out = response(p, row.frequency_hz)?
+    let diff = Complex(row.real_ohm, row.imag_ohm) - out.z
+    residuals = residuals.push(Complex(Quantity[F64, Ohm](diff.real()), Quantity[F64, Ohm](diff.imag())))
+    sum += inner(diff, diff)
+    cost += weights[k] * inner(diff, diff)
+    for i in 0..<n {
+      let d = out.derivatives[i]
+      b[i] = b[i] + weights[k] * inner(diff, d)
+      for j in 0..<(i + 1) {
+        let value = a[i * n + j] + weights[k] * inner(d, out.derivatives[j])
+        a[i * n + j] = value
+        a[j * n + i] = value
+      }
+    }
+  }
+  if !cost.is_finite() || !sum.is_finite() {
+    return Err("residual overflow")
+  }
+  let mut scale: Array[F64] = []
+  for i in 0..<n {
+    let s = a[i * n + i].sqrt()
+    if !s.is_finite() || s <= 0.0 {
+      return Err("unidentifiable parameter")
+    }
+    scale = scale.push(s)
+    b[i] = b[i] / s
+  }
+  for i in 0..<n {
+    for j in 0..<n {
+      a[i * n + j] = a[i * n + j] / scale[i] / scale[j]
+    }
+  }
+  Ok(Normal { cost: cost, rms: (sum / rows.len().to_f64()).sqrt(), residuals: residuals, scale: scale, matrix: a, rhs: b })
+}
+
+pub fn fit(initial: Circuit, rows: Array[Row], weighting: Weighting) -> Result[Estimate, String] {
+  validate(rows)?
+  let mut p = plan(initial)?
+  let n = p.values.len()
+  if rows.len() > 4096 || 2 * rows.len() <= n {
+    return Err("invalid number of impedance measurements")
+  }
+  let weights = match weighting {
+    Uniform => rows.iter().map(fn(r: Row) { 1.0 }).collect(),
+    Modulus => rows.iter().map(fn(r: Row) {
+      let m = measured(r).abs().value()
+      1.0 / (m * m)
+    }).collect(),
+    Coefficients(w) => w,
+  }
+  if weights.len() != rows.len() {
+    return Err("expected one weight per measurement")
+  }
+  let mut power = 0.0
+  for i in 0..<rows.len() {
+    if !weights[i].is_finite() || weights[i] <= 0.0 {
+      return Err("expected finite positive weights")
+    }
+    let m = measured(rows[i]).abs().value()
+    power += weights[i] * m * m
+  }
+  if !power.is_finite() || power <= 0.0 {
+    return Err("invalid signal power")
+  }
+  let mut exponent: Array[Bool] = []
+  for op in p.ops {
+    if op >= 7 { exponent = exponent.push(false).push(false) }
+    if op <= 4 { exponent = exponent.push(false) }
+    if op == 3 { exponent = exponent.push(true) }
+  }
+  let mut state = normal(p, rows, weights)?
+  let mut damping = 0.001
+  for step in 0..<100 {
+    let mut grad = 0.0
+    for g in state.rhs { grad = grad.max(g.abs()) }
+    if state.cost <= power * 1.0e-24 || grad <= state.cost.sqrt() * 1.0e-9 {
+      let covariance = linalg.inv(linalg.from_flat(n, n, state.matrix)?)?.to_flat()
+      let variance = state.cost / (2 * rows.len() - n).to_f64()
+      let mut errors: Array[F64] = []
+      for i in 0..<n {
+        let derivative = if exponent[i] { 1.0 } else { p.values[i] }
+        let error = derivative / state.scale[i] * (variance * covariance[i * n + i]).sqrt()
+        if !error.is_finite() {
+          return Err("invalid parameter uncertainty")
+        }
+        errors = errors.push(error)
+      }
+      return Ok(Estimate {
+        parameters: restore(initial, p.values, 0).0,
+        standard_errors: restore(initial, errors, 0).0,
+        residuals: state.residuals,
+        rms: Quantity[F64, Ohm](state.rms),
+        iterations: step,
+      })
+    }
+    let mut matrix = state.matrix
+    for i in 0..<n { matrix[i * n + i] = matrix[i * n + i] + damping }
+    let delta = linalg.solve(linalg.from_flat(n, n, matrix)?, state.rhs)?
+    let mut candidate = p.values
+    for i in 0..<n {
+      let d = delta[i] / state.scale[i]
+      candidate[i] = if exponent[i] { candidate[i] + d } else { candidate[i] * d.exp() }
+    }
+    let trial = Plan { ops: p.ops, values: candidate }
+    let mut accepted = false
+    match normal(trial, rows, weights) {
+      Ok(next) => {
+        if next.cost < state.cost {
+          p = trial
+          state = next
+          accepted = true
+        }
+      },
+      Err(_) => (),
+    }
+    damping = if accepted { (damping / 3.0).max(1.0e-15) } else { damping * 10.0 }
+  }
+  Err("impedance fit did not converge")
+}
+
+impl Circuit {
+  pub fn impedance(self: Self, frequency: Quantity[F64, Hz]) -> Result[Complex[Quantity[F64, Ohm]], String] {
+    impedance(self, frequency)
+  }
+
+  pub fn fit(self: Self, rows: Array[Row], weighting: Weighting) -> Result[Estimate, String] {
+    fit(self, rows, weighting)
+  }
+}
+
+/// Evaluate a matlib circuit at two or more frequencies in input order.
+pub fn simulate(circuit: Circuit, frequencies: Array[Quantity[F64, Hz]]) -> Result[Spectrum, String] {
+  if frequencies.len() < 2 {
+    return Err("expected at least two frequencies")
+  }
+  let mut points: Array[Point] = []
+  for f in frequencies {
+    let z = impedance(circuit, f)?
+    let row = Row { frequency_hz: f.value(), real_ohm: z.real().value(), imag_ohm: z.imag().value() }
+    points = points.push(point(row)?)
+  }
+  Ok(Spectrum { points: points, fit: None })
+}
+
+pub fn complex_phase_deg(z: Complex[F64]) -> F64 { math.rad_to_deg(z.arg()) }
+
+/// Return typed frequencies in increasing order.
+pub fn log_freq_grid(low: F64, high: F64, count: Int) -> Result[Array[Quantity[F64, Hz]], String] {
+  if !(low > 0.0 && high > low && high.is_finite() && count >= 2) {
+    return Err("invalid frequency limits")
+  }
+  Ok(math.linspace(low.ln(), high.ln(), count)?.iter().map(fn(t: F64) { Quantity[F64, Hz](t.exp()) }).collect())
+}
+
+impl Spectrum {
+  pub fn new(hz: Array[F64], re: Array[F64], im: Array[F64]) -> Result[Self, String] {
+    if hz.len() < 2 || hz.len() != re.len() || hz.len() != im.len() {
+      return Err("invalid spectrum dimensions")
+    }
+    let rows = (0..<hz.len()).map(fn(i: Int) { Row { frequency_hz: hz[i], real_ohm: re[i], imag_ohm: im[i] } }).collect()
+    validate(rows)?
+    Ok(Spectrum { points: rows.iter().map(plot_point).collect(), fit: None })
+  }
+  pub fn length(self: Self) -> Int { self.points.len() }
+  pub fn neg_z_im(self: Self) -> Array[F64] { self.points.iter().map(fn(p: Point) { p.nyquist_y_ohm }).collect() }
+  pub fn z_mag(self: Self) -> Array[F64] { self.points.iter().map(fn(p: Point) { p.magnitude_ohm }).collect() }
+  pub fn phase_deg(self: Self) -> Array[F64] { self.points.iter().map(fn(p: Point) { p.phase_deg }).collect() }
+  pub fn rows(self: Self) -> Array[Row] {
+    self.points.iter().map(fn(p: Point) { Row { frequency_hz: p.frequency_hz, real_ohm: p.real_ohm, imag_ohm: p.imag_ohm } }).collect()
+  }
+}
+
+pub struct RandlesParams { pub r_s: F64, pub r_ct: F64, pub q_dl: F64, pub alpha_dl: F64, pub sigma_w: F64 }
+pub struct DualRcParams { pub r_s: F64, pub r1: F64, pub q1: F64, pub a1: F64, pub r2: F64, pub q2: F64, pub a2: F64, pub sigma_w: F64 }
+fn resistor(r: F64) -> Circuit { Circuit.R(Quantity[F64, Ohm](r)) }
+fn cpe(q: F64, a: F64) -> Circuit { Circuit.Cpe(Quantity[F64, Siemens](q), Quantity[F64, One](a)) }
+fn diffusion(c: Circuit, sigma: F64) -> Circuit {
+  if sigma == 0.0 { c } else { Circuit.Series(c, Circuit.Warburg(Quantity[F64, Ohm](sigma))) }
+}
+impl RandlesParams {
+  pub fn to_circuit(self: Self) -> Circuit {
+    Circuit.Series(resistor(self.r_s), Circuit.Parallel(cpe(self.q_dl, self.alpha_dl), diffusion(resistor(self.r_ct), self.sigma_w)))
+  }
+}
+impl DualRcParams {
+  pub fn to_circuit(self: Self) -> Circuit {
+    let p = Circuit.Parallel(resistor(self.r1), cpe(self.q1, self.a1))
+    let q = Circuit.Parallel(resistor(self.r2), cpe(self.q2, self.a2))
+    diffusion(Circuit.Series(resistor(self.r_s), Circuit.Series(p, q)), self.sigma_w)
+  }
+}
+/// A zero sigma omits the Warburg term. A positive sigma is fitted.
+pub fn fit_randles(s: Spectrum, initial: RandlesParams, weighting: Weighting) -> Result[Estimate, String] {
+  fit(initial.to_circuit(), s.rows(), weighting)
+}
+pub fn fit_dual_rc(s: Spectrum, initial: DualRcParams, weighting: Weighting) -> Result[Estimate, String] {
+  fit(initial.to_circuit(), s.rows(), weighting)
+}
+
+pub struct DrtResult {
+  pub tau_s: Array[F64], pub freq_hz: Array[F64], pub gamma: Array[F64],
+  pub r_inf: F64, pub z_calc: Spectrum,
+}
+pub struct KramersKronigResult {
+  pub tau_s: Array[F64], pub r_inf: F64, pub r_elements: Array[F64],
+  pub l_series: F64, pub c_series: F64, pub mu: F64, pub z_calc: Spectrum,
+  pub rel_residual_re: Array[F64], pub rel_residual_im: Array[F64],
+  pub mean_abs_residual_pct: F64, pub max_abs_residual_pct: F64, pub is_valid: Bool,
+}
+
+struct Relaxation {
+  tau: Array[F64], coefficients: Array[F64], predicted: Spectrum, inductance: F64, capacitance: F64,
+}
+
+// Both inverse problems use the real and imaginary parts of the Debye kernel.
+// DRT integrates a nonnegative density in log(tau), Lin-KK uses signed RC weights.
+fn relaxation(s: Spectrum, count: Int, lambda: F64, cap: Bool, ind: Bool) -> Result[Relaxation, String] {
+  let n = s.length()
+  if n < 2 || count < 1 {
+    return Err("insufficient data")
+  }
+  validate(s.rows())?
+  let drt = lambda > 0.0
+  let hz = s.points.iter().map(fn(p: Point) { p.frequency_hz }).collect()
+  let low = math.tau() * hz[0].min(hz[n - 1])
+  let high = math.tau() * hz[0].max(hz[n - 1])
+  let tau = if count == 1 { [1.0 / low.sqrt() / high.sqrt()] } else {
+    math.linspace(-high.ln(), -low.ln(), count)?.iter().map(fn(t: F64) { t.exp() }).collect()
+  }
+  let dt = if drt { (high.ln() - low.ln()) / (count - 1).to_f64() } else { 1.0 }
+  let mut rows: Array[Array[F64]] = []
+  let mut rhs: Array[F64] = []
+  let mut scales: Array[F64] = []
+  for p in s.points {
+    let w = math.tau() * p.frequency_hz
+    let scale = if drt { 1.0 } else { 1.0 / p.real_ohm.hypot(p.imag_ohm).max(1.0e-12) }
+    scales = scales.push(scale)
+    let mut re = [scale]
+    let mut im = [0.0]
+    for i in 0..<count {
+      let wt = w * tau[i]
+      let q = if drt && (i == 0 || i == count - 1) { 0.5 * dt } else { dt }
+      let a = q * scale / (1.0 + wt * wt)
+      re = re.push(a)
+      im = im.push(-wt * a)
+    }
+    if cap {
+      re = re.push(0.0)
+      im = im.push(-scale * low / w)
+    }
+    if ind {
+      re = re.push(0.0)
+      im = im.push(scale * w / high)
+    }
+    rows = rows.push(re).push(im)
+    rhs = rhs.push(scale * p.real_ohm).push(scale * p.imag_ohm)
+  }
+  let cols = rows[0].len()
+  let zero = (0..<cols).map(fn(j: Int) { 0.0 }).collect()
+  if drt {
+    let a = lambda.sqrt()
+    for j in 1..=count {
+      let mut row = zero
+      if j == 1 || j == count { row[j] = 0.1 * a }
+      else {
+        row[j - 1] = a
+        row[j] = -2.0 * a
+        row[j + 1] = a
+      }
+      rows = rows.push(row)
+      rhs = rhs.push(0.0)
+    }
+  } else {
+    for j in 0..<cols {
+      let mut row = zero
+      row[j] = 1.0e-9
+      rows = rows.push(row)
+      rhs = rhs.push(0.0)
+    }
+  }
+  let solution = if drt {
+    optimize.nnls(matrix.from_rows(rows)?, rhs, [0])?.x
+  } else { linalg.least_squares(linalg.from_rows(rows)?, rhs)? }
+  let calc = linalg.from_rows(rows)?.mul_vec(solution)?
+  let mut real: Array[F64] = []
+  let mut imag: Array[F64] = []
+  for i in 0..<n {
+    real = real.push(calc[2 * i] / scales[i])
+    imag = imag.push(calc[2 * i + 1] / scales[i])
+  }
+  let c = if cap && solution[count + 1].abs() > 1.0e-18 { 1.0 / (low * solution[count + 1]) } else { 0.0 }
+  let l = if ind { solution[cols - 1] / high } else { 0.0 }
+  Ok(Relaxation { tau: tau, coefficients: solution, predicted: Spectrum.new(hz, real, imag)?, inductance: l, capacitance: c })
+}
+
+/// Regularized nonnegative distribution of relaxation times. The series
+/// resistance is unconstrained. lambda penalizes second differences of gamma.
+pub fn compute_drt(s: Spectrum, lambda: F64, count: Int) -> Result[DrtResult, String] {
+  if !(lambda > 0.0 && lambda.is_finite() && count >= 4) {
+    return Err("invalid DRT configuration")
+  }
+  let fit = relaxation(s, count, lambda, false, false)?
+  let freq = fit.tau.iter().map(fn(t: F64) { 1.0 / (math.tau() * t) }).collect()
+  Ok(DrtResult { tau_s: fit.tau, freq_hz: freq, gamma: fit.coefficients.slice(1, count + 1).unwrap_or([]), r_inf: fit.coefficients[0], z_calc: fit.predicted })
+}
+
+fn lin_kk(s: Spectrum, count: Int, threshold: F64, ind: Bool, cap: Bool) -> Result[KramersKronigResult, String] {
+  let fit = relaxation(s, count, 0.0, cap, ind)?
+  let elements = fit.coefficients.slice(1, count + 1).unwrap_or([])
+  let mut positive = 0.0
+  let mut negative = 0.0
+  for r in elements {
+    positive += r.max(0.0)
+    negative += (-r).max(0.0)
+  }
+  let mu = if positive > 1.0e-18 { 1.0 - negative / positive } else if negative > 1.0e-18 { 0.0 } else { 1.0 }
+  let mut re: Array[F64] = []
+  let mut im: Array[F64] = []
+  let mut sum = 0.0
+  let mut worst = 0.0
+  for i in 0..<s.length() {
+    let p = s.points[i]
+    let model = fit.predicted.points[i]
+    let magnitude = p.real_ohm.hypot(p.imag_ohm).max(1.0e-12)
+    let a = (p.real_ohm - model.real_ohm) / magnitude
+    let b = (p.imag_ohm - model.imag_ohm) / magnitude
+    re = re.push(a)
+    im = im.push(b)
+    sum += a.abs() + b.abs()
+    worst = worst.max(a.abs()).max(b.abs())
+  }
+  let avg = 50.0 * sum / s.length().to_f64()
+  Ok(KramersKronigResult { tau_s: fit.tau, r_inf: fit.coefficients[0], r_elements: elements, l_series: fit.inductance, c_series: fit.capacitance, mu: mu, z_calc: fit.predicted, rel_residual_re: re, rel_residual_im: im, mean_abs_residual_pct: avg, max_abs_residual_pct: 100.0 * worst, is_valid: avg <= threshold })
+}
+
+/// Weighted linear Kramers–Kronig consistency check. Set count to zero for
+/// automatic selection by the Schönleber mu criterion.
+pub fn kramers_kronig_check(s: Spectrum, count: Int, threshold_pct: F64, ind: Bool, cap: Bool, mu_threshold: F64, max_rc: Int) -> Result[KramersKronigResult, String] {
+  if !(s.length() >= 2 && count >= 0 && threshold_pct > 0.0 && threshold_pct.is_finite() && mu_threshold > 0.0 && mu_threshold <= 1.0 && max_rc >= 2) {
+    return Err("invalid Lin-KK configuration")
+  }
+  if count > 0 {
+    return lin_kk(s, count, threshold_pct, ind, cap)
+  }
+  let limit = (s.length() - 3).max(2).min(max_rc)
+  let first = s.points[0].frequency_hz
+  let last = s.points[s.length() - 1].frequency_hz
+  let decades = (first.ln() - last.ln()).abs() / math.ln10()
+  let start = (2.0 * decades).ceil().to_int().unwrap_or(3).max(3).min(limit)
+  let mut result = lin_kk(s, start, threshold_pct, ind, cap)?
+  for j in (start + 1)..=limit {
+    if result.mu <= mu_threshold || result.mean_abs_residual_pct < 0.001 { break }
+    result = lin_kk(s, j, threshold_pct, ind, cap)?
+  }
+  Ok(result)
+}

@@ -1,0 +1,24 @@
+import raster
+import lib as plot
+
+@test fn comparison() -> Result[Unit, String] {
+  let panels = plot.comparison("Time", "Signal", [0.0, 1.0, 2.0], [1.0, 2.0, 4.0], [1.0, 2.0, 3.0])?
+  assert panels.len() == 2
+  assert plot.svg("Fit", panels)?.contains("Residual")
+  assert plot.show("Fit", panels)?.contains("Observed")
+  Ok(())
+}
+
+@test fn invalid_dimensions() {
+  assert plot.comparison("x", "y", [1.0, 2.0], [1.0], [1.0, 2.0]).is_err()
+  assert plot.curve("x", "y", "empty", [], []).is_err()
+}
+
+@test fn raster_map() -> Result[Unit, String] {
+  let options = raster.Options { title: "A&B", palette: raster.ColorMap.Viridis, scale: true, xy_unit: "mm", value_unit: "K", caption: "<surface>", markers: [] }
+  let chart = raster.svg(2, 1, [0.0, 1.0], 4.0, 2.0, options)?
+  assert chart.contains("data:image/png;base64,") && chart.contains("1.000 mm")
+  assert chart.contains("A&amp;B") && chart.contains("&lt;surface&gt;")
+  assert raster.svg(2, 2, [0.0], 1.0, 1.0, options).is_err()
+  Ok(())
+}

@@ -1,0 +1,96 @@
+pub import std.uncertain.{Uncertain, new}
+import numeric
+import std.uncertain
+import std.stats
+
+pub struct Line {
+  pub slope: F64,
+  pub intercept: F64,
+  pub x: Array[F64],
+  pub y: Array[F64],
+  pub predicted: Array[F64],
+  pub residuals: Array[F64],
+  pub rms: F64,
+}
+
+fn report(x: Array[F64], y: Array[F64], slope: F64, mx: F64, my: F64) -> Result[Line, String] {
+  let intercept = my - slope * mx
+  if !slope.is_finite() || !intercept.is_finite() {
+    return Err("non-finite intercept")
+  }
+  let predicted = x.iter().map(fn(v: F64) { my + slope * (v - mx) }).collect()
+  if !predicted.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("prediction overflow")
+  }
+  let errors = (0..<x.len()).map(fn(i: Int) { (y[i] - my) - slope * (x[i] - mx) }).collect()
+  Ok(Line { slope: slope, intercept: intercept, x: x, y: y, predicted: predicted, residuals: errors, rms: numeric.rms(errors)? })
+}
+
+/// Fit y = slope × x + intercept by ordinary least squares. Two distinct points suffice.
+pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String] {
+  if x.len() >= 2 && x.len() == y.len() && y.iter().all(fn(v: F64) { v == y[0] }) {
+    if x.iter().all(fn(v: F64) { v == x[0] }) {
+      return Err("invalid coordinate range")
+    }
+    return report(x, y, 0.0, stats.mean(x)?, y[0])
+  }
+  if x.len() == 2 && y.len() == 2 {
+    if !(x[1] - x[0]).is_finite() || x[1] == x[0] {
+      return Err("invalid coordinate range")
+    }
+    return report(x, y, (y[1] - y[0]) / (x[1] - x[0]), x[0], y[0])
+  }
+  let regression = stats.linregress(x, y)?
+  report(x, y, regression.slope, stats.mean(x)?, stats.mean(y)?)
+}
+
+pub struct WeightedLine {
+  pub fit: Line,
+  pub slope_error: F64,
+  pub intercept_error: F64,
+  pub covariance: F64,
+  pub chi_square: F64,
+}
+
+/// Independent, known standard uncertainties in y. Keep relative weights <= 1.
+pub fn weighted_line(x: Array[F64], measurements: Array[uncertain.Uncertain]) -> Result[WeightedLine, String] {
+  if x.len() != measurements.len() || x.len() < 2 {
+    return Err("expected at least two pairs")
+  }
+  if x.iter().all(fn(v: F64) { v == x[0] }) {
+    return Err("invalid coordinate range")
+  }
+  let mut smallest = measurements[0].sigma
+  for m in measurements {
+    if m.sigma <= 0.0 {
+      return Err("expected positive standard uncertainties")
+    }
+    if m.sigma < smallest { smallest = m.sigma }
+  }
+  let scale = smallest
+  let y = measurements.iter().map(fn(m: uncertain.Uncertain) { m.value }).collect()
+  let weights = measurements.iter().map(fn(m: uncertain.Uncertain) {
+    let w = scale / m.sigma
+    w * w
+  }).collect()
+  let total = numeric.compensated_sum(weights)?
+  let mx = numeric.dot(x, weights)? / total
+  let my = numeric.dot(y, weights)? / total
+  let dx = x.iter().map(fn(v: F64) { v - mx }).collect()
+  let dy = y.iter().map(fn(v: F64) { v - my }).collect()
+  let wx = (0..<x.len()).map(fn(i: Int) { weights[i] * dx[i] }).collect()
+  let xx = numeric.dot(wx, dx)?
+  if xx <= 0.0 {
+    return Err("singular weighted design")
+  }
+  let slope = numeric.dot(wx, dy)? / xx
+  let fit = report(x, y, slope, mx, my)?
+  let z = (0..<x.len()).map(fn(i: Int) { fit.residuals[i] / measurements[i].sigma }).collect()
+  let se = scale / xx.sqrt()
+  let ie = (scale / total.sqrt()).hypot(mx * se)
+  let cov = -(mx * se) * se
+  if !se.is_finite() || !ie.is_finite() || !cov.is_finite() {
+    return Err("non-finite covariance")
+  }
+  Ok(WeightedLine { fit: fit, slope_error: se, intercept_error: ie, covariance: cov, chi_square: numeric.dot(z, z)? })
+}

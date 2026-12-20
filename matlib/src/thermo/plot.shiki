@@ -1,0 +1,158 @@
+import plot.journal as journal
+import thermo
+import plot as graph
+
+/// Sampled stability regions and water stability limits, on a SHE scale.
+pub fn pourbaix(grid: thermo.PourbaixGrid) -> Result[graph.Panel, String] {
+  let ph = grid.ph_values
+  if grid.dominant_index.len() != ph.len() * grid.e_values.len() || ph.len() == 0 {
+    return Err("invalid Pourbaix grid")
+  }
+  let mut data: Array[graph.Series] = []
+  for i in 0..<grid.species.len() {
+    let mut x: Array[F64] = []
+    let mut y: Array[F64] = []
+    for j in 0..<grid.dominant_index.len() {
+      if grid.dominant_index[j] == i {
+        x = x.push(ph[j % ph.len()])
+        y = y.push(grid.e_values[j / ph.len()])
+      }
+    }
+    if x.len() > 0 { data = data.push(graph.scatter(grid.species[i].name, x.coordinates(), y.coordinates())) }
+  }
+  let her = ph.iter().map(fn(p: F64) { thermo.water_her_potential_v(p, grid.temperature_k) }).collect()
+  let oer = ph.iter().map(fn(p: F64) { thermo.water_oer_potential_v(p, grid.temperature_k) }).collect()
+  data = data.push(graph.line("HER", ph.coordinates(), her.coordinates()))
+  data = data.push(graph.line("OER", ph.coordinates(), oer.coordinates()))
+  graph.auto_panel("pH", "E vs SHE (V)", data, false, false)
+}
+
+pub fn binary_hull(pd: thermo.PhaseDiagram) -> Result[graph.Panel, String] {
+  if pd.elements.len() != 2 {
+    return Err("expected two elements")
+  }
+  let element = pd.elements[1]
+  let x = pd.entries.iter().map(fn(p: thermo.PhaseEntry) { p.composition.atomic_fraction(element) }).collect()
+  let mut y: Array[F64] = []
+  for p in pd.entries { y = y.push(pd.formation_energy(p)?) }
+  let order = pd.stable_indices.sort_by_key(fn(i: Int) { x[i] })
+  let hx = order.iter().map(fn(i: Int) { x[i] }).collect()
+  let hy = order.iter().map(fn(i: Int) { y[i] }).collect()
+  let samples = graph.scatter("Phases", x.coordinates(), y.coordinates())
+  let hull = graph.line("Hull", hx.coordinates(), hy.coordinates())
+  graph.auto_panel("Atomic fraction of " + element, "Formation energy (eV/atom)", [samples, hull], false, false)
+}
+
+fn formula(s: String) -> String {
+  let mut out = ""
+  let mut digit = false
+  for c in s.chars() {
+    let next = c >= '0' && c <= '9'
+    if next && !digit { out = out + "_{" }
+    if digit && !next { out = out + "}" }
+    out = out + c.to_string()
+    digit = next
+  }
+  if digit { out + "}" } else { out }
+}
+pub fn species_markup_with_charge(name: String, charge: Int) -> String {
+  if name.contains("_{") || name.contains("^{") {
+    return name
+  }
+  if charge == 0 {
+    return formula(name)
+  }
+  let sign = if charge < 0 { "-" } else { "+" }
+  let magnitude = charge.abs().to_string()
+  let mut base = name
+  let mut signs = ""
+  for _ in 0..<charge.abs().min(32) { signs = signs + sign }
+  for suffix in ["^" + magnitude + sign, "^" + sign, magnitude + sign, signs] {
+    if name.ends_with(suffix) {
+      base = name.substring(0, name.len() - suffix.len()).unwrap_or(name)
+      break
+    }
+  }
+  let n = if magnitude == "1" { "" } else { magnitude }
+  formula(base) + "^{" + n + sign + "}"
+}
+pub fn species_markup(name: String) -> String {
+  if name.contains("_{") || name.contains("^{") {
+    return name
+  }
+  if !name.ends_with("+") && !name.ends_with("-") {
+    return formula(name)
+  }
+  let chars = name.chars().collect()
+  let sign = if name.ends_with("-") { -1 } else { 1 }
+  let n = chars.len()
+  let mut count = 1
+  while count < n && chars[n - 1 - count] == chars[n - 1] { count += 1 }
+  if count == 1 && n >= 3 && chars[n - 2] >= '1' && chars[n - 2] <= '9' {
+    let c = chars[n - 3]
+    if c == '^' || (c >= '0' && c <= '9') || n == 3 || (n == 4 && c >= 'a' && c <= 'z') { count = chars[n - 2].to_string().to_int().unwrap_or(1) }
+  }
+  species_markup_with_charge(name, count * sign)
+}
+
+/// Stable phases joined along common lower-hull facets. Axes are atomic fractions.
+pub fn render_ternary_phase_svg(pd: thermo.PhaseDiagram, preset: graph.JournalPreset) -> Result[String, String] {
+  if pd.elements.len() != 3 {
+    return Err("ternary diagram requires three elements")
+  }
+  let s = graph.PlotStyle.from_preset(preset, None)
+  let height = (s.height_pt - 40.0).min((s.width_pt - 42.0) * 0.8660254037844386)
+  if height < 45.0 {
+    return Err("insufficient space for ternary plot")
+  }
+  let side = height / 0.8660254037844386
+  let l = (s.width_pt - side) / 2.0
+  let bottom = (s.height_pt + height) / 2.0
+  let xy = fn(b: F64, c: F64) { (l + side * (b + c / 2.0), bottom - c * height) }
+  let point = fn(b: F64, c: F64) {
+    let (x, y) = xy(b, c)
+    journal.coord(x, y)
+  }
+  let mut grid = ""
+  let mut svg = journal.svg_begin(s)
+  for i in 1..<5 {
+    let t = i.to_f64() / 5.0
+    grid = grid + "M" + point(t, 0.0) + "L" + point(t, 1.0 - t) + "M" + point(0.0, t) + "L" + point(1.0 - t, t) + "M" + point(t, 0.0) + "L" + point(0.0, t)
+    svg = svg + journal.label(l + side * t, bottom + 10.0, s.tick_font_pt, "middle", journal.fmt_fixed(t, 1))
+  }
+  svg = svg + "<path d='" + grid + "' fill='none' stroke='#BBBBBB' stroke-width='0.4'/>"
+  let mut coordinates: Array[(F64, F64)] = []
+  for entry in pd.entries { coordinates = coordinates.push(xy(entry.composition.atomic_fraction(pd.elements[1]), entry.composition.atomic_fraction(pd.elements[2]))) }
+  let mut links = ""
+  for i in pd.stable_indices {
+    let planes = pd.chemical_potentials(pd.entries[i].name)?
+    for k in pd.stable_indices {
+      if k <= i { continue }
+      let entry = pd.entries[k]
+      for mu in planes {
+        let mut energy = 0.0
+        for pair in mu { energy += entry.composition.atomic_fraction(pair.0) * pair.1 }
+        if (energy - entry.energy_per_atom_ev).abs() < 1e-8 {
+          links = links + "M" + journal.coord(coordinates[i].0, coordinates[i].1) + "L" + journal.coord(coordinates[k].0, coordinates[k].1)
+          break
+        }
+      }
+    }
+  }
+  svg = svg + "<path d='" + links + "' fill='none' stroke='#353535' stroke-width='0.7'/>"
+  for i in 0..<pd.entries.len() {
+    let (x, y) = coordinates[i]
+    let stable = pd.stable_indices.contains(i)
+    let color = if stable { s.palette.series_color(0) } else { "white" }
+    svg = svg + "<circle cx='" + journal.fmt_fixed(x, 3) + "' cy='" + journal.fmt_fixed(y, 3) + "' r='2.4' fill='" + color + "' stroke='#333' stroke-width='0.6'/>"
+    let elements = pd.entries[i].composition.elements
+    if stable {
+      let formula = pd.entries[i].composition.reduced_formula()?
+      let dy = if elements.len() == 1 && y < bottom - 1.0 { -5.0 } else { 11.0 }
+      let width = s.label_font_pt * (0.55 * formula.len().to_f64() + 0.8)
+      if elements.len() > 1 { svg = svg + "<rect x='" + journal.fmt_fixed(x - width * 0.5, 3) + "' y='" + journal.fmt_fixed(y + dy - 0.87 * s.label_font_pt, 3) + "' width='" + journal.fmt_fixed(width, 3) + "' height='" + journal.fmt_fixed(1.22 * s.label_font_pt, 3) + "' fill='white'/>" }
+      svg = svg + journal.label(x, y + dy, s.label_font_pt, "middle", species_markup(formula))
+    }
+  }
+  Ok(svg + "</svg>")
+}

@@ -1,0 +1,310 @@
+import std.ml
+import crystal
+import science.vector as vec
+import std.constants
+import std.linalg as la
+import std.math
+import science
+
+pub struct Tensile {
+  pub true_strain: Array[F64],
+  pub true_stress_mpa: Array[F64],
+}
+
+/// Uniform deformation, constant specimen volume, before necking.
+pub fn engineering_to_true(strain: Array[F64], stress_mpa: Array[F64]) -> Result[Tensile, String] {
+  if strain.len() != stress_mpa.len() || strain.len() < 2 {
+    return Err("expected paired tensile samples")
+  }
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<strain.len() {
+    let s = stress_mpa[i] * (1.0 + strain[i])
+    if !s.is_finite() || strain[i] <= -1.0 {
+      return Err("invalid tensile sample")
+    }
+    x = x.push(math.ln_1p(strain[i])?)
+    y = y.push(s)
+  }
+  Ok(Tensile { true_strain: x, true_stress_mpa: y })
+}
+
+pub struct Hollomon {
+  pub strength_mpa: F64,
+  pub exponent: F64,
+  pub fit: science.Line,
+}
+
+/// Fit true stress in MPa against positive true plastic strain in log space.
+pub fn hollomon(plastic_strain: Array[F64], true_stress_mpa: Array[F64]) -> Result[Hollomon, String] {
+  let x = plastic_strain.iter().map(fn(e: F64) { e.ln() }).collect()
+  let y = true_stress_mpa.iter().map(fn(s: F64) { s.ln() }).collect()
+  let fit = science.line(x, y)?
+  let k = fit.intercept.exp()
+  if !k.is_finite() || k <= 0.0 {
+    return Err("invalid strength coefficient")
+  }
+  Ok(Hollomon { strength_mpa: k, exponent: fit.slope, fit: fit })
+}
+
+/// Voigt order xx, yy, zz, yz, xz, xy. Stiffness in GPa, engineering shear strains.
+pub struct ElasticTensor { stiffness: la.Matrix }
+pub struct ElasticModuli {
+  pub bulk_voigt_gpa: F64, pub bulk_reuss_gpa: F64, pub bulk_hill_gpa: F64,
+  pub shear_voigt_gpa: F64, pub shear_reuss_gpa: F64, pub shear_hill_gpa: F64,
+  pub young_hill_gpa: F64, pub poisson_hill: F64, pub pugh_ratio: F64,
+  pub universal_anisotropy: F64, pub zener_anisotropy: F64,
+}
+pub struct VickersHardness { pub chen_gpa: F64, pub tian_gpa: F64, pub pugh_k: F64 }
+pub struct AcousticProperties {
+  pub v_longitudinal_m_s: F64, pub v_transverse_m_s: F64, pub v_mean_m_s: F64, pub debye_temp_k: F64,
+}
+pub struct YoungExtrema {
+  pub e_min_gpa: F64, pub dir_min: vec.Vec3, pub e_max_gpa: F64, pub dir_max: vec.Vec3, pub anisotropy_ratio: F64,
+}
+
+impl ElasticModuli {
+  /// Empirical Chen and Tian predictions from the Hill averages.
+  pub fn vickers_hardness_gpa(self: Self) -> VickersHardness {
+    let g = self.shear_hill_gpa
+    let k = g / self.bulk_hill_gpa
+    VickersHardness { chen_gpa: (2.0 * (k * k * g).pow(0.585) - 3.0).max(0.0), tian_gpa: 0.92 * k.pow(1.137) * g.pow(0.708), pugh_k: k }
+  }
+}
+
+fn sums(data: Array[F64]) -> (F64, F64, F64) {
+  (data[0] + data[7] + data[14], data[1] + data[2] + data[8], data[21] + data[28] + data[35])
+}
+fn normal(n: vec.Vec3) -> Array[F64] {
+  [n.x * n.x, n.y * n.y, n.z * n.z, n.y * n.z, n.x * n.z, n.x * n.y]
+}
+fn modulus(s: la.Matrix, stress: Array[F64]) -> Result[F64, String] {
+  let inv = science.dot(stress, s.mul_vec(stress)?)?
+  if !(inv > 0.0) {
+    return Err("nonpositive directional compliance")
+  }
+  Ok(1.0 / inv)
+}
+impl ElasticTensor {
+  pub fn from_matrix(rows: Array[Array[F64]]) -> Result[Self, String] {
+    let a = la.from_rows(rows)?
+    if a.row_count() != 6 || a.col_count() != 6 {
+      return Err("expected 6 by 6 stiffness matrix")
+    }
+    for i in 0..<6 {
+      for j in 0..<6 {
+        if !rows[i][j].is_finite() || (rows[i][j] - rows[j][i]).abs() > 1e-9 {
+          return Err("expected finite symmetric stiffness")
+        }
+      }
+    }
+    Ok(ElasticTensor { stiffness: a.add(a.transpose()?)?.scale(0.5)? })
+  }
+  pub fn monoclinic(c11: F64, c22: F64, c33: F64, c12: F64, c13: F64, c23: F64, c44: F64, c55: F64, c66: F64, c15: F64, c25: F64, c35: F64, c46: F64) -> Result[Self, String] {
+    ElasticTensor.from_matrix([
+      [c11, c12, c13, 0.0, c15, 0.0], [c12, c22, c23, 0.0, c25, 0.0], [c13, c23, c33, 0.0, c35, 0.0],
+      [0.0, 0.0, 0.0, c44, 0.0, c46], [c15, c25, c35, 0.0, c55, 0.0], [0.0, 0.0, 0.0, c46, 0.0, c66],
+    ])
+  }
+  pub fn orthorhombic(c11: F64, c22: F64, c33: F64, c12: F64, c13: F64, c23: F64, c44: F64, c55: F64, c66: F64) -> Result[Self, String] {
+    ElasticTensor.monoclinic(c11, c22, c33, c12, c13, c23, c44, c55, c66, 0.0, 0.0, 0.0, 0.0)
+  }
+  pub fn tetragonal_high(c11: F64, c12: F64, c13: F64, c33: F64, c44: F64, c66: F64) -> Result[Self, String] {
+    ElasticTensor.orthorhombic(c11, c11, c33, c12, c13, c13, c44, c44, c66)
+  }
+  pub fn hexagonal(c11: F64, c12: F64, c13: F64, c33: F64, c44: F64) -> Result[Self, String] {
+    ElasticTensor.tetragonal_high(c11, c12, c13, c33, c44, 0.5 * (c11 - c12))
+  }
+  pub fn cubic(c11: F64, c12: F64, c44: F64) -> Result[Self, String] {
+    ElasticTensor.tetragonal_high(c11, c12, c12, c11, c44, c44)
+  }
+  pub fn isotropic(bulk: F64, shear: F64) -> Result[Self, String] {
+    if !(bulk > 0.0 && shear > 0.0) {
+      return Err("expected positive bulk and shear moduli")
+    }
+    ElasticTensor.cubic(bulk + 4.0 * shear / 3.0, bulk - 2.0 * shear / 3.0, shear)
+  }
+  pub fn get(self: Self, i: Int, j: Int) -> Option[F64] { self.stiffness.get(i, j) }
+  pub fn eigenvalues(self: Self) -> Result[Array[F64], String] { Ok(la.jacobi_eigen(self.stiffness, 500, 1e-12)?.values) }
+  pub fn is_born_stable(self: Self) -> Bool { la.cholesky(self.stiffness).is_ok() }
+  pub fn compliance(self: Self) -> Result[la.Matrix, String] { la.inv(self.stiffness) }
+  pub fn polycrystalline_moduli(self: Self) -> Result[ElasticModuli, String] {
+    if !self.is_born_stable() {
+      return Err("unstable stiffness")
+    }
+    let c = self.stiffness.to_flat()
+    let (a, b, h) = sums(c)
+    let (u, v, w) = sums(self.compliance()?.to_flat())
+    let bv = (a + 2.0 * b) / 9.0
+    let gv = (a - b + 3.0 * h) / 15.0
+    let br = 1.0 / (u + 2.0 * v)
+    let gr = 15.0 / (4.0 * (u - v) + 3.0 * w)
+    let bulk = 0.5 * (bv + br)
+    let g = 0.5 * (gv + gr)
+    let d = 3.0 * bulk + g
+    if c[0] == c[1] {
+      return Err("undefined Zener ratio")
+    }
+    Ok(ElasticModuli {
+      bulk_voigt_gpa: bv, bulk_reuss_gpa: br, bulk_hill_gpa: bulk,
+      shear_voigt_gpa: gv, shear_reuss_gpa: gr, shear_hill_gpa: g,
+      young_hill_gpa: 9.0 * bulk * g / d, poisson_hill: (3.0 * bulk - 2.0 * g) / (2.0 * d),
+      pugh_ratio: bulk / g, universal_anisotropy: 5.0 * gv / gr + bv / br - 6.0, zener_anisotropy: 2.0 * c[21] / (c[0] - c[1]),
+    })
+  }
+  pub fn acoustic_debye(self: Self, density_g_cm3: F64, avg_atomic_mass_g_mol: F64) -> Result[AcousticProperties, String] {
+    let rho = density_g_cm3 * 1000.0
+    let m = avg_atomic_mass_g_mol * 0.001
+    if !(rho.is_finite() && m.is_finite() && rho > 0.0 && m > 0.0) {
+      return Err("invalid density or mass")
+    }
+    let moduli = self.polycrystalline_moduli()?
+    let g = moduli.shear_hill_gpa
+    let vt = (g * 1e9 / rho).sqrt()
+    let vl = ((moduli.bulk_hill_gpa + 4.0 * g / 3.0) * 1e9 / rho).sqrt()
+    let vm = ((2.0 / (vt * vt * vt) + 1.0 / (vl * vl * vl)) / 3.0).pow(-1.0 / 3.0)
+    let n = constants.N_A().value() * rho / m
+    let theta = constants.h().value() * vm * (3.0 * n / (4.0 * math.pi())).pow(1.0 / 3.0) / constants.k_B().value()
+    if !(theta > 0.0 && theta.is_finite()) {
+      return Err("invalid Debye temperature")
+    }
+    Ok(AcousticProperties { v_longitudinal_m_s: vl, v_transverse_m_s: vt, v_mean_m_s: vm, debye_temp_k: theta })
+  }
+  pub fn acoustic_debye_from_structure(self: Self, s: crystal.Structure) -> Result[AcousticProperties, String] {
+    self.acoustic_debye(crystal.density_g_cm3(s)?, s.composition()?.mean_atomic_weight())
+  }
+  pub fn directional_young_gpa(self: Self, n: vec.Vec3) -> Result[F64, String] {
+    modulus(self.compliance()?, normal(n.normalize()?))
+  }
+  pub fn directional_shear_gpa(self: Self, axis: vec.Vec3, transverse: vec.Vec3) -> Result[F64, String] {
+    let n = axis.normalize()?
+    let m = transverse.normalize()?
+    if n.dot(m).abs() > 1e-8 {
+      return Err("shear directions must be orthogonal")
+    }
+    let stress = [2.0 * n.x * m.x, 2.0 * n.y * m.y, 2.0 * n.z * m.z, n.y * m.z + n.z * m.y, n.x * m.z + n.z * m.x, n.x * m.y + n.y * m.x]
+    modulus(self.compliance()?, stress)
+  }
+  pub fn directional_compressibility_tpa1(self: Self, n: vec.Vec3) -> Result[F64, String] {
+    let e = self.compliance()?.mul_vec([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])?
+    Ok(1000.0 * science.dot(normal(n.normalize()?), e)?)
+  }
+  pub fn young_polar_slice(self: Self, u: vec.Vec3, v: vec.Vec3, n_angles: Int) -> Result[(Array[F64], Array[F64]), String] {
+    if n_angles < 3 {
+      return Err("expected at least three angles")
+    }
+    let x = u.normalize()?
+    let perp = v.sub(x.scale(x.dot(v)))
+    if perp.norm() <= 1.0e-12 * v.norm() {
+      return Err("parallel plane axes")
+    }
+    let y = perp.normalize()?
+    let s = self.compliance()?
+    let mut angles: Array[F64] = []
+    let mut values: Array[F64] = []
+    for i in 0..<n_angles {
+      let angle = 360.0 * i.to_f64() / n_angles.to_f64()
+      let t = math.deg_to_rad(angle)
+      angles = angles.push(angle)
+      values = values.push(modulus(s, normal(x.scale(t.cos()).add(y.scale(t.sin()))))?)
+    }
+    Ok((angles, values))
+  }
+  /// Approximate extrema on a Fibonacci sphere including the three coordinate axes.
+  pub fn young_extrema_gpa(self: Self, n_samples: Int) -> Result[YoungExtrema, String] {
+    if n_samples < 1 {
+      return Err("expected positive sample count")
+    }
+    let s = self.compliance()?
+    let mut lo = vec.Vec3.unit_x()
+    let mut hi = lo
+    let mut minimum = modulus(s, normal(lo))?
+    let mut maximum = minimum
+    for i in -2..<n_samples {
+      let mut n = if i == -2 { vec.Vec3.unit_y() } else { vec.Vec3.unit_z() }
+      if i >= 0 {
+        let z = 1.0 - (2.0 * i.to_f64() + 1.0) / n_samples.to_f64()
+        let r = (1.0 - z * z).sqrt()
+        let phi = math.pi() * (3.0 - 5.0.sqrt()) * i.to_f64()
+        n = vec.Vec3.new(r * phi.cos(), r * phi.sin(), z)
+      }
+      let value = modulus(s, normal(n))?
+      if value < minimum { minimum = value
+        lo = n
+      }
+      if value > maximum { maximum = value
+        hi = n
+      }
+    }
+    Ok(YoungExtrema { e_min_gpa: minimum, dir_min: lo, e_max_gpa: maximum, dir_max: hi, anisotropy_ratio: maximum / minimum })
+  }
+}
+
+pub struct StressStrainCurve {
+  pub strain: Array[F64], pub stress_mpa: Array[F64],
+  invariant strain.len() == stress_mpa.len() && strain.len() >= 2
+}
+impl StressStrainCurve {
+  pub fn new(strain: Array[F64], stress_mpa: Array[F64]) -> Result[Self, String] {
+    let data = StressStrainCurve.try_from(strain, stress_mpa)?
+    for i in 0..<strain.len() {
+      if !strain[i].is_finite() || !stress_mpa[i].is_finite() || (i > 0 && strain[i] <= strain[i - 1]) {
+        return Err("expected finite stress and strictly increasing strain")
+      }
+    }
+    Ok(data)
+  }
+}
+pub struct TensileProperties {
+  pub young_modulus_gpa: F64, pub yield_strength_mpa: F64, pub yield_strain: F64,
+  pub uts_mpa: F64, pub uniform_elongation: F64, pub fracture_elongation: F64,
+  pub toughness_mj_m3: F64, pub resilience_mj_m3: F64, pub elastic_r_squared: F64,
+}
+
+/// Use fractional strain (0.002 for a 0.2% proof stress). Integrate the measured curve by trapezoids.
+pub fn analyze_tensile(curve: StressStrainCurve, elastic_max_strain: F64, offset_strain: F64) -> Result[TensileProperties, String] {
+  let x = curve.strain
+  let y = curve.stress_mpa
+  if StressStrainCurve.new(x, y).is_err() || !(offset_strain > 0.0 && offset_strain.is_finite() && elastic_max_strain.is_finite()) {
+    return Err("invalid tensile data or offset")
+  }
+  let mut stop = 0
+  let mut peak = 0
+  for i in 0..<x.len() {
+    if x[i] <= elastic_max_strain { stop += 1 }
+    if y[i] > y[peak] { peak = i }
+  }
+  if stop < 2 || stop > peak + 1 {
+    return Err("invalid elastic fit region")
+  }
+  let fit = science.line(x.slice(0, stop).unwrap_or([]), y.slice(0, stop).unwrap_or([]))?
+  if fit.slope <= 0.0 {
+    return Err("nonpositive elastic modulus")
+  }
+  let mut area = 0.0
+  let mut resilience = 0.0
+  let mut strength = 0.0
+  let mut strain = 0.0
+  let mut found = false
+  for i in 1..<x.len() {
+    let dx = x[i] - x[i - 1]
+    let g0 = y[i - 1] - fit.slope * (x[i - 1] - offset_strain) - fit.intercept
+    let g1 = y[i] - fit.slope * (x[i] - offset_strain) - fit.intercept
+    if !found && g0 > 0.0 && g1 <= 0.0 {
+      let t = g0 / (g0 - g1)
+      strain = x[i - 1] + dx * t
+      strength = y[i - 1] + (y[i] - y[i - 1]) * t
+      resilience = area + 0.5 * dx * t * (y[i - 1] + strength)
+      found = true
+    }
+    area += 0.5 * dx * (y[i - 1] + y[i])
+  }
+  if !found {
+    return Err("offset line does not cross the tensile curve")
+  }
+  Ok(TensileProperties {
+    young_modulus_gpa: fit.slope / 1000.0, yield_strength_mpa: strength, yield_strain: strain,
+    uts_mpa: y[peak], uniform_elongation: x[peak], fracture_elongation: x[x.len() - 1],
+    toughness_mj_m3: area, resilience_mj_m3: resilience, elastic_r_squared: ml.r2(fit.y, fit.predicted)?,
+  })
+}

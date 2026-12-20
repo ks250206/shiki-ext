@@ -1,0 +1,400 @@
+import science.signal as sig
+import std.math
+import std.stats
+import std.image
+import std.tiff
+/// Otsu on 8-bit grayscale intensities. Foreground is strictly above threshold.
+pub fn otsu(pixels: Array[Int]) -> Result[Int, String] {
+  let mut histogram = (0..<256).map(fn(i: Int) { 0.0 }).collect()
+  let mut total = 0.0
+  for pixel in pixels {
+    if pixel < 0 || pixel > 255 {
+      return Err("expected 8-bit intensities")
+    }
+    histogram[pixel] = histogram[pixel] + 1.0
+    total += pixel.to_f64()
+  }
+  let mut count = 0.0
+  let mut sum = 0.0
+  let mut best = -1.0
+  let mut threshold = 0
+  for i in 0..<255 {
+    count += histogram[i]
+    sum += histogram[i] * i.to_f64()
+    let rest = pixels.len().to_f64() - count
+    if count > 0.0 && rest > 0.0 {
+      let diff = sum / count - (total - sum) / rest
+      let variance = count * rest * diff * diff
+      if variance > best {
+        best = variance
+        threshold = i
+      }
+    }
+  }
+  if best < 0.0 {
+    return Err("expected at least two intensity levels")
+  }
+  Ok(threshold)
+}
+
+/// Grayscale pixels in row-major order, calibrated in nanometers per pixel.
+pub struct SemImage {
+  pub nx: Int, pub ny: Int, pub data: Array[F64], pub pixel_size_nm: F64,
+  invariant nx > 0 && ny > 0 && data.len() / nx == ny && data.len() % nx == 0 && pixel_size_nm > 0.0 && pixel_size_nm.is_finite()
+}
+pub struct BinaryMask {
+  pub nx: Int, pub ny: Int, pub data: Array[Bool],
+  invariant nx > 0 && ny > 0 && data.len() / nx == ny && data.len() % nx == 0
+}
+impl BinaryMask {
+  pub fn new(nx: Int, ny: Int, data: Array[Bool]) -> Result[Self, String] { BinaryMask.try_from(nx, ny, data) }
+  pub fn get(self: Self, x: Int, y: Int) -> Option[Bool] {
+    if x < 0 || y < 0 || x >= self.nx || y >= self.ny {
+      return None
+    }
+    Some(self.data[y * self.nx + x])
+  }
+}
+impl SemImage {
+  pub fn new(nx: Int, ny: Int, data: Array[F64], pixel_size_nm: F64) -> Result[Self, String] {
+    if !data.iter().all(fn(v: F64) { v.is_finite() }) {
+      return Err("nonfinite SEM intensity")
+    }
+    SemImage.try_from(nx, ny, data, pixel_size_nm)
+  }
+  pub fn get(self: Self, x: Int, y: Int) -> Option[F64] {
+    if x < 0 || y < 0 || x >= self.nx || y >= self.ny {
+      return None
+    }
+    Some(self.data[y * self.nx + x])
+  }
+  pub fn crop(self: Self, x: Int, y: Int, width: Int, height: Int) -> Result[Self, String] {
+    if x < 0 || y < 0 || width <= 0 || height <= 0 || width > self.nx - x || height > self.ny - y {
+      return Err("crop outside SEM image")
+    }
+    let mut data: Array[F64] = []
+    for j in y..<(y + height) {
+      for i in x..<(x + width) { data = data.push(self.data[j * self.nx + i]) }
+    }
+    SemImage.new(width, height, data, self.pixel_size_nm)
+  }
+  pub fn exclude_bottom_bar(self: Self, fraction: F64) -> Result[Self, String] {
+    if !(fraction >= 0.0 && fraction < 1.0) {
+      return Err("invalid bottom bar fraction")
+    }
+    let cut = (fraction * self.ny.to_f64()).round().to_int().unwrap_or(self.ny)
+    self.crop(0, 0, self.nx, self.ny - cut)
+  }
+  /// PNG/JPEG use the standard grayscale decoder. Unsigned grayscale TIFF retains its bit depth.
+  pub fn from_image_bytes(bytes: Array[Int], pixel_size_nm: F64) -> Result[Self, String] {
+    if bytes.len() >= 4 && ((bytes[0] == 73 && bytes[1] == 73) || (bytes[0] == 77 && bytes[1] == 77)) {
+      let pages = tiff.decode(bytes)?
+      if pages.is_empty() {
+        return Err("no TIFF pages")
+      }
+      let p = pages[0]
+      if p.samples != 1 || p.format != tiff.SampleFormat.Unsigned || (p.photometric != 0 && p.photometric != 1) {
+        return Err("expected unsigned grayscale TIFF")
+      }
+      let top = 2.0.pow(p.bits.to_f64()) - 1.0
+      let gray = p.data.iter().map(fn(v: F64) { if p.photometric == 0 { 1.0 - v / top } else { v / top } }).collect()
+      return SemImage.new(p.width, p.height, gray, pixel_size_nm)
+    }
+    let im = image.gray1(image.decode(bytes)?)?
+    SemImage.new(im.width, im.height, im.pixels.iter().map(fn(v: Int) { v.to_f64() / 255.0 }).collect(), pixel_size_nm)
+  }
+  pub fn to_png_bytes(self: Self) -> Result[Array[Int], String] {
+    let mut rgb: Array[Int] = []
+    for v in self.data {
+      let b = (255.0 * v.max(0.0).min(1.0)).round().to_int().unwrap_or(0)
+      rgb = rgb.push(b).push(b).push(b)
+    }
+    image.png(image.rgb(self.nx, self.ny, rgb)?)
+  }
+}
+
+pub fn gaussian_blur(im: SemImage, sigma_px: F64) -> Result[SemImage, String] {
+  SemImage.new(im.nx, im.ny, sig.gaussian_filter2d(im.data, im.ny, im.nx, sigma_px, sigma_px, 3.0)?, im.pixel_size_nm)
+}
+pub fn median_filter(im: SemImage, radius: Int) -> Result[SemImage, String] {
+  if radius < 0 || radius > im.nx.max(im.ny) {
+    return Err("invalid median radius")
+  }
+  let k = 2 * radius + 1
+  SemImage.new(im.nx, im.ny, sig.median_filter2d(im.data, im.ny, im.nx, k, k)?, im.pixel_size_nm)
+}
+pub fn percentile_contrast(im: SemImage, low_pct: F64, high_pct: F64) -> Result[SemImage, String] {
+  let lo = stats.quantile(im.data, low_pct / 100.0)?
+  let hi = stats.quantile(im.data, high_pct / 100.0)?
+  if hi <= lo {
+    return Err("empty contrast range")
+  }
+  let data = im.data.iter().map(fn(v: F64) { ((v - lo) / (hi - lo)).max(0.0).min(1.0) }).collect()
+  SemImage.new(im.nx, im.ny, data, im.pixel_size_nm)
+}
+pub fn sobel_edges(im: SemImage) -> Result[SemImage, String] {
+  let mut out: Array[F64] = []
+  for y in 0..<im.ny {
+    for x in 0..<im.nx {
+      let mut gx = 0.0
+      let mut gy = 0.0
+      for dy in -1..=1 {
+        for dx in -1..=1 {
+          let i = (y + dy).max(0).min(im.ny - 1) * im.nx + (x + dx).max(0).min(im.nx - 1)
+          gx += (dx * (2 - dy.abs())).to_f64() * im.data[i]
+          gy += (dy * (2 - dx.abs())).to_f64() * im.data[i]
+        }
+      }
+      out = out.push(gx.hypot(gy))
+    }
+  }
+  SemImage.new(im.nx, im.ny, out, im.pixel_size_nm)
+}
+pub fn otsu_threshold(im: SemImage) -> Result[F64, String] {
+  let t = sig.otsu_threshold(im.data, 256)?
+  if im.data.iter().all(fn(v: F64) { v == t }) {
+    return Ok(t + 1.0)
+  }
+  Ok(t)
+}
+pub fn threshold_binary(im: SemImage, threshold: F64, invert: Bool) -> Result[BinaryMask, String] {
+  if !threshold.is_finite() {
+    return Err("invalid threshold")
+  }
+  BinaryMask.new(im.nx, im.ny, im.data.iter().map(fn(v: F64) { (v >= threshold) != invert }).collect())
+}
+/// Rectangular local means via a summed-area table, clipped at the image boundary.
+pub fn adaptive_threshold(im: SemImage, radius: Int, offset: F64, invert: Bool) -> Result[BinaryMask, String] {
+  if radius < 1 || !offset.is_finite() {
+    return Err("invalid threshold parameters")
+  }
+  let w = im.nx + 1
+  let r = radius.min(im.nx.max(im.ny))
+  let mut sums = (0..<w).map(fn(i: Int) { 0.0 }).collect()
+  for y in 0..<im.ny {
+    let mut row = 0.0
+    sums = sums.push(0.0)
+    for x in 0..<im.nx {
+      row += im.data[y * im.nx + x]
+      sums = sums.push(row + sums[y * w + x + 1])
+    }
+  }
+  let mut out: Array[Bool] = []
+  for y in 0..<im.ny {
+    for x in 0..<im.nx {
+      let a = (x - r).max(0)
+      let b = (x + r + 1).min(im.nx)
+      let c = (y - r).max(0)
+      let d = (y + r + 1).min(im.ny)
+      let avg = (sums[d * w + b] - sums[c * w + b] - sums[d * w + a] + sums[c * w + a]) / ((b - a) * (d - c)).to_f64()
+      let v = im.data[y * im.nx + x]
+      out = out.push(if invert { v < avg - offset } else { v > avg + offset })
+    }
+  }
+  BinaryMask.new(im.nx, im.ny, out)
+}
+fn disk(m: BinaryMask, r: Int, grow: Bool) -> Result[BinaryMask, String] {
+  if r < 0 || r > m.nx.max(m.ny) {
+    return Err("invalid disk radius")
+  }
+  let mut result = m.data
+  for p in 0..<result.len() {
+    if result[p] == grow { continue }
+    for dy in (-r)..=r {
+      for dx in (-r)..=r {
+        if dx * dx + dy * dy > r * r { continue }
+        if m.get(p % m.nx + dx, p / m.nx + dy).unwrap_or(!grow) == grow { result[p] = grow
+          break
+        }
+      }
+      if result[p] == grow { break }
+    }
+  }
+  BinaryMask.new(m.nx, m.ny, result)
+}
+pub fn dilate(m: BinaryMask, radius: Int) -> Result[BinaryMask, String] { disk(m, radius, true) }
+pub fn erode(m: BinaryMask, radius: Int) -> Result[BinaryMask, String] { disk(m, radius, false) }
+pub fn morph_open(m: BinaryMask, radius: Int) -> Result[BinaryMask, String] { dilate(erode(m, radius)?, radius) }
+pub fn morph_close(m: BinaryMask, radius: Int) -> Result[BinaryMask, String] { erode(dilate(m, radius)?, radius) }
+pub fn fill_holes(m: BinaryMask) -> Result[BinaryMask, String] {
+  let background = m.data.iter().map(fn(v: Bool) { !v }).collect()
+  let cc = sig.connected_components2d(background, m.ny, m.nx, false)?
+  let mut edge = (0..=cc.num_components).map(fn(i: Int) { false }).collect()
+  for i in 0..<m.data.len() {
+    let row = i / m.nx
+    let col = i % m.nx
+    if row == 0 || col == 0 || row == m.ny - 1 || col == m.nx - 1 { edge[cc.labels[i]] = true }
+  }
+  BinaryMask.new(m.nx, m.ny, cc.labels.iter().map(fn(k: Int) { k == 0 || !edge[k] }).collect())
+}
+
+pub struct SemParticle {
+  pub id: Int, pub pixel_count: Int, pub area_nm2: F64, pub perimeter_nm: F64, pub equiv_diameter_nm: F64,
+  pub centroid_x_px: F64, pub centroid_y_px: F64, pub major_axis_nm: F64, pub minor_axis_nm: F64,
+  pub aspect_ratio: F64, pub orientation_deg: F64, pub circularity: F64,
+}
+pub struct SizeHistogram { pub bin_centers_nm: Array[F64], pub counts: Array[Int], pub lognorm_pdf: Array[F64] }
+pub struct SemParticleStats {
+  pub particles: Array[SemParticle], pub count: Int, pub area_fraction_pct: F64, pub mean_diameter_nm: F64, pub std_diameter_nm: F64,
+  pub d10_nm: F64, pub d50_nm: F64, pub d90_nm: F64, pub lognorm_mu: F64, pub lognorm_sigma: F64, pub histogram: SizeHistogram,
+}
+
+fn size_histogram(diam: Array[F64], bins: Int, mu: F64, sigma: F64) -> Result[SizeHistogram, String] {
+  let mut lo = stats.quantile(diam, 0.0)?
+  let mut hi = stats.quantile(diam, 1.0)?
+  if hi <= lo * (1.0 + 1e-9) { hi += lo * 0.5
+    lo *= 0.5
+  }
+  let width = (hi - lo) / bins.to_f64()
+  let mut count = (0..<bins).map(fn(i: Int) { 0 }).collect()
+  for d in diam {
+    let k = ((d - lo) / width).floor().to_int().unwrap_or(0).max(0).min(bins - 1)
+    count[k] = count[k] + 1
+  }
+  let mut centers: Array[F64] = []
+  let mut density: Array[F64] = []
+  for k in 0..<bins {
+    let x = lo + (k.to_f64() + 0.5) * width
+    let mut y = 0.0
+    if sigma > 1e-12 {
+      let z = (x.ln() - mu) / sigma
+      y = (-0.5 * z * z).exp() / (x * sigma * math.tau().sqrt())
+    }
+    centers = centers.push(x)
+    density = density.push(y)
+  }
+  Ok(SizeHistogram { bin_centers_nm: centers, counts: count, lognorm_pdf: density })
+}
+
+/// Four-connected particles. Crofton perimeter uses four directions. Ellipse moments include pixel variance.
+pub fn analyze_particles(mask: BinaryMask, pixel_size_nm: F64, min_pixels: Int, exclude_border: Bool, num_bins: Int) -> Result[SemParticleStats, String] {
+  let scale = pixel_size_nm
+  if !(scale > 0.0 && scale.is_finite() && min_pixels >= 1 && num_bins >= 1) {
+    return Err("invalid particle analysis parameters")
+  }
+  let cc = sig.connected_components2d(mask.data, mask.ny, mask.nx, false)?
+  let mut particles: Array[SemParticle] = []
+  let mut total = 0
+  let mut diam: Array[F64] = []
+  let zero = (0..<cc.num_components).map(fn(i: Int) { 0.0 }).collect()
+  let mut sx = zero
+  let mut sy = zero
+  let mut sxx = zero
+  let mut syy = zero
+  let mut sxy = zero
+  let mut perim = zero
+  let mut border = (0..<cc.num_components).map(fn(i: Int) { false }).collect()
+  for p in 0..<cc.labels.len() {
+    let k = cc.labels[p] - 1
+    if k < 0 { continue }
+    let x = p % mask.nx
+    let y = p / mask.nx
+    if x == 0 || y == 0 || x == mask.nx - 1 || y == mask.ny - 1 { border[k] = true }
+    let a = x.to_f64()
+    let b = y.to_f64()
+    sx[k] = sx[k] + a
+    sy[k] = sy[k] + b
+    sxx[k] = sxx[k] + a * a
+    syy[k] = syy[k] + b * b
+    sxy[k] = sxy[k] + a * b
+    for dy in -1..=1 {
+      for dx in -1..=1 {
+        if x + dx < 0 || y + dy < 0 || x + dx >= mask.nx || y + dy >= mask.ny || cc.labels[p + dy * mask.nx + dx] != k + 1 {
+          let weight = if dy == 0 || dx == 0 { 1.0 } else { 1.0 / 2.0.sqrt() }
+          perim[k] = perim[k] + weight
+        }
+      }
+    }
+  }
+  for k in 0..<cc.num_components {
+    if cc.areas[k] < min_pixels || (exclude_border && border[k]) { continue }
+    total += cc.areas[k]
+    let n = cc.areas[k].to_f64()
+    let cx = sx[k] / n
+    let cy = sy[k] / n
+    let xx = sxx[k] / n - cx * cx + 1.0 / 12.0
+    let yy = syy[k] / n - cy * cy + 1.0 / 12.0
+    let xy = sxy[k] / n - cx * cy
+    let avg = 0.5 * (xx + yy)
+    let delta = (0.5 * (xx - yy)).hypot(xy)
+    let major = 4.0 * scale * (avg + delta).sqrt()
+    let minor = 4.0 * scale * (avg - delta).max(1e-12).sqrt()
+    let area = n * scale * scale
+    let d = 2.0 * (area / math.pi()).sqrt()
+    let perimeter = math.pi() * perim[k] * scale / 8.0
+    particles = particles.push(SemParticle {
+      id: particles.len() + 1, pixel_count: cc.areas[k], area_nm2: area, perimeter_nm: perimeter, equiv_diameter_nm: d,
+      centroid_x_px: cx, centroid_y_px: cy, major_axis_nm: major, minor_axis_nm: minor, aspect_ratio: major / minor,
+      orientation_deg: 0.5 * math.rad_to_deg((2.0 * xy).atan2(xx - yy)), circularity: (4.0 * math.pi() * area / (perimeter * perimeter)).min(1.0),
+    })
+    diam = diam.push(d)
+  }
+  if diam.is_empty() {
+    return Ok(SemParticleStats { particles: [], count: 0, area_fraction_pct: 0.0, mean_diameter_nm: 0.0, std_diameter_nm: 0.0, d10_nm: 0.0, d50_nm: 0.0, d90_nm: 0.0, lognorm_mu: 0.0, lognorm_sigma: 0.0, histogram: SizeHistogram { bin_centers_nm: [], counts: [], lognorm_pdf: [] } })
+  }
+  let logd = diam.iter().map(fn(d: F64) { d.ln() }).collect()
+  let mu = stats.mean(logd)?
+  let sigma = stats.std(logd, 0)?
+  Ok(SemParticleStats {
+    particles: particles, count: particles.len(), area_fraction_pct: 100.0 * total.to_f64() / mask.data.len().to_f64(),
+    mean_diameter_nm: stats.mean(diam)?, std_diameter_nm: stats.std(diam, 0)?,
+    d10_nm: stats.quantile(diam, 0.1)?, d50_nm: stats.quantile(diam, 0.5)?, d90_nm: stats.quantile(diam, 0.9)?,
+    lognorm_mu: mu, lognorm_sigma: sigma, histogram: size_histogram(diam, num_bins, mu, sigma)?,
+  })
+}
+
+pub struct HeynGrainResult {
+  pub total_line_length_um: F64, pub intercept_count: Int, pub mean_intercept_um: F64, pub astm_g: F64,
+}
+fn traverse(m: BinaryMask, x0: Int, y0: Int, dx: Int, dy: Int) -> (Int, Int, Int) {
+  let mut n = 0
+  let mut on = 0
+  let mut hits = 0
+  let mut prev = false
+  let mut x = x0
+  let mut y = y0
+  while x >= 0 && y >= 0 && x < m.nx && y < m.ny {
+    let bit = m.data[y * m.nx + x]
+    if bit { on += 1
+      if !prev { hits += 1 }
+    }
+    prev = bit
+    n += 1
+    x += dx
+    y += dy
+  }
+  (n, on, hits)
+}
+/// Mean linear intercept on a grain-boundary mask. Contiguous boundary runs count once.
+pub fn heyn_grain_size(m: BinaryMask, pixel_size_nm: F64, num_lines: Int, include_diagonals: Bool) -> Result[HeynGrainResult, String] {
+  let directions = if include_diagonals { 4 } else { 2 }
+  if !(pixel_size_nm > 0.0 && pixel_size_nm.is_finite()) || num_lines < directions {
+    return Err("invalid Heyn sampling parameters")
+  }
+  let mut hits = 0
+  let mut length = 0.0
+  for dir in 0..<directions {
+    let count = num_lines / directions + (if dir < num_lines % directions { 1 } else { 0 })
+    let span = if dir == 0 { m.ny } else if dir == 1 { m.nx } else { m.nx + m.ny - 1 }
+    for i in 0..<count {
+      let pos = ((i.to_f64() + 0.5) * span.to_f64() / count.to_f64()).floor().to_int().unwrap_or(0).min(span - 1)
+      let x = if dir == 0 { 0 } else if dir == 1 { pos } else { (pos - m.ny + 1).max(0) }
+      let row = if dir == 0 { pos } else if dir == 1 { 0 } else { (m.ny - 1 - pos).max(0) }
+      let y = if dir == 3 { m.ny - 1 - row } else { row }
+      let dx = if dir == 1 { 0 } else { 1 }
+      let dy = if dir == 0 { 0 } else if dir == 3 { -1 } else { 1 }
+      let (n, on, intercepts) = traverse(m, x, y, dx, dy)
+      if dir < 2 && on * 5 > 4 * n && span > 2 {
+        let alt = if pos + 1 < span { pos + 1 } else { pos - 1 }
+        let (_, _, adjusted) = traverse(m, dy * alt, dx * alt, dx, dy)
+        hits += adjusted
+      } else { hits += intercepts }
+      length += n.to_f64() * pixel_size_nm * 0.001 * dx.to_f64().hypot(dy.to_f64())
+    }
+  }
+  if hits == 0 {
+    return Err("no boundary intercepts")
+  }
+  let mean = length / hits.to_f64()
+  Ok(HeynGrainResult { total_line_length_um: length, intercept_count: hits, mean_intercept_um: mean, astm_g: -3.2877 - 6.643856 * (mean * 0.001).ln() / 10.0.ln() })
+}

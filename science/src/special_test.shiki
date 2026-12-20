@@ -1,0 +1,12 @@
+import special
+import std.math
+
+@test fn error_functions() -> Result[Unit, String] {
+  let w = special.wofz(Complex(1.0, 1.0))
+  assert (w - Complex(0.3047442052569126, 0.2082189382028316)).abs() < 1.0e-13
+  assert (special.erfcx(20.0) - 0.02817434874105132).abs() < 1.0e-14
+  assert (special.erfinv(0.5)? - 0.4769362762044699).abs() < 1.0e-12
+  assert (special.voigt_profile(0.0, 1.0, 0.0)? - 1.0 / math.tau().sqrt()).abs() < 1.0e-12
+  assert (special.voigt_profile(0.0, 0.0, 1.0)? - 1.0 / math.pi()).abs() < 1.0e-12
+  Ok(())
+}

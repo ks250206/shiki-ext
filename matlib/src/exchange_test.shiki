@@ -1,0 +1,59 @@
+import crystal as c
+import science.vector as v
+
+@test fn ordered_cell_formats() -> Result[Unit, String] {
+  let text = "rotated\n-64\n0 1 0\n-1 0 0\n0 0 1\nFe O\n1 1\nSelective dynamics\nCartesian\n0 0 0 F F F\n-0.25 0.5 0.75 T T T"
+  let s = c.Structure.from_poscar(text, [])?
+  let xyz = v.Vec3.new(0.5, 0.25, 0.75)
+  assert (s.volume() - 64.0).abs() < 1e-10 && s.sites[1].position.distance(xyz) < 1e-12
+  assert c.Structure.from_poscar(text.replace("Fe O\n", ""), []).is_err()
+  let legacy = c.Structure.from_poscar(text.replace("Fe O\n", ""), ["Fe", "O"])?
+  let direct = c.Structure.from_poscar(s.to_poscar(false)?, [])?
+  let cart = c.Structure.from_poscar(s.to_poscar(true)?, [])?
+  let ext = c.Structure.from_extxyz(s.to_extxyz()?)?
+  let qe = c.Structure.from_qe_input(s.to_qe_input("vc-relax", 55.0, 440.0, (4, 4, 4))?)?
+  for model in [legacy, direct, cart, ext, qe] {
+    assert (model.volume() - 64.0).abs() < 1e-10 && model.sites[1].position.distance(xyz) < 1e-12
+    assert model.sites[1].element == "O"
+  }
+  let gas = c.Structure.from_extxyz("2\n\nH -0.5 0 0\nH 0.5 0 0")?
+  assert gas.lattice.a == 11.0 && gas.lattice.c == 10.0
+  Ok(())
+}
+
+@test fn qe_conventions() -> Result[Unit, String] {
+  let input = "&SYSTEM\n ibrav=2, nat=1, celldm(1)=1.0d1\n/\nATOMIC_POSITIONS (alat)\nFe1 -0.25 0 0.25"
+  let fcc = c.Structure.from_qe_input(input)?
+  assert (fcc.volume() - 0.25 * 5.29177210903.pow(3.0)).abs() < 1e-9
+  assert (fcc.sites[0].position.x - 0.5).abs() < 1e-10
+  let log = "number of atoms/cell = 1\nCELL_PARAMETERS (angstrom)\n4 0 0\n0 4 0\n0 0 4\nATOMIC_POSITIONS crystal\nO 0.5 0.5 0.5\nCELL_PARAMETERS (alat= 10.0)\n1 0 0\n0 1 0\n0 0 1\nATOMIC_POSITIONS (bohr)\nO 2.0 2.0 2.0\nEnd final coordinates"
+  let relaxed = c.Structure.from_qe_output(log)?
+  assert (relaxed.lattice.a - 5.29177210903).abs() < 1e-10
+  assert (relaxed.sites[0].position.x - 0.2).abs() < 1e-10
+  Ok(())
+}
+
+@test fn cell_symmetries() -> Result[Unit, String] {
+  let lat = c.Lattice.cubic(4.0)?
+  assert c.find_lattice_point_group(lat, 1e-5)?.len() == 48
+  assert c.find_lattice_point_group(c.Lattice.hexagonal(3.0, 5.0)?, 1e-5)?.len() == 24
+  let (small, _) = c.niggli_reduce(c.Lattice.from_vectors(v.Vec3.new(3.0, 0.0, 0.0), v.Vec3.new(6.0, 1.0, 0.0), v.Vec3.new(0.0, 0.0, 2.0))?, 1e-8)?
+  assert (small.a - 1.0).abs() < 1e-10 && (small.b - 2.0).abs() < 1e-10 && (small.c - 3.0).abs() < 1e-10
+  let fcc = c.Structure.new(lat, c.SpaceGroup.from_number(225)?, [c.Site.single("Cu", "Cu", v.Vec3.zero(), 1.0, 0.0)?])?
+  assert c.find_symmetry_operations(fcc, 1.0e-5)?.len() == 192
+  let (prim, p) = c.find_primitive_cell(fcc, 1.0e-5)?
+  assert prim.sites.len() == 1 && p.det() == 0.25 && (prim.volume() - 16.0).abs() < 1e-10
+  Ok(())
+}
+
+@test fn identify_shifted_cells() -> Result[Unit, String] {
+  let lat = c.Lattice.cubic(4.0)?
+  let site = c.Site.single("Fe", "Fe", v.Vec3.new(0.131, 0.389, 0.731), 1.0, 0.0)?
+  let raw = c.Structure.new(lat, c.SpaceGroup.from_number(1)?, [site])?
+  let found = c.detect_space_group(raw, 1e-5)?
+  assert found.number == 221 && found.point_group == "m-3m" && found.wyckoff_labels[0] != "?"
+  let fcc = c.Structure.from_qe_input("&SYSTEM ibrav=2, A=4, nat=1 /\nATOMIC_POSITIONS crystal\nCu 0 0 0")?
+  let conv = fcc.symmetrize(1e-5)?
+  assert conv.operations.len() == 192 && (conv.volume() - 64.0).abs() < 1e-10
+  Ok(())
+}

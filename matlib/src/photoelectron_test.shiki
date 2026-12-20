@@ -1,0 +1,32 @@
+import xps
+import std.math
+
+@test fn scofield() -> Result[Unit, String] {
+  let al = xps.XpsSource.AlKa
+  assert xps.lookup_orbital_rsf("O_1s", al)? == 2.93
+  assert xps.lookup_orbital_rsf("o1S", xps.XpsSource.MgKa)? == 2.85
+  let c = xps.QuantificationInput.new("carbon", "C 1s", 100.0, None, None, 1.0)
+  let o = xps.QuantificationInput.new("oxygen", "O 1s", 293.0, None, None, 1.0)
+  let pct = xps.quantify_atomic_percent([c, o], al, 4.5, 0.0)?
+  assert (pct[1].atomic_percent - 50.0).abs() < 1.0e-10
+  let s = xps.parse_xps_xy("286 4\n285 5\n284 6\n283 7\n282 8\n", "C 1s")?
+  let shifted = s.calibrate_c1s(285.0, 284.8)?
+  assert (shifted.kinetic_energy(al, 4.5)?[1] - 1197.38).abs() < 1.0e-10
+  assert (s.smooth_savgol(3, 1, 1)?.counts[2] + 1.0).abs() < 1.0e-10
+  assert xps.tougaard_background(s, xps.TougaardParams.polymer(false))?.len() == 5
+  Ok(())
+}
+
+@test fn core_levels() -> Result[Unit, String] {
+  assert (xps.gl_profile(0.0, 1.0, 0.0)? - xps.gaussian(0.0, 1.0)?).abs() < 1.0e-12
+  assert (xps.voigt_profile(0.0, 0.0, 1.0)? - 2.0 / math.pi()).abs() < 1.0e-12
+  let hi = xps.doniach_sunjic_voigt(1.0, 0.5, 0.5, 0.1)?
+  let lo = xps.doniach_sunjic_voigt(-1.0, 0.5, 0.5, 0.1)?
+  assert hi > lo
+  let peak = xps.PeakSpec.singlet("Ti 2p", 458.0, 100.0, 1.0, xps.Lineshape.Voigt, 0.3, 0.0)
+  let pair = xps.add_spin_orbit_doublet([], peak, 5.7, 0.5)?
+  let e = xps.binding_energy_grid(456.0, 467.0, 0.1)?
+  let s = xps.simulate_xps(e, pair, None, "Ti")?
+  assert s.counts[20] > s.counts[77] && s.counts[77] > s.counts[50]
+  Ok(())
+}

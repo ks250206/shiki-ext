@@ -1,0 +1,3 @@
+pub import std.optimize.{RootOptions, RootResult, default_root_options, bisect, brent, newton}
+pub import std.polynomial.{Polynomial, from_coeffs, constant, fit, real_roots, complex_roots}
+pub import std.interp.{Chebyshev, chebyshev_fit}

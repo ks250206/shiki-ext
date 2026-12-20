@@ -1,0 +1,636 @@
+import std.optimize
+import std.math
+pub import elements.{ElementProperty, lookup_element_property, lookup_element_property_by_z, shannon_ionic_radius}
+import elements
+import spectroscopy
+import std.constants
+import science
+
+pub struct Component {
+  pub element: String,
+  pub amount: F64,
+}
+
+pub struct Composition {
+  amounts: Array[F64],
+  count: F64,
+  pub elements: Array[String],
+  pub atomic_fractions: Array[F64],
+  pub mass_fractions: Array[F64],
+  pub molar_mass_g_mol: F64,
+  pub mixing_entropy_j_mol_k: F64,
+}
+
+/// One positive stoichiometric coefficient per element, in input order.
+pub fn composition(parts: Array[Component]) -> Result[Composition, String] {
+  if parts.len() == 0 {
+    return Err("empty composition")
+  }
+  let mut names: Array[String] = []
+  let mut amounts: Array[F64] = []
+  let mut masses: Array[F64] = []
+  for part in parts {
+    if !(part.amount > 0.0) {
+      return Err("expected a positive coefficient")
+    }
+    for name in names {
+      if part.element == name {
+        return Err("duplicate element " + name)
+      }
+    }
+    let mass = match spectroscopy.atomic_mass(part.element) {
+      Some(v) => v,
+      None => return Err("unknown atomic mass for " + part.element),
+    }
+    names = names.push(part.element)
+    amounts = amounts.push(part.amount)
+    masses = masses.push(part.amount * mass)
+  }
+  let n = science.compensated_sum(amounts)?
+  let total = science.compensated_sum(masses)?
+  let x = amounts.iter().map(fn(v: F64) { v / n }).collect()
+  let w = masses.iter().map(fn(v: F64) { v / total }).collect()
+  let entropy = -constants.R().value() * science.compensated_sum(x.iter().map(fn(v: F64) { v * v.ln() }).collect())?
+  Ok(Composition { amounts: amounts, count: n, elements: names, atomic_fractions: x, mass_fractions: w, molar_mass_g_mol: total, mixing_entropy_j_mol_k: entropy })
+}
+
+fn coefficient(chars: Array[Char], start: Int) -> Result[(F64, Int), String] {
+  let mut end = start
+  let mut text = ""
+  while end < chars.len() && ((chars[end] >= '0' && chars[end] <= '9') || chars[end] == '.') {
+    text += chars[end].to_string()
+    end += 1
+  }
+  if start == end {
+    return Ok((1.0, end))
+  }
+  let v = text.to_f64().ok_or("invalid coefficient " + text)?
+  if !v.is_finite() || v <= 0.0 {
+    return Err("invalid coefficient " + text)
+  }
+  Ok((v, end))
+}
+
+// Parse a single hydrate segment. Closing delimiters are matched by kind.
+fn group(cs: Array[Char], start: Int, close: Char, depth: Int) -> Result[(Array[Component], Int), String] {
+  if depth > 64 {
+    return Err("formula nesting exceeds 64 levels")
+  }
+  let mut parts: Array[Component] = []
+  let mut pos = start
+  while pos < cs.len() {
+    let ch = cs[pos]
+    pos += 1
+    if depth > 0 && ch == close {
+      if parts.is_empty() {
+        return Err("empty group")
+      }
+      return Ok((parts, pos))
+    }
+    if ch == '(' || ch == '[' || ch == '{' {
+      let closing = if ch == '(' { ')' } else if ch == '[' { ']' } else { '}' }
+      let (inside, next) = group(cs, pos, closing, depth + 1)?
+      let (amount, end) = coefficient(cs, next)?
+      for item in inside {
+        parts = parts.push(Component { element: item.element, amount: item.amount * amount })
+      }
+      pos = end
+    } else {
+      if ch < 'A' || ch > 'Z' {
+        return Err("unexpected formula character " + ch.to_string())
+      }
+      let mut symbol = ch.to_string()
+      if pos < cs.len() && cs[pos] >= 'a' && cs[pos] <= 'z' {
+        symbol += cs[pos].to_string()
+        pos += 1
+      }
+      let (amount, end) = coefficient(cs, pos)?
+      parts = parts.push(Component { element: symbol, amount: amount })
+      pos = end
+    }
+  }
+  if depth > 0 || parts.is_empty() {
+    return Err("incomplete formula")
+  }
+  Ok((parts, pos))
+}
+
+fn format_amount(v: F64) -> String {
+  if (v - 1.0).abs() < 1.0e-10 {
+    return ""
+  }
+  if (v - v.round()).abs() < 1.0e-10 {
+    return v.to_fixed(0).unwrap_or(v.to_string())
+  }
+  v.to_string()
+}
+
+impl Composition {
+  /// Element symbols, decimal site fractions, nested groups and middle-dot hydrates.
+  pub fn parse(formula: String) -> Result[Self, String] {
+    let mut entries: Array[(String, F64)] = []
+    for segment in formula.trim().replace(" ", "").replace("•", "·").split("·") {
+      let chars = segment.chars().collect()
+      let (factor, pos) = coefficient(chars, 0)?
+      let (parts, _) = group(chars, pos, ' ', 0)?
+      for part in parts { entries = entries.push((part.element, part.amount * factor)) }
+    }
+    Composition.from_amounts(entries)
+  }
+
+  pub fn from_amounts(entries: Array[(String, F64)]) -> Result[Self, String] {
+    let mut parts: Array[Component] = []
+    for entry in entries {
+      let (symbol, value) = entry
+      if !(value > 0.0 && value.is_finite()) {
+        return Err("invalid amount")
+      }
+      let el = elements.Element.from_symbol(symbol)?
+      let name = if symbol == "D" || symbol == "T" { symbol } else { el.symbol }
+      let mut found = false
+      for i in 0..<parts.len() {
+        if parts[i].element == name {
+          parts[i] = Component { element: name, amount: parts[i].amount + value }
+          found = true
+          break
+        }
+      }
+      if !found { parts = parts.push(Component { element: name, amount: value }) }
+    }
+    composition(parts)
+  }
+
+  pub fn from_atomic_fractions(entries: Array[(String, F64)]) -> Result[Self, String] {
+    Composition.from_amounts(entries)?.fractional_composition()
+  }
+
+  pub fn from_weight_fractions(entries: Array[(String, F64)]) -> Result[Self, String] {
+    let mut values: Array[(String, F64)] = []
+    for entry in entries {
+      let (symbol, weight) = entry
+      let mass = elements.Element.from_symbol(symbol)?.atomic_weight
+      values = values.push((symbol, weight / mass))
+    }
+    Composition.from_atomic_fractions(values)
+  }
+
+  pub fn entries(self: Self) -> Array[(String, F64)] {
+    (0..<self.elements.len()).map(fn(i: Int) { (self.elements[i], self.amounts[i]) }).collect()
+  }
+
+  pub fn num_elements(self: Self) -> Int { self.elements.len() }
+  pub fn total_atoms(self: Self) -> F64 { self.count }
+  pub fn molar_mass(self: Self) -> F64 { self.molar_mass_g_mol }
+  pub fn mean_atomic_weight(self: Self) -> F64 { self.molar_mass_g_mol / self.count }
+
+  pub fn amount(self: Self, symbol: String) -> F64 {
+    for i in 0..<self.elements.len() {
+      if self.elements[i] == symbol {
+        return self.amounts[i]
+      }
+    }
+    0.0
+  }
+
+  pub fn contains(self: Self, symbol: String) -> Bool { self.amount(symbol) > 0.0 }
+  pub fn atomic_fraction(self: Self, symbol: String) -> F64 { self.amount(symbol) / self.count }
+  pub fn weight_fraction(self: Self, symbol: String) -> F64 {
+    for i in 0..<self.elements.len() {
+      if self.elements[i] == symbol {
+        return self.mass_fractions[i]
+      }
+    }
+    0.0
+  }
+  pub fn weight_fractions(self: Self) -> Array[(String, F64)] {
+    (0..<self.elements.len()).map(fn(i: Int) { (self.elements[i], self.mass_fractions[i]) }).collect()
+  }
+  pub fn fractional_composition(self: Self) -> Result[Self, String] { self.scale(1.0 / self.count) }
+  pub fn almost_equals(self: Self, other: Self, tolerance: F64) -> Bool {
+    if self.elements.len() != other.elements.len() {
+      return false
+    }
+    for name in self.elements {
+      if !other.contains(name) || (self.atomic_fraction(name) - other.atomic_fraction(name)).abs() > tolerance {
+        return false
+      }
+    }
+    true
+  }
+  pub fn scale(self: Self, factor: F64) -> Result[Self, String] {
+    Composition.from_amounts((0..<self.elements.len()).map(fn(i: Int) { (self.elements[i], self.amounts[i] * factor) }).collect())
+  }
+  pub fn add(self: Self, other: Self) -> Result[Self, String] {
+    let mut items = self.entries()
+    for entry in other.entries() { items = items.push(entry) }
+    Composition.from_amounts(items)
+  }
+  pub fn blend(self: Self, other: Self, x: F64) -> Result[Self, String] {
+    if !(x >= 0.0 && x <= 1.0) {
+      return Err("invalid blend fraction")
+    }
+    if x == 0.0 {
+      return self.fractional_composition()
+    }
+    if x == 1.0 {
+      return other.fractional_composition()
+    }
+    self.scale((1.0 - x) / self.count)?.add(other.scale(x / other.count)?)
+  }
+  pub fn substitute(self: Self, source: String, target: String, fraction: F64) -> Result[Self, String] {
+    if !self.contains(source) || !(fraction >= 0.0 && fraction <= 1.0) {
+      return Err("invalid substitution")
+    }
+    let mut entries: Array[(String, F64)] = []
+    for entry in self.entries() {
+      let (name, amount) = entry
+      if name == source {
+        if fraction < 1.0 { entries = entries.push((source, amount * (1.0 - fraction))) }
+        if fraction > 0.0 { entries = entries.push((target, amount * fraction)) }
+      } else { entries = entries.push(entry) }
+    }
+    Composition.from_amounts(entries)
+  }
+
+  pub fn hill_formula(self: Self) -> String {
+    let organic = self.contains("C")
+    let names = self.elements.sort_by_key(fn(name: String) {
+      if organic && name == "C" { "0" } else if organic && name == "H" { "1" } else { name }
+    })
+    let mut s = ""
+    for name in names { s += name + format_amount(self.amount(name)) }
+    s
+  }
+
+  /// Reduce rational site fractions with a common denominator up to 1000.
+  pub fn reduced_composition(self: Self) -> Result[(Self, F64), String] {
+    for d in 1..=1000 {
+      let mut gcd = 0
+      let mut ok = true
+      for amount in self.amounts {
+        let v = amount * d.to_f64()
+        if v < 0.5 || (v - v.round()).abs() > 1.0e-7 {
+          ok = false
+          break
+        }
+        gcd = math.gcd(gcd, v.round().to_int().ok_or("coefficient overflow")?)?
+      }
+      if ok {
+        let factor = gcd.to_f64() / d.to_f64()
+        return Ok((self.scale(1.0 / factor)?, factor))
+      }
+    }
+    Ok((self, 1.0))
+  }
+
+  pub fn reduced_formula(self: Self) -> Result[String, String] {
+    let (c, _) = self.reduced_composition()?
+    let names = c.elements.sort_by_key(fn(name: String) {
+      match lookup_element_property(name) {
+        Ok(el) => el.pauling_electronegativity.unwrap_or(0.0),
+        Err(_) => 0.0,
+      }
+    })
+    let mut s = ""
+    for name in names { s += name + format_amount(c.amount(name)) }
+    Ok(s)
+  }
+}
+
+pub fn is_charge_balanced(c: Composition, states: Array[(String, F64)], tolerance: F64) -> Bool {
+  let mut charge = 0.0
+  for symbol in c.elements {
+    let mut found = false
+    for state in states {
+      let (name, value) = state
+      if name == symbol {
+        if found {
+          return false
+        }
+        found = true
+        charge += c.amount(symbol) * value
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  charge.abs() <= tolerance
+}
+
+pub struct PerovskiteFactors {
+  pub goldschmidt_t: F64,
+  pub octahedral_mu: F64,
+  pub bartel_tau: F64,
+  pub is_stable_perovskite: Bool,
+}
+
+pub fn perovskite_tolerance_factors(a: F64, b: F64, x: F64, charge: F64) -> Result[PerovskiteFactors, String] {
+  for v in [a, b, x, charge] { if !(v > 0.0 && v.is_finite()) {
+    return Err("expected positive radii and charge")
+  }
+  }
+  let ratio = a / b
+  if (ratio - 1.0).abs() < 1.0e-6 {
+    return Err("undefined Bartel factor")
+  }
+  let tau = x / b - charge * (charge - ratio / ratio.ln())
+  Ok(PerovskiteFactors { goldschmidt_t: (a + x) / (math.sqrt2() * (b + x)), octahedral_mu: b / x, bartel_tau: tau, is_stable_perovskite: a > b && tau < 4.18 })
+}
+
+pub struct HeaDescriptors {
+  pub delta_s_mix_j_mol_k: F64,
+  pub delta_s_mix_over_r: F64,
+  pub vec: F64,
+  pub atomic_size_mismatch_pct: F64,
+  pub electronegativity_mismatch: F64,
+  pub mean_radius_angstrom: F64,
+  pub mean_melting_point_k: F64,
+}
+
+pub fn hea_descriptors(c: Composition) -> Result[HeaDescriptors, String] {
+  let mut vec = 0.0
+  let mut radius = 0.0
+  let mut chi = 0.0
+  let mut tm = 0.0
+  let mut props: Array[(F64, F64, F64)] = []
+  for i in 0..<c.elements.len() {
+    let el = lookup_element_property(c.elements[i])?
+    let r = el.metallic_radius_angstrom.unwrap_or(el.covalent_radius_angstrom)
+    let en = el.pauling_electronegativity.ok_or("missing electronegativity")?
+    let weight = c.atomic_fractions[i]
+    vec += weight * el.valence_electrons.to_f64()
+    radius += weight * r
+    chi += weight * en
+    tm += weight * el.melting_point_k.ok_or("missing melting point")?
+    props = props.push((weight, r, en))
+  }
+  let mut size_var = 0.0
+  let mut chi_var = 0.0
+  for prop in props {
+    let (weight, r, en) = prop
+    let dr = 1.0 - r / radius
+    size_var += weight * dr * dr
+    chi_var += weight * (en - chi) * (en - chi)
+  }
+  Ok(HeaDescriptors { delta_s_mix_j_mol_k: c.mixing_entropy_j_mol_k, delta_s_mix_over_r: c.mixing_entropy_j_mol_k / constants.R().value(), vec: vec, atomic_size_mismatch_pct: 100.0 * size_var.sqrt(), electronegativity_mismatch: chi_var.sqrt(), mean_radius_angstrom: radius, mean_melting_point_k: tm })
+}
+
+impl Composition {
+  pub fn anonymous_formula(self: Self) -> Result[String, String] {
+    let (c, _) = self.reduced_composition()?
+    let values = c.amounts.sort_by_key(fn(v: F64) { v })
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars().collect()
+    let mut label = ""
+    for i in 0..<values.len() {
+      label += alphabet[i % 26].to_string()
+      if i >= 26 { label += (i / 26).to_string() }
+      label += format_amount(values[i])
+    }
+    Ok(label)
+  }
+  pub fn markup_formula(self: Self) -> String {
+    let names = self.elements.sort_by_key(fn(name: String) {
+      match lookup_element_property(name) {
+        Ok(el) => el.pauling_electronegativity.unwrap_or(0.0),
+        Err(_) => 0.0,
+      }
+    })
+    let mut s = ""
+    for name in names {
+      let amount = format_amount(self.amount(name))
+      s += name
+      if amount != "" { s += "_{" + amount + "}" }
+    }
+    s
+  }
+}
+
+pub struct PrecursorSpec {
+  pub name: String, pub formula: Composition, pub purity: F64, pub excess_fraction: F64,
+}
+impl PrecursorSpec {
+  pub fn new(name: String, formula: String, purity: F64, excess: F64) -> Result[Self, String] {
+    if name.trim() == "" || !(purity > 0.0 && purity <= 1.0 && excess >= 0.0 && excess.is_finite()) {
+      return Err("invalid precursor")
+    }
+    Ok(PrecursorSpec { name: name, formula: Composition.parse(formula)?, purity: purity, excess_fraction: excess })
+  }
+}
+pub struct BatchResult {
+  pub target_mass_g: F64, pub target_moles: F64,
+  pub precursor_masses_g: Array[(String, F64)], pub precursor_moles: Array[(String, F64)],
+  pub total_batch_mass_g: F64, pub volatile_loss_pct: F64, pub residual_norm: F64,
+}
+
+/// Balance nonvolatile elements before applying purity and intentional excess.
+/// For nonunique solutions minimize the total stoichiometric precursor moles.
+pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec], mass_g: F64, volatile_elements: Array[String]) -> Result[BatchResult, String] {
+  if precursors.len() == 0 || !(mass_g.is_finite() && mass_g > 0.0) {
+    return Err("invalid target or empty precursor set")
+  }
+  for e in volatile_elements {
+    let _ = elements.Element.from_symbol(e)?
+  }
+  let mut symbols = target.elements
+  for p in precursors {
+    if !(p.purity > 0.0 && p.purity <= 1.0 && p.excess_fraction.is_finite() && p.excess_fraction >= 0.0) {
+      return Err("invalid precursor purity or excess")
+    }
+    for e in p.formula.elements { if !symbols.contains(e) { symbols = symbols.push(e) } }
+  }
+  let mut matrix: Array[Array[F64]] = []
+  let mut rhs: Array[F64] = []
+  for e in symbols {
+    if !volatile_elements.contains(e) {
+      matrix = matrix.push(precursors.iter().map(fn(p: PrecursorSpec) { p.formula.amount(e) }).collect())
+      rhs = rhs.push(target.amount(e))
+    }
+  }
+  let cost = precursors.iter().map(fn(p: PrecursorSpec) { 1.0 }).collect()
+  let solution = optimize.simplex_eq(cost, [], [], matrix, rhs)?
+  let mut residual = 0.0
+  for i in 0..<rhs.len() {
+    residual = residual.hypot(science.dot(matrix[i], solution.x)? - rhs[i])
+  }
+  if residual > 1.0e-6 * (1.0 + science.dot(rhs, rhs)?.sqrt()) {
+    return Err("unbalanced composition")
+  }
+  let n = mass_g / target.molar_mass_g_mol
+  let mut amounts: Array[(String, F64)] = []
+  let mut masses: Array[(String, F64)] = []
+  let mut total = 0.0
+  for j in 0..<precursors.len() {
+    let p = precursors[j]
+    let moles = solution.x[j] * n * (1.0 + p.excess_fraction)
+    let grams = moles * p.formula.molar_mass_g_mol / p.purity
+    amounts = amounts.push((p.name, moles))
+    masses = masses.push((p.name, grams))
+    total += grams
+  }
+  if !(total > 0.0 && total.is_finite()) {
+    return Err("invalid total mass")
+  }
+  Ok(BatchResult { target_mass_g: mass_g, target_moles: n, precursor_masses_g: masses, precursor_moles: amounts, total_batch_mass_g: total, volatile_loss_pct: 100.0 * (total - mass_g) / total, residual_norm: residual })
+}
+
+pub struct MagpieFeatures {
+  pub names: Array[String], pub values: Array[Option[F64]], pub missing_properties: Array[String],
+}
+
+/// Six concentration-weighted statistics for ten properties followed by
+/// element count and stoichiometric norms. Missing values are explicit.
+pub fn magpie_features(c: Composition) -> Result[MagpieFeatures, String] {
+  let props = ["z", "atomic_weight", "covalent_radius", "electronegativity", "valence_electrons", "group", "period", "mendeleev_number", "melting_point_k", "first_ionization_ev"]
+  let mut rows: Array[Array[Option[F64]]] = []
+  for e in c.elements {
+    let p = lookup_element_property(e)?
+    rows = rows.push([Some(p.z.to_f64()), Some(p.atomic_weight), Some(p.covalent_radius_angstrom), p.pauling_electronegativity, Some(p.valence_electrons.to_f64()), Some(p.group.to_f64()), Some(p.period.to_f64()), Some(p.mendeleev_number.to_f64()), p.melting_point_k, p.first_ionization_ev])
+  }
+  let mut names: Array[String] = []
+  let mut values: Array[Option[F64]] = []
+  let mut missing: Array[String] = []
+  let w = c.atomic_fractions
+  for j in 0..<props.len() {
+    for suffix in ["mean", "avg_dev", "std", "min", "max", "range"] { names = names.push(props[j] + "_" + suffix) }
+    let mut column: Array[F64] = []
+    for row in rows { if let Some(x) = row[j] { column = column.push(x) } }
+    if column.len() < rows.len() {
+      missing = missing.push(props[j])
+      for _ in 0..<6 { values = values.push(None) }
+      continue
+    }
+    let mean = science.dot(column, w)?
+    let mut dev = 0.0
+    let mut variance = 0.0
+    let mut min = column[0]
+    let mut max = min
+    for i in 0..<column.len() {
+      let d = column[i] - mean
+      dev += w[i] * d.abs()
+      variance += w[i] * d * d
+      min = min.min(column[i])
+      max = max.max(column[i])
+    }
+    for v in [mean, dev, variance.sqrt(), min, max, max - min] { values = values.push(Some(v)) }
+  }
+  let w2 = w.iter().map(fn(x: F64) { x * x }).collect()
+  names = names.push("num_elements").push("stoich_l2_norm").push("stoich_l3_norm")
+  values = values.push(Some(w.len().to_f64())).push(Some(science.dot(w, w)?.sqrt())).push(Some(science.dot(w, w2)?.pow(1.0 / 3.0)))
+  Ok(MagpieFeatures { names: names, values: values, missing_properties: missing })
+}
+
+pub struct OxidationGuess { pub states: Array[(String, F64)], pub score: F64, pub is_mixed_valence: Bool }
+
+fn prior(rank: Int) -> F64 {
+  match rank { 0 => 1.0, 1 => 0.65, 2 => 0.40, 3 => 0.25, _ => 0.15 }
+}
+
+fn mixed_prior(options: Array[Int], charge: F64) -> F64 {
+  let mut low = -1
+  let mut high = -1
+  for i in 0..<options.len() {
+    let v = options[i].to_f64()
+    if (v - charge).abs() <= 1.0e-4 {
+      return 0.0
+    }
+    if v < charge && (low < 0 || options[i] > options[low]) { low = i }
+    if v > charge && (high < 0 || options[i] < options[high]) { high = i }
+  }
+  if low < 0 || high < 0 || options[low] * options[high] < 0 {
+    return 0.0
+  }
+  let fraction = (charge - options[low].to_f64()) / (options[high] - options[low]).to_f64()
+  0.85 * ((1.0 - fraction) * prior(low) + fraction * prior(high))
+}
+
+fn oxidation_search(c: Composition, props: Array[elements.ElementProperty], mixed: Int, limit: Int) -> Result[Array[OxidationGuess], String] {
+  let n = props.len()
+  let mut min_charge = (0..=n).map(fn(i: Int) { 0.0 }).collect()
+  let mut max_charge = min_charge
+  for k in 0..<n {
+    let i = n - k - 1
+    let states = props[i].common_oxidation_states
+    let mut lo = states[0]
+    let mut hi = lo
+    for v in states {
+      lo = lo.min(v)
+      hi = hi.max(v)
+    }
+    min_charge[i] = min_charge[i + 1] + lo.to_f64() * c.amounts[i]
+    max_charge[i] = max_charge[i + 1] + hi.to_f64() * c.amounts[i]
+  }
+  let mut stack: Array[(Array[F64], F64, F64)] = [([], 0.0, 1.0)]
+  let mut found: Array[OxidationGuess] = []
+  let mut visited = 0
+  while stack.len() > 0 {
+    visited += 1
+    if visited > 200000 {
+      return Err("oxidation search exceeded 200000 nodes")
+    }
+    let (selected, charge, score) = stack[stack.len() - 1]
+    stack = stack.slice(0, stack.len() - 1).unwrap_or([])
+    let i = selected.len()
+    let extra = if mixed >= 0 && mixed < i { c.amounts[mixed] } else { 0.0 }
+    let lower = if extra == 0.0 { 0.0 } else { min_charge[mixed] - min_charge[mixed + 1] }
+    let upper = if extra == 0.0 { 0.0 } else { max_charge[mixed] - max_charge[mixed + 1] }
+    if charge + min_charge[i] + lower > 1.0e-4 || charge + max_charge[i] + upper < -1.0e-4 { continue }
+    if i < n {
+      if i == mixed { stack = stack.push((selected.push(0.0), charge, score)) }
+      else {
+        let options = props[i].common_oxidation_states
+        for rank in 0..<options.len() {
+          let v = options[rank].to_f64()
+          stack = stack.push((selected.push(v), charge + c.amounts[i] * v, score * prior(rank)))
+        }
+      }
+      continue
+    }
+    let mut q = selected
+    let mut weight = score
+    if mixed >= 0 {
+      q[mixed] = -charge / c.amounts[mixed]
+      weight *= mixed_prior(props[mixed].common_oxidation_states, q[mixed])
+      if weight == 0.0 { continue }
+    }
+    let mut pairs: Array[(String, F64)] = []
+    for j in 0..<n {
+      pairs = pairs.push((props[j].symbol, q[j]))
+      for k in 0..<n {
+        if q[j] > 0.0 && q[k] < 0.0 && props[j].pauling_electronegativity.unwrap_or(0.0) > 0.05 + props[k].pauling_electronegativity.unwrap_or(10.0) { weight *= 0.05 }
+      }
+    }
+    found = found.push(OxidationGuess { states: pairs, score: weight, is_mixed_valence: mixed >= 0 }).sort_by_key(fn(g: OxidationGuess) { -g.score })
+    if found.len() > limit { found = found.slice(0, limit).unwrap_or([]) }
+  }
+  Ok(found)
+}
+
+/// Rank charge-neutral assignments by common valences and electronegativity.
+/// Consider one mixed-valence element only if integer assignments fail.
+pub fn guess_oxidation_states(c: Composition, limit: Int, allow_mixed: Bool) -> Result[Array[OxidationGuess], String] {
+  if limit <= 0 {
+    return Ok([])
+  }
+  if c.num_elements() == 1 {
+    return Ok([OxidationGuess { states: [(c.elements[0], 0.0)], score: 1.0, is_mixed_valence: false }])
+  }
+  let mut props: Array[elements.ElementProperty] = []
+  for e in c.elements {
+    let p = lookup_element_property(e)?
+    if p.common_oxidation_states.len() == 0 {
+      return Ok([])
+    }
+    props = props.push(p)
+  }
+  let mut results = oxidation_search(c, props, -1, limit)?
+  if allow_mixed && results.len() == 0 {
+    for j in 0..<props.len() {
+      if props[j].common_oxidation_states.len() > 1 {
+        for guess in oxidation_search(c, props, j, limit)? { results = results.push(guess) }
+      }
+    }
+    results = results.sort_by_key(fn(g: OxidationGuess) { -g.score })
+  }
+  Ok(results.slice(0, results.len().min(limit)).unwrap_or([]))
+}

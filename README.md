@@ -1,1 +1,96 @@
-# shiki-ext
+# Shiki Ext（式）
+
+[日本語ガイド](docs/src/content/docs/guide/start.md) · [English guide](docs/src/content/docs/en/guide/start.md) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
+
+式 Edition 2026 で書いた科学計算と材料分析のライブラリです。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
+
+| パッケージ | 用途 | 依存 |
+| --- | --- | --- |
+| [science](docs/src/content/docs/guide/science.md) | 数値計算、自動微分、テンソル、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
+| [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
+| [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
+
+[参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 3 パッケージは MoonBit なしで動きます。
+
+## 試す
+
+式 CLI 0.6.0 で、リポジトリのルートから実行します。
+
+```sh
+shiki run examples > wh.svg
+```
+
+[回折線 4 本の例](examples/src/main.shiki) では、装置幅を補正し、Williamson–Hall 法で結晶子サイズと微小ひずみを推定します。
+
+<img src="docs/public/wh.svg" alt="Williamson–Hall 直線と残差" width="620" />
+
+## 論文用の図
+
+[図のガイド](docs/src/content/docs/guide/plot.md) · [ラマンの作例](paper/src/main.shiki) · [SVG](docs/public/raman.svg)
+
+<img src="docs/public/raman.svg" alt="合成ラマンのピーク分離と残差、結晶子サイズの波長依存性" width="930" />
+
+`plot.paper` と `plot.paper_fit` は Nature（89 / 183 mm）と ACS（84.7 / 177.8 mm）のプリセットで文字を保持した SVG を作ります。寸法と書体は投稿先の最新の規定に合わせてください。SVG の生成から PDF・EPS・PNG・TIFF・JPEG・BMP の書き出しまで式だけで実行できます。
+
+```sh
+shiki run paper > render/work/raman.svg
+shiki run render --policy render/files.json -- raman.svg raman.pdf
+shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
+```
+
+出力先は `render/work/` です。PDF は文字と書体を埋め込みます。[OS にある通常体と太字の指定方法](docs/src/content/docs/guide/plot.md#投稿先に合わせて書体を指定する) と [moonMatlib の論文図3点を再現する例](manual/README.md) を用意しました。
+
+<img src="docs/public/rietveld_xps.svg" alt="P25 の Rietveld 解析と Ti 2p XPS" width="930" />
+
+<img src="docs/public/crystal_tem_pdf.svg" alt="アナターゼの構造とステレオ投影、Si の電子回折、ルチルの原子対分布" width="930" />
+
+<img src="docs/public/characterization_suite.svg" alt="EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン" width="930" />
+
+[熱振動楕円体の作例](docs/src/content/docs/guide/materials.md#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
+
+<img src="docs/public/ellipsoid.svg" alt="ペロブスカイト型 SrTiO₃ の TiO₆ 八面体。酸素の楕円体は対称操作で回転する" width="540" />
+
+## 自分のパッケージから使う
+
+アプリと `shiki-ext` を隣に置き、アプリ側で使うパッケージだけを登録します。
+
+```sh
+shiki add science --path ../shiki-ext/science
+shiki add matlib --path ../shiki-ext/matlib
+shiki add plot --path ../shiki-ext/plot
+```
+
+`matlib` は兄弟パッケージを相対パスで参照します。リポジトリの配置を保ってください。計算には `import matlib.xrd`、その結果を描くときは `import matlib.xrd.plot as diffraction` を追加します。`import plot` だけでも描画できます。
+
+```shiki
+import matlib.xrd
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let peak = xrd.Peak { two_theta_deg: 30.0, fwhm_deg: 0.25, instrument_deg: 0.10 }
+  let size = xrd.scherrer_nm(peak, xrd.cu_ka1())?
+  println(size.to_fixed(1).unwrap_or("?") + " nm")
+  Ok(())
+}
+```
+
+`src/main.shiki` に保存して `shiki run` を実行すると `35.9 nm` と表示します。材料固有の型は `matlib` で定義しています。結晶は `matlib.crystal.Structure`、XPS は `matlib.xps.Spectrum`、回路は `matlib.eis.Circuit` を使ってください。[標準ライブラリからの移行](DESIGN.md#材料モデルの移行) に import の変更例があります。
+
+[移植一覧](PORTING.md) で、式の実装、標準ライブラリ経由、参照版を呼び出す機能、CPU のみの計算、GPU 実行系に残る項目を区別しています。
+
+## 開発と検証
+
+- [コア移設と標準ライブラリの使い分け](DESIGN.md)
+- API 一覧　[science](docs/src/content/docs/reference/science.md) · [matlib](docs/src/content/docs/reference/matlib.md) · [plot](docs/src/content/docs/reference/plot.md)
+- 検証版は [shiki-lang 915f2b5](https://github.com/ks250206/shiki-lang/tree/915f2b52c0f5a5f794b0ea5e8cff17bfa5cd17db) の通常実行です。JIT はこの版の `std.stats` で `SHK-B001` が発生します。
+
+```sh
+bash scripts/check.sh
+cd docs
+npm ci
+npm run build
+npm run dev
+```
+
+API を変更したら `python3 scripts/reference.py`、回折の図は `shiki run examples > docs/public/wh.svg`、[AFM の図](docs/src/content/docs/guide/plot.md#afm-の高さを描く) はガイドの例から `docs/public/surface.svg` を更新します。サイトは Node.js 24 と Astro Starlight を使います。サブパスへのビルドには `SHIKI_BASE=/shiki-ext npm run build` を使います。
+
+[MIT](LICENSE) © 2026 ks250206

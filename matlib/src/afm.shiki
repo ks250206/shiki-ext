@@ -1,0 +1,464 @@
+import std.bytes
+import std.math
+import science.signal as sig
+import science
+import std.stats
+
+pub struct Roughness {
+  pub mean_nm: F64,
+  pub sa_nm: F64,
+  pub sq_nm: F64,
+  pub sz_nm: F64,
+}
+
+/// Mean, Sa, Sq and Sz for a flattened, pre-leveled height map in nm.
+pub fn roughness(height_nm: Array[F64]) -> Result[Roughness, String] {
+  let mean = stats.mean(height_nm)?
+  let deviation = height_nm.iter().map(fn(h: F64) { (h - mean).abs() }).collect()
+  let mut low = height_nm[0]
+  let mut high = low
+  for h in height_nm {
+    if h < low { low = h }
+    if h > high { high = h }
+  }
+  if !(high - low).is_finite() {
+    return Err("height range overflow")
+  }
+  Ok(Roughness { mean_nm: mean, sa_nm: stats.mean(deviation)?, sq_nm: science.rms(deviation)?, sz_nm: high - low })
+}
+
+pub struct AfmImage {
+  pub nx: Int, pub ny: Int, pub width_nm: F64, pub height_nm: F64, pub z_nm: Array[F64],
+  invariant nx > 0 && ny > 0 && z_nm.len() / nx == ny && z_nm.len() % nx == 0 && width_nm > 0.0 && height_nm > 0.0
+}
+impl AfmImage {
+  pub fn new(nx: Int, ny: Int, width_nm: F64, height_nm: F64, z_nm: Array[F64]) -> Result[Self, String] {
+    if !width_nm.is_finite() || !height_nm.is_finite() || !z_nm.iter().all(fn(v: F64) { v.is_finite() }) {
+      return Err("nonfinite AFM image")
+    }
+    AfmImage.try_from(nx, ny, width_nm, height_nm, z_nm)
+  }
+  pub fn dx_nm(self: Self) -> F64 { self.width_nm / self.nx.to_f64() }
+  pub fn dy_nm(self: Self) -> F64 { self.height_nm / self.ny.to_f64() }
+  pub fn get(self: Self, x: Int, y: Int) -> Option[F64] {
+    if x < 0 || y < 0 || x >= self.nx || y >= self.ny {
+      return None
+    }
+    Some(self.z_nm[y * self.nx + x])
+  }
+  fn replace_heights(self: Self, z: Array[F64]) -> Result[Self, String] { AfmImage.new(self.nx, self.ny, self.width_nm, self.height_nm, z) }
+  fn header(self: Self) -> String {
+    "Gwyddion Simple Field 1.0\nXRes = " + self.nx.to_string() + "\nYRes = " + self.ny.to_string() + "\nXReal = " + self.width_nm.to_string() + "\nYReal = " + self.height_nm.to_string() + "\nXYUnits = nm\nZUnits = nm\n"
+  }
+  pub fn to_ascii_grid(self: Self) -> String {
+    let mut text = self.header()
+    for i in 0..<self.z_nm.len() {
+      text = text + self.z_nm[i].to_string() + (if (i + 1) % self.nx == 0 { "\n" } else { " " })
+    }
+    text
+  }
+  /// Gwyddion Simple Field 1.0 with one to four NUL bytes and little-endian Float32 heights.
+  pub fn to_gsf_bytes(self: Self) -> Result[Array[Int], String] {
+    let mut data = bytes.utf8(self.header())?
+    let pad = 4 - data.len() % 4
+    for _ in 0..<pad { data = data.push(0) }
+    for v in self.z_nm {
+      if v.abs() > 3.4028234663852886e38 {
+        return Err("height outside float32 range")
+      }
+      for b in bytes.f32_to_le(v)? { data = data.push(b) }
+    }
+    Ok(data)
+  }
+  pub fn from_gsf_bytes(data: Array[Int]) -> Result[Self, String] { parse_gsf_bytes(data) }
+  pub fn from_ascii_grid(text: String) -> Result[Self, String] { from_ascii_grid(text) }
+}
+pub fn to_ascii_grid(im: AfmImage) -> String { im.to_ascii_grid() }
+pub fn to_gsf_bytes(im: AfmImage) -> Result[Array[Int], String] { im.to_gsf_bytes() }
+
+fn unit_scale(unit: String) -> Result[F64, String] {
+  match unit.trim().to_lower() {
+    "nm" => Ok(1.0), "m" => Ok(1e9), "mm" => Ok(1e6), "um" => Ok(1000.0), "µm" => Ok(1000.0), "μm" => Ok(1000.0),
+    "pm" => Ok(0.001), "å" => Ok(0.1), _ => Err("unsupported AFM length unit"),
+  }
+}
+
+fn read_grid(text: String, binary: Bool, values: Array[F64]) -> Result[AfmImage, String] {
+  let mut nx = 0
+  let mut ny = 0
+  let mut width: Option[F64] = None
+  let mut height: Option[F64] = None
+  let mut xy_unit = 1.0
+  let mut z_unit = 1.0
+  let mut z = values
+  let mut rows = 0
+  for raw in text.split("\n") {
+    let line = raw.trim()
+    if line.is_empty() || line.starts_with("Gwyddion Simple Field") { continue }
+    let parts = line.replace("#", "").replace(":", "=").split("=")
+    if parts.len() >= 2 {
+      let key = parts[0].trim().to_lower()
+      let v = parts[1].trim()
+      if key == "xres" { nx = v.to_int().ok_or("invalid XRes")?
+        if nx <= 0 {
+          return Err("invalid XRes")
+        }
+      }
+      if key == "yres" { ny = v.to_int().ok_or("invalid YRes")?
+        if ny <= 0 {
+          return Err("invalid YRes")
+        }
+      }
+      if key == "xreal" || key == "width" { width = Some(v.to_f64().ok_or("invalid XReal")?) }
+      if key == "yreal" || key == "height" { height = Some(v.to_f64().ok_or("invalid YReal")?) }
+      if key == "xyunits" || key == "xy unit" { xy_unit = unit_scale(v)? }
+      if key == "zunits" || key == "z unit" { z_unit = unit_scale(v)? }
+      continue
+    }
+    if line.starts_with("#") { continue }
+    if binary {
+      return Err("invalid GSF header")
+    }
+    let mut cols = 0
+    for value in line.replace("\t", " ").replace(",", " ").split(" ") {
+      if !value.is_empty() { z = z.push(value.to_f64().ok_or("invalid height")?)
+        cols += 1
+      }
+    }
+    if nx == 0 { nx = cols }
+    if cols != nx {
+      return Err("inconsistent grid width")
+    }
+    rows += 1
+  }
+  if !binary && ny == 0 { ny = rows }
+  if nx <= 0 || ny <= 0 || z.len() / nx != ny || z.len() % nx != 0 {
+    return Err("resolution does not match data length")
+  }
+  let w = match width { Some(v) => v * xy_unit, None => nx.to_f64() }
+  let h = match height { Some(v) => v * xy_unit, None => ny.to_f64() }
+  AfmImage.new(nx, ny, w, h, z.iter().map(fn(v: F64) { v * z_unit }).collect())
+}
+pub fn from_ascii_grid(text: String) -> Result[AfmImage, String] { read_grid(text, false, []) }
+pub fn parse_gsf_bytes(data: Array[Int]) -> Result[AfmImage, String] {
+  let mut end = 0
+  while end < data.len() && data[end] != 0 { end += 1 }
+  let start = end + 4 - end % 4
+  if start > data.len() || data.len() % 4 != 0 {
+    return Err("invalid GSF alignment")
+  }
+  let header = bytes.from_utf8(data.slice(0, end).unwrap_or([]))?
+  if !header.starts_with("Gwyddion Simple Field 1.0\n") {
+    return Err("invalid GSF magic")
+  }
+  for i in end..<start { if data[i] != 0 {
+    return Err("invalid GSF padding")
+  }
+  }
+  let mut z: Array[F64] = []
+  let mut i = start
+  while i < data.len() {
+    z = z.push(bytes.f32_from_le(data.slice(i, i + 4).unwrap_or([]))?)
+    i += 4
+  }
+  read_grid(header, true, z)
+}
+
+pub struct SurfaceRoughness {
+  pub mean_nm: F64, pub sa_nm: F64, pub sq_nm: F64, pub sz_nm: F64, pub sp_nm: F64, pub sv_nm: F64,
+  pub skewness: F64, pub kurtosis: F64,
+}
+/// Areal roughness. Kurtosis is the raw standardized fourth moment.
+pub fn surface_roughness(im: AfmImage) -> Result[SurfaceRoughness, String] {
+  let r = roughness(im.z_nm)?
+  let mut peak = 0.0
+  let mut valley = 0.0
+  let mut s = 0.0
+  let mut k = 0.0
+  for v in im.z_nm {
+    let d = v - r.mean_nm
+    peak = peak.max(d)
+    valley = valley.max(-d)
+    if r.sq_nm > 0.0 {
+      let t = d / r.sq_nm
+      s += t * t * t
+      k += t * t * t * t
+    }
+  }
+  let n = im.z_nm.len().to_f64()
+  Ok(SurfaceRoughness { mean_nm: r.mean_nm, sa_nm: r.sa_nm, sq_nm: r.sq_nm, sz_nm: r.sz_nm, sp_nm: peak, sv_nm: valley, skewness: s / n, kurtosis: k / n })
+}
+fn row_at(im: AfmImage, y: Int) -> Array[F64] { im.z_nm.slice(y * im.nx, (y + 1) * im.nx).unwrap_or([]) }
+pub fn align_rows_median(im: AfmImage) -> Result[AfmImage, String] {
+  let mut out: Array[F64] = []
+  for y in 0..<im.ny {
+    let row = row_at(im, y)
+    let m = stats.median(row)?
+    for v in row { out = out.push(v - m) }
+  }
+  im.replace_heights(out)
+}
+
+// Orthonormal polynomials for an evenly sampled axis. Project in separable coordinates
+// to avoid assembling an image-sized design matrix.
+fn basis(n: Int, order: Int) -> Result[Array[Array[F64]], String] {
+  if order < 0 || order > 3 {
+    return Err("polynomial degree outside 0..3")
+  }
+  let mut terms: Array[Array[F64]] = []
+  let mut powers = (0..<n).map(fn(i: Int) { 1.0 }).collect()
+  for _ in 0..<(order + 1).min(n) {
+    let mut v = powers
+    for u in terms {
+      let p = science.dot(v, u)?
+      for i in 0..<n { v[i] = v[i] - p * u[i] }
+    }
+    let norm = science.dot(v, v)?.sqrt()
+    for i in 0..<n {
+      v[i] = v[i] / norm
+      powers[i] = powers[i] * ((2.0 * i.to_f64() + 1.0) / n.to_f64() - 1.0)
+    }
+    terms = terms.push(v)
+  }
+  Ok(terms)
+}
+pub fn align_rows_poly(im: AfmImage, order: Int) -> Result[AfmImage, String] {
+  let terms = basis(im.nx, order)?
+  let mut out = im.z_nm
+  for y in 0..<im.ny {
+    let row = row_at(im, y)
+    let start = y * im.nx
+    for u in terms {
+      let p = science.dot(row, u)?
+      for x in 0..<im.nx { out[start + x] = out[start + x] - p * u[x] }
+    }
+  }
+  im.replace_heights(out)
+}
+pub fn level_polynomial(im: AfmImage, order: Int) -> Result[AfmImage, String] {
+  let bx = basis(im.nx, order)?
+  let by = basis(im.ny, order)?
+  let mut out = im.z_nm
+  for i in 0..<bx.len() {
+    let mut projected: Array[F64] = []
+    for y in 0..<im.ny { projected = projected.push(science.dot(row_at(im, y), bx[i])?) }
+    for j in 0..<by.len() {
+      if i + j > order { continue }
+      let coef = science.dot(projected, by[j])?
+      for y in 0..<im.ny {
+        for x in 0..<im.nx {
+          let p = y * im.nx + x
+          out[p] = out[p] - coef * bx[i][x] * by[j][y]
+        }
+      }
+    }
+  }
+  im.replace_heights(out)
+}
+pub fn level_plane(im: AfmImage) -> Result[AfmImage, String] { level_polynomial(im, 1) }
+pub fn remove_scars(im: AfmImage, threshold_sigma: F64) -> Result[AfmImage, String] {
+  if !(threshold_sigma > 0.0 && threshold_sigma.is_finite()) {
+    return Err("invalid scar threshold")
+  }
+  if im.ny < 3 {
+    return Ok(im)
+  }
+  let z = im.z_nm
+  let mut residual: Array[F64] = []
+  for i in im.nx..<(z.len() - im.nx) {
+    residual = residual.push(z[i] - 0.5 * (z[i - im.nx] + z[i + im.nx]))
+  }
+  let center = stats.median(residual)?
+  let deviations = residual.iter().map(fn(v: F64) { (v - center).abs() }).collect()
+  let mad = 1.4826 * stats.median(deviations)?
+  let sigma = if mad < 1e-12 { science.rms(deviations)? } else { mad }
+  let mut out = z
+  if sigma > 1e-15 {
+    for i in im.nx..<(z.len() - im.nx) {
+      let d = residual[i - im.nx].abs()
+      if d > threshold_sigma * sigma && d > 2.0 * (z[i - im.nx] - z[i + im.nx]).abs() {
+        out[i] = 0.5 * (z[i - im.nx] + z[i + im.nx])
+      }
+    }
+  }
+  im.replace_heights(out)
+}
+pub struct LineProfile { pub distance_nm: Array[F64], pub height_nm: Array[F64] }
+pub struct StepHeightResult { pub step_height_nm: F64, pub lower_terrace_nm: F64, pub upper_terrace_nm: F64 }
+fn sample(im: AfmImage, u: F64, v: F64) -> F64 {
+  let x = u.max(0.0).min((im.nx - 1).to_f64())
+  let y = v.max(0.0).min((im.ny - 1).to_f64())
+  let i = x.floor().to_int().unwrap_or(0)
+  let j = y.floor().to_int().unwrap_or(0)
+  let s = x - i.to_f64()
+  let t = y - j.to_f64()
+  let k = (i + 1).min(im.nx - 1)
+  let a = j * im.nx
+  let b = (j + 1).min(im.ny - 1) * im.nx
+  (1.0 - t) * ((1.0 - s) * im.z_nm[a + i] + s * im.z_nm[a + k]) + t * ((1.0 - s) * im.z_nm[b + i] + s * im.z_nm[b + k])
+}
+/// Bilinear interpolation at pixel centers, with a transverse average and clamped edges.
+pub fn extract_line_profile(im: AfmImage, x0_nm: F64, y0_nm: F64, x1_nm: F64, y1_nm: F64, samples: Int, strip_width_px: Int) -> Result[LineProfile, String] {
+  let dx = x1_nm - x0_nm
+  let dy = y1_nm - y0_nm
+  let length = dx.hypot(dy)
+  let u = dx / im.dx_nm()
+  let v = dy / im.dy_nm()
+  let norm = u.hypot(v)
+  if !(length > 0.0 && length.is_finite() && norm > 0.0 && norm.is_finite() && samples >= 2 && strip_width_px >= 1) {
+    return Err("invalid line profile")
+  }
+  let mut r: Array[F64] = []
+  let mut h: Array[F64] = []
+  for i in 0..<samples {
+    let t = i.to_f64() / (samples - 1).to_f64()
+    let x = (x0_nm + t * dx) / im.dx_nm() - 0.5
+    let y = (y0_nm + t * dy) / im.dy_nm() - 0.5
+    let mut sum = 0.0
+    for j in 0..<strip_width_px {
+      let offset = (j.to_f64() - 0.5 * (strip_width_px - 1).to_f64()) / norm
+      sum += sample(im, x - offset * v, y + offset * u)
+    }
+    r = r.push(t * length)
+    h = h.push(sum / strip_width_px.to_f64())
+  }
+  Ok(LineProfile { distance_nm: r, height_nm: h })
+}
+pub fn measure_step_height(p: LineProfile, split_fraction: F64) -> Result[StepHeightResult, String] {
+  let n = p.height_nm.len()
+  if !(n >= 2 && split_fraction > 0.0 && split_fraction < 1.0) {
+    return Err("invalid terrace split")
+  }
+  let k = (n.to_f64() * split_fraction).round().to_int().unwrap_or(1).max(1).min(n - 1)
+  let a = stats.median(p.height_nm.slice(0, k).unwrap_or([]))?
+  let b = stats.median(p.height_nm.slice(k, n).unwrap_or([]))?
+  Ok(StepHeightResult { step_height_nm: (a - b).abs(), lower_terrace_nm: a.min(b), upper_terrace_nm: a.max(b) })
+}
+pub struct AfmGrain {
+  pub id: Int, pub pixel_count: Int, pub area_nm2: F64, pub equiv_diameter_nm: F64, pub max_height_nm: F64,
+  pub mean_height_nm: F64, pub centroid_x_nm: F64, pub centroid_y_nm: F64,
+}
+pub struct AfmGrainStats {
+  pub threshold_nm: F64, pub grains: Array[AfmGrain], pub count: Int, pub coverage_pct: F64, pub mean_diameter_nm: F64, pub mean_height_nm: F64,
+}
+pub fn detect_grains(im: AfmImage, threshold_nm: Option[F64], min_pixels: Int) -> Result[AfmGrainStats, String] {
+  let t = match threshold_nm {
+    Some(v) => v,
+    None => {
+      let cut = sig.otsu_threshold(im.z_nm, 256)?
+      if im.z_nm.iter().all(fn(v: F64) { v == cut }) { cut + 1.0 } else { cut }
+    },
+  }
+  if min_pixels < 1 || !t.is_finite() {
+    return Err("invalid grain threshold or size")
+  }
+  let mask = im.z_nm.iter().map(fn(z: F64) { z >= t }).collect()
+  let cc = sig.connected_components2d(mask, im.ny, im.nx, false)?
+  let zero = (0..<cc.num_components).map(fn(i: Int) { 0.0 }).collect()
+  let mut x = zero
+  let mut y = zero
+  let mut z = zero
+  let mut peak = (0..<cc.num_components).map(fn(i: Int) { t }).collect()
+  for i in 0..<mask.len() {
+    let k = cc.labels[i] - 1
+    if k < 0 { continue }
+    x[k] = x[k] + (i % im.nx).to_f64() + 0.5
+    y[k] = y[k] + (i / im.nx).to_f64() + 0.5
+    z[k] = z[k] + im.z_nm[i]
+    peak[k] = peak[k].max(im.z_nm[i])
+  }
+  let mut grains: Array[AfmGrain] = []
+  let mut pixels = 0.0
+  let mut diameter = 0.0
+  let mut height = 0.0
+  for k in 0..<cc.num_components {
+    if cc.areas[k] < min_pixels { continue }
+    let n = cc.areas[k].to_f64()
+    let area = n * im.dx_nm() * im.dy_nm()
+    let d = 2.0 * (area / math.pi()).sqrt()
+    pixels += n
+    diameter += d
+    height += z[k] / n
+    grains = grains.push(AfmGrain { id: grains.len() + 1, pixel_count: cc.areas[k], area_nm2: area, equiv_diameter_nm: d, max_height_nm: peak[k], mean_height_nm: z[k] / n, centroid_x_nm: x[k] * im.dx_nm() / n, centroid_y_nm: y[k] * im.dy_nm() / n })
+  }
+  let count = grains.len().max(1).to_f64()
+  Ok(AfmGrainStats { threshold_nm: t, grains: grains, count: grains.len(), coverage_pct: 100.0 * pixels / mask.len().to_f64(), mean_diameter_nm: diameter / count, mean_height_nm: height / count })
+}
+
+pub struct HhcfResult {
+  pub r_nm: Array[F64], pub h_r: Array[F64], pub sigma_nm: F64, pub xi_nm: F64, pub alpha: F64,
+}
+/// Mean squared height differences. With unequal pixel pitches use the fast scan direction.
+pub fn height_height_correlation(im: AfmImage, max_lag_px: Int) -> Result[HhcfResult, String] {
+  let dx = im.dx_nm()
+  let dy = im.dy_nm()
+  let square = (dx - dy).abs() <= 1e-9 * dx.max(dy)
+  let use_x = square || im.nx > 1
+  let use_y = square || !use_x
+  let extent = if square { im.nx.max(im.ny) } else if use_x { im.nx } else { im.ny }
+  let n = max_lag_px.min(extent - 1)
+  if n < 1 {
+    return Err("expected at least one correlation lag")
+  }
+  let mut r: Array[F64] = []
+  let mut h: Array[F64] = []
+  for lag in 1..=n {
+    let mut total = 0.0
+    let mut pairs = 0
+    let mut distance = 0.0
+    for i in 0..<im.z_nm.len() {
+      if use_x && i % im.nx + lag < im.nx {
+        let d = im.z_nm[i + lag] - im.z_nm[i]
+        total += d * d
+        pairs += 1
+        distance += dx
+      }
+      if use_y && i / im.nx + lag < im.ny {
+        let d = im.z_nm[i + lag * im.nx] - im.z_nm[i]
+        total += d * d
+        pairs += 1
+        distance += dy
+      }
+    }
+    r = r.push(lag.to_f64() * distance / pairs.to_f64())
+    h = h.push(total / pairs.to_f64())
+  }
+  let sigma = roughness(im.z_nm)?.sq_nm
+  let limit = 2.0 * sigma * sigma
+  if limit <= 1e-18 {
+    return Ok(HhcfResult { r_nm: r, h_r: h, sigma_nm: 0.0, xi_nm: 0.0, alpha: 0.0 })
+  }
+  let target = limit * (1.0 - (-1.0).exp())
+  let mut xi = r[n - 1]
+  let mut found = false
+  let mut last_r = 0.0
+  let mut last_h = 0.0
+  for i in 0..<n {
+    if h[i] >= target {
+      xi = last_r + (r[i] - last_r) * (target - last_h) / (h[i] - last_h)
+      found = true
+      break
+    }
+    last_r = r[i]
+    last_h = h[i]
+  }
+  let mut a: Array[F64] = []
+  let mut b: Array[F64] = []
+  for fallback in [false, true] {
+    if a.len() >= 2 { break }
+    a = []
+    b = []
+    for i in 0..<n {
+      if (fallback && i >= 4) || (!fallback && h[i] >= limit * 0.5) { break }
+      if h[i] > 1e-18 { a = a.push(r[i].ln())
+        b = b.push(h[i].ln())
+      }
+    }
+  }
+  let alpha = if a.len() < 2 { 0.5 } else { (0.5 * science.line(a, b)?.slope).max(0.0).min(1.0) }
+  if !found && alpha > 0.05 && h[n - 1] > 0.0 {
+    let ratio = -math.ln_1p(-h[n - 1] / limit)?
+    if ratio > 1e-12 { xi = r[n - 1] / ratio.pow(0.5 / alpha) }
+  }
+  Ok(HhcfResult { r_nm: r, h_r: h, sigma_nm: sigma, xi_nm: xi, alpha: alpha })
+}

@@ -1,0 +1,159 @@
+import plot.plate as p
+import plot.journal as j
+import plot as graph
+import tem
+
+fn axis(label: String, extent: F64) -> graph.Axis { graph.Axis { label: label, low: -extent, high: extent, intervals: 4 } }
+
+/// Spot positions on the detector plane. Relative intensities are in pattern.spots.
+pub fn saed(pattern: tem.SaedPattern) -> Result[graph.Panel, String] {
+  let x = pattern.spots.iter().map(fn(s: tem.SaedSpot) { s.gx }).collect()
+  let y = pattern.spots.iter().map(fn(s: tem.SaedSpot) { s.gy }).collect()
+  graph.panel(axis("gₓ (Å⁻¹)", pattern.g_max), axis("gᵧ (Å⁻¹)", pattern.g_max), [graph.scatter("SAED", x.coordinates(), y.coordinates())])
+}
+
+pub fn stereogram(p: tem.Stereogram) -> Result[graph.Panel, String] {
+  let x = p.poles.iter().map(fn(s: tem.StereogramPole) { s.x }).collect()
+  let y = p.poles.iter().map(fn(s: tem.StereogramPole) { s.y }).collect()
+  graph.panel(axis("x", 1.0), axis("y", 1.0), [graph.scatter(p.center_label, x.coordinates(), y.coordinates())])
+}
+
+pub fn saed_figure(pattern: tem.SaedPattern) -> Result[graph.FigurePanel, String] {
+  graph.FigurePanel.new(saed(pattern)?)?.equal_aspect()
+}
+pub fn stereogram_figure(p: tem.Stereogram) -> Result[graph.FigurePanel, String] {
+  graph.FigurePanel.new(stereogram(p)?)?.equal_aspect()
+}
+
+pub struct SaedPlotConfig { pub preset: graph.JournalPreset, pub dark_field: Bool, pub max_labeled_spots: Int, pub show_scale_bar: Bool }
+impl SaedPlotConfig {
+  pub fn default() -> Self { SaedPlotConfig { preset: graph.JournalPreset.NatureSingle, dark_field: false, max_labeled_spots: 4, show_scale_bar: true } }
+}
+fn spot(x: F64, y: F64, r: F64, color: String) -> String {
+  "<circle cx='" + j.fmt_fixed(x, 3) + "' cy='" + j.fmt_fixed(y, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='" + j.xml_escape(color) + "'/>"
+}
+/// Equal reciprocal lengths on both detector axes. Marker area scales with relative intensity above a visibility floor.
+pub fn render_saed_svg(pattern: tem.SaedPattern, cfg: SaedPlotConfig) -> Result[String, String] {
+  let style = graph.PlotStyle.from_preset(cfg.preset, None)
+  let w = style.width_pt
+  let h = style.height_pt
+  let scale = (0.5 * w.min(h) - 19.0) / pattern.g_max
+  if !(scale > 0.0 && scale.is_finite() && cfg.max_labeled_spots >= 0) {
+    return Err("invalid detector extent")
+  }
+  let color = if cfg.dark_field { "#FFFFFF" } else { style.palette.frame }
+  let mut s = j.svg_begin(style)
+  if cfg.dark_field { s = s + "<rect width='100%' height='100%' fill='#10151D'/>" }
+  s = s + "<g fill='" + j.xml_escape(color) + "'>"
+  let mut left = cfg.max_labeled_spots
+  for p in pattern.spots.sort_by_key(fn(v: tem.SaedSpot) { -v.rel_intensity }) {
+    let x = 0.5 * w + scale * p.gx
+    let y = 0.5 * h - scale * p.gy
+    let r = 0.36 * p.rel_intensity.max(0.0).sqrt().max(2.0)
+    s = s + spot(x, y, r, color)
+    if left > 0 {
+      let name = "(" + p.h.to_string() + " " + p.k.to_string() + " " + p.l.to_string() + ")"
+      s = s + j.label(x, y - r - 2.5, style.annotation_font_pt, "middle", name)
+      left -= 1
+    }
+  }
+  if cfg.show_scale_bar {
+    let unit = j.compute_nice_ticks(0.0, pattern.g_max, 5, 1).step
+    s = s + "<rect x='10' y='" + j.fmt_fixed(h - 12.0, 3) + "' width='" + j.fmt_fixed(scale * unit, 3) + "' height='1.2'/>"
+    s = s + j.label(14.0 + unit * scale, h - 9.0, style.tick_font_pt, "start", j.fmt_tick(unit, unit) + " Å^{-1}")
+  }
+  Ok(s + "</g></svg>")
+}
+pub struct StereogramPlotConfig { pub preset: graph.JournalPreset, pub show_wulff_net: Bool, pub wulff_step_deg: F64, pub max_label_index_sum: Int }
+impl StereogramPlotConfig {
+  pub fn default() -> Self { StereogramPlotConfig { preset: graph.JournalPreset.NatureSingle, show_wulff_net: true, wulff_step_deg: 10.0, max_label_index_sum: 1 } }
+}
+pub fn render_stereogram_svg(p: tem.Stereogram, cfg: StereogramPlotConfig) -> Result[String, String] {
+  let style = graph.PlotStyle.from_preset(cfg.preset, None)
+  let x = style.width_pt / 2.0
+  let y = style.height_pt / 2.0
+  let r = x.min(y) - 18.0
+  if r < 20.0 {
+    return Err("invalid disk radius")
+  }
+  let mut s = j.svg_begin(style) + "<circle cx='" + j.fmt_fixed(x, 3) + "' cy='" + j.fmt_fixed(y, 3) + "' r='" + j.fmt_fixed(r, 3) + "' fill='none' stroke='#222' stroke-width='0.75'/>"
+  if cfg.show_wulff_net {
+    for curve in tem.wulff_net_curves(cfg.wulff_step_deg, 100)? {
+      let path = curve.iter().map(fn(t: (F64, F64)) { j.coord(x + r * t.0, y - r * t.1) }).collect().join("L")
+      s = s + "<path d='M" + path + "' fill='none' stroke='#AAAAAA' stroke-width='0.4'/>"
+    }
+  }
+  for v in p.poles {
+    let u = x + r * v.x
+    let t = y - r * v.y
+    s = s + spot(u, t, 1.8, style.palette.series_color(1))
+    if v.h.abs() + v.k.abs() + v.l.abs() <= cfg.max_label_index_sum {
+      s = s + j.label(u, t - 4.0, style.annotation_font_pt, "middle", v.label)
+    }
+  }
+  Ok(s + "</svg>")
+}
+
+pub fn diffraction_panel(slot: p.Slot, title: String, pattern: tem.SaedPattern, limit: Int) -> Result[String, String] {
+  let size = slot.width.min(slot.height) - 26.0
+  let x = slot.width * 0.5
+  let y = 18.0 + size * 0.5
+  let left = x - size * 0.5
+  let right = left + size
+  let scale = 0.45 * size / pattern.g_max
+  if !(scale > 0.0 && scale.is_finite()) {
+    return Err("invalid detector extent")
+  }
+  let a = pattern.zone_axis
+  let label = "B = [" + a.0.to_string() + " " + a.1.to_string() + " " + a.2.to_string() + "] (" + j.fmt_fixed(pattern.voltage_kv, 0) + " kV)"
+  let mut out = p.title(slot, title) + p.rect(left, 18.0, size, size, "#0B1018") + p.text(left + 5.0, 29.0, 6.6, "start", label, "#D3DFEB", false)
+  out = out + "<circle cx='" + p.num(x) + "' cy='" + p.num(y) + "' r='" + p.num(0.45 * size) + "' fill='none' stroke='#294052' stroke-dasharray='2 2' stroke-width='0.5'/>" + spot(x, y, 7.2, "#183D50") + spot(x, y, 3.8, "#F7FAFE")
+  let mut count = 0
+  for s in pattern.spots.sort_by_key(fn(v: tem.SaedSpot) { -v.rel_intensity / (0.3 + v.g_norm) }) {
+    let u = x + s.gx * scale
+    let v = y - s.gy * scale
+    let r = 0.85 + 2.4 * (s.rel_intensity / 100.0).pow(0.28)
+    out = out + spot(u, v, 1.9 * r, "#183D50") + spot(u, v, r, "#F7FAFE")
+    if count < limit && s.gx >= -0.00001 && (s.gy >= -0.00001 || s.gx > 0.15) {
+      let name = "(" + s.h.to_string() + " " + s.k.to_string() + " " + s.l.to_string() + ")"
+      let end = u > right - 28.0
+      out = out + p.text(if end { u - 3.0 } else { u + 4.0 }, v - 3.6, 6.1, if end { "end" } else { "start" }, name, "#B9CBDC", false)
+      count += 1
+    }
+  }
+  let length = j.compute_nice_ticks(0.0, pattern.g_max, 6, 4).step
+  Ok(out + p.line(right - 8.0 - length * scale, size + 10.0, right - 8.0, size + 10.0, "#FFFFFF", 1.4, "") + p.text(right - 7.0, size + 6.0, 6.2, "end", j.fmt_tick(length * 10.0, length * 10.0) + " nm^{-1}", "#FFFFFF", false))
+}
+pub fn pole_panel(slot: p.Slot, title: String, projection: tem.Stereogram) -> Result[String, String] {
+  let x = slot.width * 0.5
+  let y = slot.height * 0.5 + 3.0
+  let r = (slot.height - 38.0).min(slot.width - 72.0) * 0.44
+  let mut out = p.title(slot, title)
+  for curve in tem.wulff_net_curves(10.0, 100)? {
+    let coords = curve.iter().map(fn(t: (F64, F64)) { j.coord(x + r * t.0, y - r * t.1) }).collect()
+    out = out + p.path("M" + coords.join("L"), "#DCE3EC", 0.45, "")
+  }
+  out = out + "<circle cx='" + p.num(x) + "' cy='" + p.num(y) + "' r='" + p.num(r) + "' fill='none' stroke='#202631' stroke-width='0.8'/>"
+  let mut used: Array[(F64, F64)] = []
+  for s in projection.poles.sort_by_key(fn(v: tem.StereogramPole) { v.h.abs() + v.k.abs() + v.l.abs() }) {
+    let u = x + r * s.x
+    let v = y - r * s.y
+    let n = s.h.abs() + s.k.abs() + s.l.abs()
+    let (radius, ink) = if n == 1 { (2.45, "#E64B35") } else if n == 2 { (1.85, "#3C5488") } else { (1.2, "#73819A") }
+    out = out + spot(u, v, radius, ink)
+    if n > 3 { continue }
+    let edge = s.x.hypot(s.y)
+    let inward = edge > 0.65 && edge < 0.98
+    let end = if inward { s.x > 0.0 } else { s.x < 0.0 || (s.x == 0.0 && s.y.abs() < 0.9) }
+    let baseline = if (edge >= 0.98 && s.y < -0.1) || (inward && s.y > 0.0) { v + 6.8 } else { v - 2.4 }
+    let dx = if end { -3.5 } else { 3.5 }
+    let mut skip = false
+    let mid = u + 3.8 * dx
+    for pos in used { if (mid - pos.0).abs() < 22.0 && (baseline - pos.1).abs() < 7.0 { skip = true } }
+    if skip { continue }
+    let label = if s.label.contains("-") { s.label } else { s.label.replace(" ", "") }
+    out = out + p.text(u + dx, baseline, 6.15, if end { "end" } else { "start" }, label, slot.style.palette.text, n <= 2)
+    used = used.push((mid, baseline))
+  }
+  Ok(out + p.text(x, slot.height - 4.0, 6.6, "middle", "Center: " + projection.center_label.replace(" ", ""), slot.style.palette.text, false))
+}

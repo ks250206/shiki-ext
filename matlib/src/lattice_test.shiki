@@ -1,0 +1,164 @@
+import plot as graph
+import crystal.plot as structure
+import xrd
+import xrd.plot as pairplot
+import discovery
+import mechanics
+import crystal as cell
+import science.vector as vec
+import tem
+import tem.plot as diffraction
+
+@test fn reciprocal_lattice() -> Result[Unit, String] {
+  let lat = cell.Lattice.hexagonal(3.0, 5.0)?
+  let p = vec.Vec3.new(0.1, 0.2, 0.3)
+  assert lat.cart_to_frac(lat.frac_to_cart(p))?.distance(p) < 1e-12
+  let g = tem.reciprocal_vector_cart(lat, 1, 2, 3)?
+  assert (g.norm() * lat.d_spacing(1, 2, 3)? - 1.0).abs() < 1e-12
+  assert (g.dot(lat.b_vec()) - 2.0).abs() < 1e-12
+  assert (lat.reciprocal()?.reciprocal()?.c - 5.0).abs() < 1e-12
+  assert (tem.interdirectional_angle_deg(lat, (1, 0, 0), (0, 1, 0))? - 120.0).abs() < 1e-10
+  assert (tem.interplanar_angle_deg(lat, (1, 0, 0), (0, 1, 0))? - 60.0).abs() < 1e-10
+  let d = lat.periodic_distance(vec.Vec3.zero(), vec.Vec3.new(0.48, -0.49, 0.0))?
+  assert d < 1.6
+  let op = cell.parse_operation("-y,x-y,z+1/3")?
+  assert op.det() == 1 && op.compose(op.inverse()?)?.is_identity()
+  assert op.inverse()?.apply_frac_wrapped(op.apply(p)).distance(p) < 1e-12
+  Ok(())
+}
+
+@test fn electron_diffraction() -> Result[Unit, String] {
+  let iron = cell.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
+  let drawing = structure.render_crystal_structure_svg(iron, structure.CrystalPlotConfig.default())?
+  let cfg = structure.CrystalPlotConfig { title: "", unit_cell_box: structure.Both, show_axes_triad: true, show_ellipsoids: true, ellipsoid_probability: 0.5, colors: [], polyhedra: [structure.PolyhedronSpec.new("Fe", "Fe", 2.6, "#0072B2", 0.12)?], preset: graph.JournalPreset.NatureSingle, bounds: structure.FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 2.6, hetero_bonds_only: false, atom_radius_scale: 1.0, show_unit_cell: true, show_legend: true }
+  assert structure.render_crystal_structure_svg(iron, cfg)?.contains("#0072B2")
+  assert drawing.split("<circle").len() == 11 && drawing.contains(">Fe<")
+  let pdf = xrd.simulate_pdf(iron, xrd.PdfConfig { r_min: 1.0, r_max: 3.2, r_step: 0.05, q_max: 20.0, q_damp: 0.04, delta1: 0.0, delta2: 0.0 })?
+  assert (pdf.rho0 * iron.volume() - 2.0).abs() < 1e-9
+  assert pdf.g_of_r[30] > pdf.g_of_r[26] && pdf.rdf_of_r[30] > pdf.rdf_of_r[26]
+  assert pairplot.render_pdf_svg(pdf, pairplot.PdfPlotConfig.default()).is_ok()
+  let features = discovery.featurize_structure(iron, 3.0, 6, 2.6)?
+  assert features.values.len() == 76 && features.values[66] == 8.0
+  assert iron.is_systematically_absent(1, 0, 0) && !iron.is_systematically_absent(1, 1, 0)
+  assert iron.multiplicity_hkl(1, 1, 0, true) == 12
+  assert (iron.unit_cell_molar_mass()? - 111.69).abs() < 1e-6
+  let sound = mechanics.ElasticTensor.cubic(243.0, 146.0, 116.0)?.acoustic_debye_from_structure(iron)?
+  assert sound.debye_temp_k > 440.0 && sound.debye_temp_k < 500.0
+  assert (tem.electron_wavelength_angstrom(200.0)? - 0.02508).abs() < 1e-5
+  let fe = cell.Element.from_symbol("Fe")?
+  assert (tem.electron_form_factor(fe, 0.0)? - tem.electron_form_factor(fe, 1e-7)?).abs() < 1e-9
+  let cfg = tem.SaedConfig { voltage_kv: 200.0, g_max: 0.55, max_excitation_error: 0.025, foil_thickness_angstrom: 120.0, max_laue_zone: 0, x_ref_hkl: Some((1, 1, 0)), min_rel_intensity: 0.2 }
+  let saed = tem.simulate_saed(iron, (0, 0, 1), cfg)?
+  assert saed.spots.len() == 4 && diffraction.saed(saed).is_ok()
+  assert diffraction.render_saed_svg(saed, diffraction.SaedPlotConfig.default())?.contains("circle")
+  assert tem.simulate_saed(iron, (0, 0, 0), cfg).is_err()
+  for spot in saed.spots {
+    assert (spot.rel_intensity - 100.0).abs() < 1e-8
+  }
+  let p = tem.stereographic_projection(iron.lattice, (0, 0, 1), tem.Direction, tem.PlaneNormal, 1, None)?
+  assert p.poles.len() == 17 && diffraction.stereogram(p).is_ok()
+  assert diffraction.render_stereogram_svg(p, diffraction.StereogramPlotConfig.default())?.contains("path")
+  assert tem.wulff_net_curves(15.0, 60)?.len() == 22
+  Ok(())
+}
+
+@test fn thermal_ellipsoids() -> Result[Unit, String] {
+  let lat = cell.Lattice.hexagonal(3.0, 5.0)?
+  let iso = cell.AnisoU.from_iso(0.02, lat)
+  let b = cell.AnisoU.from_beta(iso.to_beta(lat), lat)?
+  assert (b.u_eq(lat) - 0.02).abs() < 1e-14
+  assert (b.principal_u(lat)?.0 - 0.02).abs() < 1e-14
+  let f = lat.sin_theta_over_lambda(1, 2, 3)?
+  assert (b.debye_waller(lat, 1, 2, 3) - (-b.b_eq(lat) * f * f).exp()).abs() < 1e-13
+  let s = cell.from_cif("data_C\n_space_group_IT_number 1\n_cell_length_a 3\n_cell_length_b 3\n_cell_length_c 3\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\nloop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nC1 0.5 0.5 0.5\nloop_\n_atom_site_aniso_label\n_atom_site_aniso_U_11\n_atom_site_aniso_U_22\n_atom_site_aniso_U_33\n_atom_site_aniso_U_12\n_atom_site_aniso_U_13\n_atom_site_aniso_U_23\nC1 0.04 0.01 0.02 0 0 0\n")?
+  assert cell.structure_factor(s, 1, 0, 0)?.intensity() < cell.structure_factor(s, 0, 1, 0)?.intensity()
+  let u = s.sites[0].aniso_u.unwrap().transform(cell.parse_operation("-y,x,z")?, s.lattice)
+  assert (u.u11 - 0.01).abs() < 1e-12
+  let cfg = structure.CrystalPlotConfig { title: "C", unit_cell_box: structure.Both, show_axes_triad: true, show_ellipsoids: true, ellipsoid_probability: 0.5, colors: [], polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: structure.FractionalBounds.repeat(2, 1, 1), view_along: vec.Vec3.unit_z(), up_along: vec.Vec3.unit_y(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 0.36, show_unit_cell: true, show_legend: true }
+  let svg = structure.render_crystal_structure_svg(s, cfg)?
+  assert svg.split("<ellipse").len() == 3 && svg.contains("stroke-dasharray")
+  assert svg.split("class='adp'").len() == 3 && svg.contains("fill='url(#single-atom-C)")
+  assert svg.split("<circle").len() == 2
+  Ok(())
+}
+
+@test fn hall_settings() -> Result[Unit, String] {
+  assert cell.spacegroup_table().len() == 530
+  let fcc = cell.SpaceGroup.from_number(225)?
+  assert fcc.order() == 192 && fcc.point_group_rotations().len() == 48
+  assert fcc.identify_wyckoff(vec.Vec3.zero(), 1e-7).unwrap().label == "4a"
+  assert fcc.identify_wyckoff(vec.Vec3.new(0.5, 0.5, 0.5), 1e-7).unwrap().label == "4b"
+  assert cell.SpaceGroup.from_hm("Fd-3m:1")?.hall_number == 525
+  assert cell.SpaceGroup.from_hm("Fd-3m")?.hall_number == 526
+  assert cell.SpaceGroup.from_hall("P 2y")?.hall_number == 3
+  assert cell.SpaceGroup.from_hm("R-3m:R")?.order() == 12
+  assert cell.SpaceGroup.from_hm("R-3m:H")?.order() == 36
+  assert cell.SpaceGroup.from_hall_number(531).is_err()
+  Ok(())
+}
+
+@test fn salt_geometry() -> Result[Unit, String] {
+  let lat = cell.Lattice.cubic(5.64)?
+  let na = cell.Site.single("Na1", "Na+", vec.Vec3.zero(), 1.0, 0.0)?
+  let cl = cell.Site.single("Cl1", "Cl-", vec.Vec3.new(0.5, 0.5, 0.5), 1.0, 0.0)?
+  let salt = cell.Structure.new(lat, cell.SpaceGroup.from_number(225)?, [na, cl])?
+  assert salt.compute_bonds(3.0, 0.5)?.len() == 24
+  let cage = salt.coordination_polyhedron(0, 3.0, "Cl")?
+  assert cage.coordination_number == 6 && (cage.effective_cn - 6.0).abs() < 1e-9
+  assert cage.angle_variance < 1e-9 && cage.distortion_index < 1e-9
+  let r = salt.bvs_report(3.0)?
+  assert r.len() == 2 && r[0].num_bonds == 6 && r[0].formal_charge == 1
+  assert (r[0].bvs - 6.0 * ((2.15 - 2.82) / 0.37).exp()).abs() < 1e-9
+  let cif = salt.to_cif()?
+  let blocks = cell.parse_cif_structures("data_publication\n_title 'example'\n" + cif + "\n" + cif)?
+  assert blocks.len() == 2 && blocks[1].sites[1].occupancies[0].species.charge == -1
+  assert blocks[0].wyckoff_labels(1e-6)? == ["4a", "4b"]
+  Ok(())
+}
+@test fn substitutional_site() -> Result[Unit, String] {
+  let a = cell.SiteOccupancy.new(cell.Species.parse("Fe3+")?, 0.75)?
+  let b = cell.SiteOccupancy.new(cell.Species.parse("Ni2+")?, 0.25)?
+  let m = cell.Site.mixed("M1", [a, b], vec.Vec3.zero(), 0.6)?
+  let s = cell.Structure.new(cell.Lattice.cubic(3.0)?, cell.SpaceGroup.from_number(1)?, [m])?
+  s.validate_occupancies(1e-5)?
+  assert (s.unit_cell_molar_mass()? - (55.845 * 0.75 + 58.6934 * 0.25)).abs() < 1e-6
+  let restored = cell.from_cif(s.to_cif()?)?
+  assert (cell.structure_factor(restored, 1, 0, 0)?.re - cell.structure_factor(s, 1, 0, 0)?.re).abs() < 1e-9
+  assert cell.Site.mixed("over", [a, a], vec.Vec3.zero(), 0.0).is_err()
+  Ok(())
+}
+
+@test fn site_stabilizer() -> Result[Unit, String] {
+  let g = cell.SpaceGroup.from_number(221)?
+  let lat = cell.Lattice.cubic(4.0)?
+  let p = vec.Vec3.zero()
+  assert g.site_position_constraint(p, 1e-6)?.free_directions.len() == 0
+  assert g.site_adp_constraint(p, 1e-6)?.num_free_params == 1
+  let u = g.symmetrize_adp(p, cell.AnisoU.new(0.01, 0.02, 0.03, 0.001, 0.0, 0.0), lat, 1e-6)?
+  assert (u.u11 - 0.02).abs() < 1e-12 && u.u12.abs() < 1e-12
+  assert g.site_adp_constraint(vec.Vec3.new(0.13, 0.29, 0.07), 1e-6)?.num_free_params == 6
+  Ok(())
+}
+
+@test fn all_itc_settings() -> Result[Unit, String] {
+  let mut sites = 0
+  let mut operations = 0
+  for e in cell.spacegroup_table() {
+    let g = cell.SpaceGroup.from_hall_number(e.hall_number)?
+    assert g.order() == e.expected_order
+    operations += g.order()
+    let positions = g.wyckoff_positions()
+    assert positions[positions.len() - 1].multiplicity == g.order()
+    sites += positions.len()
+  }
+  assert sites == 3467 && operations == 7388
+  Ok(())
+}
+
+@test fn ionic_pdf_weights() -> Result[Unit, String] {
+  let ti = cell.species_form_factor(cell.Species.parse("Ti4+")?)?
+  let o = cell.species_form_factor(cell.Species.parse("O2-")?)?
+  assert (ti.eval(0.0)? - 18.0).abs() < 0.05 && (o.eval(0.0)? - 10.0).abs() < 0.05
+  assert (cell.lookup_form_factor("Ti")?.eval(0.0)? - 22.0).abs() < 0.05
+  Ok(())
+}

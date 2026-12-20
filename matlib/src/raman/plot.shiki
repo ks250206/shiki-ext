@@ -1,0 +1,53 @@
+import plot.plate as p
+import plot.journal as j
+import raman
+import plot as graph
+
+/// Reconstruct the fitted observations from the residuals so that baseline conventions agree.
+pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array[graph.Panel], String] {
+  if s.length() != result.residuals.len() || s.length() != result.y_calc.len() {
+    return Err("inconsistent fit lengths")
+  }
+  let observed = (0..<s.length()).map(fn(i: Int) { result.residuals[i] + result.y_calc[i] }).collect()
+  graph.comparison("Raman shift (cm⁻¹)", "Intensity", s.shift_cm1, observed, result.y_calc)
+}
+
+pub struct RamanPlotConfig { pub preset: graph.JournalPreset, pub show_components: Bool, pub show_legend: Bool }
+impl RamanPlotConfig {
+  pub fn default() -> Self { RamanPlotConfig { preset: graph.JournalPreset.NatureSingle, show_components: true, show_legend: true } }
+}
+pub fn render_raman_svg(s: raman.RamanSpectrum, result: raman.RamanFitResult, cfg: RamanPlotConfig) -> Result[String, String] {
+  let panels = fit(s, result)?
+  let mut top = panels[0]
+  if cfg.show_components {
+    if result.components.len() != result.peaks.len() {
+      return Err("inconsistent Raman components")
+    }
+    let x = s.shift_cm1.coordinates()
+    let observed = (0..<s.length()).map(fn(i: Int) { result.residuals[i] + result.y_calc[i] }).collect()
+    let mut data = [graph.scatter("Observed", x, observed.coordinates()), graph.line("Model", x, result.y_calc.coordinates())]
+    for i in 0..<result.components.len() { data = data.push(graph.line(result.peaks[i].name, x, result.components[i].coordinates())) }
+    top = graph.auto_panel("Raman shift (cm⁻¹)", "Intensity", data, false, false)?
+  }
+  let fig = graph.FigurePanel.fit([top, panels[1]])?.with_legend(cfg.show_legend)
+  graph.compose_figure_svg([fig], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}
+
+pub fn component_panel(slot: p.Slot, title: String, x: Array[F64], obs: Array[F64], fit: Array[F64], components: Array[(String, F64, Array[F64])]) -> Result[String, String] {
+  let (a, b) = p.extent(x)?
+  let hi = p.extent(obs)?.1
+  if hi <= 0.0 || b <= a {
+    return Err("invalid Raman limits")
+  }
+  let m = p.frame(36.0, 18.0, slot.width - 10.0, slot.height - 26.0, a, b, -0.05 * hi, hi * 1.21)
+  let base = x.iter().map(fn(_x: F64) { 0.0 }).collect()
+  let mut out = p.title(slot, title) + p.axes(slot, m, j.compute_nice_ticks(a, b, 4, 4).step, j.compute_nice_ticks(0.0, hi, 4, 4).step, "Raman Shift (cm^{-1})", "Intensity (a.u.)")
+  let mut labels = ""
+  for i in 0..<components.len() {
+    let (name, center, y) = components[i]
+    out = out + p.band(m, x, base, y, slot.style.palette.series_color(i))?
+    let caption = name + " (" + j.fmt_fixed(center, 0) + ")"
+    labels = labels + p.peak_label(m, x, fit, center, p.extent(y)?.1, caption, 3.1 * caption.len().to_f64(), slot.style.palette.text)?
+  }
+  Ok(out + p.comparison(slot, m, x, obs, fit, 0.92)? + labels)
+}

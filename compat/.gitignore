@@ -1,0 +1,5 @@
+kernel/.mooncakes/
+kernel/_build/
+kernel/generated.mbt
+kernel/moon.pkg
+__pycache__/

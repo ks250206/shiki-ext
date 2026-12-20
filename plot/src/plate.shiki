@@ -1,0 +1,185 @@
+import std.plot as chart
+import journal as j
+
+/// Dimensions are in printer's points. Namespacing definitions lets panels
+/// with gradients and clipping paths coexist in the same editable SVG.
+pub struct Slot {
+  pub width: F64, pub height: F64, pub style: j.PlotStyle, pub id: String,
+}
+impl Slot {
+  pub fn single(style: j.PlotStyle) -> Self {
+    Slot { width: style.width_pt, height: style.height_pt, style: style, id: "single" }
+  }
+}
+pub fn num(x: F64) -> String { j.fmt_fixed(x, 3) }
+pub fn text(x: F64, y: F64, size: F64, anchor: String, value: String, color: String, bold: Bool) -> String {
+  let weight = if bold { " font-weight='700'" } else { "" }
+  "<text x='" + num(x) + "' y='" + num(y) + "' font-size='" + num(size) + "' text-anchor='" + j.xml_escape(anchor) + "' fill='" + j.xml_escape(color) + "'" + weight + ">" + j.render_sci_text(value) + "</text>"
+}
+pub fn title(slot: Slot, name: String) -> String {
+  text(slot.width * 0.5, 12.5, slot.style.title_font_pt, "middle", name, slot.style.palette.text, true)
+}
+/// Lay out heterogeneous panels at final size. No rescaling of strokes or text.
+pub fn compose(preset: j.JournalPreset, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String] {
+  let style = j.PlotStyle.from_preset(preset, None)
+  let n = renderers.len()
+  if n == 0 || n > 26 || columns <= 0 || columns > n {
+    return Err("invalid panel grid")
+  }
+  let rows = (n + columns - 1) / columns
+  let margin = 2.0 * j.MM_TO_PT
+  let gap = 3.5 * j.MM_TO_PT
+  let w = (style.width_pt - 2.0 * margin + gap) / columns.to_f64() - gap
+  let h = (style.height_pt - 2.0 * margin + gap) / rows.to_f64() - gap
+  if !(w >= 95.0 && h >= 95.0 && (w + h).is_finite()) {
+    return Err("panels too small at publication size")
+  }
+  let letters = "abcdefghijklmnopqrstuvwxyz".chars().collect()
+  let mut blocks = [j.svg_begin(style)]
+  for i in 0..<n {
+    let x = margin + (i % columns).to_f64() * (w + gap)
+    let y = margin + (i / columns).to_f64() * (h + gap)
+    let slot = Slot { width: w, height: h, style: style, id: "panel" + i.to_string() }
+    let tag = if style.acs_panel_parens { "(" + letters[i].to_string() + ")" } else { letters[i].to_string() }
+    let draw = renderers[i]
+    let content = draw(slot)?
+    let label = text(1.5, style.panel_label_pt, style.panel_label_pt, "start", tag, style.palette.text, true)
+    blocks = blocks.push("<g id='" + slot.id + "' transform='translate(" + j.coord(x, y) + ")'>" + content + label + "</g>")
+  }
+  Ok(blocks.join("\n") + "</svg>")
+}
+
+pub fn frame(left: F64, top: F64, right: F64, bottom: F64, x0: F64, x1: F64, y0: F64, y1: F64) -> j.AxisMap {
+  j.AxisMap { left: left, top: top, width: right - left, height: bottom - top, log_x: false, log_y: false,
+    x: chart.Axis { low: x0, high: x1, label: "", intervals: 4 }, y: chart.Axis { low: y0, high: y1, label: "", intervals: 4 }
+  }
+}
+pub fn extent(v: Array[F64]) -> Result[(F64, F64), String] {
+  if v.is_empty() {
+    return Err("empty series")
+  }
+  let mut lo = v[0]
+  let mut hi = lo
+  for x in v {
+    if !x.is_finite() {
+      return Err("non-finite series")
+    }
+    lo = lo.min(x)
+    hi = hi.max(x)
+  }
+  Ok((lo, hi))
+}
+pub fn path(d: String, color: String, width: F64, dash: String) -> String {
+  let attr = if dash == "" { "" } else { " stroke-dasharray='" + j.xml_escape(dash) + "'" }
+  "<path d='" + j.xml_escape(d) + "' fill='none' stroke='" + j.xml_escape(color) + "' stroke-width='" + num(width) + "'" + attr + "/>"
+}
+pub fn line(x: F64, y: F64, u: F64, v: F64, color: String, width: F64, dash: String) -> String {
+  path("M" + j.coord(x, y) + "L" + j.coord(u, v), color, width, dash)
+}
+pub fn rect(x: F64, y: F64, w: F64, h: F64, color: String) -> String {
+  "<rect x='" + num(x) + "' y='" + num(y) + "' width='" + num(w) + "' height='" + num(h) + "' fill='" + j.xml_escape(color) + "'/>"
+}
+pub fn axes(slot: Slot, m: j.AxisMap, dx: F64, dy: F64, xlabel: String, ylabel: String) -> String {
+  let style = slot.style
+  let ink = style.palette.frame
+  let right = m.left + m.width
+  let bottom = m.top + m.height
+  let mut out = path("M" + j.coord(m.left, m.top) + "h" + num(m.width) + "v" + num(m.height) + "h-" + num(m.width) + "Z", ink, style.frame_stroke_pt, "")
+  for horizontal in [true, false] {
+    let a = if horizontal { m.x } else { m.y }
+    let step = if horizontal { dx } else { dy }
+    if step <= 0.0 { continue }
+    let n = if step == 5.0 || step == 0.05 || step == 50.0 { 5 } else { 4 }
+    let start = (a.low.min(a.high) / step).floor()
+    for i in 0..<120 {
+      let value = (start + i.to_f64() / n.to_f64()) * step
+      if value > a.high.max(a.low) + step * 1e-6 { break }
+      if value < a.high.min(a.low) - step * 1e-6 { continue }
+      let major = i % n == 0
+      let d = if major { style.tick_major_len_pt } else { style.tick_minor_len_pt }
+      let w = if major { 0.62 } else { 0.4 }
+      let label = j.fmt_tick(value, step)
+      if horizontal {
+        let x = m.sx(value)
+        out = out + line(x, bottom, x, bottom - d, ink, w, "") + line(x, m.top, x, m.top + d, ink, w, "")
+        if major && xlabel != "" { out = out + text(x, bottom + 9.6, style.tick_font_pt, "middle", label, ink, false) }
+      } else {
+        let y = m.sy(value)
+        out = out + line(m.left, y, m.left + d, y, ink, w, "") + line(right, y, right - d, y, ink, w, "")
+        if major { out = out + text(m.left - 3.5, y + 2.6, style.tick_font_pt, "end", label, ink, false) }
+      }
+    }
+  }
+  if xlabel != "" { out = out + text(m.left + 0.5 * m.width, bottom + 23.5, style.label_font_pt, "middle", xlabel, ink, true) }
+  if ylabel != "" { out = out + "<g transform='translate(" + j.coord(10.5, m.top + 0.5 * m.height) + ") rotate(-90)'>" + text(0.0, 0.0, style.label_font_pt, "middle", ylabel, ink, true) + "</g>" }
+  out
+}
+pub fn trace(m: j.AxisMap, x: Array[F64], y: Array[F64], color: String, w: F64, dash: String) -> Result[String, String] {
+  Ok(path(j.build_polyline_path(m, x, y)?, color, w, dash))
+}
+pub fn band(m: j.AxisMap, x: Array[F64], base: Array[F64], top: Array[F64], color: String) -> Result[String, String] {
+  Ok("<path d='" + j.build_band_path(m, x, base, top)? + "' fill='" + j.xml_escape(color) + "' fill-opacity='0.24'/>" + trace(m, x, top, color, 0.65, "")?)
+}
+pub fn comparison(slot: Slot, m: j.AxisMap, x: Array[F64], obs: Array[F64], fit: Array[F64], r: F64) -> Result[String, String] {
+  if x.len() != obs.len() {
+    return Err("inconsistent observation count")
+  }
+  let pal = slot.style.palette
+  let mut marks: Array[String] = []
+  for i in 0..<x.len() {
+    if !obs[i].is_finite() {
+      return Err("invalid observation")
+    }
+    marks = marks.push("<circle cx='" + num(m.sx(x[i])) + "' cy='" + num(m.sy(obs[i])) + "' r='" + num(r) + "'/>")
+  }
+  Ok("<g fill='none' stroke='" + j.xml_escape(pal.obs) + "' stroke-width='0.48'>" + marks.join("") + "</g>" + trace(m, x, fit, pal.calc, 1.05, "")?)
+}
+pub struct Profile { pub x: Array[F64], pub observed: Array[F64], pub model: Array[F64], pub background: Array[F64] }
+impl Profile {
+  pub fn scaled(self: Self, factor: F64) -> Result[Self, String] {
+    let n = self.x.len()
+    if n < 2 || self.observed.len() != n || self.model.len() != n || self.background.len() != n || !(factor > 0.0) {
+      return Err("inconsistent profile")
+    }
+    let scale = fn(x: F64) { x * factor }
+    Ok(Profile { x: self.x, observed: self.observed.iter().map(scale).collect(), model: self.model.iter().map(scale).collect(), background: self.background.iter().map(scale).collect() })
+  }
+  pub fn residual(self: Self, slot: Slot, m: j.AxisMap, step: F64, label: String, name: String) -> Result[String, String] {
+    let s = self.scaled(1.0)?
+    let values = (0..<s.x.len()).map(fn(i: Int) { s.observed[i] - s.model[i] }).collect()
+    let (lo, hi) = extent(values)?
+    let lim = (1.35 * hi.max(-lo)).max(0.04 * (m.y.high - m.y.low))
+    let q = frame(m.left, slot.height * 0.78 - 17.0, m.left + m.width, slot.height - 28.0, m.x.low, m.x.high, -lim, lim)
+    let c = slot.style.palette.residual
+    Ok(axes(slot, q, step, 0.0, label, "") + line(q.left, q.sy(0.0), q.left + q.width, q.sy(0.0), "#AAB2C0", 0.45, "2 2") + trace(q, s.x, values, c, 0.62, "")? + text(q.left + 4.0, q.top + 9.0, 6.5, "start", name, c, false))
+  }
+}
+
+/// Keep an annotation above the envelope and away from neighbouring peaks.
+/// Try side placements before raising the label. Use a leader for offsets.
+pub fn peak_label(m: j.AxisMap, x: Array[F64], fit: Array[F64], center: F64, height: F64, label: String, width: F64, ink: String) -> Result[String, String] {
+  if x.len() != fit.len() || width > m.width - 6.0 {
+    return Err("invalid peak annotation")
+  }
+  let u = m.sx(center)
+  let v = m.sy(height)
+  let mut best = 1e20
+  let mut left = 0.0
+  let mut y = 0.0
+  for start in [u - 0.5 * width, u + 2.0, u - width - 2.0] {
+    let l = start.max(m.left + 3.0).min(m.left + m.width - width - 3.0)
+    let mut top = v
+    for i in 0..<x.len() {
+      let px = m.sx(x[i])
+      if px >= l - 1.0 && px <= l + width + 1.0 { top = top.min(m.sy(fit[i])) }
+    }
+    let cost = v - top + 0.25 * (l + 0.5 * width - u).abs()
+    if cost < best { best = cost
+      left = l
+      y = top - 4.4
+    }
+  }
+  let cx = left + 0.5 * width
+  let leader = if (cx - u).abs() > 3.0 || v - y > 10.0 { line(u, v - 1.0, cx, y + 2.5, ink, 0.45, "") } else { "" }
+  Ok(leader + text(cx, y, 6.35, "middle", label, ink, true))
+}

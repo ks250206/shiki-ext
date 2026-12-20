@@ -1,0 +1,30 @@
+import stats
+import bayes
+import matrix
+import numeric
+
+@test fn pca_and_centroids() -> Result[Unit, String] {
+  let rows = [[1.0, 2.0], [2.0, 4.0], [10.0, 20.0], [11.0, 22.0]]
+  let x = matrix.from_rows(rows)?
+  let pca = stats.pca(x, 1)?
+  assert (pca.explained_variance_ratio[0] - 1.0).abs() < 1e-9
+  assert numeric.all_close(pca.transform(x)?.to_flat(), pca.transformed.to_flat(), 1e-10, 1e-12)
+  let k = stats.kmeans(rows, 2, 30, 1e-8, 5)?
+  let ids = k.predict([[1.5, 3.0], [10.5, 21.0]])?
+  assert ids[0] != ids[1] && k.labels[0] == ids[0] && k.labels[3] == ids[1]
+  assert (k.inertia - 5.0).abs() < 1e-10
+  Ok(())
+}
+@test fn sparse_prediction() -> Result[Unit, String] {
+  let x = [[0.0], [1.0], [2.0], [3.0]]
+  let y = [0.0, 1.0, 1.0, 0.0]
+  let gp = bayes.SparseGaussianProcess.fit_kmeans(x, y, 4, bayes.rbf(1.0, 1.0)?, 0.00001, 42)?
+  let (means, vars) = gp.predict(x)?
+  assert numeric.all_close(means, y, 1e-4, 1e-4) && vars[0] < 0.01
+  let (_, far) = gp.predict_one([10.0])?
+  assert far > 0.99
+  let obj = [[1.0, 2.0], [2.0, 1.0], [3.0, 3.0]]
+  assert bayes.hypervolume_2d(obj, [4.0, 4.0])? == 8.0
+  assert bayes.pareto_indices(obj, [false, false])? == [0, 1]
+  Ok(())
+}

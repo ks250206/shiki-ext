@@ -1,0 +1,4 @@
+{
+  "files": {"root": "work", "allow": ["read", "create"]},
+  "file_limit": 16777216
+}

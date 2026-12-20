@@ -1,0 +1,51 @@
+import plot.plate as p
+import plot.journal as j
+import plot as graph
+import xrr
+
+pub fn reflectivity(q: Array[F64], data: Array[F64]) -> Result[graph.Panel, String] {
+  let line = graph.line("Reflectivity", q.coordinates(), data.coordinates())
+  graph.auto_panel("qz (Å⁻¹)", "Reflectivity", [line], false, true)
+}
+
+pub fn profile(s: xrr.SldProfile) -> Result[graph.Panel, String] {
+  let real = graph.line("Real", s.z_angstrom.coordinates(), s.sld_real.coordinates())
+  let imag = graph.line("Imaginary", s.z_angstrom.coordinates(), s.sld_imag.coordinates())
+  graph.auto_panel("Depth (Å)", "SLD (10⁻⁶ Å⁻²)", [real, imag], false, false)
+}
+
+pub struct XrrPlotConfig { pub preset: graph.JournalPreset, pub porod_q4: Bool }
+impl XrrPlotConfig {
+  pub fn default() -> Self { XrrPlotConfig { preset: graph.JournalPreset.NatureSingle, porod_q4: false } }
+}
+pub fn render_xrr_svg(f: xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Result[String, String] {
+  let q = f.qz
+  if f.r_obs.len() != q.len() || f.r_calc.len() != q.len() {
+    return Err("inconsistent reflectivity samples")
+  }
+  let factor = fn(i: Int) { if cfg.porod_q4 { q[i].pow(4.0) } else { 1.0 } }
+  let y = (0..<q.len()).map(fn(i: Int) { factor(i) * f.r_obs[i] }).collect()
+  let z = (0..<q.len()).map(fn(i: Int) { factor(i) * f.r_calc[i] }).collect()
+  let title = if cfg.porod_q4 { "*{R}*{q}_{z}^{4} (Å^{−4})" } else { "Reflectivity" }
+  let p = graph.auto_panel("*{q}_{z} (Å^{−1})", title, [graph.scatter("Observed", q.coordinates(), y.coordinates()), graph.line("Model", q.coordinates(), z.coordinates())], false, true)?
+  graph.paper(cfg.preset, [p])
+}
+
+pub fn reflectivity_panel(slot: p.Slot, title: String, q: Array[F64], obs: Array[F64], model: Array[F64], z: Array[F64], sld: Array[F64]) -> Result[String, String] {
+  let log = fn(v: F64) { v.ln() / 10.0.ln() }
+  let (a, b) = p.extent(q)?
+  let y = obs.iter().map(log).collect()
+  let (lo, hi) = p.extent(y)?
+  let (u, v) = p.extent(z)?
+  let (s, t) = p.extent(sld)?
+  if a >= b || u >= v || s >= t {
+    return Err("invalid XRR limits")
+  }
+  let m = p.frame(36.0, 18.0, slot.width - 10.0, slot.height - 26.0, a, b, (lo - 0.3).floor(), hi + 0.4)
+  let mut out = p.title(slot, title) + p.axes(slot, m, j.compute_nice_ticks(a, b, 4, 4).step, 2.0, "*{q}_{z} (Å^{-1})", "log_{10} *{R}")
+  out = out + p.comparison(slot, m, q, y, model.iter().map(log).collect(), 0.9)?
+  let x = slot.width - 63.0
+  let ink = slot.style.palette.residual
+  let inset = p.frame(x + 4.0, 35.0, x + 42.0, 59.0, u, v, s, t)
+  Ok(out + p.rect(x, 24.0, 46.0, 43.0, "#FFFFFF") + p.path("M" + j.coord(x, 24.0) + "h46v43h-46Z", ink, 0.45, "") + p.text(x + 23.0, 31.0, 5.7, "middle", "SLD(*{z}) (10^{-6} Å^{-2})", slot.style.palette.text, false) + p.trace(inset, z, sld, ink, 0.85, "")?)
+}

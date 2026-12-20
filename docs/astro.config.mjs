@@ -1,0 +1,28 @@
+import { defineConfig } from 'astro/config'
+import starlight from '@astrojs/starlight'
+import shiki from './src/grammar.mjs'
+
+export default defineConfig({
+  site: 'https://ks250206.github.io',
+  base: process.env.SHIKI_BASE || '/',
+  trailingSlash: 'always',
+  integrations: [
+    starlight({
+      title: 'Shiki Ext',
+      defaultLocale: 'root',
+      locales: {
+        root: { label: '日本語', lang: 'ja' },
+        en: { label: 'English', lang: 'en' },
+      },
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/ks250206/shiki-ext' }],
+      customCss: ['./src/styles/theme.css'],
+      expressiveCode: { shiki: { langs: [shiki] } },
+      sidebar: [
+        { label: '使い方', translations: { en: 'Guide' },
+          items: ['guide/start', 'guide/science', 'guide/materials', 'guide/plot', 'guide/compat'] },
+        { label: 'API リファレンス', translations: { en: 'API reference' },
+          items: ['reference/science', 'reference/matlib', 'reference/plot'] },
+      ],
+    }),
+  ],
+})

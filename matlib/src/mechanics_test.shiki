@@ -1,0 +1,37 @@
+import plot as graph
+import mechanics as mech
+import mechanics.plot as charts
+import science.vector as vec
+
+@test fn elastic_limits() -> Result[Unit, String] {
+  let m = mech.ElasticTensor.isotropic(100.0, 60.0)?
+  assert m.is_born_stable() && m.eigenvalues()?.len() == 6
+  let h = m.polycrystalline_moduli()?
+  assert (h.young_hill_gpa - 150.0).abs() < 1.0e-9
+  assert (h.poisson_hill - 0.25).abs() < 1e-10 && h.universal_anisotropy.abs() < 1e-10
+  assert h.vickers_hardness_gpa().chen_gpa > 0.0
+  let n = vec.Vec3.new(1.0, 2.0, 3.0)
+  let t = vec.Vec3.new(2.0, -1.0, 0.0)
+  assert (m.directional_young_gpa(n)? - 150.0).abs() < 1e-9
+  assert (m.directional_shear_gpa(n, t)? - 60.0).abs() < 1e-9
+  assert (m.directional_compressibility_tpa1(n)? - 10.0 / 3.0).abs() < 1e-10
+  assert m.directional_shear_gpa(n, n).is_err()
+  assert (m.young_extrema_gpa(50)?.anisotropy_ratio - 1.0).abs() < 1e-10
+  let (angles, values) = m.young_polar_slice(n, t, 24)?
+  assert angles[6] == 90.0 && (values[5] - 150.0).abs() < 1e-9
+  assert charts.render_elastic_polar_svg(angles, values, "(111)", graph.JournalPreset.NatureSingle)?.contains("GPa")
+  let bad = mech.ElasticTensor.cubic(10.0, 20.0, 30.0)?
+  assert !bad.is_born_stable() && bad.polycrystalline_moduli().is_err()
+  Ok(())
+}
+@test fn tensile_offset() -> Result[Unit, String] {
+  let curve = mech.StressStrainCurve.new([0.0, 0.001, 0.002, 0.006, 0.010], [0.0, 100.0, 200.0, 200.0, 180.0])?
+  let fit = mech.analyze_tensile(curve, 0.002, 0.002)?
+  assert (fit.young_modulus_gpa - 100.0).abs() < 1e-10 && fit.yield_strength_mpa == 200.0
+  assert (fit.yield_strain - 0.004).abs() < 1e-12 && (fit.resilience_mj_m3 - 0.6).abs() < 1e-10
+  assert (fit.toughness_mj_m3 - 1.76).abs() < 1e-10
+  assert charts.stress_strain(curve, fit).is_ok()
+  assert mech.analyze_tensile(curve, 0.002, 0.02).is_err()
+  assert mech.StressStrainCurve.new([0.1, 0.0], [1.0, 2.0]).is_err()
+  Ok(())
+}

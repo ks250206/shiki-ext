@@ -1,0 +1,394 @@
+// Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
+import science.vector as vec
+import science.matrix
+import std.math
+import elements
+
+pub struct Lattice {
+  pub a: F64,
+  pub b: F64,
+  pub c: F64,
+  pub alpha_deg: F64,
+  pub beta_deg: F64,
+  pub gamma_deg: F64,
+  invariant a > 0.0 && b > 0.0 && c > 0.0 && alpha_deg > 0.0 && alpha_deg < 180.0 && beta_deg > 0.0 && beta_deg < 180.0 && gamma_deg > 0.0 && gamma_deg < 180.0
+}
+
+pub struct Reflection {
+  pub h: Int,
+  pub k: Int,
+  pub l: Int,
+  pub d_angstrom: F64,
+  pub two_theta_deg: F64,
+}
+
+pub struct Atom {
+  pub symbol: String,
+  pub x: F64,
+  pub y: F64,
+  pub z: F64,
+}
+
+pub fn cubic_lattice(a: F64) -> Result[Lattice, String] {
+  Lattice.cubic(a)
+}
+
+pub fn lattice(a: F64, b: F64, c: F64, alpha_deg: F64, beta_deg: F64, gamma_deg: F64) -> Result[Lattice, String] {
+  Lattice.from_parameters(a, b, c, alpha_deg, beta_deg, gamma_deg)
+}
+
+// --- Spectroscopy peak line shapes (subject x first for readability) ---
+//
+// Every line shape takes its width as the full width at half maximum (FWHM),
+// in the same unit as x, so profiles can be swapped and mixed without
+// converting between sigma, HWHM and FWHM. amplitude is the peak height at
+// center (for Doniach-Sunjic only when alpha = 0).
+
+// Gaussian: amplitude * exp(-4 ln 2 (x - center)^2 / fwhm^2).
+// sigma = fwhm / (2 sqrt(2 ln 2)) ~= fwhm / 2.3548.
+pub fn gaussian(x: F64, amplitude: F64, center: F64, fwhm: F64) -> Result[F64, String] {
+  if !x.is_finite() || !amplitude.is_finite() || !center.is_finite() || !(fwhm > 0.0 && fwhm.is_finite()) {
+    return Err("gaussian requires finite arguments and fwhm > 0")
+  }
+  let z = (x - center) / fwhm
+  let expo = -4.0 * math.ln2() * z * z
+  Ok(if expo < -745.0 { 0.0 } else { amplitude * expo.exp() })
+}
+
+// Lorentzian: amplitude / (1 + 4 (x - center)^2 / fwhm^2). HWHM = fwhm / 2.
+pub fn lorentzian(x: F64, amplitude: F64, center: F64, fwhm: F64) -> Result[F64, String] {
+  if !x.is_finite() || !amplitude.is_finite() || !center.is_finite() || !(fwhm > 0.0 && fwhm.is_finite()) {
+    return Err("lorentzian requires finite arguments and fwhm > 0")
+  }
+  let z = 2.0 * (x - center) / fwhm
+  Ok(amplitude / (1.0 + z * z))
+}
+
+// Pseudo-Voigt profile: eta in [0, 1] mixes Lorentzian (eta) and Gaussian
+// (1 - eta) of the same FWHM, so the mixture keeps that FWHM.
+pub fn pseudo_voigt(x: F64, amplitude: F64, center: F64, fwhm: F64, eta: F64) -> Result[F64, String] {
+  if !x.is_finite() || !amplitude.is_finite() || !center.is_finite() || !(fwhm > 0.0 && fwhm.is_finite()) || !(eta >= 0.0 && eta <= 1.0) {
+    return Err("pseudo_voigt requires finite x, amplitude, center, fwhm > 0, and eta in 0..=1")
+  }
+  let g = gaussian(x, amplitude, center, fwhm)?
+  let l = lorentzian(x, amplitude, center, fwhm)?
+  Ok(eta * l + (1.0 - eta) * g)
+}
+
+// Gaussian-Lorentzian product GL(m) used in XPS fitting (CasaXPS GL(m) with
+// m = mix): amplitude * exp(-4 ln 2 (1 - mix) z^2) / (1 + 4 mix z^2), with
+// z = (x - center) / fwhm. mix = 0 is gaussian and mix = 1 is lorentzian; in
+// between the width at half height is slightly below fwhm.
+pub fn gl_product(x: F64, amplitude: F64, center: F64, fwhm: F64, mix: F64) -> Result[F64, String] {
+  if !x.is_finite() || !amplitude.is_finite() || !center.is_finite() || !(fwhm > 0.0 && fwhm.is_finite()) || !(mix >= 0.0 && mix <= 1.0) {
+    return Err("gl_product requires finite x, amplitude, center, fwhm > 0, and mix in 0..=1")
+  }
+  let z = (x - center) / fwhm
+  let expo = -4.0 * math.ln2() * (1.0 - mix) * z * z
+  let g = if expo < -745.0 { 0.0 } else { expo.exp() }
+  Ok(amplitude * g / (1.0 + 4.0 * mix * z * z))
+}
+
+// Asymmetric Doniach-Sunjic line shape commonly used in metallic XPS.
+// fwhm is the FWHM of the underlying Lorentzian (lifetime broadening). With
+// alpha = 0 the result is lorentzian(x, amplitude, center, fwhm); a positive
+// alpha adds a tail on the low-x side (lower kinetic energy) and widens the
+// observed peak. On a binding-energy axis, evaluate at 2 * center - x.
+pub fn doniach_sunjic(x: F64, amplitude: F64, center: F64, fwhm: F64, alpha: F64) -> Result[F64, String] {
+  if !x.is_finite() || !amplitude.is_finite() || !center.is_finite() || !(fwhm > 0.0 && fwhm.is_finite()) || !(alpha >= 0.0 && alpha < 1.0) {
+    return Err("doniach_sunjic requires finite x, amplitude, center, fwhm > 0, and alpha in 0..<1")
+  }
+  let gamma = 0.5 * fwhm
+  let dx = x - center
+  let r2 = dx * dx + gamma * gamma
+  let phase = 0.5 * math.pi() * alpha + (1.0 - alpha) * (dx / gamma).atan()
+  let num = phase.cos()
+  let den = r2.pow(0.5 * (1.0 - alpha))
+  Ok(amplitude * gamma.pow(1.0 - alpha) * (num / den))
+}
+
+// --- XPS Shirley iterative background subtraction ---
+
+pub fn shirley_background(x: Array[F64], y: Array[F64], max_iter: Int, tol: F64) -> Result[Array[F64], String] {
+  let n = x.len()
+  if n < 3 || n != y.len() || max_iter < 1 || !(tol > 0.0 && tol.is_finite()) {
+    return Err("invalid Shirley background parameters")
+  }
+  let left = y[0]
+  let right = y[n - 1]
+  let span = left - right
+  let mut half_dx: Array[F64] = [0.0]
+  for i in 1..<n {
+    half_dx = half_dx.push(0.5 * (x[i] - x[i - 1]).abs())
+  }
+  let mut bg: Array[F64] = []
+  let mut cum: Array[F64] = []
+  for _ in 0..<n {
+    bg = bg.push(right)
+    cum = cum.push(0.0)
+  }
+  for _ in 0..<max_iter {
+    cum[0] = 0.0
+    for i in 1..<n {
+      cum[i] = cum[i - 1] + ((y[i - 1] - bg[i - 1]) + (y[i] - bg[i])) * half_dx[i]
+    }
+    let total = cum[n - 1]
+    if total.abs() <= 1e-15 {
+      return Ok(bg)
+    }
+    let mut max_diff = 0.0
+    for i in 0..<n {
+      let p = right + span * ((total - cum[i]) / total)
+      let diff = (p - bg[i]).abs()
+      if diff > max_diff { max_diff = diff }
+      bg[i] = p
+    }
+    if max_diff <= tol {
+      return Ok(bg)
+    }
+  }
+  Ok(bg)
+}
+
+// --- Crystallography & XRD helpers ---
+
+// General triclinic d-spacing formula (in Angstrom).
+pub fn d_spacing(lat: Lattice, h: Int, k: Int, l: Int) -> Result[F64, String] {
+  if h == 0 && k == 0 && l == 0 {
+    return Err("Miller indices (0, 0, 0) are invalid")
+  }
+  let ca = math.deg_to_rad(lat.alpha_deg).cos()
+  let cb = math.deg_to_rad(lat.beta_deg).cos()
+  let cg = math.deg_to_rad(lat.gamma_deg).cos()
+  let sa = math.deg_to_rad(lat.alpha_deg).sin()
+  let sb = math.deg_to_rad(lat.beta_deg).sin()
+  let sg = math.deg_to_rad(lat.gamma_deg).sin()
+  let vol_factor = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg
+  if vol_factor <= 0.0 {
+    return Err("degenerate crystal lattice angles")
+  }
+  let fh = h.to_f64() / lat.a
+  let fk = k.to_f64() / lat.b
+  let fl = l.to_f64() / lat.c
+  let s11 = sa * sa
+  let s22 = sb * sb
+  let s33 = sg * sg
+  let s12 = ca * cb - cg
+  let s23 = cb * cg - ca
+  let s13 = cg * ca - cb
+  let inv_d2 = (s11 * fh * fh + s22 * fk * fk + s33 * fl * fl + 2.0 * s12 * fh * fk + 2.0 * s23 * fk * fl + 2.0 * s13 * fl * fh) / vol_factor
+  if inv_d2 <= 0.0 {
+    return Err("non-positive reciprocal spacing")
+  }
+  Ok(1.0 / inv_d2.sqrt())
+}
+
+// Bragg's law: lambda = 2 d sin(theta) -> returns 2*theta in degrees, or None if unreachable.
+pub fn bragg_two_theta(d_angstrom: F64, wavelength_angstrom: F64) -> Result[Option[F64], String] {
+  if !(d_angstrom > 0.0 && d_angstrom.is_finite()) || !(wavelength_angstrom > 0.0 && wavelength_angstrom.is_finite()) {
+    return Err("d_spacing and wavelength must be positive")
+  }
+  let s = wavelength_angstrom / (2.0 * d_angstrom)
+  if s > 1.0 {
+    return Ok(None)
+  }
+  Ok(Some(2.0 * math.rad_to_deg(s.asin())))
+}
+
+pub fn generate_hkl(lat: Lattice, wavelength_angstrom: F64, max_two_theta_deg: F64, max_index: Int) -> Result[Array[Reflection], String] {
+  if !(wavelength_angstrom > 0.0 && wavelength_angstrom.is_finite()) || !(max_two_theta_deg > 0.0 && max_two_theta_deg < 180.0) || max_index < 1 || max_index > 12 {
+    return Err("invalid hkl generation parameters")
+  }
+  let ca = math.deg_to_rad(lat.alpha_deg).cos()
+  let cb = math.deg_to_rad(lat.beta_deg).cos()
+  let cg = math.deg_to_rad(lat.gamma_deg).cos()
+  let sa = math.deg_to_rad(lat.alpha_deg).sin()
+  let sb = math.deg_to_rad(lat.beta_deg).sin()
+  let sg = math.deg_to_rad(lat.gamma_deg).sin()
+  let vol_factor = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg
+  if vol_factor <= 0.0 {
+    return Err("degenerate crystal lattice angles")
+  }
+  let s11 = sa * sa
+  let s22 = sb * sb
+  let s33 = sg * sg
+  let s12 = ca * cb - cg
+  let s23 = cb * cg - ca
+  let s13 = cg * ca - cb
+  let mut out: Array[Reflection] = []
+  for h in 0..=max_index {
+    let fh = h.to_f64() / lat.a
+    for k in (-max_index)..=max_index {
+      let fk = k.to_f64() / lat.b
+      for l in (-max_index)..=max_index {
+        let canonical = h > 0 || (h == 0 && k > 0) || (h == 0 && k == 0 && l > 0)
+        if canonical {
+          let fl = l.to_f64() / lat.c
+          let inv_d2 = (s11 * fh * fh + s22 * fk * fk + s33 * fl * fl + 2.0 * s12 * fh * fk + 2.0 * s23 * fk * fl + 2.0 * s13 * fl * fh) / vol_factor
+          if inv_d2 <= 0.0 {
+            return Err("non-positive reciprocal spacing")
+          }
+          let d = 1.0 / inv_d2.sqrt()
+          let s = wavelength_angstrom / (2.0 * d)
+          if s <= 1.0 {
+            let tt = 2.0 * math.rad_to_deg(s.asin())
+            if tt <= max_two_theta_deg {
+              out = out.push(Reflection { h: h, k: k, l: l, d_angstrom: d, two_theta_deg: tt })
+            }
+          }
+        }
+      }
+    }
+  }
+  Ok(out.sort_by_key(fn(r: Reflection) { r.two_theta_deg }))
+}
+
+pub fn atomic_mass(symbol: String) -> Option[F64] {
+  match elements.Element.from_symbol(symbol) {
+    Ok(e) => Some(e.atomic_weight),
+    Err(_) => None,
+  }
+}
+
+// Parse standard XYZ molecular coordinate text.
+pub fn parse_xyz(text: String) -> Result[Array[Atom], String] {
+  let lines = text.lines()
+  if lines.len() < 2 {
+    return Err("XYZ requires at least count and comment lines")
+  }
+  let count = lines[0].trim().to_int().ok_or("invalid XYZ atom count")?
+  if count < 0 || count > 16384 || lines.len() < count + 2 {
+    return Err("XYZ atom count out of range or truncated")
+  }
+  let mut atoms: Array[Atom] = []
+  for i in 0..<count {
+    let parts = lines[i + 2].split_whitespace()
+    if parts.len() < 4 {
+      return Err("invalid XYZ atom line")
+    }
+    let x = parts[1].to_f64().ok_or("invalid XYZ x coordinate")?
+    let y = parts[2].to_f64().ok_or("invalid XYZ y coordinate")?
+    let z = parts[3].to_f64().ok_or("invalid XYZ z coordinate")?
+    atoms = atoms.push(Atom { symbol: parts[0], x: x, y: y, z: z })
+  }
+  Ok(atoms)
+}
+
+pub enum CrystalSystem { Triclinic, Monoclinic, Orthorhombic, Tetragonal, Trigonal, Hexagonal, Cubic }
+
+impl Lattice {
+  pub fn from_parameters(a: F64, b: F64, c: F64, alpha: F64, beta: F64, gamma: F64) -> Result[Self, String] {
+    let cell = Lattice.try_from(a, b, c, alpha, beta, gamma)?
+    let volume = cell.basis().det()
+    if !(volume > 0.0 && volume.is_finite()) {
+      return Err("invalid unit-cell volume")
+    }
+    Ok(cell)
+  }
+  pub fn cubic(a: F64) -> Result[Self, String] { Lattice.orthorhombic(a, a, a) }
+  pub fn tetragonal(a: F64, c: F64) -> Result[Self, String] { Lattice.orthorhombic(a, a, c) }
+  pub fn orthorhombic(a: F64, b: F64, c: F64) -> Result[Self, String] { Lattice.monoclinic(a, b, c, 90.0) }
+  pub fn monoclinic(a: F64, b: F64, c: F64, beta: F64) -> Result[Self, String] { Lattice.from_parameters(a, b, c, 90.0, beta, 90.0) }
+  pub fn hexagonal(a: F64, c: F64) -> Result[Self, String] { Lattice.from_parameters(a, a, c, 90.0, 90.0, 120.0) }
+  pub fn rhombohedral(a: F64, alpha: F64) -> Result[Self, String] { Lattice.from_parameters(a, a, a, alpha, alpha, alpha) }
+
+  /// Preserve the metric. The Cartesian frame always has a on x and b in xy.
+  pub fn from_vectors(a: vec.Vec3, b: vec.Vec3, c: vec.Vec3) -> Result[Self, String] {
+    if a.dot(b.cross(c)) == 0.0 {
+      return Err("coplanar unit-cell vectors")
+    }
+    Lattice.from_parameters(a.norm(), b.norm(), c.norm(), math.rad_to_deg(b.angle(c)?), math.rad_to_deg(a.angle(c)?), math.rad_to_deg(a.angle(b)?))
+  }
+  /// Basis vectors in columns, so Cartesian positions equal basis * fractional.
+  pub fn basis(self: Self) -> matrix.Mat3 {
+    let ca = math.deg_to_rad(self.alpha_deg).cos()
+    let cb = math.deg_to_rad(self.beta_deg).cos()
+    let cg = math.deg_to_rad(self.gamma_deg).cos()
+    let sg = math.deg_to_rad(self.gamma_deg).sin()
+    let v = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg).max(0.0).sqrt()
+    matrix.Mat3.new(self.a, self.b * cg, self.c * cb, 0.0, self.b * sg, self.c * (ca - cb * cg) / sg, 0.0, 0.0, self.c * v / sg)
+  }
+  pub fn a_vec(self: Self) -> vec.Vec3 { self.basis().transpose().a }
+  pub fn b_vec(self: Self) -> vec.Vec3 { self.basis().transpose().b }
+  pub fn c_vec(self: Self) -> vec.Vec3 { self.basis().transpose().c }
+  pub fn to_linalg_matrix(self: Self) -> Result[matrix.Matrix, String] { self.basis().transpose().to_matrix() }
+  pub fn frac_to_cart(self: Self, v: vec.Vec3) -> vec.Vec3 { self.basis().mul_vec3(v) }
+  pub fn cart_to_frac(self: Self, v: vec.Vec3) -> Result[vec.Vec3, String] { self.basis().solve(v) }
+  pub fn frac_norm_sq(self: Self, v: vec.Vec3) -> F64 { self.frac_to_cart(v).norm_sq() }
+  /// Crystallographic reciprocal basis, without a factor of 2π.
+  pub fn reciprocal(self: Self) -> Result[Self, String] {
+    let inv = self.basis().inv()?
+    Lattice.from_vectors(inv.a, inv.b, inv.c)
+  }
+  pub fn reciprocal_length_sq(self: Self, h: Int, k: Int, l: Int) -> Result[F64, String] {
+    let v = vec.Vec3.new(h.to_f64(), k.to_f64(), l.to_f64())
+    Ok(self.basis().transpose().solve(v)?.norm_sq())
+  }
+  pub fn d_spacing(self: Self, h: Int, k: Int, l: Int) -> Result[F64, String] {
+    let q = self.reciprocal_length_sq(h, k, l)?
+    if q == 0.0 {
+      return Err("zero Miller index")
+    }
+    Ok(1.0 / q.sqrt())
+  }
+  pub fn sin_theta_over_lambda(self: Self, h: Int, k: Int, l: Int) -> Result[F64, String] {
+    Ok(0.5 * self.reciprocal_length_sq(h, k, l)?.sqrt())
+  }
+
+  /// Fractional displacement from a to the closest periodic image of b,
+  /// and distance in Å. Bound each successive coordinate by the current
+  /// Cartesian distance, including for skew unit cells.
+  pub fn minimum_image(self: Self, a: vec.Vec3, b: vec.Vec3) -> Result[(vec.Vec3, F64), String] {
+    let d = b.sub(a)
+    let m = self.basis()
+    let p = vec.Vec3.new(d.x - d.x.round(), d.y - d.y.round(), d.z - d.z.round())
+    let mut best = p
+    let mut distance = m.mul_vec3(p).norm()
+    if !(m.c.z > 0.0 && distance.is_finite()) {
+      return Err("degenerate cell or invalid coordinates")
+    }
+    let dz = distance / m.c.z
+    let lo = (-p.z - dz).ceil().to_int().ok_or("cell too skewed")?
+    let hi = (-p.z + dz).floor().to_int().ok_or("cell too skewed")?
+    for k in lo..=hi {
+      let z = p.z + k.to_f64()
+      let cz = m.c.z * z
+      if cz.abs() > distance { continue }
+      let dy = ((distance - cz) * (distance + cz)).max(0.0).sqrt() / m.b.y
+      let y0 = -p.y - m.b.z * z / m.b.y
+      let low = (y0 - dy).ceil().to_int().ok_or("cell too skewed")?
+      let high = (y0 + dy).floor().to_int().ok_or("cell too skewed")?
+      for j in low..=high {
+        let y = p.y + j.to_f64()
+        let x = p.x - (p.x + (m.a.y * y + m.a.z * z) / m.a.x).round()
+        let candidate = vec.Vec3.new(x, y, z)
+        let r = m.mul_vec3(candidate).norm()
+        if r < distance {
+          best = candidate
+          distance = r
+        }
+      }
+    }
+    Ok((best, distance))
+  }
+  pub fn periodic_distance(self: Self, a: vec.Vec3, b: vec.Vec3) -> Result[F64, String] {
+    let (_, d) = self.minimum_image(a, b)?
+    Ok(d)
+  }
+  pub fn matches_crystal_system(self: Self, system: CrystalSystem, length_tol: F64, angle_tol: F64) -> Bool {
+    let ab = (self.a - self.b).abs() <= length_tol
+    let abc = ab && (self.b - self.c).abs() <= length_tol
+    let ag = (self.alpha_deg - 90.0).abs() <= angle_tol && (self.gamma_deg - 90.0).abs() <= angle_tol
+    let right = ag && (self.beta_deg - 90.0).abs() <= angle_tol
+    let hex = ab && (self.alpha_deg - 90.0).abs() <= angle_tol && (self.beta_deg - 90.0).abs() <= angle_tol && (self.gamma_deg - 120.0).abs() <= angle_tol
+    match system {
+      Triclinic => true,
+      Monoclinic => ag,
+      Orthorhombic => right,
+      Tetragonal => right && ab,
+      Trigonal => hex || (abc && (self.alpha_deg - self.beta_deg).abs() <= angle_tol && (self.beta_deg - self.gamma_deg).abs() <= angle_tol),
+      Hexagonal => hex,
+      Cubic => right && abc,
+    }
+  }
+}

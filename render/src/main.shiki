@@ -1,0 +1,37 @@
+import plot.export as ex
+import std.cli
+
+async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
+  let keys = ["dpi", "font", "bold"]
+  let args = cli.parse_flags(await cli.args()?, keys)?
+  if args.positionals.len() != 2 || !args.flags.is_empty() {
+    return Err("usage: input.svg output.ext [--dpi 600] [--font regular.ttf [--bold bold.ttf]]")
+  }
+  for entry in args.options {
+    if !keys.contains(entry.0) {
+      return Err("unknown option " + entry.0)
+    }
+  }
+  let src = args.positionals[0]
+  let dst = args.positionals[1]
+  let dpi = args.option("dpi").unwrap_or("600").to_int().ok_or("expected integer dpi")?
+  if dpi < 72 || dpi > 2400 || !src.to_lower().ends_with(".svg") || src == dst {
+    return Err("expected an SVG, a distinct destination and 72–2400 dpi")
+  }
+  let kind = ex.format(dst)?
+  let svg = await Fs.read_text(src)?
+  let data = match args.option("font") {
+    Some(path) => {
+      let regular = await Fs.read_bytes(path)?
+      let bold = match args.option("bold") { Some(b) => await Fs.read_bytes(b)?, None => regular }
+      ex.export_with_fonts(svg, kind, dpi, regular, bold)?
+    },
+    None => {
+      if args.option("bold").is_some() {
+        return Err("--bold requires --font")
+      }
+      ex.export_image(svg, kind, dpi)?
+    },
+  }
+  await Fs.write_bytes(dst, data)
+}

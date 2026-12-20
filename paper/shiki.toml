@@ -1,0 +1,9 @@
+[package]
+name = "paper"
+version = "0.1.0"
+edition = "2026"
+license = "MIT"
+
+[dependencies]
+plot = { path = "../plot" }
+matlib = { path = "../matlib" }

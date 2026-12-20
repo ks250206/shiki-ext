@@ -1,0 +1,21 @@
+pub import journal.{JournalPreset, PlotStyle, Palette, FigurePanel, paper, paper_fit, compose_figure_svg}
+import std.plot as chart
+pub import std.plot.{Panel, Series, show, svg, auto_panel, line, scatter, bar, histogram, Axis, panel, publication, nature, nature_wide, tile, axes, trace, to_svg, panel_scaled, Style, Trace, Tile, Axes, layout, mm, inch, okabe_ito, viridis, band, error_bars, stroke, StrokeOptions, default_stroke_options}
+
+/// Build a line panel with automatic linear axes, preserving input order.
+pub fn curve(x_label: String, y_label: String, name: String, x: Array[F64], y: Array[F64]) -> Result[Panel, String] {
+  chart.auto_panel(x_label, y_label, [chart.line(name, x.coordinates(), y.coordinates())], false, false)
+}
+
+/// Display measured values and predictions in one panel, signed residuals below.
+pub fn comparison(x_label: String, y_label: String, x: Array[F64], y: Array[F64], predicted: Array[F64]) -> Result[Array[Panel], String] {
+  let samples = chart.scatter("Observed", x.coordinates(), y.coordinates())
+  let model = chart.line("Model", x.coordinates(), predicted.coordinates())
+  let top = chart.auto_panel(x_label, y_label, [samples, model], false, false)?
+  let residuals = (0..<x.len()).map(fn(i: Int) { y[i] - predicted[i] }).collect()
+  let bottom = curve(x_label, "Residual · " + y_label, "Residual", x, residuals)?
+  Ok([top, bottom])
+}
+
+/// Version of the Shiki package.
+pub fn version() -> String { "0.1.0" }

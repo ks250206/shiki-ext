@@ -1,0 +1,650 @@
+import science.interpolate as spl
+import std.math
+import std.linalg as la
+import science.special
+import science.optimize
+import elements
+import std.numeric
+
+pub struct Edge {
+  pub e0_ev: F64,
+  pub energy_ev: Array[F64],
+  pub derivative: Array[F64],
+}
+
+/// Find the largest positive interior gradient of μ on an increasing energy grid.
+pub fn edge(energy_ev: Array[F64], mu: Array[F64]) -> Result[Edge, String] {
+  let n = energy_ev.len()
+  if n < 3 {
+    return Err("expected at least three edge samples")
+  }
+  for i in 1..<n {
+    if energy_ev[i] <= energy_ev[i - 1] {
+      return Err("expected increasing energies")
+    }
+  }
+  let d = numeric.gradient(energy_ev, mu)?
+  let mut peak = 1
+  for i in 2..<(n - 1) {
+    if d[i] > d[peak] { peak = i }
+  }
+  if d[peak] <= 0.0 {
+    return Err("no rising edge")
+  }
+  Ok(Edge { e0_ev: energy_ev[peak], energy_ev: energy_ev, derivative: d })
+}
+
+pub const E_TO_K2_CONST: F64 = 0.2624682917
+fn check(x: Array[F64], y: Array[F64], minimum: Int) -> Result[Unit, String] {
+  if x.len() != y.len() || x.len() < minimum {
+    return Err("invalid spectral dimensions")
+  }
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || !y[i].is_finite() || (i > 0 && x[i] <= x[i - 1]) {
+      return Err("expected finite data on a strictly increasing axis")
+    }
+  }
+  Ok(())
+}
+pub struct XafsSpectrum { pub energy: Array[F64], pub mu: Array[F64] }
+impl XafsSpectrum {
+  pub fn new(energy: Array[F64], mu: Array[F64]) -> Result[Self, String] {
+    if energy.len() != mu.len() {
+      return Err("energy and absorption lengths differ")
+    }
+    let ids = (0..<energy.len()).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { energy[i] })
+    let x = ids.iter().map(fn(i: Int) { energy[i] }).collect()
+    let y = ids.iter().map(fn(i: Int) { mu[i] }).collect()
+    check(x, y, 5)?
+    Ok(XafsSpectrum { energy: x, mu: y })
+  }
+  pub fn from_transmission(energy: Array[F64], incident: Array[F64], transmitted: Array[F64]) -> Result[Self, String] {
+    if incident.len() != transmitted.len() {
+      return Err("intensity lengths differ")
+    }
+    let mut y: Array[F64] = []
+    for i in 0..<incident.len() {
+      if incident[i] <= 0.0 || transmitted[i] <= 0.0 {
+        return Err("expected positive intensities")
+      }
+      y = y.push(incident[i].ln() - transmitted[i].ln())
+    }
+    Self.new(energy, y)
+  }
+  pub fn from_fluorescence(energy: Array[F64], incident: Array[F64], fluorescence: Array[F64]) -> Result[Self, String] {
+    if incident.len() != fluorescence.len() {
+      return Err("intensity lengths differ")
+    }
+    let mut y: Array[F64] = []
+    for i in 0..<incident.len() {
+      if !(incident[i] > 0.0 && incident[i].is_finite()) {
+        return Err("invalid incident intensity")
+      }
+      y = y.push(fluorescence[i] / incident[i])
+    }
+    Self.new(energy, y)
+  }
+}
+fn linear(x: Array[F64], y: Array[F64], at: F64, extend: Bool) -> F64 {
+  let mut a = 0
+  let mut b = x.len() - 1
+  if !extend && at <= x[a] {
+    return y[a]
+  }
+  if !extend && at >= x[b] {
+    return y[b]
+  }
+  while b - a > 1 {
+    let mid = (a + b) / 2
+    if x[mid] <= at { a = mid } else { b = mid }
+  }
+  y[a] + (at - x[a]) / (x[b] - x[a]) * (y[b] - y[a])
+}
+pub fn interp_linear(x: Array[F64], y: Array[F64], at: F64) -> Result[F64, String] {
+  check(x, y, 2)?
+  if !at.is_finite() {
+    return Err("invalid interpolation point")
+  }
+  Ok(linear(x, y, at, false))
+}
+fn powers(x: F64, order: Int) -> Array[F64] {
+  let mut a = [1.0]
+  for i in 0..<order { a = a.push(a[i] * x) }
+  a
+}
+fn dot(a: Array[F64], b: Array[F64]) -> F64 {
+  let mut y = 0.0
+  for i in 0..<a.len() { y += a[i] * b[i] }
+  y
+}
+/// Peak derivative from five-point local quadratic regressions on the measured energy axis.
+pub fn find_e0(spec: XafsSpectrum) -> Result[F64, String] {
+  check(spec.energy, spec.mu, 5)?
+  let mut best = 2
+  let mut peak = -1e300
+  for i in 2..<(spec.energy.len() - 2) {
+    let rows = ((i - 2)..=(i + 2)).map(fn(j: Int) { powers(spec.energy[j] - spec.energy[i], 2) }).collect()
+    let slope = la.least_squares(la.from_rows(rows)?, spec.mu.slice(i - 2, i + 3).unwrap_or([]))?[1]
+    if slope > peak { best = i
+      peak = slope
+    }
+  }
+  Ok(spec.energy[best])
+}
+pub struct NormalizedXafs {
+  pub energy: Array[F64], pub mu: Array[F64], pub e0: F64, pub edge_step: F64,
+  pub pre_edge: Array[F64], pub post_edge: Array[F64], pub norm: Array[F64], pub flat: Array[F64],
+}
+fn baseline(spec: XafsSpectrum, e: F64, limits: (F64, F64), order: Int) -> Result[Array[F64], String] {
+  let mut x: Array[Array[F64]] = []
+  let mut y: Array[F64] = []
+  for i in 0..<spec.energy.len() {
+    let d = spec.energy[i] - e
+    if d >= limits.0 && d <= limits.1 { x = x.push(powers(d / 100.0, order))
+      y = y.push(spec.mu[i])
+    }
+  }
+  if y.len() <= order {
+    return Err("too few measurements in normalization range")
+  }
+  la.least_squares(la.from_rows(x)?, y)
+}
+/// Pre- and post-edge intervals are relative to E0 in eV. No automatic widening.
+pub fn normalize_xafs(spec: XafsSpectrum, e0: Option[F64], pre_range: (F64, F64), norm_range: (F64, F64), norm_order: Int) -> Result[NormalizedXafs, String] {
+  check(spec.energy, spec.mu, 5)?
+  if norm_order < 0 || norm_order > 3 || pre_range.1 > 0.0 || norm_range.0 < 0.0 {
+    return Err("invalid normalization parameters")
+  }
+  let e = match e0 { Some(v) => v, None => find_e0(spec)? }
+  let a = baseline(spec, e, pre_range, 1)?
+  let b = baseline(spec, e, norm_range, norm_order)?
+  let step = b[0] - a[0]
+  if !(step.abs() > 1e-12) {
+    return Err("zero edge step")
+  }
+  let pre = spec.energy.iter().map(fn(t: F64) { dot(a, powers((t - e) / 100.0, 1)) }).collect()
+  let post = spec.energy.iter().map(fn(t: F64) { dot(b, powers((t - e) / 100.0, norm_order)) }).collect()
+  let norm = (0..<pre.len()).map(fn(i: Int) { (spec.mu[i] - pre[i]) / step }).collect()
+  let flat = (0..<pre.len()).map(fn(i: Int) { if spec.energy[i] < e { norm[i] } else { 1.0 + (spec.mu[i] - post[i]) / step } }).collect()
+  Ok(NormalizedXafs { energy: spec.energy, mu: spec.mu, e0: e, edge_step: step, pre_edge: pre, post_edge: post, norm: norm, flat: flat })
+}
+
+pub struct ExafsData { pub k: Array[F64], pub chi: Array[F64], pub e0: F64, pub edge_step: F64, pub rbkg: F64, pub bkg_k: Array[F64], pub bkg_mu0: Array[F64] }
+impl ExafsData {
+  pub fn weighted_chi(self: Self, weight: F64) -> Array[F64] {
+    (0..<self.k.len()).map(fn(i: Int) { self.chi[i] * self.k[i].pow(weight) }).collect()
+  }
+}
+fn grid(span: F64, step: F64) -> Result[Array[F64], String] {
+  if !(span > 0.0 && step > 0.0 && step <= span && span / step < 1000000.0) {
+    return Err("invalid grid extent or spacing")
+  }
+  let last = (span / step + 1e-9).floor().to_int().ok_or("grid too large")?
+  Ok((0..=last).map(fn(i: Int) { step * i.to_f64() }).collect())
+}
+/// AUTOBK with cubic B-splines, endpoint clamps and a low-R Fourier objective.
+pub fn extract_exafs(norm: NormalizedXafs, rbkg: F64, k_step: F64, k_weight_bkg: F64) -> Result[ExafsData, String] {
+  check(norm.energy, norm.mu, 10)?
+  if norm.pre_edge.len() != norm.mu.len() || !(rbkg > 0.0 && norm.edge_step.abs() > 1e-12 && k_weight_bkg >= 0.0) {
+    return Err("invalid background parameters")
+  }
+  let mut k: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<norm.energy.len() {
+    let de = norm.energy[i] - norm.e0
+    if de >= 0.0 { k = k.push((de * E_TO_K2_CONST).sqrt())
+      y = y.push(norm.mu[i] - norm.pre_edge[i])
+    }
+  }
+  if k.len() < 10 || k[k.len() - 1] - k[0] < 2.0 {
+    return Err("insufficient post-edge coverage")
+  }
+  let span = k[k.len() - 1] - k[0]
+  let m = (2.0 * span * rbkg / math.pi()).floor().to_int().unwrap_or(17).min(17).max(3) + 1
+  let u = grid(span, k_step)?
+  if u.len() < m {
+    return Err("k step too coarse")
+  }
+  let mut basis: Array[Array[F64]] = []
+  let mut wt: Array[F64] = []
+  let mut mu: Array[F64] = []
+  for i in 0..<u.len() {
+    let t = k[0] + u[i]
+    basis = basis.push(spl.bspline_basis_row((u[i] / span).min(1.0), m, 3)?)
+    mu = mu.push(linear(k, y, t, false))
+    let w = if i == 0 || i == u.len() - 1 { 0.5 } else { 1.0 }
+    wt = wt.push(w * k_step * t.max(0.25).pow(k_weight_bkg) / (math.pi().sqrt() * norm.edge_step))
+  }
+  let mut a: Array[Array[F64]] = []
+  let mut b: Array[F64] = []
+  for r in grid(rbkg, (rbkg / 24.0).min(0.05))? {
+    let mut re = (0..<m).map(fn(j: Int) { 0.0 }).collect()
+    let mut im = re
+    let mut x = 0.0
+    let mut z = 0.0
+    for i in 0..<u.len() {
+      let phase = 2.0 * (u[i] + k[0]) * r
+      let c = phase.cos() * wt[i]
+      let s = phase.sin() * wt[i]
+      x += c * mu[i]
+      z += s * mu[i]
+      for j in 0..<m { re[j] = re[j] + c * basis[i][j]
+        im[j] = im[j] + s * basis[i][j]
+      }
+    }
+    a = a.push(re).push(im)
+    b = b.push(x).push(z)
+  }
+  let clamp = 0.05 / norm.edge_step.abs()
+  for j in 0..<3 {
+    for i in [j, u.len() - 1 - j] {
+      a = a.push(basis[i].iter().map(fn(t: F64) { t * clamp }).collect())
+      b = b.push(mu[i] * clamp)
+    }
+  }
+  for i in 0..<(m - 2) {
+    a = a.push((0..<m).map(fn(j: Int) { if j == i || j == i + 2 { 1e-4 } else if j == i + 1 { -2e-4 } else { 0.0 } }).collect())
+    b = b.push(0.0)
+  }
+  let coeff = la.least_squares(la.from_rows(a)?, b)?
+  let mut bg: Array[F64] = []
+  let mut raw: Array[F64] = []
+  for i in 0..<k.len() {
+    let v = dot(coeff, spl.bspline_basis_row((k[i] - k[0]) / span, m, 3)?)
+    bg = bg.push(v)
+    raw = raw.push((y[i] - v) / norm.edge_step)
+  }
+  let axis = grid(k[k.len() - 1], k_step)?
+  let chi = axis.iter().map(fn(t: F64) { if t < k[0] { 0.0 } else { linear(k, raw, t, false) } }).collect()
+  Ok(ExafsData { k: axis, chi: chi, e0: norm.e0, edge_step: norm.edge_step, rbkg: rbkg, bkg_k: k, bkg_mu0: bg })
+}
+pub enum FtWindow { Hanning, Sine, KaiserBessel, Tukey }
+pub fn bessel_i0(x: F64) -> F64 { special.bessel_i0(x) }
+pub fn eval_ft_window(k: F64, k_min: F64, k_max: F64, dk: F64, window: FtWindow) -> F64 {
+  let span = k_max - k_min
+  let d = (k - k_min).min(k_max - k)
+  let width = dk.max(0.0)
+  if span <= 0.0 || d <= -0.5 * width {
+    return 0.0
+  }
+  match window {
+    Hanning => if d >= 0.5 * width { 1.0 } else { 0.5 * (1.0 + (math.pi() * d / width).sin()) },
+    Sine => (math.pi() * (d + 0.5 * width) / (span + width)).sin(),
+    Tukey => {
+      let t = width.min(0.5 * span)
+      if d <= 0.0 { 0.0 } else if d >= t { 1.0 } else { 0.5 * (1.0 - (math.pi() * d / t).cos()) }
+    },
+    KaiserBessel => {
+      if d <= 0.0 {
+        return 0.0
+      }
+      let beta = math.pi() * (if width > 0.0 { width } else { 1.0 })
+      let u = 1.0 - 2.0 * d / span
+      let arg = beta * (1.0 - u * u).sqrt()
+      (arg - beta).exp() * special.i0e(arg) / special.i0e(beta)
+    },
+  }
+}
+pub struct ExafsFtResult { pub r: Array[F64], pub chir_re: Array[F64], pub chir_im: Array[F64], pub chir_mag: Array[F64], pub k: Array[F64], pub k_window: Array[F64], pub k_weight: F64 }
+/// Trapezoidal transform with exp(−2ikR)/√π on arbitrary increasing k grids.
+pub fn forward_ft_exafs(k: Array[F64], chi: Array[F64], k_min: F64, k_max: F64, dk: F64, k_weight: F64, window: FtWindow, r_max: F64, r_step: F64) -> Result[ExafsFtResult, String] {
+  check(k, chi, 2)?
+  if !(k[0] >= 0.0 && k_max > k_min && k_weight >= 0.0 && dk >= 0.0) {
+    return Err("invalid transform interval")
+  }
+  let r = grid(r_max, r_step)?
+  let win = k.iter().map(fn(t: F64) { eval_ft_window(t, k_min, k_max, dk, window) }).collect()
+  let mut w: Array[F64] = []
+  for i in 0..<k.len() {
+    let h = 0.5 * (k[(i + 1).min(k.len() - 1)] - k[(i - 1).max(0)])
+    w = w.push(win[i] * k[i].pow(k_weight) * chi[i] * h / math.pi().sqrt())
+  }
+  let mut re: Array[F64] = []
+  let mut im: Array[F64] = []
+  let mut mag: Array[F64] = []
+  for t in r {
+    let mut x = 0.0
+    let mut y = 0.0
+    for i in 0..<k.len() {
+      let phase = 2.0 * t * k[i]
+      x += w[i] * phase.cos()
+      y -= w[i] * phase.sin()
+    }
+    re = re.push(x)
+    im = im.push(y)
+    mag = mag.push((x * x + y * y).sqrt())
+  }
+  Ok(ExafsFtResult { r: r, chir_re: re, chir_im: im, chir_mag: mag, k: k, k_window: win, k_weight: k_weight })
+}
+
+pub struct ScatteringPathTable {
+  pub k: Array[F64], pub real_2phc: Array[F64], pub mag_feff: Array[F64], pub phase_feff: Array[F64],
+  pub red_factor: Array[F64], pub lambda: Array[F64], pub real_p: Array[F64], pub reff: F64, pub degeneracy: F64,
+}
+impl ScatteringPathTable {
+  pub fn to_feff_table(self: Self) -> (Array[F64], Array[F64], Array[F64], Array[F64]) {
+    let f = (0..<self.k.len()).map(fn(i: Int) { self.mag_feff[i] * self.red_factor[i] }).collect()
+    let p = (0..<self.k.len()).map(fn(i: Int) { self.real_2phc[i] + self.phase_feff[i] }).collect()
+    (self.k, f, p, self.lambda)
+  }
+  pub fn eval_at(self: Self, k: F64) -> (F64, F64, F64) {
+    let f = linear(self.k, self.mag_feff, k, false) * linear(self.k, self.red_factor, k, false)
+    let p = linear(self.k, self.real_2phc, k, false) + linear(self.k, self.phase_feff, k, false)
+    (f, p, linear(self.k, self.lambda, k, false))
+  }
+}
+fn number(s: String) -> Result[F64, String] {
+  let x = s.replace("D", "E").replace("d", "e").to_f64().ok_or("invalid FEFF entry")?
+  if !x.is_finite() {
+    return Err("nonfinite FEFF entry")
+  }
+  Ok(x)
+}
+pub fn parse_feff_dat(text: String) -> Result[ScatteringPathTable, String] {
+  let mut data: Array[Array[F64]] = []
+  let mut deg = 1.0
+  let mut reff = 0.0
+  let mut started = false
+  let mut header = false
+  for line in text.lines() {
+    if line.contains("-----") { header = true
+      continue
+    }
+    if line.contains("real[2*phc]") && line.contains("mag[feff]") { started = true
+      continue
+    }
+    let words = line.trim().split_whitespace()
+    if !started && line.contains("nleg") && words.len() >= 3 {
+      deg = number(words[1])?
+      reff = number(words[2])?
+      continue
+    }
+    if !started && header && words.len() == 7 && number(words[0]).is_ok() { started = true }
+    if !started || words.is_empty() || line.trim().starts_with("#") { continue }
+    if words.len() < 7 {
+      return Err("truncated FEFF path row")
+    }
+    let mut row: Array[F64] = []
+    for i in 0..<7 { row = row.push(number(words[i])?) }
+    if row[5] <= 0.0 || (!data.is_empty() && row[0] <= data[data.len() - 1][0]) {
+      return Err("invalid path grid or mean free path")
+    }
+    data = data.push(row)
+  }
+  if data.len() < 2 {
+    return Err("missing FEFF path data")
+  }
+  let col = fn(j: Int) { data.iter().map(fn(row: Array[F64]) { row[j] }).collect() }
+  Ok(ScatteringPathTable { k: col(0), real_2phc: col(1), mag_feff: col(2), phase_feff: col(3), red_factor: col(4), lambda: col(5), real_p: col(6), reff: reff, degeneracy: deg })
+}
+
+pub struct ExafsShell {
+  pub label: String, pub absorber: String, pub scatterer: String, pub coord_number: F64, pub distance_r: F64,
+  pub sigma2: F64, pub s02: F64, pub delta_e0: F64, pub c3: F64, pub path: Option[ScatteringPathTable],
+}
+impl ExafsShell {
+  pub fn new(label: String, absorber: String, scatterer: String, coord_number: F64, distance_r: F64, sigma2: F64, s02: F64, delta_e0: F64, c3: F64) -> Self {
+    ExafsShell { label: label, absorber: absorber, scatterer: scatterer, coord_number: coord_number, distance_r: distance_r, sigma2: sigma2, s02: s02, delta_e0: delta_e0, c3: c3, path: None }
+  }
+  pub fn from_feff_table(label: String, absorber: String, scatterer: String, table: ScatteringPathTable, sigma2: F64, s02: F64, delta_e0: F64, c3: F64) -> Self {
+    ExafsShell { label: label, absorber: absorber, scatterer: scatterer, coord_number: table.degeneracy, distance_r: table.reff, sigma2: sigma2, s02: s02, delta_e0: delta_e0, c3: c3, path: Some(table) }
+  }
+}
+
+// Approximate tables from moonMatlib 0aaf477 xafs/exafs.mbt (MIT).
+fn backscatter(symbol: String) -> Option[(Array[F64], Array[F64])] {
+  match symbol {
+    "C" => Some(([0.65, 0.72, 0.56, 0.40, 0.28, 0.20, 0.14, 0.10, 0.08, 0.05, 0.03, 0.02], [-0.25, -0.68, -1.10, -1.50, -1.88, -2.23, -2.56, -2.87, -3.16, -3.68, -4.14, -4.55])),
+    "N" => Some(([0.71, 0.80, 0.65, 0.48, 0.34, 0.25, 0.18, 0.13, 0.10, 0.06, 0.04, 0.03], [-0.05, -0.49, -0.92, -1.33, -1.72, -2.08, -2.42, -2.74, -3.04, -3.58, -4.05, -4.48])),
+    "O" => Some(([0.74, 0.86, 0.73, 0.56, 0.42, 0.31, 0.23, 0.17, 0.13, 0.08, 0.05, 0.04], [0.14, -0.30, -0.74, -1.16, -1.56, -1.93, -2.28, -2.61, -2.92, -3.48, -3.96, -4.40])),
+    "F" => Some(([0.75, 0.90, 0.80, 0.64, 0.49, 0.37, 0.28, 0.21, 0.16, 0.10, 0.07, 0.05], [0.32, -0.12, -0.56, -0.99, -1.40, -1.78, -2.14, -2.48, -2.80, -3.37, -3.87, -4.32])),
+    "Al" => Some(([0.48, 0.68, 0.78, 0.71, 0.58, 0.46, 0.36, 0.28, 0.22, 0.14, 0.09, 0.06], [-1.45, -1.80, -2.14, -2.48, -2.81, -3.13, -3.44, -3.74, -4.02, -4.55, -5.02, -5.44])),
+    "Si" => Some(([0.45, 0.67, 0.82, 0.77, 0.65, 0.52, 0.41, 0.32, 0.25, 0.16, 0.11, 0.07], [-1.22, -1.56, -1.90, -2.24, -2.57, -2.90, -3.21, -3.51, -3.80, -4.34, -4.82, -5.25])),
+    "P" => Some(([0.43, 0.66, 0.85, 0.83, 0.71, 0.58, 0.46, 0.37, 0.29, 0.19, 0.13, 0.09], [-0.98, -1.32, -1.66, -2.00, -2.33, -2.66, -2.98, -3.29, -3.58, -4.13, -4.62, -5.06])),
+    "S" => Some(([0.41, 0.64, 0.86, 0.88, 0.77, 0.64, 0.52, 0.42, 0.34, 0.22, 0.15, 0.10], [-0.75, -1.09, -1.43, -1.77, -2.10, -2.43, -2.75, -3.06, -3.36, -3.92, -4.42, -4.87])),
+    "Cl" => Some(([0.40, 0.62, 0.85, 0.91, 0.83, 0.70, 0.58, 0.47, 0.38, 0.26, 0.18, 0.12], [-0.52, -0.86, -1.20, -1.54, -1.88, -2.21, -2.53, -2.84, -3.14, -3.71, -4.22, -4.68])),
+    "Ti" => Some(([0.42, 0.46, 0.58, 0.74, 0.80, 0.75, 0.65, 0.54, 0.44, 0.30, 0.21, 0.15], [-2.20, -2.38, -2.62, -2.90, -3.20, -3.50, -3.80, -4.09, -4.37, -4.90, -5.38, -5.82])),
+    "V" => Some(([0.40, 0.44, 0.55, 0.72, 0.82, 0.79, 0.69, 0.58, 0.48, 0.33, 0.23, 0.16], [-1.98, -2.16, -2.40, -2.68, -2.98, -3.29, -3.59, -3.88, -4.16, -4.70, -5.19, -5.64])),
+    "Cr" => Some(([0.39, 0.42, 0.52, 0.69, 0.82, 0.82, 0.74, 0.63, 0.52, 0.36, 0.25, 0.18], [-1.76, -1.94, -2.18, -2.46, -2.76, -3.07, -3.37, -3.67, -3.96, -4.50, -5.00, -5.46])),
+    "Mn" => Some(([0.38, 0.40, 0.49, 0.66, 0.81, 0.85, 0.78, 0.67, 0.56, 0.39, 0.28, 0.20], [-1.54, -1.72, -1.96, -2.24, -2.54, -2.85, -3.16, -3.46, -3.75, -4.30, -4.81, -5.28])),
+    "Fe" => Some(([0.37, 0.38, 0.47, 0.63, 0.80, 0.87, 0.82, 0.72, 0.60, 0.43, 0.30, 0.22], [-1.32, -1.50, -1.74, -2.02, -2.32, -2.63, -2.94, -3.24, -3.54, -4.10, -4.62, -5.10])),
+    "Co" => Some(([0.36, 0.36, 0.45, 0.60, 0.78, 0.88, 0.85, 0.76, 0.64, 0.46, 0.33, 0.24], [-1.10, -1.28, -1.52, -1.80, -2.10, -2.41, -2.72, -3.03, -3.33, -3.90, -4.43, -4.92])),
+    "Ni" => Some(([0.35, 0.35, 0.43, 0.57, 0.75, 0.88, 0.88, 0.80, 0.69, 0.50, 0.36, 0.26], [-0.88, -1.06, -1.30, -1.58, -1.88, -2.19, -2.50, -2.81, -3.12, -3.70, -4.24, -4.74])),
+    "Cu" => Some(([0.34, 0.33, 0.41, 0.54, 0.72, 0.87, 0.90, 0.84, 0.73, 0.54, 0.39, 0.29], [-0.66, -0.84, -1.08, -1.36, -1.66, -1.97, -2.28, -2.60, -2.91, -3.50, -4.05, -4.56])),
+    "Zn" => Some(([0.33, 0.32, 0.39, 0.51, 0.68, 0.85, 0.91, 0.87, 0.77, 0.58, 0.42, 0.31], [-0.44, -0.62, -0.86, -1.14, -1.44, -1.75, -2.07, -2.39, -2.70, -3.30, -3.86, -4.38])),
+    "Mo" => Some(([0.55, 0.48, 0.30, 0.22, 0.44, 0.68, 0.83, 0.88, 0.84, 0.68, 0.52, 0.39], [-2.40, -2.85, -3.20, -1.60, -1.45, -1.72, -2.02, -2.32, -2.62, -3.20, -3.74, -4.24])),
+    "Pd" => Some(([0.52, 0.50, 0.34, 0.18, 0.36, 0.62, 0.81, 0.90, 0.90, 0.76, 0.59, 0.45], [-1.95, -2.42, -2.85, -1.10, -0.95, -1.24, -1.55, -1.86, -2.17, -2.78, -3.34, -3.86])),
+    "Ag" => Some(([0.51, 0.51, 0.36, 0.17, 0.33, 0.59, 0.79, 0.90, 0.92, 0.79, 0.62, 0.47], [-1.80, -2.28, -2.72, -0.95, -0.80, -1.10, -1.42, -1.74, -2.05, -2.66, -3.23, -3.76])),
+    "Pt" => Some(([0.62, 0.70, 0.60, 0.36, 0.18, 0.38, 0.64, 0.84, 0.96, 0.98, 0.85, 0.70], [-1.35, -1.85, -2.35, -2.80, -0.60, -0.35, -0.62, -0.92, -1.22, -1.84, -2.44, -3.00])),
+    "Au" => Some(([0.63, 0.72, 0.62, 0.38, 0.17, 0.35, 0.62, 0.83, 0.97, 1.00, 0.88, 0.73], [-1.20, -1.70, -2.20, -2.66, -0.45, -0.20, -0.48, -0.78, -1.09, -1.72, -2.32, -2.89])),
+    _ => None,
+  }
+}
+fn amplitude(z: F64, table: Option[(Array[F64], Array[F64])], k: F64) -> (F64, F64, F64) {
+  let lambda = 4.5 + 0.055 * k * k + 18.0 / (k * k + 1.5)
+  let pc = 2.85 - 0.085 * z + 0.00045 * z * z + (-0.52 + 0.0046 * z - 0.000018 * z * z) * k + (0.011 - 0.00006 * z) * k * k
+  match table {
+    Some((a, b)) => {
+      let axis = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 14.0, 16.0]
+      (linear(axis, a, k, true).max(0.005), pc + linear(axis, b, k, true), lambda)
+    },
+    None => (0.70 * (-0.15 * k).exp() + 0.10, pc - 0.35 * k - 0.5, lambda),
+  }
+}
+/// Approximation for exploration. Use a calculated FEFF path for quantitative analysis.
+pub fn mckale_scattering_amp_phase(absorber: String, scatterer: String, k: F64) -> Result[(F64, F64, F64), String] {
+  Ok(amplitude(elements.Element.from_symbol(absorber)?.z.to_f64(), backscatter(elements.Element.from_symbol(scatterer)?.symbol), k))
+}
+pub fn simulate_exafs_k(k: Array[F64], shells: Array[ExafsShell]) -> Result[Array[F64], String] {
+  let mut chi = k.iter().map(fn(t: F64) { 0.0 }).collect()
+  for sh in shells {
+    let r = sh.distance_r
+    if !(r > 0.2 && sh.coord_number >= 0.0 && sh.sigma2 >= 0.0 && sh.s02 >= 0.0) {
+      return Err("invalid shell parameters")
+    }
+    let z = elements.Element.from_symbol(sh.absorber)?.z.to_f64()
+    let table = backscatter(elements.Element.from_symbol(sh.scatterer)?.symbol)
+    for i in 0..<k.len() {
+      let t = k[i] * k[i] - E_TO_K2_CONST * sh.delta_e0
+      if k[i] < 0.2 || t <= 0.04 { continue }
+      let p = t.sqrt()
+      let (f, phase, lambda) = match sh.path { Some(path) => path.eval_at(p), None => amplitude(z, table, p) }
+      let damp = (-2.0 * t * sh.sigma2 - 2.0 * r / lambda).exp()
+      let angle = 2.0 * p * r + phase - 4.0 / 3.0 * sh.c3 * t * p
+      chi[i] = chi[i] + sh.s02 * sh.coord_number * f * damp * angle.sin() / (p * r * r)
+    }
+  }
+  Ok(chi)
+}
+
+pub struct XanesStandard { pub name: String, pub energy: Array[F64], pub norm_mu: Array[F64] }
+impl XanesStandard {
+  pub fn new(name: String, energy: Array[F64], norm_mu: Array[F64]) -> Result[Self, String] {
+    check(energy, norm_mu, 2)?
+    Ok(XanesStandard { name: name, energy: energy, norm_mu: norm_mu })
+  }
+}
+pub struct XanesLcfResult {
+  pub converged: Bool, pub standard_names: Array[String], pub weights: Array[F64], pub weight_esds: Option[Array[F64]], pub energy_shift_ev: F64,
+  pub energy: Array[F64], pub y_obs: Array[F64], pub y_calc: Array[F64], pub residuals: Array[F64], pub r_factor: F64, pub reduced_chi_sq: F64,
+}
+fn fractions(v: Array[F64], m: Int, unit: Bool) -> Array[F64] {
+  if !unit {
+    return v.slice(0, m).unwrap_or([])
+  }
+  let mut a = [1.0]
+  let mut s = 1.0
+  for j in 0..<(m - 1) { a = a.push(v[j].exp())
+    s += a[j + 1]
+  }
+  (0..<m).map(fn(j: Int) { a[(j + 1) % m] / s }).collect()
+}
+fn combine(x: Array[F64], refs: Array[XanesStandard], w: Array[F64], shift: F64) -> Array[F64] {
+  let mut out: Array[F64] = []
+  for e in x {
+    let mut y = 0.0
+    for j in 0..<refs.len() { y += w[j] * linear(refs[j].energy, refs[j].norm_mu, e - shift, false) }
+    out = out.push(y)
+  }
+  out
+}
+fn weight_errors(x: Array[F64], refs: Array[XanesStandard], w: Array[F64], shift: F64, unit: Bool, vary: Bool, variance: F64) -> Result[Array[F64], String] {
+  let m = w.len()
+  if m == 1 && unit {
+    return Ok([0.0])
+  }
+  let n = if unit { m - 1 } else { m }
+  let mut cols: Array[Array[F64]] = []
+  for j in 0..<n {
+    let a = refs[j]
+    let b = refs[m - 1]
+    cols = cols.push(x.iter().map(fn(t: F64) { linear(a.energy, a.norm_mu, t - shift, false) - (if unit { linear(b.energy, b.norm_mu, t - shift, false) } else { 0.0 }) }).collect())
+  }
+  if vary {
+    let hi = combine(x, refs, w, shift + 1e-5)
+    let lo = combine(x, refs, w, shift - 1e-5)
+    cols = cols.push((0..<x.len()).map(fn(i: Int) { (hi[i] - lo[i]) / 2e-5 }).collect())
+  }
+  let a = la.from_rows(cols)?
+  let cov = la.inv(a.matmul(a.transpose()?)?)?.to_rows()
+  let mut sd: Array[F64] = []
+  let mut total = 0.0
+  for i in 0..<n {
+    sd = sd.push((variance * cov[i][i].max(0.0)).sqrt())
+    for j in 0..<n { total += cov[i][j] }
+  }
+  if unit { sd = sd.push((variance * total.max(0.0)).sqrt()) }
+  Ok(sd)
+}
+pub fn fit_xanes_lcf(energy: Array[F64], mu: Array[F64], standards: Array[XanesStandard], e_min: F64, e_max: F64, constrain_sum_one: Bool, fit_energy_shift: Bool) -> Result[XanesLcfResult, String] {
+  check(energy, mu, 2)?
+  let m = standards.len()
+  if m == 0 {
+    return Err("missing XANES standards")
+  }
+  for s in standards { check(s.energy, s.norm_mu, 2)? }
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<energy.len() { if energy[i] >= e_min && energy[i] <= e_max { x = x.push(energy[i])
+    y = y.push(mu[i])
+  }
+  }
+  let n = if constrain_sum_one { m - 1 } else { m }
+  let mut params: Array[optimize.Parameter] = []
+  for _ in 0..<n {
+    let p = if constrain_sum_one { optimize.Parameter.try_from(0.0, -20.0, 20.0)? } else { optimize.Parameter.try_from(1.0 / m.to_f64(), 0.0, 2.0)? }
+    params = params.push(p)
+  }
+  if fit_energy_shift { params = params.push(optimize.Parameter.try_from(0.0, -5.0, 5.0)?) }
+  if x.len() <= params.len() || dot(y, y) <= 0.0 {
+    return Err("insufficient XANES signal")
+  }
+  let mut v: Array[F64] = []
+  let mut converged = true
+  if !params.is_empty() {
+    let fit = optimize.levenberg_marquardt(fn(p: Array[F64]) {
+      let z = combine(x, standards, fractions(p, m, constrain_sum_one), if fit_energy_shift { p[n] } else { 0.0 })
+      Ok((0..<x.len()).map(fn(i: Int) { z[i] - y[i] }).collect())
+    }, params, 150, 10000)?
+    v = fit.values
+    converged = fit.converged
+  }
+  let shift = if fit_energy_shift { v[n] } else { 0.0 }
+  let w = fractions(v, m, constrain_sum_one)
+  let z = combine(x, standards, w, shift)
+  let r = (0..<x.len()).map(fn(i: Int) { y[i] - z[i] }).collect()
+  let variance = dot(r, r) / (x.len() - params.len()).to_f64()
+  let esd = match weight_errors(x, standards, w, shift, constrain_sum_one, fit_energy_shift, variance) { Ok(a) => Some(a), Err(_) => None }
+  Ok(XanesLcfResult { converged: converged, standard_names: standards.iter().map(fn(s: XanesStandard) { s.name }).collect(), weights: w, weight_esds: esd, energy_shift_ev: shift, energy: x, y_obs: y, y_calc: z, residuals: r, r_factor: dot(r, r) / dot(y, y), reduced_chi_sq: variance })
+}
+
+pub struct ExafsFitFlags { pub refine_coord_number: Bool, pub refine_distance_r: Bool, pub refine_sigma2: Bool, pub refine_delta_e0: Bool, pub refine_c3: Bool }
+impl ExafsFitFlags {
+  pub fn default() -> Self { ExafsFitFlags { refine_coord_number: true, refine_distance_r: true, refine_sigma2: true, refine_delta_e0: true, refine_c3: false } }
+}
+pub struct ExafsFitResult {
+  pub converged: Bool, pub shells: Array[ExafsShell], pub k: Array[F64], pub chi_obs: Array[F64], pub chi_calc: Array[F64],
+  pub ft_obs: ExafsFtResult, pub ft_calc: ExafsFtResult, pub r_factor: F64, pub reduced_chi_sq: F64,
+  pub parameter_names: Array[String], pub parameter_values: Array[F64], pub parameter_esds: Option[Array[F64]],
+}
+fn unpack(initial: Array[ExafsShell], indices: Array[Array[Int]], values: Array[F64]) -> Array[ExafsShell] {
+  let mut shells: Array[ExafsShell] = []
+  for i in 0..<initial.len() {
+    let sh = initial[i]
+    let get = fn(j: Int, base: F64) {
+      let id = indices[i][j]
+      if id < 0 { base } else { values[id] }
+    }
+    shells = shells.push(ExafsShell { label: sh.label, absorber: sh.absorber, scatterer: sh.scatterer, coord_number: get(0, sh.coord_number), distance_r: get(1, sh.distance_r), sigma2: get(2, sh.sigma2), s02: sh.s02, delta_e0: get(3, sh.delta_e0), c3: get(4, sh.c3), path: sh.path })
+  }
+  shells
+}
+fn refine(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], lo: F64, hi: F64, weight: F64, flags: ExafsFitFlags, share: Bool, radial: Bool, r_min: F64, r_max: F64, window: FtWindow) -> Result[ExafsFitResult, String] {
+  check(k, chi, 3)?
+  if initial.is_empty() || !(r_min >= 0.0 && r_min < r_max) {
+    return Err("invalid shells or radial range")
+  }
+  let vary = [flags.refine_coord_number, flags.refine_distance_r, flags.refine_sigma2, flags.refine_delta_e0, flags.refine_c3]
+  let keys = ["N", "R", "sigma2", "delta_e0", "C3"]
+  let mut params: Array[optimize.Parameter] = []
+  let mut names: Array[String] = []
+  let mut indices: Array[Array[Int]] = []
+  for i in 0..<initial.len() {
+    let sh = initial[i]
+    let values = [sh.coord_number, sh.distance_r, sh.sigma2, sh.delta_e0, sh.c3]
+    let lower = [0.0, (sh.distance_r - 0.5).max(0.201), 0.0, (-30.0).min(sh.delta_e0), (-0.01).min(sh.c3)]
+    let upper = [24.0.max(sh.coord_number), sh.distance_r + 0.5, 0.05.max(sh.sigma2), 30.0.max(sh.delta_e0), 0.01.max(sh.c3)]
+    let mut ids: Array[Int] = []
+    for j in 0..<5 {
+      if !vary[j] { ids = ids.push(-1) }
+      else if share && i > 0 && j == 3 { ids = ids.push(indices[0][3]) }
+      else {
+        ids = ids.push(params.len())
+        names = names.push(sh.label + "_" + i.to_string() + "_" + keys[j])
+        params = params.push(optimize.Parameter.try_from(values[j], lower[j], upper[j])?)
+      }
+    }
+    indices = indices.push(ids)
+  }
+  let ft = fn(y: Array[F64]) { forward_ft_exafs(k, y, lo, hi, 1.0, weight, window, r_max.max(6.0), 0.02) }
+  let transform = fn(y: Array[F64]) -> Result[Array[F64], String] {
+    let mut a: Array[F64] = []
+    if radial {
+      let f = ft(y)?
+      for i in 0..<f.r.len() { if f.r[i] >= r_min && f.r[i] <= r_max { a = a.push(f.chir_re[i]).push(f.chir_im[i]) } }
+    } else {
+      for i in 0..<k.len() { if k[i] >= lo && k[i] <= hi { a = a.push(y[i] * k[i].pow(weight)) } }
+    }
+    Ok(a)
+  }
+  let obs = ft(chi)?
+  let target = transform(chi)?
+  let norm = dot(target, target)
+  if target.len() <= params.len() || norm <= 0.0 {
+    return Err("insufficient EXAFS signal")
+  }
+  let residual = fn(v: Array[F64]) -> Result[Array[F64], String] {
+    let a = transform(simulate_exafs_k(k, unpack(initial, indices, v))?)?
+    Ok((0..<a.len()).map(fn(i: Int) { target[i] - a[i] }).collect())
+  }
+  let mut values: Array[F64] = []
+  let mut esd: Option[Array[F64]] = None
+  let mut converged = true
+  if !params.is_empty() {
+    let fit = optimize.levenberg_marquardt(residual, params, 150, 10000)?
+    values = fit.values
+    esd = fit.standard_errors
+    converged = fit.converged
+  }
+  let shells = unpack(initial, indices, values)
+  let y = simulate_exafs_k(k, shells)?
+  let r = residual(values)?
+  let ss = dot(r, r)
+  Ok(ExafsFitResult { converged: converged, shells: shells, k: k, chi_obs: chi, chi_calc: y, ft_obs: obs, ft_calc: ft(y)?, r_factor: ss / norm, reduced_chi_sq: ss / (r.len() - params.len()).to_f64(), parameter_names: names, parameter_values: values, parameter_esds: esd })
+}
+pub fn fit_exafs_kspace(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], k_min: F64, k_max: F64, k_weight: F64, flags: ExafsFitFlags, share_delta_e0: Bool) -> Result[ExafsFitResult, String] {
+  refine(k, chi, initial, k_min, k_max, k_weight, flags, share_delta_e0, false, 0.0, 6.0, Hanning)
+}
+pub fn fit_exafs_rspace(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], k_min: F64, k_max: F64, r_min: F64, r_max: F64, k_weight: F64, window: FtWindow, flags: ExafsFitFlags, share_delta_e0: Bool) -> Result[ExafsFitResult, String] {
+  refine(k, chi, initial, k_min, k_max, k_weight, flags, share_delta_e0, true, r_min, r_max, window)
+}

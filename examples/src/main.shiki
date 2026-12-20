@@ -1,0 +1,17 @@
+import matlib.xrd
+import matlib.xrd.plot as diffraction
+import plot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let peaks = [
+    xrd.Peak { two_theta_deg: 28.44, fwhm_deg: 0.25, instrument_deg: 0.10 },
+    xrd.Peak { two_theta_deg: 47.30, fwhm_deg: 0.30, instrument_deg: 0.10 },
+    xrd.Peak { two_theta_deg: 56.12, fwhm_deg: 0.33, instrument_deg: 0.10 },
+    xrd.Peak { two_theta_deg: 69.13, fwhm_deg: 0.38, instrument_deg: 0.10 },
+  ]
+  let result = xrd.williamson_hall(peaks, xrd.cu_ka1())?
+  let figure = diffraction.williamson_hall_figure(result)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.NatureSingle, None)
+  println(plot.compose_figure_svg([figure], 1, style, 0.0)?)
+  Ok(())
+}

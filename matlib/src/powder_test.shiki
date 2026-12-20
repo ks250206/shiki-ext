@@ -1,0 +1,71 @@
+import xrd
+import crystal as cell
+import science.vector as vec
+
+@test fn xrdml_scan() -> Result[Unit, String] {
+  let doc = "<xrdMeasurements><usedWavelength intended='K-Alpha 1'><kAlpha1>1.5406</kAlpha1><kAlpha2>1.5444</kAlpha2></usedWavelength><dataPoints><positions axis='Omega'><startPosition>1</startPosition></positions><positions axis='2Theta'><startPosition>24</startPosition><endPosition>20</endPosition></positions><commonCountingTime>2.5</commonCountingTime><intensities unit='cps'>2 4 3</intensities><beamAttenuationFactors>2 2 4</beamAttenuationFactors></dataPoints></xrdMeasurements>"
+  let scan = xrd.parse_xrdml(doc, xrd.XrdmlRadiation.FollowIntended)?
+  assert scan.two_theta == [20.0, 22.0, 24.0] && scan.intensity == [30.0, 20.0, 10.0]
+  assert scan.radiation.unwrap().components()?.len() == 1
+  let pair = xrd.parse_xrdml(doc, xrd.XrdmlRadiation.ForceDoublet)?.radiation.unwrap().components()?
+  assert pair.len() == 2 && pair[1].0 == 1.5444
+  assert xrd.parse_xrdml(doc.replace("2 4 3", "2 4"), xrd.XrdmlRadiation.FollowIntended).is_err()
+  let bg = xrd.estimate_background_snip([1.0, 2.0, 3.0], [3.0, 85.0, 3.0], 1, true, true)?
+  assert (bg[1] - 3.0).abs() < 1.0e-13
+  let p = xrd.ProfileParams.tch(0.02, 0.0, 0.01, 0.0, 0.0, 0.0, 8.0)
+  let fit = xrd.microstructure_from_profile(p, xrd.cu_ka1(), 0.01, 0.0, 30.0)?
+  assert fit.apparent_size_nm > 80.0 && fit.gaussian_strain_pct > 0.0
+  Ok(())
+}
+
+fn simple_cubic() -> Result[cell.Structure, String] {
+  let site = cell.Site.single("Fe1", "Fe", vec.Vec3.zero(), 1.0, 0.0)?
+  cell.Structure.new(cell.Lattice.cubic(3.0)?, cell.SpaceGroup.from_number(221)?, [site])
+}
+
+@test fn diffraction_doublet() -> Result[Unit, String] {
+  let s = simple_cubic()?
+  let cfg = xrd.DiffractionConfig { radiation: xrd.Source.CuKa, two_theta_min: 5.0, two_theta_max: 35.0, monochromator_2theta: None, preferred_orientation: Some(xrd.PreferredOrientation.new(1, 0, 0, 2.0)?), anomalous: [("Fe", xrd.AnomalousDispersion.new(-0.5, 1.5))], min_f_sq: 0.0 }
+  let peaks = xrd.generate_reflections(s, cfg)?
+  assert peaks.len() == 2 && peaks[0].index.multiplicity == 6
+  assert peaks[0].index.two_theta < peaks[1].index.two_theta
+  let f = cell.structure_factor(s, 1, 0, 0)?.re - 0.5
+  assert (peaks[0].f_sq - (f * f + 2.25)).abs() < 1.0e-10
+  assert (peaks[0].pref_orient - (0.125 + 2.0 * 2.0.pow(1.5)) / 3.0).abs() < 1e-12
+  assert peaks[0].weight == 2.0 * peaks[1].weight
+  Ok(())
+}
+
+@test fn lebail_without_a_structure_model() -> Result[Unit, String] {
+  let s = simple_cubic()?
+  let cfg = xrd.DiffractionConfig { radiation: xrd.Source.CuKa, two_theta_min: 25.0, two_theta_max: 47.0, monochromator_2theta: None, preferred_orientation: None, anomalous: [], min_f_sq: 0.0 }
+  let lines = xrd.generate_reflections(s, cfg)?
+  let profile = xrd.ProfileParams.pseudo_voigt(0.0, 0.0, 0.04, 0.2, 0.0, 0.0, 6.0)
+  let phase = xrd.PhaseSpec.from_reflections("Fe", lines, profile, 1.0)?
+  let x = xrd.two_theta_grid(25.0, 47.0, 0.05)?
+  let bg = xrd.BackgroundParams.constant(4.0)
+  let y = xrd.simulate_pattern(phase, x, bg, 0.01)?
+  let fit = xrd.refine_lebail(s.lattice, cell.SpaceGroup.from_number(221)?, x, y, cfg, profile, bg, 0.01, 20)?
+  assert fit.converged && fit.reflections.len() == 2 && fit.metrics.r_wp < 1.0e-10
+  assert (fit.reflections[0].extracted_f_sq - lines[0].f_sq).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn cubic_metric_refinement() -> Result[Unit, String] {
+  let s = simple_cubic()?
+  assert s.metric_directions()?.len() == 1
+  let cfg = xrd.DiffractionConfig { radiation: xrd.Source.CuKa1, two_theta_min: 26.0, two_theta_max: 34.0, monochromator_2theta: None, preferred_orientation: None, anomalous: [], min_f_sq: 1.0e-8 }
+  let profile = xrd.ProfileParams.pseudo_voigt(0.0, 0.0, 0.09, 0.3, 0.0, 0.0, 12.0)
+  let x = xrd.two_theta_grid(28.0, 32.0, 0.1)?
+  let bg = xrd.BackgroundParams.constant(8.0)
+  let data = xrd.PhaseSpec.from_reflections("Fe", xrd.generate_reflections(s, cfg)?, profile, 0.01)?
+  let y = xrd.simulate_pattern(data, x, bg, 0.0)?
+  let guess = cell.Structure.try_from(cell.Lattice.cubic(3.003)?, s.sites, s.operations, s.space_group)?
+  let initial = xrd.RefinedPhase { structure: guess, profile: profile, background: bg, scale: 0.012, zero_shift: 0.0 }
+  let flags = xrd.RefinementFlags { vary: [xrd.Refine.Scale, xrd.Refine.Lattice] }
+  let fit = xrd.refine_structure(initial, cfg, x, y, flags, xrd.RietveldOptions.default())?
+  let l = fit.phase.structure.lattice
+  assert (l.a - 3.0).abs() < 1.0e-7 && l.a == l.b && l.b == l.c
+  assert (fit.phase.scale - 0.01).abs() < 1.0e-7 && fit.result.metrics.r_wp < 0.001
+  Ok(())
+}

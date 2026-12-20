@@ -1,0 +1,126 @@
+import std.gp as gp
+import std.stats as dist
+import std.linalg as la
+import numeric
+import stats
+pub import std.gp.{KernelKind, Kernel, kernel, rbf, matern32, matern52, GpModel, fit, predict, predict_many, log_marginal_likelihood, Hyperparameters, optimize_hyperparameters, fit_tuned, expected_improvement, probability_of_improvement, upper_confidence_bound, Acquisition, BayesOptions, default_bayes_options, bayes_options, BayesResult, latin_hypercube, minimize}
+pub import std.stats.{McmcChain, McmcOptions, mcmc_options, metropolis_hastings, HmcOptions, hmc_options, hmc}
+
+/// Return indices in input order, retaining tied nondominated points.
+pub fn pareto_indices(values: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String] {
+  if maximize.is_empty() {
+    return Err("no objectives")
+  }
+  for row in values {
+    if row.len() != maximize.len() || !row.iter().all(fn(v: F64) { v.is_finite() }) {
+      return Err("invalid objective row")
+    }
+  }
+  let mut front: Array[Int] = []
+  for i in 0..<values.len() {
+    let mut dominated = false
+    for other in values {
+      let mut better = false
+      let mut worse = false
+      for j in 0..<maximize.len() {
+        if values[i][j] == other[j] { continue }
+        if (other[j] > values[i][j]) == maximize[j] { better = true } else { worse = true
+          break
+        }
+      }
+      if better && !worse { dominated = true
+        break
+      }
+    }
+    if !dominated { front = front.push(i) }
+  }
+  Ok(front)
+}
+pub fn pareto_front(x: Array[Array[F64]], y: Array[Array[F64]]) -> Result[(Array[Array[F64]], Array[Array[F64]]), String] {
+  if x.len() != y.len() || y.is_empty() {
+    return Err("invalid objective table")
+  }
+  let ids = pareto_indices(y, y[0].iter().map(fn(t: F64) { false }).collect())?
+  Ok((ids.iter().map(fn(i: Int) { x[i] }).collect(), ids.iter().map(fn(i: Int) { y[i] }).collect()))
+}
+/// Exact union of dominated rectangles for two minimized objectives.
+pub fn hypervolume_2d(values: Array[Array[F64]], reference: Array[F64]) -> Result[F64, String] {
+  if reference.len() != 2 || !reference.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("invalid reference point")
+  }
+  for row in values {
+    if row.len() != 2 || !row[0].is_finite() || !row[1].is_finite() {
+      return Err("expected two finite objectives")
+    }
+  }
+  let sorted = values.sort_by_key(fn(row: Array[F64]) { row[0] })
+  let mut height = reference[1]
+  let mut area = 0.0
+  for row in sorted {
+    if row[0] < reference[0] && row[1] < height {
+      area += (reference[0] - row[0]) * (height - row[1])
+      height = row[1]
+    }
+  }
+  Ok(area)
+}
+
+pub struct SparseGaussianProcess {
+  inducing: Array[Array[F64]], kernel: gp.Kernel, mean: F64, weights: Array[F64], prior: la.Matrix, posterior: la.Matrix,
+}
+fn correlations(kernel: gp.Kernel, points: Array[Array[F64]], x: Array[F64]) -> Result[Array[F64], String] {
+  let mut k: Array[F64] = []
+  for point in points { k = k.push(kernel.covariance(point, x)?) }
+  Ok(k)
+}
+impl SparseGaussianProcess {
+  /// DTC approximation in whitened inducing coordinates. Noise is the observation variance.
+  pub fn fit(x: Array[Array[F64]], y: Array[F64], inducing: Array[Array[F64]], kernel: gp.Kernel, noise: F64) -> Result[Self, String] {
+    let m = inducing.len()
+    if x.is_empty() || x.len() != y.len() || m < 1 || m > 256 || !(noise > 0.0 && noise.is_finite()) {
+      return Err("invalid sparse GP data or noise")
+    }
+    let mean = dist.mean(y)?
+    let mut cov: Array[Array[F64]] = []
+    for i in 0..<m {
+      let mut row = correlations(kernel, inducing, inducing[i])?
+      row[i] = row[i] * (1.0 + 1e-10)
+      cov = cov.push(row)
+    }
+    let prior = la.cholesky(la.from_rows(cov)?)?
+    let mut a = la.identity(m)?.to_flat()
+    let mut b = (0..<m).map(fn(j: Int) { 0.0 }).collect()
+    for i in 0..<x.len() {
+      let u = la.solve_lower(prior, correlations(kernel, inducing, x[i])?)?
+      for j in 0..<m {
+        b[j] = b[j] + u[j] * (y[i] - mean) / noise
+        for k in 0..<m { a[j * m + k] = a[j * m + k] + u[j] * u[k] / noise }
+      }
+    }
+    let posterior = la.cholesky(la.from_flat(m, m, a)?)?
+    let weights = la.cholesky_solve(posterior, b)?
+    Ok(SparseGaussianProcess { inducing: inducing, kernel: kernel, mean: mean, weights: weights, prior: prior, posterior: posterior })
+  }
+  pub fn fit_kmeans(x: Array[Array[F64]], y: Array[F64], m: Int, kernel: gp.Kernel, noise: F64, seed: Int) -> Result[Self, String] {
+    let clusters = stats.kmeans(x, m, 100, 1e-8, seed)?
+    SparseGaussianProcess.fit(x, y, clusters.centroids, kernel, noise)
+  }
+  /// Posterior mean and latent standard deviation.
+  pub fn predict_one(self: Self, x: Array[F64]) -> Result[(F64, F64), String] {
+    let u = la.solve_lower(self.prior, correlations(self.kernel, self.inducing, x)?)?
+    let v = la.solve_lower(self.posterior, u)?
+    let mean = self.mean + numeric.dot(self.weights, u)?
+    let variance = self.kernel.covariance(x, x)? - numeric.dot(u, u)? + numeric.dot(v, v)?
+    Ok((mean, variance.max(0.0).sqrt()))
+  }
+  pub fn predict(self: Self, x: Array[Array[F64]]) -> Result[(Array[F64], Array[F64]), String] {
+    let mut mean: Array[F64] = []
+    let mut deviation: Array[F64] = []
+    for point in x {
+      let (a, b) = self.predict_one(point)?
+      mean = mean.push(a)
+      deviation = deviation.push(b)
+    }
+    Ok((mean, deviation))
+  }
+}

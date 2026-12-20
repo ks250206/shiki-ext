@@ -1,0 +1,62 @@
+import plot.plate as p
+import plot.journal as j
+import eis
+import plot as graph
+
+/// Plot real impedance against negative imaginary impedance in ohms.
+pub fn nyquist(s: eis.Spectrum) -> Result[graph.Panel, String] {
+  let x = s.points.iter().map(fn(p: eis.Point) { p.real_ohm }).collect()
+  let y = s.points.iter().map(fn(p: eis.Point) { p.nyquist_y_ohm }).collect()
+  graph.curve("Z′ (Ω)", "−Z″ (Ω)", "Nyquist", x, y)
+}
+
+/// Log frequency with log magnitude and linear phase in degrees.
+pub fn bode(s: eis.Spectrum) -> Result[Array[graph.Panel], String] {
+  let x = s.points.iter().map(fn(p: eis.Point) { p.frequency_hz }).collect()
+  let magnitude = s.points.iter().map(fn(p: eis.Point) { p.magnitude_ohm }).collect()
+  let phase = s.points.iter().map(fn(p: eis.Point) { p.phase_deg }).collect()
+  let a = graph.line("Magnitude", x.coordinates(), magnitude.coordinates())
+  let b = graph.line("Phase", x.coordinates(), phase.coordinates())
+  let top = graph.auto_panel("Frequency (Hz)", "|Z| (Ω)", [a], true, true)?
+  let bottom = graph.auto_panel("Frequency (Hz)", "Phase (°)", [b], true, false)?
+  Ok([top, bottom])
+}
+
+pub fn drt(result: eis.DrtResult) -> Result[graph.Panel, String] {
+  let line = graph.line("Relaxation", result.tau_s.coordinates(), result.gamma.coordinates())
+  graph.auto_panel("τ (s)", "γ (Ω)", [line], true, false)
+}
+
+/// Preserve impedance geometry by using the same number of points per ohm on each axis.
+pub fn nyquist_figure(s: eis.Spectrum) -> Result[graph.FigurePanel, String] {
+  graph.FigurePanel.new(nyquist(s)?)?.equal_aspect()
+}
+
+pub struct EisPlotConfig { pub preset: graph.JournalPreset, pub equal_aspect: Bool }
+impl EisPlotConfig {
+  pub fn default() -> Self { EisPlotConfig { preset: graph.JournalPreset.NatureSingle, equal_aspect: true } }
+}
+pub fn render_eis_nyquist_svg(s: eis.Spectrum, model: Option[eis.Spectrum], cfg: EisPlotConfig) -> Result[String, String] {
+  let xy = fn(v: eis.Spectrum) { (v.points.iter().map(fn(p: eis.Point) { p.real_ohm }).collect(), v.points.iter().map(fn(p: eis.Point) { p.nyquist_y_ohm }).collect()) }
+  let (x, y) = xy(s)
+  let mut data = [graph.scatter("Observed", x.coordinates(), y.coordinates())]
+  if let Some(fit) = model {
+    let (a, b) = xy(fit)
+    data = data.push(graph.line("Model", a.coordinates(), b.coordinates()))
+  }
+  let p = graph.FigurePanel.new(graph.auto_panel("Z′ (Ω)", "−Z″ (Ω)", data, false, false)?)?
+  let figure = if cfg.equal_aspect { p.equal_aspect()? } else { p }
+  graph.compose_figure_svg([figure], 1, graph.PlotStyle.from_preset(cfg.preset, None), 0.0)
+}
+
+/// Equal scales preserve the shape of the impedance arcs. Supply −Im(Z) on y.
+pub fn nyquist_panel(slot: p.Slot, title: String, x: Array[F64], y: Array[F64], u: Array[F64], v: Array[F64]) -> Result[String, String] {
+  let aspect = (slot.height - 44.0) / (slot.width - 46.0)
+  let xmax = 1.1 * p.extent(x)?.1.max(p.extent(y)?.1 / aspect)
+  if xmax <= 0.0 || x.len() != y.len() {
+    return Err("invalid impedance data")
+  }
+  let m = p.frame(36.0, 18.0, slot.width - 10.0, slot.height - 26.0, 0.0, xmax, 0.0, xmax * aspect)
+  let step = j.compute_nice_ticks(0.0, xmax, 4, 4).step
+  Ok(p.title(slot, title) + p.axes(slot, m, step, step, "*{Z}′ (Ω)", "−*{Z}″ (Ω)") + j.draw_open_circles(m, x, y, 1.25, slot.style.palette.residual)? + p.trace(m, u, v, slot.style.palette.calc, 1.0, "")?)
+}

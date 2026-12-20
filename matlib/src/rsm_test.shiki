@@ -1,0 +1,27 @@
+import xrd
+import xrd.plot as plots
+import crystal
+import std.math
+
+@test fn film_strain() -> Result[Unit, String] {
+  let lat = crystal.Lattice.cubic(4.0)?
+  let (x, z) = xrd.rsm_q_from_lattice(lat, 1, 0, 3, (0, 0, 1))?
+  assert (x - 0.5 * math.pi()).abs() < 1e-12 && (z - 1.5 * math.pi()).abs() < 1e-12
+  let sub = xrd.EpitaxialPeakSpec.from_crystal_lattice("sub", lat, 1, 0, 3, 100.0, (0, 0, 1), 0.012, 0.02, 0.0, 0.0)?
+  let film = xrd.EpitaxialPeakSpec.from_lattice("film", 4.1, 4.2, 1, 0, 3, 20.0, 90.0, 0.012, 0.02, 0.0, 0.0)?
+  let m = xrd.simulate_epitaxial_rsm(xrd.rsm_q_grid(1.48, 1.62, 71)?, xrd.rsm_q_grid(4.4, 4.8, 101)?, [sub, film], 1.54056, 0.0, 0.1)?
+  let a = xrd.analyze_rsm_peak(m, 1.52, 1.61, 4.64, 4.8, 1, 0, 3, 90.0)?
+  let b = xrd.analyze_rsm_peak(m, 1.49, 1.59, 4.4, 4.56, 1, 0, 3, 90.0)?
+  let strain = xrd.epitaxial_relaxation(b, a, 4.2, 4.2, 90.0)?
+  assert (strain.relaxation_pct - 50.0).abs() < 1e-4
+  assert (b.fwhm_qx - 0.012).abs() < 0.0003 && (b.fwhm_qz - 0.02).abs() < 0.0006
+  assert m.at(-1, 1).is_none() && m.nx() == 71 && m.nz() == 101
+  assert plots.render_rsm_svg(m, plots.RsmPlotConfig.default())?.contains("data:image/png;base64,")
+  Ok(())
+}
+@test fn reciprocal_scan() -> Result[Unit, String] {
+  let m = xrd.rsm_from_scans([30.0, 30.0], [60.0, 60.0], [5.0, 9.0], math.tau(), -1.0, 1.0, 3, 0.0, 2.0, 3)?
+  assert (m.at(1, 1).unwrap_or(0.0) - 7.0).abs() < 1e-10
+  assert xrd.analyze_rsm_peak(m, 3.0, 5.0, 2.0, 3.0, 1, 1, 1, 90.0).is_err()
+  Ok(())
+}

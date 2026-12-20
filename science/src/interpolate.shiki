@@ -1,0 +1,37 @@
+import std.linalg
+pub import std.interp.{Pchip, pchip, Akima, akima, Grid2D, grid2d, Chebyshev, chebyshev_fit, Rbf2D, rbf_thin_plate}
+pub import std.numeric.{spline, interpolate}
+
+/// Cox–de Boor basis on [0, 1] with open uniform knots.
+pub fn bspline_basis_row(u: F64, m: Int, degree: Int) -> Result[Array[F64], String] {
+  if degree < 0 || degree >= m || !(u >= 0.0 && u <= 1.0) {
+    return Err("invalid B-spline dimensions or coordinate")
+  }
+  if u == 1.0 {
+    return Ok((0..<m).map(fn(i: Int) { if i == m - 1 { 1.0 } else { 0.0 } }).collect())
+  }
+  let knots = (0..=(m + degree)).map(fn(i: Int) { (i - degree).max(0).min(m - degree).to_f64() / (m - degree).to_f64() }).collect()
+  let mut row = (0..<(m + degree)).map(fn(i: Int) { if knots[i] <= u && u < knots[i + 1] { 1.0 } else { 0.0 } }).collect()
+  for d in 1..=degree {
+    let mut next: Array[F64] = []
+    for i in 0..<(m + degree - d) {
+      let l = knots[i + d] - knots[i]
+      let r = knots[i + d + 1] - knots[i + 1]
+      let a = if l > 0.0 { (u - knots[i]) * row[i] / l } else { 0.0 }
+      let b = if r > 0.0 { (knots[i + d + 1] - u) * row[i + 1] / r } else { 0.0 }
+      next = next.push(a + b)
+    }
+    row = next
+  }
+  Ok(row)
+}
+pub fn bspline_basis_matrix(x: Array[F64], m: Int, degree: Int) -> Result[linalg.Matrix, String] {
+  let mut rows: Array[Array[F64]] = []
+  for u in x { rows = rows.push(bspline_basis_row(u, m, degree)?) }
+  linalg.from_rows(rows)
+}
+pub fn interp1d_linear_array(x: Array[F64], y: Array[F64], points: Array[F64]) -> Result[Array[F64], String] {
+  let mut out: Array[F64] = []
+  for u in points { out = out.push(interpolate(x, y, u)?) }
+  Ok(out)
+}

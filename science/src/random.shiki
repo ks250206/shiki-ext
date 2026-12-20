@@ -1,0 +1,168 @@
+import std.random as rngs
+import std.linalg as la
+pub import std.random.{uniform, integers, normal, bernoulli, exponential, poisson, sample_indices, sample, shuffle, weighted_indices, weighted_choice, IntRange, integers_in, Rng, rng, next_choice, next_weighted_choice, next_sample, next_shuffle}
+pub import std.gp.{latin_hypercube}
+
+/// Marsaglia–Tsang sampling. Return each variate with the subsequent generator state.
+pub fn gamma(state: rngs.Rng, shape: F64, scale: F64) -> Result[(F64, rngs.Rng), String] {
+  if !(shape > 0.0 && scale > 0.0 && shape.is_finite() && scale.is_finite()) {
+    return Err("invalid gamma parameters")
+  }
+  let d = (if shape < 1.0 { shape + 1.0 } else { shape }) - 1.0 / 3.0
+  let c = 1.0 / (3.0 * d.sqrt())
+  let mut r = state
+  for _ in 0..<10000 {
+    let (z, s) = r.next_normal(0.0, 1.0)?
+    r = s
+    let root = 1.0 + c * z
+    if root <= 0.0 { continue }
+    let v = root * root * root
+    let (u, next) = r.next_f64()
+    r = next
+    if u < 1.0 - 0.0331 * z * z * z * z || u.ln() < 0.5 * z * z + d * (1.0 - v + v.ln()) {
+      let mut x = d * v * scale
+      if shape < 1.0 {
+        let (a, b) = r.next_f64()
+        r = b
+        x *= (1.0 - a).pow(1.0 / shape)
+      }
+      if !x.is_finite() {
+        return Err("gamma sample overflow")
+      }
+      return Ok((x, r))
+    }
+  }
+  Err("gamma sampling failed")
+}
+
+pub fn dirichlet(state: rngs.Rng, alpha: Array[F64]) -> Result[(Array[F64], rngs.Rng), String] {
+  let mut values: Array[F64] = []
+  let mut r = state
+  let mut total = 0.0
+  for a in alpha {
+    let (x, next) = gamma(r, a, 1.0)?
+    total += x
+    values = values.push(x)
+    r = next
+  }
+  if !(total > 0.0 && total.is_finite()) {
+    return Err("degenerate Dirichlet sample")
+  }
+  Ok((values.iter().map(fn(x: F64) { x / total }).collect(), r))
+}
+pub fn beta(state: rngs.Rng, a: F64, b: F64) -> Result[(F64, rngs.Rng), String] {
+  let (v, r) = dirichlet(state, [a, b])?
+  Ok((v[0], r))
+}
+pub fn mvnormal_from_chol(state: rngs.Rng, mean: Array[F64], lower: la.Matrix) -> Result[(Array[F64], rngs.Rng), String] {
+  if !lower.is_square() || mean.len() != lower.row_count() {
+    return Err("normal sample dimension mismatch")
+  }
+  let (z, r) = state.fill_normal(mean.len(), 0.0, 1.0)?
+  let mut out = lower.mul_vec(z)?
+  for i in 0..<out.len() {
+    out[i] = out[i] + mean[i]
+    if !out[i].is_finite() {
+      return Err("nonfinite normal sample")
+    }
+  }
+  Ok((out, r))
+}
+pub fn mvnormal(state: rngs.Rng, mean: Array[F64], cov: la.Matrix) -> Result[(Array[F64], rngs.Rng), String] {
+  mvnormal_from_chol(state, mean, la.cholesky(cov)?)
+}
+
+/// Bartlett decomposition for real degrees of freedom above dimension minus one.
+pub fn wishart(state: rngs.Rng, df: F64, scale: la.Matrix) -> Result[(la.Matrix, rngs.Rng), String] {
+  let p = scale.row_count()
+  if !(df > (p - 1).to_f64()) {
+    return Err("invalid degrees of freedom")
+  }
+  let l = la.cholesky(scale)?
+  let mut data: Array[F64] = []
+  let mut r = state
+  for i in 0..<p {
+    for j in 0..<p {
+      if j > i { data = data.push(0.0) }
+      else if j == i {
+        let (x, s) = gamma(r, (df - i.to_f64()) * 0.5, 2.0)?
+        data = data.push(x.sqrt())
+        r = s
+      } else {
+        let (x, s) = r.next_normal(0.0, 1.0)?
+        data = data.push(x)
+        r = s
+      }
+    }
+  }
+  let b = l.matmul(la.from_flat(p, p, data)?)?
+  Ok((b.matmul(b.transpose()?)?, r))
+}
+
+/// 32-bit Gray-code sequence using moonScienceCore's ten direction-number sets.
+pub struct SobolSeq { index: Int, bits: Array[Int], directions: Array[Array[Int]] }
+impl SobolSeq {
+  pub fn new(dim: Int) -> Result[Self, String] {
+    if dim < 1 || dim > 10 {
+      return Err("Sobol dimension must be in 1..10")
+    }
+    let seeds = [(0, [1]), (1, [1, 1]), (1, [1, 3, 7]), (2, [1, 1, 5]), (1, [1, 3, 1, 1]), (4, [1, 1, 3, 7]), (2, [1, 3, 3, 9, 9]), (4, [1, 3, 7, 13, 3]), (7, [1, 1, 5, 11, 27]), (11, [1, 3, 5, 1, 15])]
+    let mut v: Array[Array[Int]] = []
+    let mut x: Array[Int] = []
+    for d in 0..<dim {
+      let (poly, initial) = seeds[d]
+      let degree = initial.len()
+      let mut numbers: Array[Int] = []
+      for i in 0..<32 {
+        let mut value = 1 << (31 - i)
+        if d > 0 {
+          if i < degree { value = initial[i] << (31 - i) }
+          else {
+            value = numbers[i - degree] ^ (numbers[i - degree] >> degree)
+            for k in 1..<degree {
+              if ((poly >> (degree - 1 - k)) & 1) == 1 { value = value ^ numbers[i - k] }
+            }
+          }
+        }
+        numbers = numbers.push(value)
+      }
+      v = v.push(numbers)
+      x = x.push(0)
+    }
+    Ok(SobolSeq { index: 0, bits: x, directions: v })
+  }
+  pub fn next(self: Self) -> Result[(Array[F64], Self), String] {
+    if self.index >= 4294967296 {
+      return Err("Sobol sequence exhausted")
+    }
+    let mut x = self.bits
+    if self.index > 0 {
+      let mut n = self.index
+      let mut j = 0
+      while (n & 1) == 0 { n = n >> 1
+        j += 1
+      }
+      for d in 0..<x.len() { x[d] = x[d] ^ self.directions[d][j] }
+    }
+    let point = x.iter().map(fn(a: Int) { a.to_f64() / 4294967296.0 }).collect()
+    Ok((point, SobolSeq { index: self.index + 1, bits: x, directions: self.directions }))
+  }
+  /// Skip the origin if called on a fresh sequence.
+  pub fn take(self: Self, n: Int) -> Result[(Array[Array[F64]], Self), String] {
+    if n < 0 {
+      return Err("negative point count")
+    }
+    let mut points: Array[Array[F64]] = []
+    let mut state = self
+    if self.index == 0 {
+      let (_, start) = self.next()?
+      state = start
+    }
+    for _ in 0..<n {
+      let (p, following) = state.next()?
+      state = following
+      points = points.push(p)
+    }
+    Ok((points, state))
+  }
+}

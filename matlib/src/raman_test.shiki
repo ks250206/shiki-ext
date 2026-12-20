@@ -1,0 +1,30 @@
+import raman as r
+import raman.plot as charts
+
+@test fn raman_modes() -> Result[Unit, String] {
+  let x = r.shift_grid(480.0, 560.0, 2.0)?
+  let a = r.RamanPeakSpec.gaussian("A", 510.0, 100.0, 8.0)
+  let b = r.RamanPeakSpec.lorentzian("B", 530.0, 50.0, 6.0)
+  let s = r.simulate_raman(x, [a, b], 532.0)?
+  let initial = [r.RamanPeakSpec.gaussian("A", 511.0, 90.0, 7.0), r.RamanPeakSpec.lorentzian("B", 531.0, 55.0, 7.0)]
+  let fit = r.fit_raman(s, initial, false)?
+  assert charts.render_raman_svg(s, fit, charts.RamanPlotConfig.default())?.contains("Model")
+  assert fit.converged && fit.r_squared > 0.999999 && charts.fit(s, fit)?.len() == 2
+  assert (fit.peak_areas[0] - a.analytic_area()).abs() < 1e-5
+  let raw = r.simulate_raman(x, [a], 532.0)?.intensity.iter().map(fn(v: F64) { v + 4.0 }).collect()
+  let map = r.batch_fit_gaussian_map(x, [raw], [(95.0, 509.0, 7.0, 3.0)], 60)?
+  assert (map.centers_cm1[0] - 510.0).abs() < 1e-6 && (map.backgrounds[0] - 4.0).abs() < 1e-5
+  let fano = r.RamanPeakSpec.bwf_fano("B", 530.0, 50.0, 6.0, 0.0, false)
+  assert r.eval_raman_peak(fano, 533.0)? == r.eval_raman_peak(b, 533.0)?
+  assert r.graphene_defect_analysis(1.0, 2.0, 532.0)?.id_ig_ratio == 0.5
+  Ok(())
+}
+@test fn raman_correction() -> Result[Unit, String] {
+  let s = r.RamanSpectrum.new([1.0, 2.0, 3.0, 4.0, 5.0], [4.0, 4.0, 40.0, 4.0, 4.0], 532.0)?
+  let clean = r.despike_whitaker_hayes(s, 1.0, 1)?
+  assert clean.intensity[2] == 4.0
+  assert (r.estimate_baseline_snip(s, 2, true, true)?[2] - 4.0).abs() < 1e-8
+  assert r.smooth_savgol(clean, 5, 2)?.length() == 5
+  assert r.RamanSpectrum.from_wavelength_nm([532.0, 550.0], [0.0, 1.0], 532.0)?.shift_cm1[0] == 0.0
+  Ok(())
+}

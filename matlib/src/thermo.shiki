@@ -1,0 +1,27 @@
+pub import thermo.solution.{RedlichKisterModel, MiscibilityGap, regular_solution_critical_temp_k, ideal_mixing_gibbs_j_mol}
+pub import thermo.phase.{VoltageStep, VoltageProfile, compute_voltage_profile, PhaseEntry, PhaseDiagram, DecompositionProduct, HullStability, GrandPotentialEntry, GrandPotentialResult}
+pub import thermo.aqueous.{EllinghamLine, ellingham_crossover_temp_k, water_her_potential_v, water_oer_potential_v, PourbaixSpecies, PourbaixGrid, dominant_pourbaix_species, compute_pourbaix_diagram}
+import std.constants
+import std.math
+
+/// Symmetric binary regular solution. omega and the result are per mole.
+pub fn mixing_gibbs(x: F64, temperature: Quantity[F64, Kelvin], omega: Quantity[F64, Joule / Mole]) -> Result[Quantity[F64, Joule / Mole], String] {
+  if !(x >= 0.0 && x <= 1.0 && temperature.is_finite() && temperature.value() > 0.0 && omega.is_finite()) {
+    return Err("expected a mole fraction, positive temperature and finite interaction")
+  }
+  if x == 0.0 || x == 1.0 {
+    return Ok(Quantity[F64, Joule / Mole](0.0))
+  }
+  let ideal = x * x.ln() + (1.0 - x) * math.ln_1p(-x)?
+  let g = constants.R().value() * temperature.value() * ideal + omega.value() * x * (1.0 - x)
+  if !g.is_finite() {
+    return Err("mixing energy overflow")
+  }
+  Ok(Quantity[F64, Joule / Mole](g))
+}
+
+pub const EV_TO_KJ_MOL: F64 = 96.4853321233
+
+pub const FARADAY_C_MOL: F64 = 96485.33212331001
+
+pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324

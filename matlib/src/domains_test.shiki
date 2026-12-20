@@ -1,0 +1,142 @@
+import composition
+import crystal
+import spectroscopy
+import optics
+import xrr
+import xrr.plot as reflectometry
+import battery
+import xps
+
+@test fn formulae() -> Result[Unit, String] {
+  let salt = composition.Composition.parse("K4[Fe(CN)6]·3H2O")?
+  assert salt.amount("H") == 6.0 && salt.amount("C") == 6.0 && salt.amount("O") == 3.0
+  let oxide = composition.Composition.parse("Fe4O6")?
+  assert oxide.reduced_formula()? == "Fe2O3"
+  assert composition.is_charge_balanced(oxide, [("Fe", 3.0), ("O", -2.0)], 1.0e-12)
+  assert oxide.almost_equals(composition.Composition.from_weight_fractions(oxide.weight_fractions())?, 1.0e-12)
+  let doped = composition.Composition.parse("LaMnO3")?.substitute("La", "Sr", 0.3)?
+  assert doped.amount("Sr") == 0.3
+  assert composition.Composition.parse("Co0.5Ni0.5")?.almost_equals(composition.Composition.parse("NiCo")?, 1.0e-12)
+  assert composition.Composition.parse("Ca(OH]2").is_err()
+  assert composition.Composition.parse("Xx1").is_err()
+  Ok(())
+}
+
+@test fn periodic_table() -> Result[Unit, String] {
+  for z in 1..=118 {
+    let e = crystal.Element.from_z(z)?
+    assert crystal.Element.from_symbol(e.symbol)?.z == z
+    assert spectroscopy.atomic_mass(e.symbol) == Some(e.atomic_weight)
+    if z <= 103 {
+      assert composition.lookup_element_property_by_z(z)?.symbol == e.symbol
+    }
+  }
+  assert composition.shannon_ionic_radius("Li", 1, 6) == Some(0.76)
+  let hea = composition.hea_descriptors(composition.Composition.parse("CoCrFeMnNi")?)?
+  assert (hea.delta_s_mix_over_r - (5.0).ln()).abs() < 1.0e-10
+  Ok(())
+}
+
+@test fn optics_stack() -> Result[Unit, String] {
+  let bare = optics.simulate_tmm_single(500.0, 0.0, 1.0, [], 1.5, 0.0)?
+  assert (bare.r_unpol - 0.04).abs() < 1.0e-12
+  assert (bare.t_unpol - 0.96).abs() < 1.0e-12
+  let n = (1.5).sqrt()
+  let quarter = optics.OpticalLayer.new("AR", 500.0 / (4.0 * n), n, 0.0)?
+  let coated = optics.simulate_tmm_single(500.0, 0.0, 1.0, [quarter], 1.5, 0.0)?
+  assert coated.r_unpol < 1.0e-20
+  let loss = optics.OpticalLayer.new("absorber", 1000000.0, 2.0, 0.1)?
+  let opaque = optics.simulate_tmm_single(500.0, 35.0, 1.0, [loss], 1.5, 0.0)?
+  assert opaque.t_unpol < 1.0e-10 && opaque.a_unpol > 0.5
+  Ok(())
+}
+
+@test fn optical_properties() -> Result[Unit, String] {
+  let (x, y) = optics.parse_uvvis_xy("Wavelength,Abs\n600,0.2\n400,0.9\n500,0.3")?
+  assert x == [400.0, 500.0, 600.0] && y == [0.9, 0.3, 0.2]
+  let nk = optics.epsilon_to_nk(optics.nk_to_epsilon(1.2, 0.5))
+  assert (nk - Complex(1.2, 0.5)).abs() < 1.0e-12
+  assert (optics.transmittance_to_absorbance(0.01)? - 2.0).abs() < 1.0e-12
+  let u = optics.fit_urbach_tail([1.0, 1.1, 1.2], [1.0, (2.0).exp(), (4.0).exp()], 1.0, 1.2)?
+  assert (u.urbach_energy_mev - 50.0).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn parratt() -> Result[Unit, String] {
+  let substrate = xrr.Layer.substrate("Si", 20.0, 0.0, 0.0)?
+  let stack = xrr.Stack { ambient: xrr.Layer.vacuum(), layers: [], substrate: substrate }
+  let grid = [0.001, 0.01, 0.05, 0.10]
+  let values = xrr.simulate_reflectivity(grid, stack, 1.0, 0.0, 0.0)?
+  for i in 0..<grid.len() {
+    assert (values[i] - xrr.fresnel(grid[i], 20.0)?).abs() < 1.0e-12
+  }
+  let profile = xrr.compute_sld_profile(stack, 1.0, 1.0)?
+  assert profile.sld_real == [0.0, 10.0, 20.0]
+  assert reflectometry.reflectivity(grid, values).is_ok()
+  assert reflectometry.profile(profile).is_ok()
+  assert xrr.lookup_neutron_scattering_length_fm("D") == Some(6.671)
+  Ok(())
+}
+
+@test fn battery_and_xps() -> Result[Unit, String] {
+  let a = battery.Sample { time_s: 0.0, current_a: -2.0, voltage_v: 4.0 }
+  let b = battery.Sample { time_s: 3600.0, current_a: 2.0, voltage_v: 4.0 }
+  let throughput = battery.integrate([a, b])?
+  assert throughput.discharge_wh == 2.0 && throughput.charge_ah == 0.5
+  let s = xps.Spectrum.try_from([3.0, 2.0, 1.0], [1.0, 4.0, 3.0], "test")?
+  assert xps.linear_background(s) == [1.0, 2.0, 3.0]
+  Ok(())
+}
+
+@test fn optical_thickness() -> Result[Unit, String] {
+  let wl = [400.0, 440.0, 490.0, 520.0, 600.0, 670.0]
+  let film = optics.OpticalLayer.new("film", 137.0, 1.45, 0.0)?
+  let observed = optics.simulate_tmm_spectrum(wl, 12.0, 1.0, [film], 3.5, 0.01)?.iter().map(fn(p: optics.TmmPointResult) { p.r_unpol }).collect()
+  let initial = optics.OpticalLayer.new("film", 55.0, 1.45, 0.0)?
+  let result = optics.fit_tmm_thickness(wl, observed, 12.0, 1.0, [initial], 3.5, 0.01, [], 1.0, 300.0)?
+  assert result.converged && (result.layers[0].thickness_nm - 137.0).abs() < 1.0e-6
+  Ok(())
+}
+
+@test fn recover_xrr() -> Result[Unit, String] {
+  let substrate = xrr.Layer.substrate("Si", 20.0, 0.0, 1.0)?
+  let film = xrr.Layer.try_from("oxide", 100.0, 12.0, 0.0, 2.0)?
+  let stack = xrr.Stack { ambient: xrr.Layer.vacuum(), layers: [film], substrate: substrate }
+  let grid = xrr.qz_grid(0.015, 0.18, 16)?
+  let observed = xrr.simulate_reflectivity(grid, stack, 0.91, 1.0e-7, 0.0)?
+  let start = xrr.Layer.try_from("oxide", 96.0, 12.0, 0.0, 2.0)?
+  let guess = xrr.Stack { ambient: stack.ambient, layers: [start], substrate: substrate }
+  let model = xrr.ReflectivityModel { stack: guess, scale: 1.0, background: 1.0e-7, dq_over_q: 0.0 }
+  let fit = xrr.fit_reflectivity(grid, observed, model, [xrr.Variable.Thickness(0), xrr.Variable.Scale], true, 60, 400)?
+  assert reflectometry.render_xrr_svg(fit, reflectometry.XrrPlotConfig.default())?.contains("Reflectivity")
+  assert fit.fit.converged && fit.rms_log_residual < 1.0e-8
+  assert (fit.model.stack.layers[0].thickness_angstrom - 100.0).abs() < 1.0e-6
+  assert (fit.model.scale - 0.91).abs() < 1.0e-8
+  assert xrr.ReflectivityProbe.cu_ka1().wavelength_angstrom() == Some(xrr.CU_KA1_ANGSTROM)
+  Ok(())
+}
+
+@test fn descriptors() -> Result[Unit, String] {
+  let c = composition.Composition.parse("Fe3O4")?
+  let guesses = composition.guess_oxidation_states(c, 5, true)?
+  assert guesses.len() > 0 && guesses[0].is_mixed_valence
+  assert composition.is_charge_balanced(c, guesses[0].states, 1.0e-8)
+  let oxide = composition.Composition.parse("TiO2")?
+  assert oxide.markup_formula() == "TiO_{2}" && oxide.anonymous_formula()? == "AB2"
+  let features = composition.magpie_features(oxide)?
+  assert features.names.len() == 63 && features.values.len() == 63
+  assert (features.values[0].unwrap() - 38.0 / 3.0).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn material_balance() -> Result[Unit, String] {
+  let target = composition.Composition.parse("BaTiO3")?
+  let ba = composition.PrecursorSpec.new("carbonate", "BaCO3", 0.99, 0.01)?
+  let ti = composition.PrecursorSpec.new("titania", "TiO2", 1.0, 0.0)?
+  let batch = composition.balance_precursors(target, [ba, ti], target.molar_mass(), ["C", "O"])?
+  assert batch.target_moles == 1.0 && batch.residual_norm < 1.0e-12
+  let (_, moles) = batch.precursor_moles[0]
+  assert (moles - 1.01).abs() < 1.0e-9
+  assert composition.balance_precursors(target, [ba], 1.0, ["C", "O"]).is_err()
+  Ok(())
+}

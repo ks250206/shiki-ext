@@ -1,0 +1,364 @@
+import science.optimize
+import science
+import crystal
+import science.complex as cx
+import xrr.scattering
+pub import xrr.scattering.{lookup_neutron_scattering_length_fm}
+import std.math
+
+/// Specular momentum transfer in reciprocal angstroms for a full scattering angle.
+pub fn qz(two_theta_deg: F64, wavelength_angstrom: F64) -> Result[F64, String] {
+  if !(two_theta_deg >= 0.0 && two_theta_deg <= 180.0 && wavelength_angstrom.is_finite() && wavelength_angstrom > 0.0) {
+    return Err("invalid angle or wavelength")
+  }
+  let q = 4.0 * math.pi() * math.deg_to_rad(0.5 * two_theta_deg).sin() / wavelength_angstrom
+  if !q.is_finite() {
+    return Err("momentum transfer overflow")
+  }
+  Ok(q)
+}
+
+/// Ideal sharp interface, no absorption. SLD contrast is in 10⁻⁶ Å⁻².
+pub fn fresnel(q_inv_angstrom: F64, contrast: F64) -> Result[F64, String] {
+  if !(contrast.is_finite() && contrast > 0.0 && q_inv_angstrom.is_finite() && q_inv_angstrom >= 0.0) {
+    return Err("expected positive SLD contrast and nonnegative q")
+  }
+  let critical = ((16.0e-6 * math.pi()) * contrast).sqrt()
+  if q_inv_angstrom <= critical {
+    return Ok(1.0)
+  }
+  let r = critical / q_inv_angstrom
+  let s = ((1.0 - r) * (1.0 + r)).sqrt()
+  let amplitude = r * r / ((1.0 + s) * (1.0 + s))
+  Ok(amplitude * amplitude)
+}
+
+pub const CU_KA1_ANGSTROM: F64 = 1.540598
+pub const MO_KA1_ANGSTROM: F64 = 0.709319
+
+pub fn critical_qz(sld: F64, ambient: F64) -> F64 {
+  (16.0e-6 * math.pi() * (sld - ambient).max(0.0)).sqrt()
+}
+
+pub fn qz_to_two_theta(q: F64, wavelength: F64) -> Result[F64, String] {
+  let s = q * wavelength / (4.0 * math.pi())
+  if !(q >= 0.0 && wavelength > 0.0 && s <= 1.0) {
+    return Err("inaccessible scattering angle")
+  }
+  Ok(2.0 * math.rad_to_deg(s.asin()))
+}
+
+pub fn critical_angle_deg(sld: F64, wavelength: F64, ambient: F64) -> Result[F64, String] {
+  if !sld.is_finite() || !ambient.is_finite() {
+    return Err("invalid SLD")
+  }
+  Ok(0.5 * qz_to_two_theta(critical_qz(sld, ambient), wavelength)?)
+}
+
+pub fn qz_grid(low: F64, high: F64, count: Int) -> Result[Array[F64], String] {
+  if !(low >= 0.0 && high > low && count >= 2) {
+    return Err("invalid q range")
+  }
+  math.linspace(low, high, count)
+}
+
+/// Cu Kα₁ and Mo Kα₁ tables. Off-line λ² scaling is approximate near edges.
+pub fn lookup_xray_anomalous(symbol: String, wavelength: F64) -> (F64, F64) {
+  let cu = wavelength >= 1.1
+  let reference = if cu { CU_KA1_ANGSTROM } else { MO_KA1_ANGSTROM }
+  let tolerance = if cu { 0.05 } else { 0.03 }
+  let (fp, fpp) = if cu { scattering.lookup_cuka_anomalous(symbol) } else { scattering.lookup_moka_anomalous(symbol) }
+  let factor = if (wavelength - reference).abs() <= tolerance { 1.0 } else { wavelength / reference }
+  (fp * factor * factor, fpp * factor * factor)
+}
+
+pub fn neutron_sld_from_structure(s: crystal.Structure) -> Result[F64, String] {
+  let mut b = 0.0
+  for atom in crystal.expand(s, crystal.expand_options())? {
+    let length = lookup_neutron_scattering_length_fm(atom.element).ok_or("missing neutron length for " + atom.element)?
+    b += length * atom.occupancy
+  }
+  Ok(10.0 * b / s.volume())
+}
+
+pub fn xray_sld_from_structure(s: crystal.Structure, wavelength: F64) -> Result[Complex[F64], String] {
+  if !wavelength.is_finite() || wavelength <= 0.0 {
+    return Err("invalid wavelength")
+  }
+  let mut sum = cx.zero()
+  for atom in crystal.expand(s, crystal.expand_options())? {
+    let el = crystal.Element.from_symbol(atom.element)?
+    let (fp, fpp) = lookup_xray_anomalous(el.symbol, wavelength)
+    sum = sum + cx.scale(Complex(el.z.to_f64() + fp, fpp), atom.occupancy)
+  }
+  Ok(cx.scale(sum, 28.179403262 / s.volume()))
+}
+
+pub enum ReflectivityProbe { XRay(F64), Neutron }
+
+pub struct Layer {
+  pub name: String,
+  pub thickness_angstrom: F64,
+  pub sld_real: F64,
+  pub sld_imag: F64,
+  pub roughness_angstrom: F64,
+  invariant thickness_angstrom.is_finite() && thickness_angstrom >= 0.0 && sld_real.is_finite() && sld_imag.is_finite() && sld_imag >= 0.0 && roughness_angstrom.is_finite() && roughness_angstrom >= 0.0
+}
+
+impl Layer {
+  pub fn vacuum() -> Self { Layer.try_from("Vacuum", 0.0, 0.0, 0.0, 0.0).unwrap() }
+  pub fn substrate(name: String, real: F64, imag: F64, sigma: F64) -> Result[Self, String] {
+    Layer.try_from(name, 0.0, real, imag, sigma)
+  }
+  pub fn from_optical_constants(name: String, thickness: F64, delta: F64, beta: F64, wavelength: F64, sigma: F64) -> Result[Self, String] {
+    if !(wavelength > 0.0 && wavelength.is_finite()) {
+      return Err("invalid wavelength")
+    }
+    let scale = math.tau() * 1.0e6 / wavelength / wavelength
+    Layer.try_from(name, thickness, delta * scale, beta * scale, sigma)
+  }
+  pub fn from_structure(name: String, thickness: F64, s: crystal.Structure, probe: ReflectivityProbe, sigma: F64) -> Result[Self, String] {
+    let rho = match probe {
+      XRay(wavelength) => xray_sld_from_structure(s, wavelength)?,
+      Neutron => cx.from_real(neutron_sld_from_structure(s)?),
+    }
+    Layer.try_from(name, thickness, rho.real(), rho.imag(), sigma)
+  }
+}
+
+pub struct Stack {
+  pub ambient: Layer,
+  pub layers: Array[Layer],
+  pub substrate: Layer,
+}
+
+fn media(stack: Stack) -> Array[Layer] {
+  let mut all = [stack.ambient]
+  for layer in stack.layers { all = all.push(layer) }
+  all.push(stack.substrate)
+}
+
+// Parratt recursion with Névot–Croce roughness on the lower medium.
+fn parratt(q: F64, layers: Array[Layer]) -> Result[F64, String] {
+  let k0 = 0.5 * q
+  let scale = 4.0e-6 * math.pi()
+  let mut wave = [cx.from_real(k0)]
+  for i in 1..<layers.len() {
+    let rho = layers[i].sld_real - layers[0].sld_real
+    wave = wave.push(cx.sqrt(Complex(k0 * k0 - scale * rho, scale * layers[i].sld_imag)))
+  }
+  let mut r = cx.zero()
+  for step in 1..<layers.len() {
+    let i = layers.len() - 1 - step
+    let a = wave[i]
+    let b = wave[i + 1]
+    let sigma = layers[i + 1].roughness_angstrom
+    let damping = cx.exp(cx.scale(a * b, -2.0 * sigma * sigma))
+    let reflection = if (a + b).abs() == 0.0 { cx.zero() } else { (a - b) / (a + b) * damping }
+    let den = cx.one() + reflection * r
+    if den.abs() == 0.0 {
+      return Err("singular Parratt recursion")
+    }
+    r = (reflection + r) / den
+    if i > 0 {
+      r = r * cx.exp(a * cx.from_imag(2.0 * layers[i].thickness_angstrom))
+    }
+  }
+  let intensity = cx.norm_sq(r)
+  if !intensity.is_finite() {
+    return Err("non-finite reflectivity")
+  }
+  Ok(intensity)
+}
+
+pub fn reflectivity_point(q: F64, stack: Stack, scale: F64, background: F64, dq_over_q: F64) -> Result[F64, String] {
+  for value in [q, scale, background, dq_over_q] {
+    if !value.is_finite() || value < 0.0 {
+      return Err("invalid reflectometry settings")
+    }
+  }
+  let layers = media(stack)
+  let mut sum = 0.0
+  let mut weights = 0.0
+  let width = if dq_over_q > 0.0 && q > 0.0 { 8 } else { 0 }
+  for k in 0..=(2 * width) {
+    let u = (k - width).to_f64() * 3.5 / 8.0
+    let sample = q * (1.0 + dq_over_q * u)
+    if sample >= 0.0 {
+      let weight = (-0.5 * u * u).exp()
+      sum += weight * parratt(sample, layers)?
+      weights += weight
+    }
+  }
+  Ok(scale * (sum / weights) + background)
+}
+
+pub fn simulate_reflectivity(grid: Array[F64], stack: Stack, scale: F64, background: F64, dq_over_q: F64) -> Result[Array[F64], String] {
+  let mut values: Array[F64] = []
+  for q in grid { values = values.push(reflectivity_point(q, stack, scale, background, dq_over_q)?) }
+  Ok(values)
+}
+
+pub struct SldProfile {
+  pub z_angstrom: Array[F64],
+  pub sld_real: Array[F64],
+  pub sld_imag: Array[F64],
+}
+
+pub fn compute_sld_profile(stack: Stack, step: F64, padding: F64) -> Result[SldProfile, String] {
+  if !(step > 0.0 && step.is_finite() && padding.is_finite() && padding >= 0.0) {
+    return Err("invalid depth range")
+  }
+  let layers = media(stack)
+  let start = -padding.max(4.0 * layers[1].roughness_angstrom)
+  let mut stop = padding.max(4.0 * stack.substrate.roughness_angstrom)
+  for layer in stack.layers { stop += layer.thickness_angstrom }
+  let intervals = ((stop - start) / step).floor().to_int().ok_or("invalid grid size")?
+  if intervals >= 65536 {
+    return Err("profile exceeds 65536 points")
+  }
+  let mut zs: Array[F64] = []
+  let mut re: Array[F64] = []
+  let mut im: Array[F64] = []
+  for i in 0..=intervals {
+    let z = start + i.to_f64() * step
+    let mut pos = 0.0
+    let mut a = stack.ambient.sld_real
+    let mut b = stack.ambient.sld_imag
+    for k in 1..<layers.len() {
+      let sigma = layers[k].roughness_angstrom
+      let v = if sigma > 0.0 { math.erf((z - pos) / (math.sqrt2() * sigma)) } else if z > pos { 1.0 } else if z < pos { -1.0 } else { 0.0 }
+      a += (layers[k].sld_real - layers[k - 1].sld_real) * (1.0 + v) * 0.5
+      b += (layers[k].sld_imag - layers[k - 1].sld_imag) * (1.0 + v) * 0.5
+      pos += layers[k].thickness_angstrom
+    }
+    zs = zs.push(z)
+    re = re.push(a)
+    im = im.push(b)
+  }
+  Ok(SldProfile { z_angstrom: zs, sld_real: re, sld_imag: im })
+}
+
+impl ReflectivityProbe {
+  pub fn cu_ka1() -> Self { ReflectivityProbe.XRay(CU_KA1_ANGSTROM) }
+  pub fn wavelength_angstrom(self: Self) -> Option[F64] {
+    match self {
+      ReflectivityProbe.XRay(wavelength) => Some(wavelength),
+      ReflectivityProbe.Neutron => None,
+    }
+  }
+}
+
+/// Select individual film properties. Indices are zero-based in Stack.layers.
+pub enum Variable {
+  Thickness(Int),
+  RealSld(Int),
+  ImaginarySld(Int),
+  Roughness(Int),
+  SubstrateRoughness,
+  Scale,
+  Background,
+}
+
+pub struct ReflectivityModel {
+  pub stack: Stack,
+  pub scale: F64,
+  pub background: F64,
+  pub dq_over_q: F64,
+}
+pub struct ReflectivityFitResult {
+  pub model: ReflectivityModel,
+  pub qz: Array[F64],
+  pub r_obs: Array[F64],
+  pub r_calc: Array[F64],
+  pub residuals: Array[F64],
+  pub rms_log_residual: F64,
+  pub variables: Array[Variable],
+  pub fit: optimize.LeastSquaresResult,
+}
+fn film_index(v: Variable) -> Option[Int] {
+  match v {
+    Variable.Thickness(i) => Some(i),
+    Variable.RealSld(i) => Some(i),
+    Variable.ImaginarySld(i) => Some(i),
+    Variable.Roughness(i) => Some(i),
+    _ => None,
+  }
+}
+fn parameters(input: ReflectivityModel, vars: Array[Variable]) -> Result[Array[optimize.Parameter], String] {
+  let mut params: Array[optimize.Parameter] = []
+  let mut seen: Array[Variable] = []
+  for v in vars {
+    if seen.contains(v) {
+      return Err("duplicate fit parameter")
+    }
+    seen = seen.push(v)
+    if let Some(i) = film_index(v) {
+      if i < 0 || i >= input.stack.layers.len() {
+        return Err("invalid film index")
+      }
+    }
+    let layers = input.stack.layers
+    let x = match v {
+      Variable.Thickness(i) => layers[i].thickness_angstrom,
+      Variable.RealSld(i) => layers[i].sld_real,
+      Variable.ImaginarySld(i) => layers[i].sld_imag,
+      Variable.Roughness(i) => layers[i].roughness_angstrom,
+      Variable.SubstrateRoughness => input.stack.substrate.roughness_angstrom,
+      Variable.Scale => input.scale,
+      Variable.Background => input.background,
+    }
+    let low = match v { Variable.RealSld(_) => -1.0e12, _ => 0.0 }
+    params = params.push(optimize.Parameter.try_from(x, low, 1.0e12)?)
+  }
+  Ok(params)
+}
+fn update(input: ReflectivityModel, vars: Array[Variable], values: Array[F64]) -> Result[ReflectivityModel, String] {
+  let mut layers = input.stack.layers
+  let mut substrate = input.stack.substrate
+  let mut scale = input.scale
+  let mut background = input.background
+  for k in 0..<vars.len() {
+    let v = vars[k]
+    let x = values[k]
+    if let Some(i) = film_index(v) {
+      let l = layers[i]
+      let d = if v == Variable.Thickness(i) { x } else { l.thickness_angstrom }
+      let re = if v == Variable.RealSld(i) { x } else { l.sld_real }
+      let im = if v == Variable.ImaginarySld(i) { x } else { l.sld_imag }
+      let sigma = if v == Variable.Roughness(i) { x } else { l.roughness_angstrom }
+      layers[i] = Layer.try_from(l.name, d, re, im, sigma)?
+    } else if v == Variable.Scale { scale = x }
+    else if v == Variable.Background { background = x }
+    else { substrate = Layer.substrate(substrate.name, substrate.sld_real, substrate.sld_imag, x)? }
+  }
+  let stack = Stack { ambient: input.stack.ambient, layers: layers, substrate: substrate }
+  Ok(ReflectivityModel { stack: stack, scale: scale, background: background, dq_over_q: input.dq_over_q })
+}
+fn log_ratio(a: F64, b: F64) -> F64 {
+  (a.max(1.0e-30).ln() - b.max(1.0e-30).ln()) / math.ln10()
+}
+/// Refine selected parameters by local least squares. Log residuals use
+/// log10 and a floor of 1e-30. The returned raw residuals are observed minus model.
+pub fn fit_reflectivity(grid: Array[F64], observed: Array[F64], initial: ReflectivityModel, vars: Array[Variable], log_fit: Bool, max_iter: Int, max_eval: Int) -> Result[ReflectivityFitResult, String] {
+  if grid.len() != observed.len() || grid.len() < 2 {
+    return Err("invalid reflectivity data")
+  }
+  for y in observed {
+    if !y.is_finite() || (log_fit && y < 0.0) {
+      return Err("invalid observed intensity")
+    }
+  }
+  let params = parameters(initial, vars)?
+  let residual = fn(values: Array[F64]) -> Result[Array[F64], String] {
+    let p = update(initial, vars, values)?
+    let r = simulate_reflectivity(grid, p.stack, p.scale, p.background, p.dq_over_q)?
+    Ok((0..<grid.len()).map(fn(i: Int) { if log_fit { log_ratio(observed[i], r[i]) } else { observed[i] - r[i] } }).collect())
+  }
+  let fit = optimize.levenberg_marquardt(residual, params, max_iter, max_eval)?
+  let p = update(initial, vars, fit.values)?
+  let r = simulate_reflectivity(grid, p.stack, p.scale, p.background, p.dq_over_q)?
+  let diff = (0..<grid.len()).map(fn(i: Int) { observed[i] - r[i] }).collect()
+  let log_diff = (0..<grid.len()).map(fn(i: Int) { log_ratio(observed[i], r[i]) }).collect()
+  Ok(ReflectivityFitResult { model: p, qz: grid, r_obs: observed, r_calc: r, residuals: diff, rms_log_residual: science.rms(log_diff)?, variables: vars, fit: fit })
+}

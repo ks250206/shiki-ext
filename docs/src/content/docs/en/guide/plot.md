@@ -1,0 +1,228 @@
+---
+title: Observations and residuals
+description: Compose a figure with or without the materials package.
+---
+
+## Standalone plot
+
+Register only `plot` for this example. Supply equal-length arrays in drawing order.
+```shiki
+import plot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let panels = plot.comparison("Time (s)", "Signal", [0.0, 1.0, 2.0], [1.0, 2.1, 2.9], [1.0, 2.0, 3.0])?
+  println(plot.paper_fit(plot.JournalPreset.NatureSingle, panels)?)
+  Ok(())
+}
+```
+
+Use `plot.curve` for one panel or `comparison` for observations, model and signed residuals. Use `show` for interactive JSON and `svg` for an image. For fixed print dimensions, compose traces, axes and tiles with `publication`.
+
+## Prepare a figure for Nature or ACS
+
+`plot.paper` places panels on a page. `plot.paper_fit` aligns the residual Δ (observed minus fitted) below the fit. Both return SVG with editable text and vector strokes. These defaults reproduce the MoonBit presets. Check the target journal’s current dimensions and type requirements before submission.
+
+| `plot.JournalPreset` | Width × height | Ticks / axis titles | Panel letters |
+| --- | --- | --- | --- |
+| `NatureSingle` | 89 × 72 mm | 6.8 / 7.8 pt | a |
+| `NatureDouble` | 183 × 88 mm | 7.5 / 8.5 pt | a |
+| `AcsSingle` | 84.7 × 68 mm | 6.6 / 7.6 pt | (a) |
+| `AcsDouble` | 177.8 × 86 mm | 7.4 / 8.4 pt | (a) |
+
+Wrap a panel with `plot.FigurePanel.new(panel)?` to add annotations and uncertainty. The bounds here are illustrative. Define error bars and sample counts in your caption.
+
+```shiki
+import plot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let x = [1.0, 2.0, 3.0]
+  let y = [2.0, 3.5, 3.8]
+  let series = plot.scatter("Observed", x.coordinates(), y.coordinates())
+  let p = plot.auto_panel("Time (s)", "Signal (mV)", [series], false, false)?
+  let fig = plot.FigurePanel.new(p)?.uncertainty(0, [1.8, 3.3, 3.6], [2.2, 3.7, 4.0], false)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.AcsSingle, None)
+  println(plot.compose_figure_svg([fig], 1, style, 0.0)?)
+  Ok(())
+}
+```
+
+`uncertainty` accepts a zero-based series index and absolute lower and upper bounds. Set the last argument to `true` for a band on a monotone x grid. `annotate(x, y, text)` uses fractional coordinates from the top left. Write `*{I}_{D}` and `cm^{-1}` for italic, subscript and superscript spans.
+
+### Two panels at full width
+
+<img src="../../../raman.svg" alt="Raman D and G bands, fit residuals and crystallite size models for three laser wavelengths" />
+
+The [example](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/paper/src/main.shiki) fits two Lorentzian bands to a synthetic 532 nm Raman spectrum. The right panel uses the empirical low-defect model. Bands show sensitivity to ±8% changes in the D/G area ratio. They carry no statistical coverage guarantee.
+
+In `compose_figure_svg`, the second argument is the column count and the fourth is the gap in mm. Small frames return an error. Use `with_legend(false)` and direct annotations for long names. `Custom(width, height)` takes mm. Use `equal_aspect()?` for the same physical length per unit on both axes. The domain helpers include `matlib.eis.plot.nyquist_figure` and `matlib.tem.plot.saed_figure`.
+
+### Vector output and 600 dpi images
+
+`plot.export` converts SVG to PDF, EPS, PNG, TIFF, JPEG and BMP entirely in Shiki. Run these commands at the repository root. The file policy allows reads and new files in `render/work/`. Choose a new output name for each run.
+
+```sh
+shiki run paper > render/work/raman.svg
+shiki run render --policy render/files.json -- raman.svg raman.pdf
+shiki run render --policy render/files.json -- raman.svg raman.eps
+shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
+shiki run render --policy render/files.json -- raman.svg raman.png --dpi 600
+```
+
+```shiki
+import plot
+import plot.export as ex
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let panel = plot.curve("Time (s)", "Signal", "Fit", [0.0, 1.0], [1.0, 2.0])?
+  let svg = plot.paper(plot.JournalPreset.NatureSingle, [panel])?
+  let pdf = ex.export_pdf(svg)?
+  println(pdf.slice(0, 4).unwrap_or([]))
+  Ok(())
+}
+```
+```text
+[37, 80, 68, 70]
+```
+
+### Choose a journal font
+
+The PDF embeds regular and bold Plate Sans with a Unicode map. Plate Sans is a [subset of Liberation Sans under OFL 1.1](https://github.com/ks250206/shiki-ext/blob/codex/scientific-libraries/plot/FONT-LICENSE.txt). SVG viewers resolve `font_family` independently. To export with an installed font, put embeddable static TrueType files in `render/work/Regular.ttf` and `render/work/Bold.ttf`. Omit `--bold` to use the same face for both weights.
+
+```sh
+shiki run render --policy render/files.json -- raman.svg font.pdf --font Regular.ttf --bold Bold.ttf
+```
+
+For fonts selected by the host, pass their bytes to `ex.export_with_fonts(svg, ex.Pdf, 600, regular, bold)?`. Check the license, as PDF embeds the full font file. The reader supports standalone static TTF, Unicode BMP characters and simple horizontal layout. TTC, CFF, variable fonts and complex shaping are unsupported. A missing glyph returns an error. Use a suitable TTF for Japanese text.
+
+### Supported figures
+
+Use trusted fonts and SVGs generated by `paper`, `plate.compose` or `std.plot.to_svg(publication_json)`. Dimensions must be in mm with a zero-origin viewBox in points. The reader handles line paths, ellipses, crystal shading, labels, subscripts, superscripts and embedded PNGs. External images, scripts, CSS and arbitrary SVG paths or transforms are outside this subset.
+
+- PDF preserves vector paths, searchable text and opacity. EPS outlines text and mattes translucent colors against white. Use PDF for overlapping translucent surfaces.
+- PNG and TIFF use lossless RGB compression. The default is 600 dpi. Raster limits are 72–2400 dpi and 24 megapixels. SVG input is limited to 8 MiB and the sample file policy allows 16 MiB per output. Watch uncompressed BMP sizes. Upsampling does not increase measurement resolution.
+- The old `Renderer` and external conversion script have been removed. Encoding bytes is synchronous and requires no process permissions.
+
+## Reproduce the moonMatlib figures
+
+The [examples and data sources](https://github.com/ks250206/shiki-ext/tree/codex/scientific-libraries/manual) use 183 mm pages and synthetic data. The XRD, XPS, EXAFS, XRR, EIS and Raman panels reuse reference fit samples to isolate rendering. The other six panels are calculated in Shiki. The EXAFS amplitude follows commit 0aaf477 and differs from the older manual image.
+
+```sh
+shiki run manual -- rietveld_xps > render/work/p25.svg
+shiki run manual -- crystal_tem_pdf > render/work/crystal.svg
+shiki run manual -- characterization_suite > render/work/suite.svg
+```
+
+<img src="../../../rietveld_xps.svg" alt="P25 Rietveld refinement and Ti 2p XPS" />
+
+<img src="../../../crystal_tem_pdf.svg" alt="Anatase, Si SAED, stereogram and rutile pair distribution" />
+
+<img src="../../../characterization_suite.svg" alt="EXAFS, XRR, RSM, AFM, EIS and Raman" />
+
+## Diffraction
+
+Run `shiki run examples > wh.svg` from the repository root.
+```shiki title="examples/src/main.shiki"
+import matlib.xrd
+import matlib.xrd.plot as diffraction
+import plot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let peaks = [
+    xrd.Peak { two_theta_deg: 28.44, fwhm_deg: 0.25, instrument_deg: 0.10 },
+    xrd.Peak { two_theta_deg: 47.30, fwhm_deg: 0.30, instrument_deg: 0.10 },
+    xrd.Peak { two_theta_deg: 56.12, fwhm_deg: 0.33, instrument_deg: 0.10 },
+    xrd.Peak { two_theta_deg: 69.13, fwhm_deg: 0.38, instrument_deg: 0.10 },
+  ]
+  let result = xrd.williamson_hall(peaks, xrd.cu_ka1())?
+  let figure = diffraction.williamson_hall_figure(result)?
+  let style = plot.PlotStyle.from_preset(plot.JournalPreset.NatureSingle, None)
+  println(plot.compose_figure_svg([figure], 1, style, 0.0)?)
+  Ok(())
+}
+```
+
+<img src="../../../wh.svg" alt="Williamson–Hall fit with residuals" />
+
+The example uses synthetic widths. The chart displays mrad while the fit retains radians. Check residuals for structure. [Domain panels](../../reference/matlib/) live under each domain, including `matlib.eis.plot` for Nyquist and Bode plots and `matlib.xps.plot` for reversed binding energy.
+
+## Plot an AFM height map
+
+This synthetic surface has two bumps and a periodic ripple. The 96 by 64 pixels span 240 by 160 nm. The scale bar represents 60 nm and the color bar shows height.
+
+```shiki
+import matlib.afm
+import matlib.afm.plot as surface
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let mut z: Array[F64] = []
+  for row in 0..<64 {
+    for col in 0..<96 {
+      let x = col.to_f64()
+      let y = row.to_f64()
+      let a = (x - 30.0).hypot(y - 26.0)
+      let b = (x - 65.0).hypot(y - 40.0)
+      let ripple = 0.2 * (0.6 * x + 0.2 * y).sin()
+      z = z.push(5.0 * (-a * a / 180.0).exp() + 3.0 * (-b * b / 90.0).exp() + ripple)
+    }
+  }
+  let im = afm.AfmImage.new(96, 64, 240.0, 160.0, z)?
+  println(surface.render_afm_svg(im, surface.AfmPlotConfig.default())?)
+  Ok(())
+}
+```
+
+<img src="../../../surface.svg" alt="Synthetic height map with Sa 0.720 nm and Sq 1.013 nm" />
+
+Read experimental data with `afm.parse_gsf_bytes` or `afm.from_ascii_grid`. To report roughness after removing tilt, pass `afm.level_plane(im)?` to the renderer.
+
+For SEM, pass the encoded image and pixel pitch in nm to `SemImage.from_image_bytes` in `matlib.sem`. Remove instrument annotations with `exclude_bottom_bar` before thresholding. The `analyze_particles` function labels four-connected pixels. You can overlay equivalent-area circles centered on the particles with `matlib.sem.plot.render_sem_svg`.
+
+Both renderers use `plot.raster` and return an SVG string with embedded images. Save the example as `src/main.shiki` and run `shiki run > surface.svg`.
+
+## Map reciprocal space
+
+The synthetic substrate gives the sharper upper peak and the film the wider lower peak. The horizontal and vertical axes are in-plane and out-of-plane scattering vectors in Å⁻¹ including 2π. Color represents log₁₀ intensity. Set `RsmPlotConfig.floor` before log conversion. For experimental scans, use `rsm_from_scans`. Pixels without contributions receive zero.
+
+```shiki
+import matlib.xrd
+import matlib.xrd.plot as plots
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let sub = xrd.EpitaxialPeakSpec.from_lattice("Substrate", 3.905, 3.905, 1, 0, 3, 500.0, 90.0, 0.006, 0.012, 0.025, 0.01)?
+  let film = xrd.EpitaxialPeakSpec.from_lattice("Film", 3.97, 4.01, 1, 0, 3, 30.0, 90.0, 0.009, 0.025, 0.3, 0.02)?
+  let x = xrd.rsm_q_grid(1.53, 1.66, 131)?
+  let z = xrd.rsm_q_grid(4.55, 4.95, 201)?
+  let map = xrd.simulate_epitaxial_rsm(x, z, [sub, film], 1.54056, 5.0, 0.001)?
+  println(plots.render_rsm_svg(map, plots.RsmPlotConfig.default())?)
+  Ok(())
+}
+```
+
+<img src="../../../rsm.svg" alt="Reciprocal-space map of substrate and film" />
+
+## Crystal, elasticity and phases
+
+<img src="../../../structure.svg" alt="Body-centered iron with eight nearest neighbors and a coordination outline" />
+
+`matlib.crystal.plot` projects body-centered iron with a lattice constant of 2.866 Å. The distance cutoff is 2.6 Å. `PolyhedronSpec` shades the outline of the coordination shell. Ligands beyond the selected bounds are excluded.
+
+<img src="../../../polar.svg" alt="Young modulus in the (001) plane of a cubic crystal" />
+
+`matlib.mechanics.plot.render_elastic_polar_svg` shows Young’s modulus for cubic stiffnesses 243, 146 and 116 GPa. The 0° axis is [100] and the 90° axis is [010].
+
+<img src="../../../ternary.svg" alt="Illustrative four-phase Li–Fe–O system" />
+
+This `matlib.thermo.plot.render_ternary_phase_svg` example assigns zero energies to the elements and −1 eV/atom to LiFeO₂. The four illustrative entries are insufficient to determine the actual Li–Fe–O stability regions.
+
+## Domain options
+
+| Goal | Module | Function |
+| --- | --- | --- |
+| Compare observations with a model using equal scales | `matlib.eis.plot` | `render_eis_nyquist_svg` |
+| Display individual Raman contributions | `matlib.raman.plot` | `render_raman_svg` |
+| Reverse the binding energy axis | `matlib.xps.plot` | `plot_xps_svg` |
+| Offset diffraction scans | `matlib.xrd.plot` | `plot_xrd_stack_svg` |
+| Multiply reflectivity by q to the fourth power | `matlib.xrr.plot` | `render_xrr_svg` |
+| Show relative spot intensity or a Wulff net | `matlib.tem.plot` | `render_saed_svg`, `render_stereogram_svg` |
+
+The domain configs default to Nature single-column sizing. XPS displays up to eight component curves. Each series holds at most 65,536 points. A smaller XPS `max_points` requests uniform thinning, which may miss narrow features. Consider cropping to the analysis window first.

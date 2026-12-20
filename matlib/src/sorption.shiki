@@ -1,0 +1,328 @@
+import science.io
+import science.optimize
+import std.ml
+import std.math
+import science
+import std.constants
+
+pub struct Bet {
+  pub monolayer_mmol_g: F64,
+  pub c: F64,
+  pub area_m2_g: F64,
+  pub fit: science.Line,
+}
+
+/// Supply a single, preselected adsorption branch. No automatic range selection.
+pub fn bet(relative_pressure: Array[F64], uptake_mmol_g: Array[F64], cross_section_nm2: F64) -> Result[Bet, String] {
+  let x = relative_pressure
+  if x.len() != uptake_mmol_g.len() || x.len() < 3 || !(cross_section_nm2 > 0.0) {
+    return Err("expected three or more adsorption points and a positive molecular area")
+  }
+  let mut y: Array[F64] = []
+  for i in 0..<x.len() {
+    let n = uptake_mmol_g[i]
+    if !(x[i] > 0.0 && x[i] < 1.0 && n.is_finite() && n > 0.0) || (i > 0 && x[i] <= x[i - 1]) {
+      return Err("expected increasing p/p0 in (0,1) and positive uptake")
+    }
+    y = y.push(x[i] / (n * (1.0 - x[i])))
+  }
+  let fit = science.line(x, y)?
+  if fit.intercept <= 0.0 || fit.slope + fit.intercept <= 0.0 {
+    return Err("invalid BET fit")
+  }
+  let nm = 1.0 / (fit.slope + fit.intercept)
+  let c = 1.0 + fit.slope / fit.intercept
+  let area = nm * cross_section_nm2 * (constants.N_A().value() * 1.0e-21)
+  if !area.is_finite() || area <= 0.0 || !c.is_finite() || c <= 0.0 {
+    return Err("invalid BET parameters")
+  }
+  Ok(Bet { monolayer_mmol_g: nm, c: c, area_m2_g: area, fit: fit })
+}
+
+pub const STP_MOLAR_VOL_CM3: F64 = 22414.0
+/// Custom fields in order: cross section (nm²), liquid volume (cm³/mol), surface tension (N/m), temperature (K).
+pub enum Adsorbate { Nitrogen77K, Argon87K, CarbonDioxide273K, Custom(F64, F64, F64, F64) }
+pub enum IsothermBranch { Adsorption, Desorption }
+pub enum ThicknessModel { HarkinsJura, Halsey }
+
+impl Adsorbate {
+  pub fn cross_section_nm2(self: Self) -> F64 {
+    match self { Nitrogen77K => 0.162, Argon87K => 0.142, CarbonDioxide273K => 0.170, Custom(v, _, _, _) => v }
+  }
+  pub fn liquid_molar_vol_cm3_mol(self: Self) -> F64 {
+    match self { Nitrogen77K => 34.68, Argon87K => 28.60, CarbonDioxide273K => 47.40, Custom(_, v, _, _) => v }
+  }
+  pub fn surface_tension_n_m(self: Self) -> F64 {
+    match self { Nitrogen77K => 0.00885, Argon87K => 0.01253, CarbonDioxide273K => 0.00450, Custom(_, _, v, _) => v }
+  }
+  pub fn temperature_k(self: Self) -> F64 {
+    match self { Nitrogen77K => 77.35, Argon87K => 87.30, CarbonDioxide273K => 273.15, Custom(_, _, _, v) => v }
+  }
+  fn valid(self: Self) -> Bool {
+    let values = [self.cross_section_nm2(), self.liquid_molar_vol_cm3_mol(), self.surface_tension_n_m(), self.temperature_k()]
+    values.iter().all(fn(v: F64) { v.is_finite() && v > 0.0 })
+  }
+}
+pub struct Isotherm {
+  pub rel_pressure: Array[F64], pub quantity_mmol_g: Array[F64], pub adsorbate: Adsorbate, pub branch: IsothermBranch,
+  invariant rel_pressure.len() == quantity_mmol_g.len() && rel_pressure.len() >= 2
+}
+impl Isotherm {
+  pub fn new(x: Array[F64], q: Array[F64], gas: Adsorbate, branch: IsothermBranch, tol: F64) -> Result[Self, String] {
+    let result = Isotherm.try_from(x, q, gas, branch)?
+    if !gas.valid() || !(tol >= 0.0 && tol.is_finite()) {
+      return Err("invalid adsorption conditions")
+    }
+    let mut extreme = x[0]
+    for i in 0..<x.len() {
+      if !(x[i] >= 0.0 && x[i] <= 1.0 && q[i] >= 0.0 && q[i].is_finite()) {
+        return Err("expected relative pressure in [0,1] and nonnegative uptake")
+      }
+      extreme = if branch == Adsorption { extreme.max(x[i]) } else { extreme.min(x[i]) }
+      if (extreme - x[i]).abs() > tol {
+        return Err("pressure reverses along branch")
+      }
+    }
+    Ok(result)
+  }
+  pub fn from_cm3_stp_g(x: Array[F64], q: Array[F64], gas: Adsorbate, branch: IsothermBranch, tol: F64) -> Result[Self, String] {
+    Isotherm.new(x, q.iter().map(fn(v: F64) { 1000.0 * v / STP_MOLAR_VOL_CM3 }).collect(), gas, branch, tol)
+  }
+  pub fn length(self: Self) -> Int { self.rel_pressure.len() }
+  pub fn liquid_volume_cm3_g(self: Self) -> Array[F64] {
+    let f = self.adsorbate.liquid_molar_vol_cm3_mol() / 1000.0
+    self.quantity_mmol_g.iter().map(fn(v: F64) { v * f }).collect()
+  }
+  pub fn quantity_cm3_stp_g(self: Self) -> Array[F64] {
+    self.quantity_mmol_g.iter().map(fn(v: F64) { v * STP_MOLAR_VOL_CM3 / 1000.0 }).collect()
+  }
+}
+pub fn parse_isotherm_xy(text: String, gas: Adsorbate, stp: Bool, branch: IsothermBranch, tol: F64) -> Result[Isotherm, String] {
+  let (p, q) = io.parse_xy_columns(text, 0, 1)?
+  if stp { Isotherm.from_cm3_stp_g(p, q, gas, branch, tol) } else { Isotherm.new(p, q, gas, branch, tol) }
+}
+pub fn split_isotherm_branches(p: Array[F64], q: Array[F64], gas: Adsorbate, tol: F64) -> Result[(Isotherm, Isotherm), String] {
+  let n = p.len()
+  if n < 3 || n != q.len() {
+    return Err("expected two branches")
+  }
+  let mut k = 0
+  for i in 1..<n { if p[i] > p[k] { k = i } }
+  let ads = Isotherm.new(p.slice(0, k + 1).unwrap_or([]), q.slice(0, k + 1).unwrap_or([]), gas, Adsorption, tol)?
+  let des = Isotherm.new(p.slice(k, n).unwrap_or([]), q.slice(k, n).unwrap_or([]), gas, Desorption, tol)?
+  Ok((ads, des))
+}
+
+fn select(iso: Isotherm, lo: F64, hi: F64) -> Result[(Array[F64], Array[F64]), String] {
+  if !(lo >= 0.0 && hi <= 1.0 && lo < hi) {
+    return Err("invalid pressure window")
+  }
+  let order = (0..<iso.length()).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { iso.rel_pressure[i] })
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in order {
+    let p = iso.rel_pressure[i]
+    if p < lo || p > hi || p <= 0.0 || p >= 1.0 || iso.quantity_mmol_g[i] <= 0.0 { continue }
+    x = x.push(p)
+    y = y.push(iso.quantity_mmol_g[i])
+  }
+  if x.len() < 2 {
+    return Err("insufficient positive isotherm points")
+  }
+  Ok((x, y))
+}
+fn interpolate_at(x: Array[F64], y: Array[F64], target: F64) -> Option[F64] {
+  for i in 1..<x.len() {
+    if x[i - 1] <= target && x[i] >= target && x[i] > x[i - 1] {
+      return Some(y[i - 1] + (target - x[i - 1]) * (y[i] - y[i - 1]) / (x[i] - x[i - 1]))
+    }
+  }
+  None
+}
+
+pub struct BetResult {
+  pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub c_constant: F64, pub p_min: F64, pub p_max: F64,
+  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: science.Line,
+}
+fn evaluate_bet(x: Array[F64], y: Array[F64], gas: Adsorbate) -> Result[BetResult, String] {
+  let b = bet(x, y, gas.cross_section_nm2())?
+  let p = interpolate_at(y, x, b.monolayer_mmol_g)
+  let mut valid = match p { Some(v) => (1.0 / (b.c.sqrt() + 1.0) - v).abs() <= 0.20 * v, None => false }
+  for i in 1..<x.len() {
+    if (1.0 - x[i]) * y[i] < (1.0 - x[i - 1]) * y[i - 1] { valid = false }
+  }
+  Ok(BetResult { surface_area_m2_g: b.area_m2_g, monolayer_mmol_g: b.monolayer_mmol_g, c_constant: b.c, p_min: x[0], p_max: x[x.len() - 1], r_squared: ml.r2(b.fit.y, b.fit.predicted)?, rouquerol_passed: valid, p_nm: p, fit: b.fit })
+}
+/// Inspect all contiguous subranges in the requested interval if automatic selection is enabled.
+pub fn fit_bet(iso: Isotherm, p_min: F64, p_max: F64, auto_rouquerol: Bool) -> Result[BetResult, String] {
+  let (x, y) = select(iso, p_min, p_max)?
+  if !auto_rouquerol {
+    return evaluate_bet(x, y, iso.adsorbate)
+  }
+  let mut best: Option[BetResult] = None
+  let mut score = -1e100
+  for i in 0..<x.len() {
+    for j in (i + 3)..<(x.len() + 1) {
+      if let Ok(candidate) = evaluate_bet(x.slice(i, j).unwrap_or([]), y.slice(i, j).unwrap_or([]), iso.adsorbate) {
+        if candidate.rouquerol_passed {
+          let p = candidate.p_nm.unwrap_or(1.0)
+          let err = (1.0 / (candidate.c_constant.sqrt() + 1.0) - p).abs() / p
+          let rating = candidate.r_squared - 0.02 * err + 1e-5 * (j - i).to_f64()
+          if rating > score { best = Some(candidate)
+            score = rating
+          }
+        }
+      }
+    }
+  }
+  best.ok_or("no BET interval passed all Rouquerol criteria")
+}
+pub struct LangmuirResult { pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub b_constant: F64, pub r_squared: F64 }
+pub fn fit_langmuir(iso: Isotherm, p_min: F64, p_max: F64) -> Result[LangmuirResult, String] {
+  let (x, q) = select(iso, p_min, p_max)?
+  let y = (0..<x.len()).map(fn(i: Int) { x[i] / q[i] }).collect()
+  let f = science.line(x, y)?
+  if !(f.slope > 0.0 && f.intercept > 0.0) {
+    return Err("nonphysical Langmuir coefficients")
+  }
+  let area = constants.N_A().value() * 1e-21 * iso.adsorbate.cross_section_nm2() / f.slope
+  Ok(LangmuirResult { surface_area_m2_g: area, monolayer_mmol_g: 1.0 / f.slope, b_constant: f.slope / f.intercept, r_squared: ml.r2(y, f.predicted)? })
+}
+pub struct FreundlichResult { pub k_f: F64, pub n_inv: F64, pub r_squared: F64 }
+pub fn fit_freundlich(iso: Isotherm, p_min: F64, p_max: F64) -> Result[FreundlichResult, String] {
+  let (p, q) = select(iso, p_min, p_max)?
+  let x = p.iter().map(fn(v: F64) { v.ln() }).collect()
+  let y = q.iter().map(fn(v: F64) { v.ln() }).collect()
+  let f = science.line(x, y)?
+  Ok(FreundlichResult { k_f: f.intercept.exp(), n_inv: f.slope, r_squared: ml.r2(y, f.predicted)? })
+}
+pub struct DrResult { pub micropore_volume_cm3_g: F64, pub characteristic_energy_kj_mol: F64, pub r_squared: F64 }
+pub fn fit_dubinin_radushkevich(iso: Isotherm, p_min: F64, p_max: F64, beta: F64) -> Result[DrResult, String] {
+  let (p, q) = select(iso, p_min, p_max)?
+  let x = p.iter().map(fn(v: F64) { v.ln() * v.ln() }).collect()
+  let factor = iso.adsorbate.liquid_molar_vol_cm3_mol() / 1000.0
+  let y = q.iter().map(fn(v: F64) { (v * factor).ln() }).collect()
+  let f = science.line(x, y)?
+  if !(beta > 0.0 && beta.is_finite() && f.slope < 0.0) {
+    return Err("invalid adsorption energy")
+  }
+  let energy = constants.R().value() * iso.adsorbate.temperature_k() / (1000.0 * beta * (-f.slope).sqrt())
+  Ok(DrResult { micropore_volume_cm3_g: f.intercept.exp(), characteristic_energy_kj_mol: energy, r_squared: ml.r2(y, f.predicted)? })
+}
+
+pub struct SipsResult { pub q_max_mmol_g: F64, pub k_s: F64, pub n_s: F64, pub r_squared: F64, pub converged: Bool }
+pub fn fit_sips(iso: Isotherm, p_min: F64, p_max: F64) -> Result[SipsResult, String] {
+  let (p, q) = select(iso, p_min, p_max)?
+  let mut peak = 0.0
+  for v in q { peak = peak.max(v) }
+  let mut guess = peak * 1.2
+  let mut k = 1.0 / p[p.len() / 2]
+  if let Ok(l) = fit_langmuir(iso, p_min, p_max) { guess = l.monolayer_mmol_g
+    k = l.b_constant
+  }
+  let params = [optimize.Parameter.try_from(guess, 0.0, peak * 1e6)?, optimize.Parameter.try_from(k, 1e-12, 1e15)?, optimize.Parameter.try_from(1.0, 0.01, 100.0)?]
+  let model = fn(a: Array[F64]) { p.iter().map(fn(v: F64) { a[0] * math.sigmoid(a[2] * (a[1].ln() + v.ln())) }).collect() }
+  let fit = optimize.levenberg_marquardt(fn(a: Array[F64]) {
+    let y = model(a)
+    Ok((0..<p.len()).map(fn(i: Int) { q[i] - y[i] }).collect())
+  }, params, 150, 1500)?
+  let a = fit.values
+  Ok(SipsResult { q_max_mmol_g: a[0], k_s: a[1], n_s: a[2], r_squared: ml.r2(q, model(a))?, converged: fit.converged })
+}
+
+pub fn kelvin_radius_nm(p: F64, gas: Adsorbate) -> Result[F64, String] {
+  if !(p > 0.0 && p < 1.0 && gas.valid()) {
+    return Err("invalid Kelvin parameters")
+  }
+  Ok(-2000.0 * gas.surface_tension_n_m() * gas.liquid_molar_vol_cm3_mol() / (constants.R().value() * gas.temperature_k() * p.ln()))
+}
+pub fn statistical_thickness_nm(p: F64, model: ThicknessModel) -> Result[F64, String] {
+  if !(p > 0.0 && p < 1.0) {
+    return Err("expected pressure ratio in (0,1)")
+  }
+  match model {
+    HarkinsJura => Ok(0.1 * (13.99 / (0.034 - p.ln() / 10.0.ln())).sqrt()),
+    Halsey => Ok(0.354 * (-5.0 / p.ln()).pow(1.0 / 3.0)),
+  }
+}
+pub fn total_pore_volume_gurvich(iso: Isotherm, p_ref: F64) -> Result[F64, String] {
+  let (p, q) = select(iso, 0.0, 1.0)?
+  let uptake = interpolate_at(p, q, p_ref).ok_or("pressure outside measured range")?
+  Ok(uptake * iso.adsorbate.liquid_molar_vol_cm3_mol() / 1000.0)
+}
+
+pub struct TPlotResult {
+  pub t_nm: Array[F64], pub liquid_vol_cm3_g: Array[F64], pub micropore_volume_cm3_g: F64,
+  pub external_surface_area_m2_g: F64, pub r_squared: F64,
+}
+pub fn analyze_t_plot(iso: Isotherm, t_min_nm: F64, t_max_nm: F64, model: ThicknessModel) -> Result[TPlotResult, String] {
+  let (p, q) = select(iso, 0.0, 1.0)?
+  let mut t: Array[F64] = []
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  let factor = iso.adsorbate.liquid_molar_vol_cm3_mol() / 1000.0
+  let v = q.iter().map(fn(a: F64) { a * factor }).collect()
+  for i in 0..<p.len() {
+    let d = statistical_thickness_nm(p[i], model)?
+    t = t.push(d)
+    if d >= t_min_nm && d <= t_max_nm { x = x.push(d)
+      y = y.push(v[i])
+    }
+  }
+  let f = science.line(x, y)?
+  Ok(TPlotResult { t_nm: t, liquid_vol_cm3_g: v, micropore_volume_cm3_g: f.intercept, external_surface_area_m2_g: 1000.0 * f.slope, r_squared: ml.r2(y, f.predicted)? })
+}
+
+pub struct BjhResult {
+  pub pore_diameter_nm: Array[F64], pub dv_dd_cm3_g_nm: Array[F64], pub dv_dlogd_cm3_g: Array[F64],
+  pub cumulative_volume_cm3_g: Array[F64], pub total_pore_volume_cm3_g: F64, pub mean_pore_diameter_nm: F64, pub total_pore_area_m2_g: F64,
+}
+
+/// Cylindrical BJH model. Correct the desorbed volume for thinning of films on larger pores.
+pub fn bjh_pore_distribution(iso: Isotherm, p_min: F64, p_max: F64, model: ThicknessModel) -> Result[BjhResult, String] {
+  let (p, q) = select(iso, p_min, p_max)?
+  let factor = iso.adsorbate.liquid_molar_vol_cm3_mol() / 1000.0
+  let n = p.len() - 1
+  let zero = (0..<n).map(fn(i: Int) { 0.0 }).collect()
+  let mut diam = zero
+  let mut volumes = zero
+  let mut dd = zero
+  let mut dl = zero
+  let mut area = 0.0
+  let mut weighted = 0.0
+  let mut prev_t = statistical_thickness_nm(p[n], model)?
+  let mut prev_r = kelvin_radius_nm(p[n], iso.adsorbate)? + prev_t
+  for j in 0..<n {
+    let i = n - 1 - j
+    let t = statistical_thickness_nm(p[i], model)?
+    let r = kelvin_radius_nm(p[i], iso.adsorbate)? + t
+    if prev_r <= r {
+      return Err("duplicate pressure in BJH interval")
+    }
+    let mean = 0.5 * (prev_r + r)
+    let film = 0.5 * (prev_t + t)
+    let thinning = 0.001 * (prev_t - t) * (area - film * weighted)
+    let ratio = mean / (mean - t)
+    let dv = ((q[i + 1] - q[i]) * factor - thinning).max(0.0) * ratio * ratio
+    let da = 2000.0 * dv / mean
+    area += da
+    weighted += da / mean
+    diam[i] = 2.0 * mean
+    volumes[i] = dv
+    dd[i] = dv / (2.0 * (prev_r - r))
+    dl[i] = dv * 10.0.ln() / (prev_r / r).ln()
+    prev_t = t
+    prev_r = r
+  }
+  let mut total = 0.0
+  for i in 0..<n {
+    total += volumes[i]
+    volumes[i] = total
+  }
+  let average = if area > 0.0 { 4000.0 * total / area } else { 0.0 }
+  Ok(BjhResult { pore_diameter_nm: diam, dv_dd_cm3_g_nm: dd, dv_dlogd_cm3_g: dl, cumulative_volume_cm3_g: volumes, total_pore_volume_cm3_g: total, mean_pore_diameter_nm: average, total_pore_area_m2_g: area })
+}
+
+pub const AVOGADRO: F64 = 6.02214076e23
+
+pub const GAS_CONSTANT: F64 = 8.31446261815324
