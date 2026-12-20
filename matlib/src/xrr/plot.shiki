@@ -1,0 +1,13 @@
+import plot as graph
+import xrr
+
+pub fn reflectivity(q: Array[F64], data: Array[F64]) -> Result[graph.Panel, String] {
+  let line = graph.line("Reflectivity", q.coordinates(), data.coordinates())
+  graph.auto_panel("qz (Å⁻¹)", "Reflectivity", [line], false, true)
+}
+
+pub fn profile(s: xrr.SldProfile) -> Result[graph.Panel, String] {
+  let real = graph.line("Real", s.z_angstrom.coordinates(), s.sld_real.coordinates())
+  let imag = graph.line("Imaginary", s.z_angstrom.coordinates(), s.sld_imag.coordinates())
+  graph.auto_panel("Depth (Å)", "SLD (10⁻⁶ Å⁻²)", [real, imag], false, false)
+}

@@ -1,3 +1,5 @@
+pub import std.signal.{Peak, find_peaks, savitzky_golay, PeakOptions, default_peak_options, find_peaks_with, SavitzkyGolayOptions, default_savgol_options, savitzky_golay_with}
+pub import std.dsp.{Biquad, Spectrum, WelchOptions, default_welch_options, butterworth_lowpass, butterworth_highpass, butterworth_bandpass, filter_iir, filtfilt, convolve, correlate, moving_average, median_filter, welch_psd, stft_magnitude, resample_linear}
 import banded
 
 pub struct Baseline {

@@ -1,9 +1,9 @@
 import lib as mat
 import std.math
 import std.constants
-import std.crystal as cif
-import std.eis as circuit
-import std.xps
+import crystal as cif
+import eis as circuit
+import xps
 import plot as graph
 import xrd.plot as diffraction
 import optics.plot as optical
@@ -139,4 +139,20 @@ import xafs.plot as absorption
   assert mat.bet([0.1, 0.2, 1.0], [0.5, 0.7, 1.0], 0.162).is_err()
   assert mat.tauc([1.0, 2.0, 3.0], [3.0, 1.0, 0.1], mat.Transition.Direct).is_err()
   assert mat.hollomon([-0.1, 0.1], [1.0, 1.5]).is_err()
+}
+
+@test fn circuit_fit() -> Result[Unit, String] {
+  let known = circuit.Circuit.Parallel(circuit.Circuit.R(Quantity[F64, Ohm](42.0)), circuit.Circuit.C(Quantity[F64, Farad](0.0001)))
+  let mut rows: Array[circuit.Row] = []
+  for f in [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0] {
+    let z = known.impedance(Quantity[F64, Hz](f))?
+    rows = rows.push(circuit.Row { frequency_hz: f, real_ohm: z.real().value(), imag_ohm: z.imag().value() })
+  }
+  let guess = circuit.Circuit.Parallel(circuit.Circuit.R(Quantity[F64, Ohm](20.0)), circuit.Circuit.C(Quantity[F64, Farad](0.0002)))
+  let fit = guess.fit(rows, circuit.Weighting.Modulus)?
+  assert fit.rms.value() < 1.0e-8
+  assert fit.iterations > 0
+  assert fit.residuals.len() == rows.len()
+  assert guess.fit(rows, circuit.Weighting.Coefficients([1.0])).is_err()
+  Ok(())
 }

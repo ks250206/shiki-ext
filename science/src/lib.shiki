@@ -2,3 +2,6 @@ pub import numeric.{compensated_sum, dot, rms}
 pub import fit.{Line, WeightedLine, line, weighted_line}
 pub import signal.{asls, Baseline, HalfHeight, snip, fwhm}
 pub import banded.{solve_pentadiagonal}
+
+/// Version of the Shiki package.
+pub fn version() -> String { "0.1.0" }

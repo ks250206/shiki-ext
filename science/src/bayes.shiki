@@ -1,0 +1,2 @@
+pub import std.gp.{KernelKind, Kernel, kernel, rbf, matern32, matern52, GpModel, fit, predict, predict_many, log_marginal_likelihood, Hyperparameters, optimize_hyperparameters, fit_tuned, expected_improvement, probability_of_improvement, upper_confidence_bound, Acquisition, BayesOptions, default_bayes_options, bayes_options, BayesResult, latin_hypercube, minimize}
+pub import std.stats.{McmcChain, McmcOptions, mcmc_options, metropolis_hastings, HmcOptions, hmc_options, hmc}

@@ -15,3 +15,6 @@ pub fn comparison(x_label: String, y_label: String, x: Array[F64], y: Array[F64]
   let bottom = curve(x_label, "Residual · " + y_label, "Residual", x, residuals)?
   Ok([top, bottom])
 }
+
+/// Version of the Shiki package.
+pub fn version() -> String { "0.1.0" }

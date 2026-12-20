@@ -1,0 +1,45 @@
+import thermo.plot as diagram
+import thermo
+
+@test fn stability() -> Result[Unit, String] {
+  let li = thermo.PhaseEntry.new("lithium", "Li", 0.0)?
+  let si = thermo.PhaseEntry.new("silicon", "Si", 0.0)?
+  let lisi = thermo.PhaseEntry.from_total_energy("silicide", "LiSi", -2.0)?
+  let meta = thermo.PhaseEntry.new("metastable", "Li3Si", -0.3)?
+  let pd = thermo.PhaseDiagram.build([li, si, lisi, meta])?
+  assert pd.stable_entries().len() == 3
+  assert pd.formation_energy(lisi)? == -1.0
+  assert diagram.binary_hull(pd).is_ok()
+  let v = thermo.compute_voltage_profile(pd, "Li", si.composition, None, 1)?
+  assert v.steps.len() == 2 && v.steps[0].voltage_v == 2.0
+  let result = pd.evaluate(meta, 1.0e-7, false)?
+  assert result.decomposition.len() == 2 && !result.is_stable
+  assert (result.e_above_hull_ev_atom - 0.2).abs() < 1.0e-10
+  assert pd.chemical_potentials("silicide")?.len() == 2
+  assert pd.grand_potential("Li", -1.0, 1.0e-7)?.stable_phases[0].name == "silicide"
+  assert thermo.PhaseDiagram.build([li, lisi]).is_err()
+  Ok(())
+}
+
+@test fn aqueous() -> Result[Unit, String] {
+  let metal = thermo.PourbaixSpecies.new("Fe", "Fe", true, 0, 0.0, 1.0, 0.0, 0.0, 0.0)?
+  let ion = thermo.PourbaixSpecies.new("ferrous", "Fe", false, 2, -0.88, 1.0, 0.0, 0.0, 0.0)?
+  let grid = thermo.compute_pourbaix_diagram([metal, ion], [0.0, 7.0], [-0.45, -0.43], 298.15)?
+  assert grid.dominant_index == [0, 0, 1, 1]
+  assert diagram.pourbaix(grid).is_ok()
+  assert (thermo.water_her_potential_v(7.0, 298.15) + 0.4141).abs() < 0.0001
+  let a = thermo.EllinghamLine.new("a", -200.0, -150.0, 400.0, 1500.0)?
+  let b = thermo.EllinghamLine.new("b", -100.0, -50.0, 400.0, 1500.0)?
+  assert thermo.ellingham_crossover_temp_k(a, b) == Some(1000.0)
+  Ok(())
+}
+
+@test fn binary_gap() -> Result[Unit, String] {
+  let m = thermo.RedlichKisterModel.regular(20000.0)?
+  let tc = thermo.regular_solution_critical_temp_k(20000.0)?
+  assert m.find_miscibility_gap(1.1 * tc)? == None
+  let gap = m.find_miscibility_gap(0.75 * tc)?.unwrap()
+  assert (gap.spinodal_x1 - 0.25).abs() < 1.0e-10 && (gap.spinodal_x2 - 0.75).abs() < 1.0e-10
+  assert gap.binodal_x1 < gap.spinodal_x1 && (gap.binodal_x1 + gap.binodal_x2 - 1.0).abs() < 1.0e-10
+  Ok(())
+}

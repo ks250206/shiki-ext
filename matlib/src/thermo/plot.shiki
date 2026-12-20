@@ -1,0 +1,43 @@
+import thermo
+import plot as graph
+
+/// Sampled stability regions and water stability limits, on a SHE scale.
+pub fn pourbaix(grid: thermo.PourbaixGrid) -> Result[graph.Panel, String] {
+  let ph = grid.ph_values
+  if grid.dominant_index.len() != ph.len() * grid.e_values.len() || ph.len() == 0 {
+    return Err("invalid Pourbaix grid")
+  }
+  let mut data: Array[graph.Series] = []
+  for i in 0..<grid.species.len() {
+    let mut x: Array[F64] = []
+    let mut y: Array[F64] = []
+    for j in 0..<grid.dominant_index.len() {
+      if grid.dominant_index[j] == i {
+        x = x.push(ph[j % ph.len()])
+        y = y.push(grid.e_values[j / ph.len()])
+      }
+    }
+    if x.len() > 0 { data = data.push(graph.scatter(grid.species[i].name, x.coordinates(), y.coordinates())) }
+  }
+  let her = ph.iter().map(fn(p: F64) { thermo.water_her_potential_v(p, grid.temperature_k) }).collect()
+  let oer = ph.iter().map(fn(p: F64) { thermo.water_oer_potential_v(p, grid.temperature_k) }).collect()
+  data = data.push(graph.line("HER", ph.coordinates(), her.coordinates()))
+  data = data.push(graph.line("OER", ph.coordinates(), oer.coordinates()))
+  graph.auto_panel("pH", "E vs SHE (V)", data, false, false)
+}
+
+pub fn binary_hull(pd: thermo.PhaseDiagram) -> Result[graph.Panel, String] {
+  if pd.elements.len() != 2 {
+    return Err("expected two elements")
+  }
+  let element = pd.elements[1]
+  let x = pd.entries.iter().map(fn(p: thermo.PhaseEntry) { p.composition.atomic_fraction(element) }).collect()
+  let mut y: Array[F64] = []
+  for p in pd.entries { y = y.push(pd.formation_energy(p)?) }
+  let order = pd.stable_indices.sort_by_key(fn(i: Int) { x[i] })
+  let hx = order.iter().map(fn(i: Int) { x[i] }).collect()
+  let hy = order.iter().map(fn(i: Int) { y[i] }).collect()
+  let samples = graph.scatter("Phases", x.coordinates(), y.coordinates())
+  let hull = graph.line("Hull", hx.coordinates(), hy.coordinates())
+  graph.auto_panel("Atomic fraction of " + element, "Formation energy (eV/atom)", [samples, hull], false, false)
+}

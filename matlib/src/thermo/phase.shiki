@@ -1,0 +1,273 @@
+import science.spatial
+import composition
+import std.optimize
+import std.linalg
+import std.constants
+import science
+
+pub struct PhaseEntry {
+  pub name: String,
+  pub composition: composition.Composition,
+  pub energy_per_atom_ev: F64,
+}
+impl PhaseEntry {
+  pub fn new(name: String, formula: String, energy_per_atom_ev: F64) -> Result[Self, String] {
+    if name.trim() == "" || !energy_per_atom_ev.is_finite() {
+      return Err("invalid phase name or energy")
+    }
+    Ok(PhaseEntry { name: name, composition: composition.Composition.parse(formula)?, energy_per_atom_ev: energy_per_atom_ev })
+  }
+  pub fn from_total_energy(name: String, formula: String, energy_ev: F64) -> Result[Self, String] {
+    let c = composition.Composition.parse(formula)?
+    PhaseEntry.new(name, formula, energy_ev / c.total_atoms())
+  }
+}
+
+pub struct DecompositionProduct { pub entry_name: String, pub formula: String, pub atomic_fraction: F64 }
+pub struct HullStability {
+  pub entry_name: String,
+  pub formula: String,
+  pub formation_energy_ev_atom: F64,
+  pub e_above_hull_ev_atom: F64,
+  pub distance_to_hull_ev_atom: F64,
+  pub is_stable: Bool,
+  pub decomposition: Array[DecompositionProduct],
+}
+pub struct GrandPotentialEntry {
+  pub name: String,
+  pub composition: composition.Composition,
+  pub grand_potential_ev_per_non_open: F64,
+  pub open_fraction_per_non_open: F64,
+}
+pub struct GrandPotentialResult {
+  pub open_element: String,
+  pub mu_open_ev: F64,
+  pub stable_phases: Array[GrandPotentialEntry],
+  pub entries: Array[GrandPotentialEntry],
+}
+
+pub struct PhaseDiagram {
+  pub elements: Array[String],
+  pub entries: Array[PhaseEntry],
+  pub element_refs: Array[F64],
+  pub stable_indices: Array[Int],
+  constraints: Array[Array[F64]],
+  energies: Array[F64],
+}
+fn fractions(c: composition.Composition, elements: Array[String]) -> Result[Array[F64], String] {
+  let x = elements.iter().map(fn(e: String) { c.atomic_fraction(e) }).collect()
+  if (science.compensated_sum(x)? - 1.0).abs() > 1.0e-10 {
+    return Err("phase contains an element outside this system")
+  }
+  Ok(x)
+}
+impl PhaseDiagram {
+  /// Use the lowest energy pure element as each reference. The LP variables
+  /// are atomic fractions of phases, constrained separately for every element.
+  pub fn build(entries: Array[PhaseEntry]) -> Result[Self, String] {
+    if entries.len() == 0 {
+      return Err("empty phase diagram")
+    }
+    let mut symbols: Array[String] = []
+    let mut energies: Array[F64] = []
+    for i in 0..<entries.len() {
+      let phase = entries[i]
+      for k in 0..<i {
+        if phase.name == entries[k].name {
+          return Err("duplicate phase name")
+        }
+      }
+      for symbol in phase.composition.elements {
+        if !symbols.contains(symbol) { symbols = symbols.push(symbol) }
+      }
+      energies = energies.push(phase.energy_per_atom_ev)
+    }
+    let mut eq: Array[Array[F64]] = []
+    let mut refs: Array[F64] = []
+    for symbol in symbols {
+      let mut row: Array[F64] = []
+      let mut found = false
+      let mut best = 0.0
+      for phase in entries {
+        let x = phase.composition.atomic_fraction(symbol)
+        row = row.push(x)
+        if x == 1.0 && (!found || phase.energy_per_atom_ev < best) {
+          best = phase.energy_per_atom_ev
+          found = true
+        }
+      }
+      if !found {
+        return Err("missing elemental reference for " + symbol)
+      }
+      eq = eq.push(row)
+      refs = refs.push(best)
+    }
+    let mut stable: Array[Int] = []
+    for i in 0..<entries.len() {
+      let x = fractions(entries[i].composition, symbols)?
+      let mix = optimize.simplex_eq(energies, [], [], eq, x)?
+      if energies[i] - mix.objective <= 1.0e-9 { stable = stable.push(i) }
+    }
+    Ok(PhaseDiagram { elements: symbols, entries: entries, element_refs: refs, stable_indices: stable, constraints: eq, energies: energies })
+  }
+  pub fn stable_entries(self: Self) -> Array[PhaseEntry] {
+    self.stable_indices.iter().map(fn(i: Int) { self.entries[i] }).collect()
+  }
+  pub fn formation_energy(self: Self, entry: PhaseEntry) -> Result[F64, String] {
+    Ok(entry.energy_per_atom_ev - science.dot(fractions(entry.composition, self.elements)?, self.element_refs)?)
+  }
+  pub fn evaluate(self: Self, entry: PhaseEntry, tol: F64, allow_negative: Bool) -> Result[HullStability, String] {
+    if !tol.is_finite() || tol < 0.0 {
+      return Err("invalid stability tolerance")
+    }
+    let x = fractions(entry.composition, self.elements)?
+    let mix = optimize.simplex_eq(self.energies, [], [], self.constraints, x)?
+    let d = entry.energy_per_atom_ev - mix.objective
+    let mut products: Array[DecompositionProduct] = []
+    for j in 0..<mix.x.len() {
+      if mix.x[j] > 1.0e-10 {
+        let p = self.entries[j]
+        products = products.push(DecompositionProduct { entry_name: p.name, formula: p.composition.hill_formula(), atomic_fraction: mix.x[j] })
+      }
+    }
+    Ok(HullStability { entry_name: entry.name, formula: entry.composition.hill_formula(), formation_energy_ev_atom: self.formation_energy(entry)?, e_above_hull_ev_atom: if allow_negative { d } else { d.max(0.0) }, distance_to_hull_ev_atom: d, is_stable: d <= tol, decomposition: products })
+  }
+  pub fn all_stabilities(self: Self, tol: F64) -> Result[Array[HullStability], String] {
+    let mut items: Array[HullStability] = []
+    for p in self.entries { items = items.push(self.evaluate(p, tol, false)?) }
+    Ok(items)
+  }
+  pub fn grand_potential(self: Self, open_element: String, mu: F64, tol: F64) -> Result[GrandPotentialResult, String] {
+    if !self.elements.contains(open_element) || self.elements.len() < 2 || !mu.is_finite() || !(tol >= 0.0 && tol.is_finite()) {
+      return Err("invalid open system")
+    }
+    let mut items: Array[GrandPotentialEntry] = []
+    let mut reduced: Array[PhaseEntry] = []
+    for entry in self.entries {
+      let x = entry.composition.atomic_fraction(open_element)
+      if x < 1.0 {
+        let g = (entry.energy_per_atom_ev - x * mu) / (1.0 - x)
+        let mut parts: Array[(String, F64)] = []
+        for e in entry.composition.elements {
+          if e != open_element { parts = parts.push((e, entry.composition.amount(e))) }
+        }
+        let closed = composition.Composition.from_amounts(parts)?
+        reduced = reduced.push(PhaseEntry { name: entry.name, composition: closed, energy_per_atom_ev: g })
+        items = items.push(GrandPotentialEntry { name: entry.name, composition: entry.composition, grand_potential_ev_per_non_open: g, open_fraction_per_non_open: x / (1.0 - x) })
+      }
+    }
+    let states = PhaseDiagram.build(reduced)?.all_stabilities(tol)?
+    let mut stable: Array[GrandPotentialEntry] = []
+    for i in 0..<states.len() {
+      if states[i].is_stable { stable = stable.push(items[i]) }
+    }
+    Ok(GrandPotentialResult { open_element: open_element, mu_open_ev: mu, stable_phases: stable, entries: items })
+  }
+  /// Enumerate independent supporting planes containing the selected phase.
+  /// Intended for small systems. Cost grows combinatorially with element count.
+  pub fn chemical_potentials(self: Self, name: String) -> Result[Array[Array[(String, F64)]], String] {
+    let mut target = -1
+    let mut others: Array[Int] = []
+    for i in self.stable_indices {
+      if self.entries[i].name == name { target = i } else { others = others.push(i) }
+    }
+    if target < 0 {
+      return Err("expected a stable phase")
+    }
+    let mut out: Array[Array[(String, F64)]] = []
+    let k = self.elements.len() - 1
+    let mut indices = (0..<k).map(fn(i: Int) { i }).collect()
+    while true {
+      let mut rows = [fractions(self.entries[target].composition, self.elements)?]
+      let mut rhs = [self.energies[target]]
+      for idx in indices {
+        let j = others[idx]
+        rows = rows.push(fractions(self.entries[j].composition, self.elements)?)
+        rhs = rhs.push(self.energies[j])
+      }
+      if let Ok(mu) = linalg.solve(linalg.from_rows(rows)?, rhs) {
+        let mut valid = true
+        for i in self.stable_indices {
+          if science.dot(mu, fractions(self.entries[i].composition, self.elements)?)? > self.energies[i] + 1.0e-8 { valid = false }
+        }
+        if valid {
+          let mut pairs: Array[(String, F64)] = []
+          for i in 0..<mu.len() { pairs = pairs.push((self.elements[i], mu[i])) }
+          if !out.contains(pairs) { out = out.push(pairs) }
+        }
+      }
+      let mut j = k - 1
+      while j >= 0 && indices[j] == others.len() - k + j { j -= 1 }
+      if j < 0 { break }
+      indices[j] = indices[j] + 1
+      for i in (j + 1)..<k { indices[i] = indices[i - 1] + 1 }
+    }
+    Ok(out)
+  }
+}
+
+pub struct VoltageStep {
+  pub voltage_v: F64, pub x_low: F64, pub x_high: F64, pub capacity_mah_g: F64,
+  pub phase_low: String, pub phase_high: String,
+}
+pub struct VoltageProfile {
+  pub working_ion: String, pub ion_charge: Int, pub host_formula: String,
+  pub steps: Array[VoltageStep], pub average_voltage_v: F64,
+  pub total_capacity_mah_g: F64, pub total_energy_wh_kg: F64,
+}
+
+/// Convex envelope along A_x Host. Specific capacity uses the mass of the
+/// most intercalated composition. Off-axis decomposition is not considered.
+pub fn compute_voltage_profile(pd: PhaseDiagram, ion: String, host: composition.Composition, reference_ev: Option[F64], charge: Int) -> Result[VoltageProfile, String] {
+  if host.contains(ion) || charge <= 0 {
+    return Err("invalid working ion or charge")
+  }
+  let mut reference = reference_ev
+  if reference == None {
+    for i in 0..<pd.elements.len() {
+      if pd.elements[i] == ion { reference = Some(pd.element_refs[i]) }
+    }
+  }
+  let mu = match reference { Some(v) => v, None => return Err("missing ion reference") }
+  if !mu.is_finite() {
+    return Err("invalid ion reference")
+  }
+  let mut x: Array[F64] = []
+  let mut energy: Array[F64] = []
+  let mut names: Array[String] = []
+  for entry in pd.entries {
+    let c = entry.composition
+    let n = c.total_atoms() - c.amount(ion)
+    if n <= 0.0 { continue }
+    let mut matches = true
+    for symbol in host.elements {
+      if (c.amount(symbol) / n - host.atomic_fraction(symbol)).abs() > 1.0e-8 { matches = false }
+    }
+    if matches {
+      let scale = host.total_atoms() / n
+      x = x.push(c.amount(ion) * scale)
+      energy = energy.push(entry.energy_per_atom_ev * c.total_atoms() * scale)
+      names = names.push(entry.name)
+    }
+  }
+  let hull = spatial.lower_hull(x, energy)?
+  if hull.len() < 2 {
+    return Err("need two distinct intercalation levels")
+  }
+  let mass = host.molar_mass_g_mol + x[hull[hull.len() - 1]] * composition.lookup_element_property(ion)?.atomic_weight
+  let factor = charge.to_f64() * constants.F().value() / (3.6 * mass)
+  let mut steps: Array[VoltageStep] = []
+  let mut capacity = 0.0
+  let mut total = 0.0
+  for j in 1..<hull.len() {
+    let a = hull[j - 1]
+    let b = hull[j]
+    let dx = x[b] - x[a]
+    let v = (mu - (energy[b] - energy[a]) / dx) / charge.to_f64()
+    let q = factor * dx
+    steps = steps.push(VoltageStep { voltage_v: v, x_low: x[a], x_high: x[b], capacity_mah_g: q, phase_low: names[a], phase_high: names[b] })
+    total = total + v * q
+    capacity = capacity + q
+  }
+  Ok(VoltageProfile { working_ion: ion, ion_charge: charge, host_formula: host.hill_formula(), steps: steps, average_voltage_v: total / capacity, total_capacity_mah_g: capacity, total_energy_wh_kg: total })
+}

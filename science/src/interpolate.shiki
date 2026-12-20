@@ -1,0 +1,2 @@
+pub import std.interp.{Pchip, pchip, Akima, akima, Grid2D, grid2d, Chebyshev, chebyshev_fit, Rbf2D, rbf_thin_plate}
+pub import std.numeric.{spline, interpolate}

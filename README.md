@@ -6,8 +6,8 @@
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
-| [science](docs/src/content/docs/guide/science.md) | 補償和・内積、帯行列、回帰、背景補正、半値幅 | 式標準のみ |
-| [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡など 18 分野 | science、分野別の図に plot |
+| [science](docs/src/content/docs/guide/science.md) | 数値計算、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
+| [matlib](docs/src/content/docs/guide/materials.md) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、多層膜、相図など | science、分野別の図に plot |
 | [plot](docs/src/content/docs/guide/plot.md) | 汎用の曲線と残差図、標準の SVG・対話表示・論文図 | 式標準のみ |
 
 ## 試す
@@ -45,7 +45,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 }
 ```
 
-`src/main.shiki` に保存して `shiki run` を実行すると `35.9 nm` と表示します。式 0.6.0 では依存先の標準型とアプリ側の標準型の識別子が異なる場合があります。回路や測定データは `matlib.eis.Circuit`、`matlib.xps.Spectrum`、`science.fit.new` など各モジュールから再公開した API で作ります。
+`src/main.shiki` に保存して `shiki run` を実行すると `35.9 nm` と表示します。材料固有の型は `matlib` で定義しています。結晶は `matlib.crystal.Structure`、XPS は `matlib.xps.Spectrum`、回路は `matlib.eis.Circuit` を使ってください。[標準ライブラリからの移行](DESIGN.md#材料モデルの移行) に import の変更例があります。
+
+MoonBit 版の API 移植は進行中です。[移植一覧](PORTING.md) で分野ごとの対応先と未対応項目を確認できます。
 
 ## 開発と検証
 

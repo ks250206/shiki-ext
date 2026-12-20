@@ -1,0 +1,130 @@
+"""Index public MoonBit declarations against Shiki's typed package docs.
+
+Run with the two reference checkouts next to shiki-ext at the commits in DESIGN.md.
+The index tracks destinations. Signature and numerical parity require separate tests.
+"""
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+
+root = Path(__file__).resolve().parents[1]
+repos = {"science": "moonScienceCore", "matlib": "moonMatlib"}
+# Shiki idioms and deliberate module moves. Use qualified destinations when
+# the implementation belongs to another module.
+moves = {
+    "numeric": "neumaier_sum=compensated_sum",
+    "vector": "Vector.from_fixed=Vector.new Vector.axpy_in_place=Vector.axpy Vector.scale_in_place=Vector.scale Vector.set_in_place=Vector.with_set Vector.unsafe_get=Vector.get",
+    "graph": "Graph.add_edge=add_edge Graph.new=directed ShortestPathResult.reconstruct_path=reconstruct_path",
+    "linalg": "lstsq=least_squares eigh=jacobi_eigen eig_values=eigvals solve_vector=solve solve_symmetric_pentadiagonal=science.banded.solve_pentadiagonal solve_tridiagonal=science.sparse.tridiagonal_solve",
+    "matrix": "Matrix.new=from_flat Matrix.from_fixed=from_flat Matrix.from_rows=from_rows Matrix.identity=identity Matrix.diag=diagonal Matrix.zeros=zeros",
+    "signal": "baseline_als=asls baseline_snip=snip butter_lowpass=butterworth_lowpass butter_highpass=butterworth_highpass butter_bandpass=butterworth_bandpass median_filter1d=median_filter savgol_filter=savitzky_golay welch=welch_psd",
+    "special": "betainc=regularized_incomplete_beta gammainc=regularized_incomplete_gamma_p",
+    "stats": "adjust_pvalues_bh=benjamini_hochberg adjust_pvalues_holm=holm chi2_test=chi2_gof kde_1d=kde logsumexp=log_sum_exp mae_score=mae r2_score=r2 rmse_score=rmse std_dev=std spearman_r=spearman pearson_r=pearson student_t_cdf=t_cdf",
+    "bayes": "bayesian_optimize=minimize",
+    "roots": "brentq=brent poly_fit=fit poly_roots=complex_roots",
+    "random": "Rng.new=rng Rng.shuffle=next_shuffle",
+    "optimize": "l_bfgs_b=lbfgsb",
+    "ode": "rk45_events=rk45_solve",
+    "interpolate": "interp1d_linear=interpolate",
+    "crystal": "parse_cif=from_cif parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SpaceGroup.from_hm=space_group SpaceGroup.from_number=space_group SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
+    "xrd": "scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
+    "xrr": "two_theta_to_qz=qz",
+    "optics": "fit_tauc_bandgap=tauc ev_to_wavelength_nm=science.units.ev_to_wavelength_nm",
+    "thermal": "kissinger_analysis=kissinger",
+    "sorption": "fit_bet=bet",
+    "electrochem": "fit_tafel=tafel",
+    "mechanics": "fit_hollomon=hollomon",
+    "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum",
+    "plot": "render_binary_hull_svg=matlib.thermo.plot.binary_hull render_pourbaix_svg=matlib.thermo.plot.pourbaix render_eis_nyquist_svg=matlib.eis.plot.nyquist render_tafel_svg=matlib.electrochem.plot.tafel render_tauc_svg=matlib.optics.plot.tauc render_williamson_hall_svg=matlib.xrd.plot.williamson_hall render_xrr_svg=matlib.xrr.plot.reflectivity plot_xps_svg=matlib.xps.plot.plot_fit",
+}
+# Methods inherited through standard types, language operations, and fields.
+members = {
+    "complex": "Complex=builtin.Complex Complex.new=builtin.Complex Complex.norm=builtin.Complex.abs Complex.arg=builtin.Complex.arg Complex.is_finite=builtin.Complex.is_finite Complex.conj=builtin.Complex.conj",
+    "vector": "Vector.copy=assignment",
+    "matrix": "Matrix.copy=assignment",
+    "composition": "Composition.elements=matlib.composition.Composition.elements Composition.atomic_fractions=matlib.composition.Composition.atomic_fractions",
+    "xrr": "Layer.new=matlib.xrr.Layer.try_from",
+}
+for module, owner, entries in [
+    ("matrix", "Matrix", "add cols:col_count rows:row_count frobenius_norm get get_col:col get_row:row is_square mat_mul:matmul mat_vec:mul_vec mul_vector:mul_vec raw_data:to_flat scale sub to_rows trace transpose unsafe_get:get"),
+    ("random", "Rng", "bernoulli:next_bernoulli exponential:next_exponential int_range:next_range next_u64 normal:next_normal normal_array:fill_normal poisson:next_poisson uniform:next_f64 uniform_array:fill_uniform"),
+    ("roots", "Polynomial", "poly_add:add poly_deriv:deriv poly_eval:eval poly_integ:integrate poly_div:divmod poly_mul:mul"),
+]:
+    for entry in entries.split():
+        old, new = (entry.split(":") + [entry])[:2]
+        prefix = "" if module == "roots" else owner + "."
+        key = prefix + old
+        members[module] = members.get(module, "") + f" {key}=science.{module}.{owner}.{new}"
+for dist, cls in [("normal","Normal"),("lognormal","LogNormal"),("beta","Beta"),("gamma","Gamma"),("chi2","Chi2"),("binomial","Binomial"),("poisson","Poisson"),("f","FDist")]:
+    for method in ("pdf", "pmf", "cdf", "ppf"):
+        if (method == "pmf" and cls not in ("Binomial","Poisson")) or (method == "pdf" and cls in ("Binomial","Poisson")):
+            continue
+        members["stats"] = members.get("stats","") + f" {dist}_{method}=science.stats.{cls}.{method}"
+def pairs(table, module):
+    return dict(pair.split("=") for pair in table.get(module, "").split())
+
+index = {}
+for pkg in (*repos, "plot"):
+    api = json.loads(subprocess.check_output(["shiki","doc",pkg,"--format","json"],cwd=root))
+    for kind in ("constants","types","functions","reexports"):
+        for item in api[kind]:
+            dest = pkg+"."+item["name"].removeprefix("lib.")
+            index[dest] = "std" if item.get("from","").startswith("std.") else "shiki"
+
+def lookup(pkg, module, original):
+    name = original.replace("::",".")
+    if name in pairs(members,module):
+        return "idiom", pairs(members,module)[name]
+    target = pairs(moves,module).get(name,name)
+    if module == "complex":
+        target = target.removeprefix("Complex.")
+    if module == "units":
+        target = target.replace("Quantity","DynamicQuantity")
+    if not target.startswith(("science.","matlib.","plot.")):
+        target = ".".join(filter(None,(pkg,module,target)))
+    if module == "thermo" and target not in index:
+        for sub in ("phase","aqueous","solution"):
+            nested = target.replace("thermo.",f"thermo.{sub}.")
+            if nested in index:
+                target = nested
+                break
+    return (index[target],target) if target in index else ("open","")
+
+decl = re.compile(r"^pub(?:\(all\))? (fn|struct|enum|suberror|const|let)(?:\[.*?\])? ([\w:]+)",re.M)
+rows = ["source\tkind\tsymbol\tstatus\tdestination"]
+summary = []
+total = Counter()
+for pkg, repo in repos.items():
+    folder = root.parent/repo
+    for path in [folder/"pkg.generated.mbti", *sorted(folder.glob("*/pkg.generated.mbti"))]:
+        module = "" if path.parent == folder else path.parent.name
+        counts = Counter()
+        for kind, symbol in decl.findall(path.read_text()):
+            state, dest = lookup(pkg,module,symbol)
+            source = "/".join(filter(None,(repo,module)))
+            rows.append("\t".join([source,kind,symbol,state,dest or "-"]))
+            if kind == "fn":
+                counts[state] += 1
+        total.update(counts)
+        summary.append(f"| {source} | {counts.total()} | {counts['shiki']} | {counts['std']} | {counts['idiom']} | {counts['open']} |")
+(root/"api-map.tsv").write_text("\n".join(rows)+"\n")
+(root/"PORTING.md").write_text(f"""# MoonBit 版からの API 移植状況
+
+[全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の `pkg.generated.mbti` を基にしています。公開関数・メソッド {total.total():,} 件のうち {total['open']:,} 件に対応先がありません。型・定数・公開値は TSV に併記し、下表の件数からは除いています。
+
+- `shiki` は式で実装した同名 API または移植先候補です。
+- `std` は拡張パッケージから再公開した標準の機能です。
+- `idiom` は組み込み演算、値の代入、フィールド、標準型のメソッドなどへの読み替えです。
+- `open` は未移植または対応未確認です。
+
+この表は名前と用途から移植先を探す索引です。引数、戻り値、精度や全オプションの互換性は保証しません。例として描画は分野の `plot` モジュールでパネルを作り、`plot.svg` に渡します。関数の宣言は [science](docs/src/content/docs/reference/science.md)・[matlib](docs/src/content/docs/reference/matlib.md)・[plot](docs/src/content/docs/reference/plot.md) を参照してください。
+
+| 参照元 | 関数計 | shiki | std | idiom | open |
+| --- | ---: | ---: | ---: | ---: | ---: |
+{chr(10).join(summary)}
+| 計 | {total.total()} | {total['shiki']} | {total['std']} | {total['idiom']} | {total['open']} |
+
+更新時は参照版の `moonScienceCore` と `moonMatlib` をこのリポジトリの隣に置き、`python3 scripts/port_status.py` を実行します。
+""")

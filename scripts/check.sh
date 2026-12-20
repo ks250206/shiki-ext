@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" science/src matlib/src plot/src examples/src; then
+  echo "Material models must be implemented by matlib" >&2
+  exit 1
+fi
 for package in science plot matlib examples; do
   shiki fmt --check "$package"
   shiki check "$package"

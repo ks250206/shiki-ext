@@ -42,3 +42,23 @@ fn main() -> Result[Unit, String] effects { Console } {
 Linear interpolation gives 1.333 in x units. Both crossings are required. SNIP uses decreasing half-windows without a log transform. For smoother backgrounds try `asls(y, 1000.0, 0.01, 20)`. Increasing λ penalizes second differences more strongly. Unstable weights at the iteration limit return an error.
 
 Use `std.math.linspace`, `std.numeric`, `std.linalg` and `std.stats` for grids, integration, dense systems and statistics. [Science](../../reference/science/) adds compensated arithmetic, banded systems, weighted regression and signal processing.
+
+## Integration and transforms
+
+Use `science.integrate.simpson(y, x)` for irregular samples. For a callable integrand try Gauss–Legendre quadrature as below for x² on [−1, 1]. The spherical weights of `integrate_sphere_lebedev` sum to 4π.
+
+`science.fft` uses Shiki’s `Complex[F64]`. Updates in `science.vector` return new values. Use `Quantity` for static units and `science.units.DynamicQuantity` for dimensions determined at runtime.
+
+```shiki
+import science.integrate
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let area = integrate.gauss_legendre(fn(x: F64) { x * x }, -1.0, 1.0, 4)?
+  println(area.to_fixed(6).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+0.666667
+```

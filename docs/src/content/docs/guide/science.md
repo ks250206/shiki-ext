@@ -46,3 +46,23 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 標準ライブラリとの分担
 
 等間隔の軸には `std.math.linspace`、積分には `std.numeric`、密行列には `std.linalg`、一般の回帰と検定には `std.stats` を使います。[science の API](../../reference/science/) は補償和、重み付き回帰、帯行列と信号処理を補います。通常の直線回帰は `std.stats.linregress` を使い、相関係数を定義できない定数応答と 2 点は別に処理します。
+
+## 数値積分と変換
+
+`science.integrate.simpson(y, x)` は不等間隔の測定点にも使えます。関数を直接評価できる場合は Gauss–Legendre 求積が使えます。次の例では区間 [−1, 1] で x² を積分します。球面上では `integrate_sphere_lebedev` の重みの総和は 4π です。
+
+`science.fft` は式の `Complex[F64]` を使います。`science.vector` の更新操作は新しい値を返します。`science.units` では既知の次元には `Quantity`、実行時に次元を決める場合には `DynamicQuantity` を使います。
+
+```shiki
+import science.integrate
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let area = integrate.gauss_legendre(fn(x: F64) { x * x }, -1.0, 1.0, 4)?
+  println(area.to_fixed(6).unwrap_or("?"))
+  Ok(())
+}
+```
+
+```text
+0.666667
+```

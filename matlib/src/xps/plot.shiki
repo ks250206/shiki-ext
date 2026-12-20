@@ -1,4 +1,4 @@
-import std.xps
+import xps
 import plot as graph
 
 /// Reverse the binding energy axis regardless of acquisition order.
@@ -17,4 +17,54 @@ pub fn spectrum(s: xps.Spectrum) -> Result[graph.Panel, String] {
   let x = graph.Axis { label: "Binding energy (eV)", low: high, high: low, intervals: 5 }
   let y = graph.Axis { label: "Counts", low: bottom - margin, high: top + margin, intervals: 4 }
   graph.panel(x, y, [graph.line(s.label, s.energy.coordinates(), s.counts.coordinates())])
+}
+
+fn thin(xs: Array[F64], stride: Int) -> Array[F64] {
+  (0..<((xs.len() + stride - 1) / stride)).map(fn(i: Int) { xs[i * stride] }).collect()
+}
+
+fn bounds(series: Array[Array[F64]]) -> (F64, F64) {
+  let mut lo = series[0][0]
+  let mut hi = lo
+  for ys in series {
+    for y in ys {
+      lo = lo.min(y)
+      hi = hi.max(y)
+    }
+  }
+  let pad = if hi > lo { 0.05 * (hi - lo) } else { 1.0 }
+  (lo - pad, hi + pad)
+}
+
+// SVG of the fit: counts, background, each line on top of the background and
+// the envelope above, residuals below, binding energy decreasing to the
+// right. Up to 8 line curves are drawn; long spectra are thinned to 1024
+// points.
+pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String] {
+  let n = result.energy.len()
+  if n < 2 {
+    return Err("fit has fewer than 2 points")
+  }
+  let stride = (n + 1023) / 1024
+  let x = thin(result.energy, stride)
+  let unit = "eV"
+  let mut series = [graph.scatter("counts", (unit, x), ("", thin(result.counts, stride))), graph.line("background", (unit, x), ("", thin(result.background, stride)))]
+  let mut shown = [thin(result.counts, stride)]
+  let base = result.background
+  for k in 0..<result.curves.len().min(8) {
+    let curve = result.curves[k]
+    let lifted = (0..<n).map(fn(i: Int) { curve[i] + base[i] }).collect()
+    series = series.push(graph.line("line " + (k + 1).to_string(), (unit, x), ("", thin(lifted, stride))))
+  }
+  series = series.push(graph.line("envelope", (unit, x), ("", thin(result.envelope, stride))))
+  shown = shown.push(thin(result.envelope, stride))
+  shown = shown.push(thin(result.background, stride))
+  let left = result.energy[0].max(result.energy[n - 1])
+  let right = result.energy[0].min(result.energy[n - 1])
+  let (ylo, yhi) = bounds(shown)
+  let top = graph.panel(graph.Axis { label: "Binding energy", low: left, high: right, intervals: 5 }, graph.Axis { label: "Counts", low: ylo, high: yhi, intervals: 4 }, series)?
+  let rest = thin(result.residuals, stride)
+  let (rlo, rhi) = bounds([rest, [0.0]])
+  let bottom = graph.panel(graph.Axis { label: "Binding energy", low: left, high: right, intervals: 5 }, graph.Axis { label: "Residual", low: rlo, high: rhi, intervals: 2 }, [graph.line("residual", (unit, x), ("", rest))])?
+  graph.svg(s.label, [top, bottom])
 }

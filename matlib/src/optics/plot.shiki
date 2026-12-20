@@ -6,6 +6,8 @@ pub fn tauc(result: optics.Tauc) -> Result[Array[graph.Panel], String] {
   let label = match result.transition {
     optics.Transition.Direct => "(αE)²",
     optics.Transition.Indirect => "√(αE)",
+    optics.Transition.DirectForbidden => "(αE)^(2/3)",
+    optics.Transition.IndirectForbidden => "(αE)^(1/3)",
   }
   let f = result.fit
   graph.comparison("Photon energy (eV)", label, f.x, f.y, f.predicted)

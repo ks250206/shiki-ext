@@ -1,6 +1,6 @@
 import plot as graph
 import xrd
-import std.crystal
+import crystal
 
 /// Plot the fitted data and signed residuals in the regression coordinates.
 pub fn williamson_hall(result: xrd.WilliamsonHall) -> Result[Array[graph.Panel], String] {

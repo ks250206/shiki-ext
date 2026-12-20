@@ -15,3 +15,6 @@ pub import sem.{otsu}
 pub import xafs.{Edge, edge}
 pub import xrr.{qz, fresnel}
 pub import discovery.{pareto}
+
+/// Version of the Shiki package.
+pub fn version() -> String { "0.1.0" }

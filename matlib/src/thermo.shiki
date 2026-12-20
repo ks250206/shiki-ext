@@ -1,3 +1,6 @@
+pub import thermo.solution.{RedlichKisterModel, MiscibilityGap, regular_solution_critical_temp_k, ideal_mixing_gibbs_j_mol}
+pub import thermo.phase.{VoltageStep, VoltageProfile, compute_voltage_profile, PhaseEntry, PhaseDiagram, DecompositionProduct, HullStability, GrandPotentialEntry, GrandPotentialResult}
+pub import thermo.aqueous.{EllinghamLine, ellingham_crossover_temp_k, water_her_potential_v, water_oer_potential_v, PourbaixSpecies, PourbaixGrid, dominant_pourbaix_species, compute_pourbaix_diagram}
 import std.constants
 import std.math
 

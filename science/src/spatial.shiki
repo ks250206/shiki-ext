@@ -1,0 +1,36 @@
+pub import std.geometry.{convex_hull, spatial_grid3d, SpatialGrid3D, nearest_point}
+
+/// Original indices of the lower convex envelope of y(x), in increasing x.
+/// For coincident abscissae keep the lowest ordinate.
+pub fn lower_hull(x: Array[F64], y: Array[F64]) -> Result[Array[Int], String] {
+  if x.len() != y.len() {
+    return Err("length mismatch")
+  }
+  for i in 0..<x.len() {
+    if !(x[i].is_finite() && y[i].is_finite()) {
+      return Err("non-finite point")
+    }
+  }
+  let order = (0..<x.len()).map(fn(i: Int) { i }).collect().sort_by_key(fn(i: Int) { x[i] })
+  let mut stack = order
+  let mut n = 0
+  for i in order {
+    if n > 0 && x[i] == x[stack[n - 1]] {
+      if y[i] >= y[stack[n - 1]] { continue }
+      n -= 1
+    }
+    while n >= 2 {
+      let a = stack[n - 2]
+      let b = stack[n - 1]
+      let cross = (x[b] - x[a]) * (y[i] - y[a]) - (y[b] - y[a]) * (x[i] - x[a])
+      if !cross.is_finite() {
+        return Err("orientation overflow")
+      }
+      if cross > 0.0 { break }
+      n -= 1
+    }
+    stack[n] = i
+    n += 1
+  }
+  Ok(stack.slice(0, n).unwrap_or([]))
+}

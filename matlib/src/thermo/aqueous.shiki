@@ -1,0 +1,108 @@
+import std.constants
+import std.math
+
+pub struct EllinghamLine {
+  pub reaction: String,
+  pub delta_h_kj_mol_o2: F64,
+  pub delta_s_j_mol_o2_k: F64,
+  pub t_min_k: F64,
+  pub t_max_k: F64,
+}
+impl EllinghamLine {
+  pub fn new(reaction: String, h: F64, s: F64, low: F64, high: F64) -> Result[Self, String] {
+    if reaction.trim() == "" || !h.is_finite() || !s.is_finite() || !(low > 0.0 && low < high && high.is_finite()) {
+      return Err("invalid reaction or temperature interval")
+    }
+    Ok(EllinghamLine { reaction: reaction, delta_h_kj_mol_o2: h, delta_s_j_mol_o2_k: s, t_min_k: low, t_max_k: high })
+  }
+  pub fn delta_g_kj(self: Self, t: F64) -> F64 {
+    self.delta_h_kj_mol_o2 - t * self.delta_s_j_mol_o2_k / 1000.0
+  }
+  pub fn eq_log10_po2(self: Self, t: F64) -> Result[F64, String] {
+    if !t.is_finite() || t <= 0.0 {
+      return Err("expected positive temperature in K")
+    }
+    Ok(1000.0 * self.delta_g_kj(t) / (constants.R().value() * t * math.ln10()))
+  }
+}
+pub fn ellingham_crossover_temp_k(a: EllinghamLine, b: EllinghamLine) -> Option[F64] {
+  let ds = a.delta_s_j_mol_o2_k - b.delta_s_j_mol_o2_k
+  if ds == 0.0 {
+    return None
+  }
+  let t = 1000.0 * (a.delta_h_kj_mol_o2 - b.delta_h_kj_mol_o2) / ds
+  if a.t_min_k <= t && t <= a.t_max_k && b.t_min_k <= t && t <= b.t_max_k { Some(t) } else { None }
+}
+
+fn nernst(t: F64) -> F64 { constants.R().value() * t * math.ln10() / constants.F().value() }
+pub fn water_her_potential_v(ph: F64, temp_k: F64) -> F64 { -nernst(temp_k) * ph }
+pub fn water_oer_potential_v(ph: F64, temp_k: F64) -> F64 {
+  1.229 - 0.000846 * (temp_k - 298.15) + water_her_potential_v(ph, temp_k)
+}
+
+pub struct PourbaixSpecies {
+  pub name: String,
+  pub formula: String,
+  pub is_solid: Bool,
+  pub charge: Int,
+  pub g0_ev: F64,
+  pub n_metal: F64,
+  pub n_o: F64,
+  pub n_h: F64,
+  pub log10_conc: F64,
+}
+impl PourbaixSpecies {
+  pub fn new(name: String, formula: String, solid: Bool, charge: Int, g0_ev: F64, metal: F64, oxygen: F64, hydrogen: F64, log10_conc: F64) -> Result[Self, String] {
+    if name.trim() == "" || formula.trim() == "" || !(metal > 0.0 && oxygen >= 0.0 && hydrogen >= 0.0) || !(metal + oxygen + hydrogen).is_finite() || !g0_ev.is_finite() || !log10_conc.is_finite() {
+      return Err("invalid Pourbaix species")
+    }
+    Ok(PourbaixSpecies { name: name, formula: formula, is_solid: solid, charge: charge, g0_ev: g0_ev, n_metal: metal, n_o: oxygen, n_h: hydrogen, log10_conc: log10_conc })
+  }
+  /// eV per metal atom, referenced to liquid water and the standard hydrogen electrode.
+  pub fn grand_potential_ev(self: Self, ph: F64, e_she_v: F64, temp_k: F64) -> F64 {
+    let h = 2.0 * self.n_o - self.n_h
+    let conc = if self.is_solid { 0.0 } else { self.log10_conc }
+    (self.g0_ev + 2.4583 * self.n_o + nernst(temp_k) * (conc - h * ph) - (h + self.charge.to_f64()) * e_she_v) / self.n_metal
+  }
+}
+
+pub fn dominant_pourbaix_species(species: Array[PourbaixSpecies], ph: F64, e_she_v: F64, temp_k: F64) -> Result[(Int, F64), String] {
+  if species.len() == 0 || !(temp_k > 0.0 && temp_k.is_finite() && ph.is_finite() && e_she_v.is_finite()) {
+    return Err("expected species and finite conditions at positive temperature")
+  }
+  let mut best = 0
+  let mut energy = 0.0
+  for i in 0..<species.len() {
+    let g = species[i].grand_potential_ev(ph, e_she_v, temp_k)
+    if !g.is_finite() {
+      return Err("non-finite potential")
+    }
+    if i == 0 || g < energy {
+      best = i
+      energy = g
+    }
+  }
+  Ok((best, energy))
+}
+
+/// Row-major grid indexed by potential first, then pH.
+pub struct PourbaixGrid {
+  pub ph_values: Array[F64],
+  pub e_values: Array[F64],
+  pub species: Array[PourbaixSpecies],
+  pub dominant_index: Array[Int],
+  pub temperature_k: F64,
+}
+pub fn compute_pourbaix_diagram(species: Array[PourbaixSpecies], ph: Array[F64], e_she_v: Array[F64], temp_k: F64) -> Result[PourbaixGrid, String] {
+  if ph.len() == 0 || e_she_v.len() == 0 {
+    return Err("empty grid")
+  }
+  let mut indices: Array[Int] = []
+  for e in e_she_v {
+    for x in ph {
+      let (i, _) = dominant_pourbaix_species(species, x, e, temp_k)?
+      indices = indices.push(i)
+    }
+  }
+  Ok(PourbaixGrid { ph_values: ph, e_values: e_she_v, species: species, dominant_index: indices, temperature_k: temp_k })
+}

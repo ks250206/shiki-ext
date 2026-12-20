@@ -1,0 +1,1167 @@
+// Element tables from moonMatlib 0aaf477 (MIT), crystal/element.mbt and
+// composition/element_data.mbt. IUPAC standard weights. Representative
+// mass numbers for elements without a standard weight.
+pub struct Element {
+  pub z: Int,
+  pub symbol: String,
+  pub atomic_weight: F64,
+}
+
+impl Element {
+  pub fn from_z(z: Int) -> Result[Self, String] {
+    let table = [
+      ("H", 1.008),
+      ("He", 4.002602),
+      ("Li", 6.94),
+      ("Be", 9.0121831),
+      ("B", 10.81),
+      ("C", 12.011),
+      ("N", 14.007),
+      ("O", 15.999),
+      ("F", 18.998403163),
+      ("Ne", 20.1797),
+      ("Na", 22.98976928),
+      ("Mg", 24.305),
+      ("Al", 26.9815385),
+      ("Si", 28.085),
+      ("P", 30.973761998),
+      ("S", 32.06),
+      ("Cl", 35.45),
+      ("Ar", 39.948),
+      ("K", 39.0983),
+      ("Ca", 40.078),
+      ("Sc", 44.955908),
+      ("Ti", 47.867),
+      ("V", 50.9415),
+      ("Cr", 51.9961),
+      ("Mn", 54.938044),
+      ("Fe", 55.845),
+      ("Co", 58.933194),
+      ("Ni", 58.6934),
+      ("Cu", 63.546),
+      ("Zn", 65.38),
+      ("Ga", 69.723),
+      ("Ge", 72.63),
+      ("As", 74.921595),
+      ("Se", 78.971),
+      ("Br", 79.904),
+      ("Kr", 83.798),
+      ("Rb", 85.4678),
+      ("Sr", 87.62),
+      ("Y", 88.90584),
+      ("Zr", 91.224),
+      ("Nb", 92.90637),
+      ("Mo", 95.95),
+      ("Tc", 98.0),
+      ("Ru", 101.07),
+      ("Rh", 102.9055),
+      ("Pd", 106.42),
+      ("Ag", 107.8682),
+      ("Cd", 112.414),
+      ("In", 114.818),
+      ("Sn", 118.71),
+      ("Sb", 121.76),
+      ("Te", 127.6),
+      ("I", 126.90447),
+      ("Xe", 131.293),
+      ("Cs", 132.90545196),
+      ("Ba", 137.327),
+      ("La", 138.90547),
+      ("Ce", 140.116),
+      ("Pr", 140.90766),
+      ("Nd", 144.242),
+      ("Pm", 145.0),
+      ("Sm", 150.36),
+      ("Eu", 151.964),
+      ("Gd", 157.25),
+      ("Tb", 158.92535),
+      ("Dy", 162.5),
+      ("Ho", 164.93033),
+      ("Er", 167.259),
+      ("Tm", 168.93422),
+      ("Yb", 173.045),
+      ("Lu", 174.9668),
+      ("Hf", 178.49),
+      ("Ta", 180.94788),
+      ("W", 183.84),
+      ("Re", 186.207),
+      ("Os", 190.23),
+      ("Ir", 192.217),
+      ("Pt", 195.084),
+      ("Au", 196.966569),
+      ("Hg", 200.592),
+      ("Tl", 204.38),
+      ("Pb", 207.2),
+      ("Bi", 208.9804),
+      ("Po", 209.0),
+      ("At", 210.0),
+      ("Rn", 222.0),
+      ("Fr", 223.0),
+      ("Ra", 226.0),
+      ("Ac", 227.0),
+      ("Th", 232.0377),
+      ("Pa", 231.03588),
+      ("U", 238.02891),
+      ("Np", 237.0),
+      ("Pu", 244.0),
+      ("Am", 243.0),
+      ("Cm", 247.0),
+      ("Bk", 247.0),
+      ("Cf", 251.0),
+      ("Es", 252.0),
+      ("Fm", 257.0),
+      ("Md", 258.0),
+      ("No", 259.0),
+      ("Lr", 266.0),
+      ("Rf", 267.0),
+      ("Db", 268.0),
+      ("Sg", 269.0),
+      ("Bh", 270.0),
+      ("Hs", 277.0),
+      ("Mt", 278.0),
+      ("Ds", 281.0),
+      ("Rg", 282.0),
+      ("Cn", 285.0),
+      ("Nh", 286.0),
+      ("Fl", 289.0),
+      ("Mc", 290.0),
+      ("Lv", 293.0),
+      ("Ts", 294.0),
+      ("Og", 294.0),
+    ]
+    if z <= 0 || z > table.len() {
+      return Err("expected atomic number 1..118")
+    }
+    let (name, mass) = table[z - 1]
+    Ok(Element { z: z, symbol: name, atomic_weight: mass })
+  }
+
+  pub fn from_symbol(symbol: String) -> Result[Self, String] {
+    let key = symbol.trim().to_upper()
+    if key == "D" || key == "T" {
+      let weight = if key == "D" { 2.0141 } else { 3.0160 }
+      return Ok(Element { z: 1, symbol: "H", atomic_weight: weight })
+    }
+    let z = match key {
+      "H" => 1,
+      "HE" => 2,
+      "LI" => 3,
+      "BE" => 4,
+      "B" => 5,
+      "C" => 6,
+      "N" => 7,
+      "O" => 8,
+      "F" => 9,
+      "NE" => 10,
+      "NA" => 11,
+      "MG" => 12,
+      "AL" => 13,
+      "SI" => 14,
+      "P" => 15,
+      "S" => 16,
+      "CL" => 17,
+      "AR" => 18,
+      "K" => 19,
+      "CA" => 20,
+      "SC" => 21,
+      "TI" => 22,
+      "V" => 23,
+      "CR" => 24,
+      "MN" => 25,
+      "FE" => 26,
+      "CO" => 27,
+      "NI" => 28,
+      "CU" => 29,
+      "ZN" => 30,
+      "GA" => 31,
+      "GE" => 32,
+      "AS" => 33,
+      "SE" => 34,
+      "BR" => 35,
+      "KR" => 36,
+      "RB" => 37,
+      "SR" => 38,
+      "Y" => 39,
+      "ZR" => 40,
+      "NB" => 41,
+      "MO" => 42,
+      "TC" => 43,
+      "RU" => 44,
+      "RH" => 45,
+      "PD" => 46,
+      "AG" => 47,
+      "CD" => 48,
+      "IN" => 49,
+      "SN" => 50,
+      "SB" => 51,
+      "TE" => 52,
+      "I" => 53,
+      "XE" => 54,
+      "CS" => 55,
+      "BA" => 56,
+      "LA" => 57,
+      "CE" => 58,
+      "PR" => 59,
+      "ND" => 60,
+      "PM" => 61,
+      "SM" => 62,
+      "EU" => 63,
+      "GD" => 64,
+      "TB" => 65,
+      "DY" => 66,
+      "HO" => 67,
+      "ER" => 68,
+      "TM" => 69,
+      "YB" => 70,
+      "LU" => 71,
+      "HF" => 72,
+      "TA" => 73,
+      "W" => 74,
+      "RE" => 75,
+      "OS" => 76,
+      "IR" => 77,
+      "PT" => 78,
+      "AU" => 79,
+      "HG" => 80,
+      "TL" => 81,
+      "PB" => 82,
+      "BI" => 83,
+      "PO" => 84,
+      "AT" => 85,
+      "RN" => 86,
+      "FR" => 87,
+      "RA" => 88,
+      "AC" => 89,
+      "TH" => 90,
+      "PA" => 91,
+      "U" => 92,
+      "NP" => 93,
+      "PU" => 94,
+      "AM" => 95,
+      "CM" => 96,
+      "BK" => 97,
+      "CF" => 98,
+      "ES" => 99,
+      "FM" => 100,
+      "MD" => 101,
+      "NO" => 102,
+      "LR" => 103,
+      "RF" => 104,
+      "DB" => 105,
+      "SG" => 106,
+      "BH" => 107,
+      "HS" => 108,
+      "MT" => 109,
+      "DS" => 110,
+      "RG" => 111,
+      "CN" => 112,
+      "NH" => 113,
+      "FL" => 114,
+      "MC" => 115,
+      "LV" => 116,
+      "TS" => 117,
+      "OG" => 118,
+      _ => 0,
+    }
+    if z == 0 {
+      return Err("unknown element " + symbol)
+    }
+    Element.from_z(z)
+  }
+}
+
+// Rich elemental property metadata for elements Z = 1..103 (H through Lr).
+//
+// Sources:
+// - Atomic weights: IUPAC standard atomic weights (2021)
+// - Covalent radii: Cordero et al. (Dalton Trans. 2008, 2832–2838) / Pyykko & Atsumi (2009)
+// - Metallic radii: Goldschmidt CN12 / Miracle & Senkov (Acta Mater. 122, 2017, 448–511)
+// - Electronegativity: Pauling scale
+// - Valence electrons: Guo et al. (2011) s+p+d VEC convention for alloys & inorganic solids
+// - Mendeleev number: Pettifor (1984) chemical scale (1..103)
+// - First ionization energies: NIST Atomic Spectra Database
+// - Melting points: CRC Handbook of Chemistry and Physics
+// - 6-coordinate ionic radii: Shannon (Acta Cryst. A32, 1976, 751–767)
+pub struct ElementProperty {
+  pub z: Int,
+  pub symbol: String,
+  pub atomic_weight: F64,
+  pub covalent_radius_angstrom: F64,
+  pub metallic_radius_angstrom: Option[F64],
+  pub pauling_electronegativity: Option[F64],
+  pub valence_electrons: Int,
+  pub group: Int,
+  pub period: Int,
+  pub mendeleev_number: Int,
+  pub melting_point_k: Option[F64],
+  pub first_ionization_ev: Option[F64],
+  pub common_oxidation_states: Array[Int],
+  pub ionic_radius_6coord_angstrom: Option[F64],
+}
+
+fn record(z: Int, symbol: String, atomic_weight: F64, covalent_radius_angstrom: F64, metallic_radius_angstrom: Option[F64], pauling_electronegativity: Option[F64], valence_electrons: Int, group: Int, period: Int, mendeleev_number: Int, melting_point_k: Option[F64], first_ionization_ev: Option[F64], common_oxidation_states: Array[Int], ionic_radius_6coord_angstrom: Option[F64]) -> ElementProperty {
+  ElementProperty {
+    z: z,
+    symbol: symbol,
+    atomic_weight: atomic_weight,
+    covalent_radius_angstrom: covalent_radius_angstrom,
+    metallic_radius_angstrom: metallic_radius_angstrom,
+    pauling_electronegativity: pauling_electronegativity,
+    valence_electrons: valence_electrons,
+    group: group,
+    period: period,
+    mendeleev_number: mendeleev_number,
+    melting_point_k: melting_point_k,
+    first_ionization_ev: first_ionization_ev,
+    common_oxidation_states: common_oxidation_states,
+    ionic_radius_6coord_angstrom: ionic_radius_6coord_angstrom,
+  }
+}
+
+pub fn lookup_element_property(symbol: String) -> Result[ElementProperty, String] {
+  lookup_element_property_by_z(Element.from_symbol(symbol)?.z)
+}
+
+pub fn lookup_element_property_by_z(z: Int) -> Result[ElementProperty, String] {
+  match z {
+    1 => Ok(record(1, "H", 1.008, 0.31, None, Some(2.20), 1, 1, 1, 103, Some(13.99), Some(13.5984), [1, -1], None)),
+    2 => Ok(record(2, "He", 4.002602, 0.28, None, None, 2, 18, 1, 1, None, Some(24.5874), [], None)),
+    3 => Ok(record(3, "Li", 6.94, 1.28, Some(1.520), Some(0.98), 1, 1, 2, 12, Some(453.65), Some(5.3917), [1], Some(0.76))),
+    4 => Ok(record(4, "Be", 9.0121831, 0.96, Some(1.128), Some(1.57), 2, 2, 2, 77, Some(1560.0), Some(9.3227), [2], Some(0.45))),
+    5 => Ok(record(5, "B", 10.81, 0.84, None, Some(2.04), 3, 13, 2, 86, Some(2349.0), Some(8.2980), [3], Some(0.27))),
+    6 => Ok(record(6, "C", 12.011, 0.76, None, Some(2.55), 4, 14, 2, 95, Some(3823.0), Some(11.2603), [4, -4, 2], Some(0.16))),
+    7 => Ok(record(7, "N", 14.007, 0.71, None, Some(3.04), 5, 15, 2, 100, Some(63.15), Some(14.5341), [-3, 5, 3], Some(0.16))),
+    8 => Ok(record(8, "O", 15.999, 0.66, None, Some(3.44), 6, 16, 2, 101, Some(54.36), Some(13.6181), [-2], Some(1.40))),
+    9 => Ok(record(9, "F", 18.998403163, 0.57, None, Some(3.98), 7, 17, 2, 102, Some(53.48), Some(17.4228), [-1], Some(1.33))),
+    10 => Ok(record(10, "Ne", 20.1797, 0.58, None, None, 8, 18, 2, 2, Some(24.56), Some(21.5645), [], None)),
+    11 => Ok(record(11, "Na", 22.98976928, 1.66, Some(1.858), Some(0.93), 1, 1, 3, 11, Some(370.94), Some(5.1391), [1], Some(1.02))),
+    12 => Ok(record(12, "Mg", 24.305, 1.41, Some(1.602), Some(1.31), 2, 2, 3, 73, Some(923.0), Some(7.6462), [2], Some(0.72))),
+    13 => Ok(record(13, "Al", 26.9815385, 1.21, Some(1.432), Some(1.61), 3, 13, 3, 80, Some(933.47), Some(5.9858), [3], Some(0.535))),
+    14 => Ok(record(14, "Si", 28.085, 1.11, None, Some(1.90), 4, 14, 3, 85, Some(1687.0), Some(8.1517), [4, -4], Some(0.40))),
+    15 => Ok(record(15, "P", 30.973761998, 1.07, None, Some(2.19), 5, 15, 3, 90, Some(317.3), Some(10.4867), [5, 3, -3], Some(0.38))),
+    16 => Ok(record(16, "S", 32.06, 1.05, None, Some(2.58), 6, 16, 3, 94, Some(388.36), Some(10.3600), [-2, 6, 4], Some(1.84))),
+    17 => Ok(record(17, "Cl", 35.45, 1.02, None, Some(3.16), 7, 17, 3, 99, Some(171.6), Some(12.9676), [-1, 1, 5, 7], Some(1.81))),
+    18 => Ok(record(18, "Ar", 39.948, 1.06, None, None, 8, 18, 3, 3, Some(83.81), Some(15.7596), [], None)),
+    19 => Ok(record(19, "K", 39.0983, 2.03, Some(2.272), Some(0.82), 1, 1, 4, 10, Some(336.7), Some(4.3407), [1], Some(1.38))),
+    20 => Ok(record(20, "Ca", 40.078, 1.76, Some(1.974), Some(1.00), 2, 2, 4, 16, Some(1115.0), Some(6.1132), [2], Some(1.00))),
+    21 => Ok(record(21, "Sc", 44.955908, 1.70, Some(1.641), Some(1.36), 3, 3, 4, 20, Some(1814.0), Some(6.5615), [3], Some(0.745))),
+    22 => Ok(record(22, "Ti", 47.867, 1.60, Some(1.462), Some(1.54), 4, 4, 4, 51, Some(1941.0), Some(6.8281), [4, 3], Some(0.605))),
+    23 => Ok(record(23, "V", 50.9415, 1.53, Some(1.316), Some(1.63), 5, 5, 4, 54, Some(2183.0), Some(6.7462), [5, 4, 3, 2], Some(0.54))),
+    24 => Ok(record(24, "Cr", 51.9961, 1.39, Some(1.249), Some(1.66), 6, 6, 4, 57, Some(2180.0), Some(6.7665), [3, 6, 2], Some(0.615))),
+    25 => Ok(record(25, "Mn", 54.938044, 1.39, Some(1.350), Some(1.55), 7, 7, 4, 60, Some(1519.0), Some(7.4340), [2, 4, 3, 7], Some(0.83))),
+    26 => Ok(record(26, "Fe", 55.845, 1.32, Some(1.241), Some(1.83), 8, 8, 4, 61, Some(1811.0), Some(7.9024), [3, 2], Some(0.645))),
+    27 => Ok(record(27, "Co", 58.933194, 1.26, Some(1.251), Some(1.88), 9, 9, 4, 64, Some(1768.0), Some(7.8810), [2, 3], Some(0.745))),
+    28 => Ok(record(28, "Ni", 58.6934, 1.24, Some(1.246), Some(1.91), 10, 10, 4, 67, Some(1728.0), Some(7.6398), [2, 3], Some(0.69))),
+    29 => Ok(record(29, "Cu", 63.546, 1.32, Some(1.278), Some(1.90), 11, 11, 4, 72, Some(1357.77), Some(7.7264), [2, 1], Some(0.73))),
+    30 => Ok(record(30, "Zn", 65.38, 1.22, Some(1.335), Some(1.65), 12, 12, 4, 76, Some(692.68), Some(9.3942), [2], Some(0.74))),
+    31 => Ok(record(31, "Ga", 69.723, 1.22, Some(1.353), Some(1.81), 3, 13, 4, 81, Some(302.91), Some(5.9993), [3], Some(0.62))),
+    32 => Ok(record(32, "Ge", 72.63, 1.20, None, Some(2.01), 4, 14, 4, 84, Some(1211.4), Some(7.8994), [4, 2], Some(0.53))),
+    33 => Ok(record(33, "As", 74.921595, 1.19, None, Some(2.18), 5, 15, 4, 89, Some(1090.0), Some(9.7886), [3, 5, -3], Some(0.58))),
+    34 => Ok(record(34, "Se", 78.971, 1.20, None, Some(2.55), 6, 16, 4, 93, Some(494.0), Some(9.7524), [-2, 4, 6], Some(1.98))),
+    35 => Ok(record(35, "Br", 79.904, 1.20, None, Some(2.96), 7, 17, 4, 98, Some(265.8), Some(11.8138), [-1, 1, 5], Some(1.96))),
+    36 => Ok(record(36, "Kr", 83.798, 1.16, None, Some(3.00), 8, 18, 4, 4, Some(115.78), Some(13.9996), [], None)),
+    37 => Ok(record(37, "Rb", 85.4678, 2.20, Some(2.475), Some(0.82), 1, 1, 5, 9, Some(312.45), Some(4.1771), [1], Some(1.52))),
+    38 => Ok(record(38, "Sr", 87.62, 1.95, Some(2.151), Some(0.95), 2, 2, 5, 15, Some(1050.0), Some(5.6949), [2], Some(1.18))),
+    39 => Ok(record(39, "Y", 88.90584, 1.90, Some(1.801), Some(1.22), 3, 3, 5, 19, Some(1799.0), Some(6.2173), [3], Some(0.90))),
+    40 => Ok(record(40, "Zr", 91.224, 1.75, Some(1.603), Some(1.33), 4, 4, 5, 49, Some(2128.0), Some(6.6339), [4], Some(0.72))),
+    41 => Ok(record(41, "Nb", 92.90637, 1.64, Some(1.429), Some(1.60), 5, 5, 5, 52, Some(2750.0), Some(6.7589), [5, 4, 3], Some(0.64))),
+    42 => Ok(record(42, "Mo", 95.95, 1.54, Some(1.363), Some(2.16), 6, 6, 5, 55, Some(2896.0), Some(7.0924), [6, 4, 5], Some(0.59))),
+    43 => Ok(record(43, "Tc", 98.0, 1.47, Some(1.360), Some(1.90), 7, 7, 5, 58, Some(2430.0), Some(7.28), [4, 7], Some(0.645))),
+    44 => Ok(record(44, "Ru", 101.07, 1.46, Some(1.339), Some(2.20), 8, 8, 5, 63, Some(2607.0), Some(7.3605), [3, 4], Some(0.68))),
+    45 => Ok(record(45, "Rh", 102.9055, 1.42, Some(1.345), Some(2.28), 9, 9, 5, 66, Some(2237.0), Some(7.4589), [3, 4], Some(0.665))),
+    46 => Ok(record(46, "Pd", 106.42, 1.39, Some(1.376), Some(2.20), 10, 10, 5, 69, Some(1828.05), Some(8.3369), [2, 4], Some(0.86))),
+    47 => Ok(record(47, "Ag", 107.8682, 1.45, Some(1.445), Some(1.93), 11, 11, 5, 71, Some(1234.93), Some(7.5762), [1], Some(1.15))),
+    48 => Ok(record(48, "Cd", 112.414, 1.44, Some(1.508), Some(1.69), 12, 12, 5, 75, Some(594.22), Some(8.9938), [2], Some(0.95))),
+    49 => Ok(record(49, "In", 114.818, 1.42, Some(1.626), Some(1.78), 3, 13, 5, 79, Some(429.75), Some(5.7864), [3], Some(0.80))),
+    50 => Ok(record(50, "Sn", 118.71, 1.39, Some(1.545), Some(1.96), 4, 14, 5, 83, Some(505.08), Some(7.3439), [4, 2], Some(0.69))),
+    51 => Ok(record(51, "Sb", 121.76, 1.39, None, Some(2.05), 5, 15, 5, 88, Some(903.78), Some(8.6084), [3, 5, -3], Some(0.76))),
+    52 => Ok(record(52, "Te", 127.6, 1.38, None, Some(2.10), 6, 16, 5, 92, Some(722.66), Some(9.0096), [-2, 4, 6], Some(2.21))),
+    53 => Ok(record(53, "I", 126.90447, 1.39, None, Some(2.66), 7, 17, 5, 97, Some(386.85), Some(10.4513), [-1, 5, 7], Some(2.20))),
+    54 => Ok(record(54, "Xe", 131.293, 1.40, None, Some(2.60), 8, 18, 5, 5, Some(161.4), Some(12.1298), [], None)),
+    55 => Ok(record(55, "Cs", 132.90545196, 2.44, Some(2.655), Some(0.79), 1, 1, 6, 8, Some(301.7), Some(3.8939), [1], Some(1.67))),
+    56 => Ok(record(56, "Ba", 137.327, 2.15, Some(2.215), Some(0.89), 2, 2, 6, 14, Some(1000.0), Some(5.2117), [2], Some(1.35))),
+    57 => Ok(record(57, "La", 138.90547, 2.07, Some(1.877), Some(1.10), 3, 3, 6, 33, Some(1193.0), Some(5.5769), [3], Some(1.032))),
+    58 => Ok(record(58, "Ce", 140.116, 2.04, Some(1.825), Some(1.12), 3, 3, 6, 32, Some(1068.0), Some(5.5387), [3, 4], Some(1.01))),
+    59 => Ok(record(59, "Pr", 140.90766, 2.03, Some(1.828), Some(1.13), 3, 3, 6, 31, Some(1208.0), Some(5.473), [3, 4], Some(0.99))),
+    60 => Ok(record(60, "Nd", 144.242, 2.01, Some(1.821), Some(1.14), 3, 3, 6, 30, Some(1297.0), Some(5.5250), [3], Some(0.983))),
+    61 => Ok(record(61, "Pm", 145.0, 1.99, Some(1.810), Some(1.13), 3, 3, 6, 29, Some(1315.0), Some(5.582), [3], Some(0.97))),
+    62 => Ok(record(62, "Sm", 150.36, 1.98, Some(1.802), Some(1.17), 3, 3, 6, 28, Some(1345.0), Some(5.6437), [3, 2], Some(0.958))),
+    63 => Ok(record(63, "Eu", 151.964, 1.98, Some(2.042), Some(1.20), 3, 3, 6, 18, Some(1099.0), Some(5.6704), [3, 2], Some(0.947))),
+    64 => Ok(record(64, "Gd", 157.25, 1.96, Some(1.802), Some(1.20), 3, 3, 6, 27, Some(1585.0), Some(6.1498), [3], Some(0.938))),
+    65 => Ok(record(65, "Tb", 158.92535, 1.94, Some(1.782), Some(1.10), 3, 3, 6, 26, Some(1629.0), Some(5.8638), [3, 4], Some(0.923))),
+    66 => Ok(record(66, "Dy", 162.5, 1.92, Some(1.773), Some(1.22), 3, 3, 6, 25, Some(1680.0), Some(5.9389), [3], Some(0.912))),
+    67 => Ok(record(67, "Ho", 164.93033, 1.92, Some(1.766), Some(1.23), 3, 3, 6, 24, Some(1734.0), Some(6.0215), [3], Some(0.901))),
+    68 => Ok(record(68, "Er", 167.259, 1.89, Some(1.757), Some(1.24), 3, 3, 6, 23, Some(1802.0), Some(6.1077), [3], Some(0.89))),
+    69 => Ok(record(69, "Tm", 168.93422, 1.90, Some(1.746), Some(1.25), 3, 3, 6, 22, Some(1818.0), Some(6.1843), [3], Some(0.88))),
+    70 => Ok(record(70, "Yb", 173.045, 1.87, Some(1.940), Some(1.10), 3, 3, 6, 17, Some(1097.0), Some(6.2542), [3, 2], Some(0.868))),
+    71 => Ok(record(71, "Lu", 174.9668, 1.87, Some(1.734), Some(1.27), 3, 3, 6, 21, Some(1925.0), Some(5.4259), [3], Some(0.861))),
+    72 => Ok(record(72, "Hf", 178.49, 1.75, Some(1.578), Some(1.30), 4, 4, 6, 50, Some(2506.0), Some(6.8251), [4], Some(0.71))),
+    73 => Ok(record(73, "Ta", 180.94788, 1.70, Some(1.430), Some(1.50), 5, 5, 6, 53, Some(3290.0), Some(7.5496), [5], Some(0.64))),
+    74 => Ok(record(74, "W", 183.84, 1.62, Some(1.367), Some(2.36), 6, 6, 6, 56, Some(3695.0), Some(7.8640), [6, 4], Some(0.60))),
+    75 => Ok(record(75, "Re", 186.207, 1.51, Some(1.375), Some(1.90), 7, 7, 6, 59, Some(3459.0), Some(7.8335), [4, 7, 6], Some(0.63))),
+    76 => Ok(record(76, "Os", 190.23, 1.44, Some(1.353), Some(2.20), 8, 8, 6, 62, Some(3306.0), Some(8.4382), [4, 3], Some(0.63))),
+    77 => Ok(record(77, "Ir", 192.217, 1.41, Some(1.357), Some(2.20), 9, 9, 6, 65, Some(2719.0), Some(8.9670), [3, 4], Some(0.68))),
+    78 => Ok(record(78, "Pt", 195.084, 1.36, Some(1.387), Some(2.28), 10, 10, 6, 68, Some(2041.4), Some(8.9588), [2, 4], Some(0.80))),
+    79 => Ok(record(79, "Au", 196.966569, 1.36, Some(1.442), Some(2.54), 11, 11, 6, 70, Some(1337.33), Some(9.2255), [3, 1], Some(0.85))),
+    80 => Ok(record(80, "Hg", 200.592, 1.32, Some(1.512), Some(2.00), 12, 12, 6, 74, Some(234.32), Some(10.4375), [2, 1], Some(1.02))),
+    81 => Ok(record(81, "Tl", 204.38, 1.45, Some(1.716), Some(1.62), 3, 13, 6, 78, Some(577.0), Some(6.1082), [1, 3], Some(1.50))),
+    82 => Ok(record(82, "Pb", 207.2, 1.46, Some(1.750), Some(2.33), 4, 14, 6, 82, Some(600.61), Some(7.4167), [2, 4], Some(1.19))),
+    83 => Ok(record(83, "Bi", 208.9804, 1.48, Some(1.547), Some(2.02), 5, 15, 6, 87, Some(544.7), Some(7.2855), [3, 5], Some(1.03))),
+    84 => Ok(record(84, "Po", 209.0, 1.40, Some(1.673), Some(2.00), 6, 16, 6, 91, Some(527.0), Some(8.414), [4, 2], Some(0.94))),
+    85 => Ok(record(85, "At", 210.0, 1.50, None, Some(2.20), 7, 17, 6, 96, Some(575.0), Some(9.3175), [-1, 1], None)),
+    86 => Ok(record(86, "Rn", 222.0, 1.50, None, Some(2.20), 8, 18, 6, 6, Some(202.0), Some(10.7485), [], None)),
+    87 => Ok(record(87, "Fr", 223.0, 2.60, Some(2.700), Some(0.70), 1, 1, 7, 7, Some(300.0), Some(4.0727), [1], Some(1.80))),
+    88 => Ok(record(88, "Ra", 226.0, 2.21, Some(2.280), Some(0.90), 2, 2, 7, 13, Some(973.0), Some(5.2784), [2], Some(1.48))),
+    89 => Ok(record(89, "Ac", 227.0, 2.15, Some(1.878), Some(1.10), 3, 3, 7, 34, Some(1323.0), Some(5.3802), [3], Some(1.12))),
+    90 => Ok(record(90, "Th", 232.0377, 2.06, Some(1.798), Some(1.30), 3, 3, 7, 35, Some(2023.0), Some(6.3067), [4], Some(0.94))),
+    91 => Ok(record(91, "Pa", 231.03588, 2.00, Some(1.630), Some(1.50), 3, 3, 7, 36, Some(1841.0), Some(5.89), [5, 4], Some(0.78))),
+    92 => Ok(record(92, "U", 238.02891, 1.96, Some(1.542), Some(1.38), 3, 3, 7, 37, Some(1405.3), Some(6.1941), [6, 4, 5], Some(0.73))),
+    93 => Ok(record(93, "Np", 237.0, 1.90, Some(1.550), Some(1.36), 3, 3, 7, 38, Some(917.0), Some(6.2657), [5, 4, 3], Some(0.75))),
+    94 => Ok(record(94, "Pu", 244.0, 1.87, Some(1.592), Some(1.28), 3, 3, 7, 39, Some(912.5), Some(6.0260), [4, 3], Some(0.86))),
+    95 => Ok(record(95, "Am", 243.0, 1.80, Some(1.730), Some(1.30), 3, 3, 7, 40, Some(1449.0), Some(5.9738), [3, 4], Some(0.975))),
+    96 => Ok(record(96, "Cm", 247.0, 1.69, Some(1.743), Some(1.30), 3, 3, 7, 41, Some(1613.0), Some(5.9914), [3], Some(0.97))),
+    97 => Ok(record(97, "Bk", 247.0, 1.68, Some(1.704), Some(1.30), 3, 3, 7, 42, Some(1259.0), Some(6.1979), [3, 4], Some(0.96))),
+    98 => Ok(record(98, "Cf", 251.0, 1.68, Some(1.694), Some(1.30), 3, 3, 7, 43, Some(1173.0), Some(6.2817), [3], Some(0.95))),
+    99 => Ok(record(99, "Es", 252.0, 1.65, Some(1.860), Some(1.30), 3, 3, 7, 44, Some(1133.0), Some(6.3676), [3], None)),
+    100 => Ok(record(100, "Fm", 257.0, 1.67, None, Some(1.30), 3, 3, 7, 45, Some(1800.0), Some(6.50), [3], None)),
+    101 => Ok(record(101, "Md", 258.0, 1.73, None, Some(1.30), 3, 3, 7, 46, Some(1100.0), Some(6.58), [3, 2], None)),
+    102 => Ok(record(102, "No", 259.0, 1.76, None, Some(1.30), 3, 3, 7, 47, Some(1100.0), Some(6.65), [2, 3], None)),
+    103 => Ok(record(103, "Lr", 266.0, 1.61, None, Some(1.30), 3, 3, 7, 48, Some(1900.0), Some(4.96), [3], None)),
+    _ => Err("elemental properties available for Z = 1..103"),
+  }
+}
+
+/// Effective ionic radius in Å, for the specified valence and coordination.
+pub fn shannon_ionic_radius(symbol: String, charge: Int, coordination: Int) -> Option[F64] {
+  let el = match Element.from_symbol(symbol) {
+    Ok(v) => v,
+    Err(_) => return None,
+  }
+  if el.symbol == "Li" && charge == 1 && coordination == 4 {
+    return Some(0.59)
+  }
+  if el.symbol == "Li" && charge == 1 && coordination == 6 {
+    return Some(0.76)
+  }
+  if el.symbol == "Li" && charge == 1 && coordination == 8 {
+    return Some(0.92)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 4 {
+    return Some(0.99)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 5 {
+    return Some(1.00)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 6 {
+    return Some(1.02)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 7 {
+    return Some(1.12)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 8 {
+    return Some(1.18)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 9 {
+    return Some(1.24)
+  }
+  if el.symbol == "Na" && charge == 1 && coordination == 12 {
+    return Some(1.39)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 4 {
+    return Some(1.37)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 6 {
+    return Some(1.38)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 7 {
+    return Some(1.46)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 8 {
+    return Some(1.51)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 9 {
+    return Some(1.55)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 10 {
+    return Some(1.59)
+  }
+  if el.symbol == "K" && charge == 1 && coordination == 12 {
+    return Some(1.64)
+  }
+  if el.symbol == "Rb" && charge == 1 && coordination == 6 {
+    return Some(1.52)
+  }
+  if el.symbol == "Rb" && charge == 1 && coordination == 7 {
+    return Some(1.56)
+  }
+  if el.symbol == "Rb" && charge == 1 && coordination == 8 {
+    return Some(1.61)
+  }
+  if el.symbol == "Rb" && charge == 1 && coordination == 9 {
+    return Some(1.63)
+  }
+  if el.symbol == "Rb" && charge == 1 && coordination == 10 {
+    return Some(1.66)
+  }
+  if el.symbol == "Rb" && charge == 1 && coordination == 12 {
+    return Some(1.72)
+  }
+  if el.symbol == "Cs" && charge == 1 && coordination == 6 {
+    return Some(1.67)
+  }
+  if el.symbol == "Cs" && charge == 1 && coordination == 8 {
+    return Some(1.74)
+  }
+  if el.symbol == "Cs" && charge == 1 && coordination == 9 {
+    return Some(1.78)
+  }
+  if el.symbol == "Cs" && charge == 1 && coordination == 10 {
+    return Some(1.81)
+  }
+  if el.symbol == "Cs" && charge == 1 && coordination == 12 {
+    return Some(1.88)
+  }
+  if el.symbol == "Mg" && charge == 2 && coordination == 4 {
+    return Some(0.57)
+  }
+  if el.symbol == "Mg" && charge == 2 && coordination == 5 {
+    return Some(0.66)
+  }
+  if el.symbol == "Mg" && charge == 2 && coordination == 6 {
+    return Some(0.72)
+  }
+  if el.symbol == "Mg" && charge == 2 && coordination == 8 {
+    return Some(0.89)
+  }
+  if el.symbol == "Ca" && charge == 2 && coordination == 6 {
+    return Some(1.00)
+  }
+  if el.symbol == "Ca" && charge == 2 && coordination == 7 {
+    return Some(1.06)
+  }
+  if el.symbol == "Ca" && charge == 2 && coordination == 8 {
+    return Some(1.12)
+  }
+  if el.symbol == "Ca" && charge == 2 && coordination == 9 {
+    return Some(1.18)
+  }
+  if el.symbol == "Ca" && charge == 2 && coordination == 10 {
+    return Some(1.23)
+  }
+  if el.symbol == "Ca" && charge == 2 && coordination == 12 {
+    return Some(1.34)
+  }
+  if el.symbol == "Sr" && charge == 2 && coordination == 6 {
+    return Some(1.18)
+  }
+  if el.symbol == "Sr" && charge == 2 && coordination == 7 {
+    return Some(1.21)
+  }
+  if el.symbol == "Sr" && charge == 2 && coordination == 8 {
+    return Some(1.26)
+  }
+  if el.symbol == "Sr" && charge == 2 && coordination == 9 {
+    return Some(1.31)
+  }
+  if el.symbol == "Sr" && charge == 2 && coordination == 10 {
+    return Some(1.36)
+  }
+  if el.symbol == "Sr" && charge == 2 && coordination == 12 {
+    return Some(1.44)
+  }
+  if el.symbol == "Ba" && charge == 2 && coordination == 6 {
+    return Some(1.35)
+  }
+  if el.symbol == "Ba" && charge == 2 && coordination == 7 {
+    return Some(1.38)
+  }
+  if el.symbol == "Ba" && charge == 2 && coordination == 8 {
+    return Some(1.42)
+  }
+  if el.symbol == "Ba" && charge == 2 && coordination == 9 {
+    return Some(1.47)
+  }
+  if el.symbol == "Ba" && charge == 2 && coordination == 10 {
+    return Some(1.52)
+  }
+  if el.symbol == "Ba" && charge == 2 && coordination == 12 {
+    return Some(1.61)
+  }
+  if el.symbol == "Sc" && charge == 3 && coordination == 6 {
+    return Some(0.745)
+  }
+  if el.symbol == "Sc" && charge == 3 && coordination == 8 {
+    return Some(0.870)
+  }
+  if el.symbol == "Y" && charge == 3 && coordination == 6 {
+    return Some(0.90)
+  }
+  if el.symbol == "Y" && charge == 3 && coordination == 7 {
+    return Some(0.96)
+  }
+  if el.symbol == "Y" && charge == 3 && coordination == 8 {
+    return Some(1.019)
+  }
+  if el.symbol == "Y" && charge == 3 && coordination == 9 {
+    return Some(1.075)
+  }
+  if el.symbol == "La" && charge == 3 && coordination == 6 {
+    return Some(1.032)
+  }
+  if el.symbol == "La" && charge == 3 && coordination == 7 {
+    return Some(1.10)
+  }
+  if el.symbol == "La" && charge == 3 && coordination == 8 {
+    return Some(1.16)
+  }
+  if el.symbol == "La" && charge == 3 && coordination == 9 {
+    return Some(1.216)
+  }
+  if el.symbol == "La" && charge == 3 && coordination == 10 {
+    return Some(1.27)
+  }
+  if el.symbol == "La" && charge == 3 && coordination == 12 {
+    return Some(1.36)
+  }
+  if el.symbol == "Ce" && charge == 3 && coordination == 6 {
+    return Some(1.01)
+  }
+  if el.symbol == "Ce" && charge == 3 && coordination == 7 {
+    return Some(1.07)
+  }
+  if el.symbol == "Ce" && charge == 3 && coordination == 8 {
+    return Some(1.143)
+  }
+  if el.symbol == "Ce" && charge == 3 && coordination == 9 {
+    return Some(1.196)
+  }
+  if el.symbol == "Ce" && charge == 3 && coordination == 10 {
+    return Some(1.25)
+  }
+  if el.symbol == "Ce" && charge == 3 && coordination == 12 {
+    return Some(1.34)
+  }
+  if el.symbol == "Ce" && charge == 4 && coordination == 6 {
+    return Some(0.87)
+  }
+  if el.symbol == "Ce" && charge == 4 && coordination == 8 {
+    return Some(0.97)
+  }
+  if el.symbol == "Ce" && charge == 4 && coordination == 10 {
+    return Some(1.07)
+  }
+  if el.symbol == "Ce" && charge == 4 && coordination == 12 {
+    return Some(1.14)
+  }
+  if el.symbol == "Pr" && charge == 3 && coordination == 6 {
+    return Some(0.99)
+  }
+  if el.symbol == "Pr" && charge == 3 && coordination == 8 {
+    return Some(1.126)
+  }
+  if el.symbol == "Pr" && charge == 3 && coordination == 9 {
+    return Some(1.179)
+  }
+  if el.symbol == "Nd" && charge == 3 && coordination == 6 {
+    return Some(0.983)
+  }
+  if el.symbol == "Nd" && charge == 3 && coordination == 8 {
+    return Some(1.109)
+  }
+  if el.symbol == "Nd" && charge == 3 && coordination == 9 {
+    return Some(1.163)
+  }
+  if el.symbol == "Nd" && charge == 3 && coordination == 12 {
+    return Some(1.27)
+  }
+  if el.symbol == "Sm" && charge == 3 && coordination == 6 {
+    return Some(0.958)
+  }
+  if el.symbol == "Sm" && charge == 3 && coordination == 7 {
+    return Some(1.02)
+  }
+  if el.symbol == "Sm" && charge == 3 && coordination == 8 {
+    return Some(1.079)
+  }
+  if el.symbol == "Sm" && charge == 3 && coordination == 9 {
+    return Some(1.132)
+  }
+  if el.symbol == "Sm" && charge == 3 && coordination == 12 {
+    return Some(1.24)
+  }
+  if el.symbol == "Eu" && charge == 2 && coordination == 6 {
+    return Some(1.17)
+  }
+  if el.symbol == "Eu" && charge == 2 && coordination == 7 {
+    return Some(1.20)
+  }
+  if el.symbol == "Eu" && charge == 2 && coordination == 8 {
+    return Some(1.25)
+  }
+  if el.symbol == "Eu" && charge == 2 && coordination == 9 {
+    return Some(1.30)
+  }
+  if el.symbol == "Eu" && charge == 2 && coordination == 10 {
+    return Some(1.35)
+  }
+  if el.symbol == "Eu" && charge == 3 && coordination == 6 {
+    return Some(0.947)
+  }
+  if el.symbol == "Eu" && charge == 3 && coordination == 7 {
+    return Some(1.01)
+  }
+  if el.symbol == "Eu" && charge == 3 && coordination == 8 {
+    return Some(1.066)
+  }
+  if el.symbol == "Eu" && charge == 3 && coordination == 9 {
+    return Some(1.120)
+  }
+  if el.symbol == "Gd" && charge == 3 && coordination == 6 {
+    return Some(0.938)
+  }
+  if el.symbol == "Gd" && charge == 3 && coordination == 7 {
+    return Some(1.00)
+  }
+  if el.symbol == "Gd" && charge == 3 && coordination == 8 {
+    return Some(1.053)
+  }
+  if el.symbol == "Gd" && charge == 3 && coordination == 9 {
+    return Some(1.107)
+  }
+  if el.symbol == "Tb" && charge == 3 && coordination == 6 {
+    return Some(0.923)
+  }
+  if el.symbol == "Tb" && charge == 3 && coordination == 7 {
+    return Some(0.98)
+  }
+  if el.symbol == "Tb" && charge == 3 && coordination == 8 {
+    return Some(1.040)
+  }
+  if el.symbol == "Tb" && charge == 3 && coordination == 9 {
+    return Some(1.095)
+  }
+  if el.symbol == "Dy" && charge == 3 && coordination == 6 {
+    return Some(0.912)
+  }
+  if el.symbol == "Dy" && charge == 3 && coordination == 7 {
+    return Some(0.97)
+  }
+  if el.symbol == "Dy" && charge == 3 && coordination == 8 {
+    return Some(1.027)
+  }
+  if el.symbol == "Dy" && charge == 3 && coordination == 9 {
+    return Some(1.083)
+  }
+  if el.symbol == "Ho" && charge == 3 && coordination == 6 {
+    return Some(0.901)
+  }
+  if el.symbol == "Ho" && charge == 3 && coordination == 8 {
+    return Some(1.015)
+  }
+  if el.symbol == "Ho" && charge == 3 && coordination == 9 {
+    return Some(1.072)
+  }
+  if el.symbol == "Ho" && charge == 3 && coordination == 10 {
+    return Some(1.12)
+  }
+  if el.symbol == "Er" && charge == 3 && coordination == 6 {
+    return Some(0.890)
+  }
+  if el.symbol == "Er" && charge == 3 && coordination == 7 {
+    return Some(0.945)
+  }
+  if el.symbol == "Er" && charge == 3 && coordination == 8 {
+    return Some(1.004)
+  }
+  if el.symbol == "Er" && charge == 3 && coordination == 9 {
+    return Some(1.062)
+  }
+  if el.symbol == "Tm" && charge == 3 && coordination == 6 {
+    return Some(0.880)
+  }
+  if el.symbol == "Tm" && charge == 3 && coordination == 8 {
+    return Some(0.994)
+  }
+  if el.symbol == "Tm" && charge == 3 && coordination == 9 {
+    return Some(1.052)
+  }
+  if el.symbol == "Yb" && charge == 3 && coordination == 6 {
+    return Some(0.868)
+  }
+  if el.symbol == "Yb" && charge == 3 && coordination == 7 {
+    return Some(0.925)
+  }
+  if el.symbol == "Yb" && charge == 3 && coordination == 8 {
+    return Some(0.985)
+  }
+  if el.symbol == "Yb" && charge == 3 && coordination == 9 {
+    return Some(1.042)
+  }
+  if el.symbol == "Lu" && charge == 3 && coordination == 6 {
+    return Some(0.861)
+  }
+  if el.symbol == "Lu" && charge == 3 && coordination == 8 {
+    return Some(0.977)
+  }
+  if el.symbol == "Lu" && charge == 3 && coordination == 9 {
+    return Some(1.032)
+  }
+  if el.symbol == "Ti" && charge == 3 && coordination == 6 {
+    return Some(0.67)
+  }
+  if el.symbol == "Ti" && charge == 4 && coordination == 4 {
+    return Some(0.42)
+  }
+  if el.symbol == "Ti" && charge == 4 && coordination == 5 {
+    return Some(0.51)
+  }
+  if el.symbol == "Ti" && charge == 4 && coordination == 6 {
+    return Some(0.605)
+  }
+  if el.symbol == "Ti" && charge == 4 && coordination == 8 {
+    return Some(0.74)
+  }
+  if el.symbol == "Zr" && charge == 4 && coordination == 4 {
+    return Some(0.59)
+  }
+  if el.symbol == "Zr" && charge == 4 && coordination == 5 {
+    return Some(0.66)
+  }
+  if el.symbol == "Zr" && charge == 4 && coordination == 6 {
+    return Some(0.72)
+  }
+  if el.symbol == "Zr" && charge == 4 && coordination == 7 {
+    return Some(0.78)
+  }
+  if el.symbol == "Zr" && charge == 4 && coordination == 8 {
+    return Some(0.84)
+  }
+  if el.symbol == "Hf" && charge == 4 && coordination == 4 {
+    return Some(0.58)
+  }
+  if el.symbol == "Hf" && charge == 4 && coordination == 6 {
+    return Some(0.71)
+  }
+  if el.symbol == "Hf" && charge == 4 && coordination == 7 {
+    return Some(0.76)
+  }
+  if el.symbol == "Hf" && charge == 4 && coordination == 8 {
+    return Some(0.83)
+  }
+  if el.symbol == "V" && charge == 3 && coordination == 6 {
+    return Some(0.64)
+  }
+  if el.symbol == "V" && charge == 4 && coordination == 5 {
+    return Some(0.53)
+  }
+  if el.symbol == "V" && charge == 4 && coordination == 6 {
+    return Some(0.58)
+  }
+  if el.symbol == "V" && charge == 4 && coordination == 8 {
+    return Some(0.72)
+  }
+  if el.symbol == "V" && charge == 5 && coordination == 4 {
+    return Some(0.355)
+  }
+  if el.symbol == "V" && charge == 5 && coordination == 5 {
+    return Some(0.46)
+  }
+  if el.symbol == "V" && charge == 5 && coordination == 6 {
+    return Some(0.54)
+  }
+  if el.symbol == "Nb" && charge == 5 && coordination == 4 {
+    return Some(0.48)
+  }
+  if el.symbol == "Nb" && charge == 5 && coordination == 6 {
+    return Some(0.64)
+  }
+  if el.symbol == "Nb" && charge == 5 && coordination == 7 {
+    return Some(0.69)
+  }
+  if el.symbol == "Nb" && charge == 5 && coordination == 8 {
+    return Some(0.74)
+  }
+  if el.symbol == "Ta" && charge == 5 && coordination == 6 {
+    return Some(0.64)
+  }
+  if el.symbol == "Ta" && charge == 5 && coordination == 7 {
+    return Some(0.69)
+  }
+  if el.symbol == "Ta" && charge == 5 && coordination == 8 {
+    return Some(0.74)
+  }
+  if el.symbol == "Mo" && charge == 4 && coordination == 6 {
+    return Some(0.65)
+  }
+  if el.symbol == "Mo" && charge == 6 && coordination == 4 {
+    return Some(0.41)
+  }
+  if el.symbol == "Mo" && charge == 6 && coordination == 5 {
+    return Some(0.50)
+  }
+  if el.symbol == "Mo" && charge == 6 && coordination == 6 {
+    return Some(0.59)
+  }
+  if el.symbol == "Mo" && charge == 6 && coordination == 7 {
+    return Some(0.73)
+  }
+  if el.symbol == "W" && charge == 6 && coordination == 4 {
+    return Some(0.42)
+  }
+  if el.symbol == "W" && charge == 6 && coordination == 5 {
+    return Some(0.51)
+  }
+  if el.symbol == "W" && charge == 6 && coordination == 6 {
+    return Some(0.60)
+  }
+  if el.symbol == "Cr" && charge == 3 && coordination == 6 {
+    return Some(0.615)
+  }
+  if el.symbol == "Mn" && charge == 2 && coordination == 4 {
+    return Some(0.66)
+  }
+  if el.symbol == "Mn" && charge == 2 && coordination == 5 {
+    return Some(0.75)
+  }
+  if el.symbol == "Mn" && charge == 2 && coordination == 6 {
+    return Some(0.83)
+  }
+  if el.symbol == "Mn" && charge == 2 && coordination == 8 {
+    return Some(0.96)
+  }
+  if el.symbol == "Mn" && charge == 3 && coordination == 5 {
+    return Some(0.58)
+  }
+  if el.symbol == "Mn" && charge == 3 && coordination == 6 {
+    return Some(0.645)
+  }
+  if el.symbol == "Mn" && charge == 4 && coordination == 4 {
+    return Some(0.39)
+  }
+  if el.symbol == "Mn" && charge == 4 && coordination == 6 {
+    return Some(0.53)
+  }
+  if el.symbol == "Fe" && charge == 2 && coordination == 4 {
+    return Some(0.63)
+  }
+  if el.symbol == "Fe" && charge == 2 && coordination == 6 {
+    return Some(0.78)
+  }
+  if el.symbol == "Fe" && charge == 2 && coordination == 8 {
+    return Some(0.92)
+  }
+  if el.symbol == "Fe" && charge == 3 && coordination == 4 {
+    return Some(0.49)
+  }
+  if el.symbol == "Fe" && charge == 3 && coordination == 5 {
+    return Some(0.58)
+  }
+  if el.symbol == "Fe" && charge == 3 && coordination == 6 {
+    return Some(0.645)
+  }
+  if el.symbol == "Fe" && charge == 3 && coordination == 8 {
+    return Some(0.78)
+  }
+  if el.symbol == "Co" && charge == 2 && coordination == 4 {
+    return Some(0.58)
+  }
+  if el.symbol == "Co" && charge == 2 && coordination == 5 {
+    return Some(0.67)
+  }
+  if el.symbol == "Co" && charge == 2 && coordination == 6 {
+    return Some(0.745)
+  }
+  if el.symbol == "Co" && charge == 2 && coordination == 8 {
+    return Some(0.90)
+  }
+  if el.symbol == "Co" && charge == 3 && coordination == 6 {
+    return Some(0.545)
+  }
+  if el.symbol == "Ni" && charge == 2 && coordination == 4 {
+    return Some(0.55)
+  }
+  if el.symbol == "Ni" && charge == 2 && coordination == 5 {
+    return Some(0.63)
+  }
+  if el.symbol == "Ni" && charge == 2 && coordination == 6 {
+    return Some(0.69)
+  }
+  if el.symbol == "Ni" && charge == 3 && coordination == 6 {
+    return Some(0.56)
+  }
+  if el.symbol == "Cu" && charge == 1 && coordination == 2 {
+    return Some(0.46)
+  }
+  if el.symbol == "Cu" && charge == 1 && coordination == 4 {
+    return Some(0.60)
+  }
+  if el.symbol == "Cu" && charge == 1 && coordination == 6 {
+    return Some(0.77)
+  }
+  if el.symbol == "Cu" && charge == 2 && coordination == 4 {
+    return Some(0.57)
+  }
+  if el.symbol == "Cu" && charge == 2 && coordination == 5 {
+    return Some(0.65)
+  }
+  if el.symbol == "Cu" && charge == 2 && coordination == 6 {
+    return Some(0.73)
+  }
+  if el.symbol == "Zn" && charge == 2 && coordination == 4 {
+    return Some(0.60)
+  }
+  if el.symbol == "Zn" && charge == 2 && coordination == 5 {
+    return Some(0.68)
+  }
+  if el.symbol == "Zn" && charge == 2 && coordination == 6 {
+    return Some(0.74)
+  }
+  if el.symbol == "Zn" && charge == 2 && coordination == 8 {
+    return Some(0.90)
+  }
+  if el.symbol == "Al" && charge == 3 && coordination == 4 {
+    return Some(0.39)
+  }
+  if el.symbol == "Al" && charge == 3 && coordination == 5 {
+    return Some(0.48)
+  }
+  if el.symbol == "Al" && charge == 3 && coordination == 6 {
+    return Some(0.535)
+  }
+  if el.symbol == "Ga" && charge == 3 && coordination == 4 {
+    return Some(0.47)
+  }
+  if el.symbol == "Ga" && charge == 3 && coordination == 5 {
+    return Some(0.55)
+  }
+  if el.symbol == "Ga" && charge == 3 && coordination == 6 {
+    return Some(0.62)
+  }
+  if el.symbol == "In" && charge == 3 && coordination == 4 {
+    return Some(0.62)
+  }
+  if el.symbol == "In" && charge == 3 && coordination == 6 {
+    return Some(0.80)
+  }
+  if el.symbol == "In" && charge == 3 && coordination == 8 {
+    return Some(0.92)
+  }
+  if el.symbol == "Si" && charge == 4 && coordination == 4 {
+    return Some(0.26)
+  }
+  if el.symbol == "Si" && charge == 4 && coordination == 6 {
+    return Some(0.40)
+  }
+  if el.symbol == "Ge" && charge == 2 && coordination == 6 {
+    return Some(0.73)
+  }
+  if el.symbol == "Ge" && charge == 4 && coordination == 4 {
+    return Some(0.39)
+  }
+  if el.symbol == "Ge" && charge == 4 && coordination == 6 {
+    return Some(0.53)
+  }
+  if el.symbol == "Sn" && charge == 2 && coordination == 6 {
+    return Some(1.15)
+  }
+  if el.symbol == "Sn" && charge == 4 && coordination == 4 {
+    return Some(0.55)
+  }
+  if el.symbol == "Sn" && charge == 4 && coordination == 5 {
+    return Some(0.62)
+  }
+  if el.symbol == "Sn" && charge == 4 && coordination == 6 {
+    return Some(0.69)
+  }
+  if el.symbol == "Sn" && charge == 4 && coordination == 8 {
+    return Some(0.81)
+  }
+  if el.symbol == "Sb" && charge == 3 && coordination == 4 {
+    return Some(0.76)
+  }
+  if el.symbol == "Sb" && charge == 3 && coordination == 5 {
+    return Some(0.80)
+  }
+  if el.symbol == "Sb" && charge == 3 && coordination == 6 {
+    return Some(0.76)
+  }
+  if el.symbol == "Sb" && charge == 5 && coordination == 6 {
+    return Some(0.60)
+  }
+  if el.symbol == "Pb" && charge == 2 && coordination == 4 {
+    return Some(0.98)
+  }
+  if el.symbol == "Pb" && charge == 2 && coordination == 6 {
+    return Some(1.19)
+  }
+  if el.symbol == "Pb" && charge == 2 && coordination == 8 {
+    return Some(1.29)
+  }
+  if el.symbol == "Pb" && charge == 2 && coordination == 10 {
+    return Some(1.40)
+  }
+  if el.symbol == "Pb" && charge == 2 && coordination == 12 {
+    return Some(1.49)
+  }
+  if el.symbol == "Pb" && charge == 4 && coordination == 4 {
+    return Some(0.65)
+  }
+  if el.symbol == "Pb" && charge == 4 && coordination == 6 {
+    return Some(0.775)
+  }
+  if el.symbol == "Pb" && charge == 4 && coordination == 8 {
+    return Some(0.94)
+  }
+  if el.symbol == "Bi" && charge == 3 && coordination == 5 {
+    return Some(0.96)
+  }
+  if el.symbol == "Bi" && charge == 3 && coordination == 6 {
+    return Some(1.03)
+  }
+  if el.symbol == "Bi" && charge == 3 && coordination == 8 {
+    return Some(1.17)
+  }
+  if el.symbol == "O" && charge == -2 && coordination == 2 {
+    return Some(1.35)
+  }
+  if el.symbol == "O" && charge == -2 && coordination == 3 {
+    return Some(1.36)
+  }
+  if el.symbol == "O" && charge == -2 && coordination == 4 {
+    return Some(1.38)
+  }
+  if el.symbol == "O" && charge == -2 && coordination == 6 {
+    return Some(1.40)
+  }
+  if el.symbol == "O" && charge == -2 && coordination == 8 {
+    return Some(1.42)
+  }
+  if el.symbol == "F" && charge == -1 && coordination == 2 {
+    return Some(1.285)
+  }
+  if el.symbol == "F" && charge == -1 && coordination == 3 {
+    return Some(1.30)
+  }
+  if el.symbol == "F" && charge == -1 && coordination == 4 {
+    return Some(1.31)
+  }
+  if el.symbol == "F" && charge == -1 && coordination == 6 {
+    return Some(1.33)
+  }
+  if el.symbol == "Cl" && charge == -1 && coordination == 6 {
+    return Some(1.81)
+  }
+  if el.symbol == "Br" && charge == -1 && coordination == 6 {
+    return Some(1.96)
+  }
+  if el.symbol == "I" && charge == -1 && coordination == 6 {
+    return Some(2.20)
+  }
+  if el.symbol == "S" && charge == -2 && coordination == 6 {
+    return Some(1.84)
+  }
+  if el.symbol == "N" && charge == -3 && coordination == 4 {
+    return Some(1.46)
+  }
+  None
+}

@@ -1,4 +1,4 @@
-import std.eis
+import eis
 import plot as graph
 
 /// Plot real impedance against negative imaginary impedance in ohms.

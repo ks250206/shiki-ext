@@ -9,10 +9,10 @@ for package in ("science", "matlib", "plot"):
         ["shiki", "doc", package, "--format", "json"], cwd=root
     ))
     groups = {}
-    for item in api["types"] + api["functions"]:
+    for item in api["constants"] + api["types"] + api["functions"]:
         module, name = item["name"].rsplit(".", 1)
         groups.setdefault(module, []).append(item)
-    for locale, desc in [("", "公開型と関数のシグネチャ。"), ("en", "Public types and functions.")]:
+    for locale, desc in [("", "公開定数・型・関数のシグネチャ。"), ("en", "Public constants, types and functions.")]:
         path = root / "docs/src/content/docs" / locale / "reference"
         path.mkdir(exist_ok=True)
         out = ["---", f"title: {package}", f"description: {package} · {desc}", "---", "",
@@ -25,7 +25,7 @@ for package in ("science", "matlib", "plot"):
                 out.extend([f"### `{name}`", ""])
                 if item["documentation"]:
                     out.extend([item["documentation"], ""])
-                out.extend(["```shiki", item["signature"], "```", ""])
+                out.extend(["```shiki", item["signature"].replace("graph.", "plot.").replace("spec.", "spectroscopy."), "```", ""])
         out.extend(["## Re-exports" if locale else "## 再公開", ""])
         exports = {}
         for entry in api["reexports"]:

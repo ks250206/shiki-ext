@@ -1,0 +1,169 @@
+pub import std.math.{deg_to_rad, rad_to_deg}
+
+pub const ANGSTROM_TO_M: F64 = 1.0e-10
+pub const ATM_TO_PA: F64 = 101325.0
+pub const ATOMIC_MASS_UNIT: F64 = 1.66053906892e-27
+pub const AVOGADRO: F64 = 6.02214076e23
+pub const BAR_TO_PA: F64 = 1.0e5
+pub const BOHR_RADIUS: F64 = 5.29177210544e-11
+pub const BOLTZMANN_K: F64 = 1.380649e-23
+pub const ELECTRON_MASS: F64 = 9.1093837139e-31
+pub const ELEMENTARY_CHARGE: F64 = 1.602176634e-19
+pub const EV_TO_J: F64 = 1.602176634e-19
+pub const FARADAY: F64 = 96485.33212331001
+pub const GAS_CONSTANT_R: F64 = 8.31446261815324
+pub const HARTREE_TO_EV: F64 = 27.211386245981
+pub const HBAR: F64 = 1.0545718176461565e-34
+pub const NM_TO_M: F64 = 1.0e-9
+pub const PLANCK_H: F64 = 6.62607015e-34
+pub const PROTON_MASS: F64 = 1.67262192595e-27
+pub const SPEED_OF_LIGHT: F64 = 299792458.0
+pub const VACUUM_PERMITTIVITY: F64 = 8.8541878188e-12
+
+pub fn meters(v: F64) -> Quantity[F64, Meter] { Quantity[F64, Meter](v) }
+
+pub fn nanometers(v: F64) -> Quantity[F64, Meter] { Quantity[F64, Meter](v * NM_TO_M) }
+
+pub fn angstroms(v: F64) -> Quantity[F64, Meter] { Quantity[F64, Meter](v * ANGSTROM_TO_M) }
+
+pub fn seconds(v: F64) -> Quantity[F64, Second] { Quantity[F64, Second](v) }
+
+pub fn kilograms(v: F64) -> Quantity[F64, Kilogram] { Quantity[F64, Kilogram](v) }
+
+pub fn hertz(v: F64) -> Quantity[F64, Hz] { Quantity[F64, Hz](v) }
+
+pub fn joules(v: F64) -> Quantity[F64, Joule] { Quantity[F64, Joule](v) }
+
+pub fn electron_volts(v: F64) -> Quantity[F64, Joule] { Quantity[F64, Joule](v * EV_TO_J) }
+
+pub fn pascals(v: F64) -> Quantity[F64, Pascal] { Quantity[F64, Pascal](v) }
+
+pub fn gigapascals(v: F64) -> Quantity[F64, Pascal] { Quantity[F64, Pascal](v * 1.0e9) }
+
+pub fn kelvin(v: F64) -> Quantity[F64, Kelvin] { Quantity[F64, Kelvin](v) }
+
+pub fn ohms(v: F64) -> Quantity[F64, Ohm] { Quantity[F64, Ohm](v) }
+
+pub fn farads(v: F64) -> Quantity[F64, Farad] { Quantity[F64, Farad](v) }
+
+pub fn celsius_to_kelvin(c: F64) -> F64 { c + 273.15 }
+pub fn kelvin_to_celsius(k: F64) -> F64 { k - 273.15 }
+pub fn ev_to_joule(ev: F64) -> F64 { ev * EV_TO_J }
+pub fn joule_to_ev(j: F64) -> F64 { j / EV_TO_J }
+pub fn ev_to_wavenumber_cm1(ev: F64) -> F64 {
+  ev * (EV_TO_J / (PLANCK_H * SPEED_OF_LIGHT * 100.0))
+}
+
+fn reciprocal(v: F64, factor: F64) -> Result[F64, String] {
+  if !(v > 0.0 && v.is_finite()) {
+    return Err("expected a positive finite value")
+  }
+  let result = factor / v
+  if !result.is_finite() || result <= 0.0 {
+    return Err("conversion out of range")
+  }
+  Ok(result)
+}
+
+pub fn ev_to_wavelength_nm(ev: F64) -> Result[F64, String] {
+  reciprocal(ev, PLANCK_H * SPEED_OF_LIGHT / (EV_TO_J * NM_TO_M))
+}
+
+pub fn wavelength_angstrom_to_kev(wavelength: F64) -> Result[F64, String] {
+  reciprocal(wavelength, PLANCK_H * SPEED_OF_LIGHT / (1000.0 * EV_TO_J * ANGSTROM_TO_M))
+}
+
+// Runtime dimensions for columns whose units are only known after parsing.
+pub struct Dimension {
+  pub length: Int,
+  pub mass: Int,
+  pub time: Int,
+  pub current: Int,
+  pub temperature: Int,
+  pub amount: Int,
+  pub luminous: Int,
+}
+
+impl Dimension {
+  pub fn dimensionless() -> Self {
+    Dimension { length: 0, mass: 0, time: 0, current: 0, temperature: 0, amount: 0, luminous: 0 }
+  }
+  pub fn length_dim() -> Self { Dimension { length: 1, ..Dimension.dimensionless() } }
+  pub fn mass_dim() -> Self { Dimension { mass: 1, ..Dimension.dimensionless() } }
+  pub fn time_dim() -> Self { Dimension { time: 1, ..Dimension.dimensionless() } }
+  pub fn current_dim() -> Self { Dimension { current: 1, ..Dimension.dimensionless() } }
+  pub fn temperature_dim() -> Self { Dimension { temperature: 1, ..Dimension.dimensionless() } }
+  pub fn amount_dim() -> Self { Dimension { amount: 1, ..Dimension.dimensionless() } }
+  pub fn energy_dim() -> Self { Dimension { length: 2, mass: 1, time: -2, ..Dimension.dimensionless() } }
+  pub fn force_dim() -> Self { Dimension { length: 1, mass: 1, time: -2, ..Dimension.dimensionless() } }
+  pub fn pressure_dim() -> Self { Dimension { length: -1, mass: 1, time: -2, ..Dimension.dimensionless() } }
+  pub fn frequency_dim() -> Self { Dimension { time: -1, ..Dimension.dimensionless() } }
+  pub fn voltage_dim() -> Self { Dimension { length: 2, mass: 1, time: -3, current: -1, ..Dimension.dimensionless() } }
+  pub fn resistance_dim() -> Self { Dimension { length: 2, mass: 1, time: -3, current: -2, ..Dimension.dimensionless() } }
+  pub fn capacitance_dim() -> Self { Dimension { length: -2, mass: -1, time: 4, current: 2, ..Dimension.dimensionless() } }
+  pub fn mul(self: Self, b: Self) -> Self {
+    Dimension {
+      length: self.length + b.length,
+      mass: self.mass + b.mass,
+      time: self.time + b.time,
+      current: self.current + b.current,
+      temperature: self.temperature + b.temperature,
+      amount: self.amount + b.amount,
+      luminous: self.luminous + b.luminous,
+    }
+  }
+  pub fn div(self: Self, b: Self) -> Self {
+    Dimension {
+      length: self.length - b.length,
+      mass: self.mass - b.mass,
+      time: self.time - b.time,
+      current: self.current - b.current,
+      temperature: self.temperature - b.temperature,
+      amount: self.amount - b.amount,
+      luminous: self.luminous - b.luminous,
+    }
+  }
+  pub fn pow(self: Self, k: Int) -> Self {
+    Dimension {
+      length: self.length * k,
+      mass: self.mass * k,
+      time: self.time * k,
+      current: self.current * k,
+      temperature: self.temperature * k,
+      amount: self.amount * k,
+      luminous: self.luminous * k,
+    }
+  }
+  pub fn is_dimensionless(self: Self) -> Bool { self == Dimension.dimensionless() }
+}
+
+pub struct DynamicQuantity {
+  pub value: F64,
+  pub dim: Dimension,
+}
+
+impl DynamicQuantity {
+  pub fn new(value: F64, dim: Dimension) -> Self { DynamicQuantity { value: value, dim: dim } }
+  pub fn scalar(value: F64) -> Self { DynamicQuantity.new(value, Dimension.dimensionless()) }
+  pub fn scale(self: Self, k: F64) -> Self { DynamicQuantity.new(self.value * k, self.dim) }
+  pub fn mul(self: Self, b: Self) -> Self { DynamicQuantity.new(self.value * b.value, self.dim.mul(b.dim)) }
+  pub fn div(self: Self, b: Self) -> Result[Self, String] {
+    if b.value == 0.0 {
+      return Err("division by zero")
+    }
+    Ok(DynamicQuantity.new(self.value / b.value, self.dim.div(b.dim)))
+  }
+  pub fn add(self: Self, b: Self) -> Result[Self, String] {
+    if self.dim != b.dim {
+      return Err("unit mismatch")
+    }
+    Ok(DynamicQuantity.new(self.value + b.value, self.dim))
+  }
+  pub fn sub(self: Self, b: Self) -> Result[Self, String] { self.add(b.scale(-1.0)) }
+  pub fn in_unit(self: Self, unit: Self) -> Result[F64, String] {
+    if self.dim != unit.dim {
+      return Err("unit mismatch")
+    }
+    Ok(self.div(unit)?.value)
+  }
+}

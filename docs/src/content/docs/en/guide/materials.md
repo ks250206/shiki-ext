@@ -31,7 +31,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | Module | Interpretation |
 | --- | --- |
 | composition, crystal | Unique positive coefficients for fractions and mixing entropy. CIF density uses expanded sites and occupancies. |
-| eis, xps | Standard circuits sampled in Hz and standard XPS analysis with a reversed binding energy axis. |
+| eis, xps | Equivalent circuits sampled in Hz and XPS analysis with a reversed binding energy axis. |
 | raman | Response-corrected Stokes and anti-Stokes intensities, shift in cm⁻¹. Use the appropriate photon or energy detector. |
 | xafs, xrr | Largest positive interior derivative on increasing energies in eV. Fresnel reflection uses a sharp nonabsorbing interface and contrast in 10⁻⁶ Å⁻². |
 | electrochem | Select a single Tafel branch in mA/cm² with signed overpotential in V. |
@@ -41,4 +41,31 @@ fn main() -> Result[Unit, String] effects { Console } {
 | afm, sem, tem | Leveled heights in nm, 8-bit Otsu threshold, relativistic electron wavelength in m from volts. |
 | discovery | Pareto indices preserve ties. Set true to maximize an objective. |
 
-In Shiki 0.6.0 a standard type can have a distinct identity across package boundaries. Use the [re-exported constructors](../../reference/matlib/) such as `matlib.crystal.from_cif`, `matlib.eis.Circuit` and `matlib.xps.Spectrum`.
+## Material types
+
+Construct `Structure` in `matlib.crystal`, `Circuit` in `matlib.eis`, and each `Spectrum` in its own module, `matlib.xps` or `matlib.eis`. Update imports where values are constructed as well as where they are used. Battery integration and spectroscopy live in `matlib.battery` and `matlib.spectroscopy`.
+
+## Phase stability
+
+Supply pure references and energies in eV per atom. In this synthetic system Li₃Si lies 0.2 eV/atom above a mixture of Li and LiSi. The calculation considers only the supplied phases.
+
+```shiki
+import matlib.thermo
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let li = thermo.PhaseEntry.new("Li", "Li", 0.0)?
+  let si = thermo.PhaseEntry.new("Si", "Si", 0.0)?
+  let stable = thermo.PhaseEntry.from_total_energy("LiSi", "LiSi", -2.0)?
+  let pd = thermo.PhaseDiagram.build([li, si, stable])?
+  let candidate = thermo.PhaseEntry.new("Li3Si", "Li3Si", -0.3)?
+  let d = pd.evaluate(candidate, 1.0e-7, false)?
+  println(d.e_above_hull_ev_atom.to_fixed(2).unwrap_or("?") + " eV/atom")
+  Ok(())
+}
+```
+
+```text
+0.20 eV/atom
+```
+
+Use `binary_hull` and `pourbaix` in `matlib.thermo.plot` for phase diagrams. See `thermo.phase`, `thermo.solution` and `thermo.aqueous` in the [materials API](../../reference/matlib/).
