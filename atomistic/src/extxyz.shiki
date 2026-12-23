@@ -234,7 +234,7 @@ fn read_frame(lines: Array[String], start: Int, n: Int) -> Result[Frame, String]
 /// Read every frame. Without `pbc`, a file with a `Lattice` is periodic along
 /// all axes and one without is not periodic.
 pub fn read(text: String) -> Result[Array[Frame], String] {
-  let lines = text.replace("\r", "").split("\n")
+  let lines = text.lines()
   let mut frames: Array[Frame] = []
   let mut i = 0
   while i < lines.len() {

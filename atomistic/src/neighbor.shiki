@@ -1,4 +1,4 @@
-import std.geometry.{Vec3}
+import std.geometry.{Vec3, Mat3}
 import cell.{UnitCell}
 import system.{AtomicSystem}
 
@@ -155,6 +155,8 @@ impl NeighborList {
   /// The positions the list was built for. Building again from them with the
   /// same cell, cutoff and skin gives the same pairs in the same order.
   pub fn built_at(self: Self) -> Array[F64] { self.origin }
+  /// The cell the list was built for.
+  pub fn built_in(self: Self) -> Option[UnitCell] { self.cell }
 
   /// Number of pairs, each counted once.
   pub fn len(self: Self) -> Int { self.partner.len() }
@@ -172,17 +174,42 @@ impl NeighborList {
     })
   }
 
-  /// Whether the list still holds every pair within the cutoff. A new cell or
-  /// atom count always needs a new list, as does a move beyond half the skin.
+  /// Whether the list still holds every pair within the cutoff. The skin has
+  /// to cover twice the largest move of an atom relative to the strain of the
+  /// cell, plus the contraction of the cell. Another atom count or
+  /// periodicity always needs a new list.
   pub fn is_valid_for(self: Self, s: AtomicSystem) -> Bool {
-    if s.coords.len() != self.origin.len() || s.cell != self.cell || s.pbc != self.pbc {
+    if s.coords.len() != self.origin.len() || s.pbc != self.pbc {
       return false
     }
-    let limit = 0.25 * self.skin * self.skin
+    let mut m = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let mut slack = self.skin
+    if s.cell != self.cell {
+      match (self.cell, s.cell) {
+        (Some(old), Some(new)) => {
+          let (u, v, w) = old.reciprocal()
+          let f = Mat3.from_cols(new.a, new.b, new.c).matmul(Mat3.from_rows(u, v, w))
+          m = [f.a.x, f.a.y, f.a.z, f.b.x, f.b.y, f.b.z, f.c.x, f.c.y, f.c.z]
+          // Lengths shrink by at most the norm of the strain.
+          let strain = Mat3.from_rows(f.a.sub(Vec3.new(1.0, 0.0, 0.0)), f.b.sub(Vec3.new(0.0, 1.0, 0.0)), f.c.sub(Vec3.new(0.0, 0.0, 1.0))).frobenius_norm()
+          slack = (1.0 - strain) * (self.cutoff + self.skin) - self.cutoff
+        },
+        _ => return false,
+      }
+    }
+    if slack < 0.0 {
+      return false
+    }
+    let x = s.coords
+    let o = self.origin
+    let limit = 0.25 * slack * slack
     for i in 0..<s.len() {
-      let dx = s.coords[3 * i] - self.origin[3 * i]
-      let dy = s.coords[3 * i + 1] - self.origin[3 * i + 1]
-      let dz = s.coords[3 * i + 2] - self.origin[3 * i + 2]
+      let a = o[3 * i]
+      let b = o[3 * i + 1]
+      let c = o[3 * i + 2]
+      let dx = x[3 * i] - (m[0] * a + m[1] * b + m[2] * c)
+      let dy = x[3 * i + 1] - (m[3] * a + m[4] * b + m[5] * c)
+      let dz = x[3 * i + 2] - (m[6] * a + m[7] * b + m[8] * c)
       if dx * dx + dy * dy + dz * dz > limit {
         return false
       }

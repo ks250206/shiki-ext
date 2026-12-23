@@ -34,7 +34,7 @@ fn is_cartesian(mode: String) -> Bool {
 /// Read a VASP 5 POSCAR or CONTCAR without changing the cell orientation or
 /// wrapping atoms. Predictor-corrector data after the velocities is ignored.
 pub fn read(text: String) -> Result[Poscar, String] {
-  let lines = text.replace("\r", "").split("\n")
+  let lines = text.lines()
   if lines.len() < 8 {
     return Err("incomplete POSCAR")
   }

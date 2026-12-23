@@ -1,4 +1,4 @@
-import std.geometry.{Vec3}
+import std.geometry.{Vec3, Mat3}
 import std.random
 import cell.{UnitCell}
 import system.{AtomicSystem}
@@ -94,6 +94,44 @@ fn scattered(n: Int, seed: Int, box: UnitCell, spread: F64) -> Result[(Array[Str
   let list = NeighborList.build(s, 3.5, 0.4)?
   assert list.is_valid_for(s) && list.is_valid_for(s.set_position(0, Vec3.new(0.19, 0.0, 0.0))?)
   assert !list.is_valid_for(s.set_position(0, Vec3.new(0.21, 0.0, 0.0))?)
-  assert !list.is_valid_for(s.remove([0])?) && !list.is_valid_for(s.with_cell(Some(UnitCell.cubic(9.1)?), s.pbc)?)
+  assert !list.is_valid_for(s.remove([0])?) && !list.is_valid_for(s.with_cell(s.cell, (true, true, false))?)
+  assert !list.is_valid_for(s.with_cell(None, (false, false, false))?)
+  Ok(())
+}
+
+@test fn a_list_accepted_after_a_strain_misses_no_pair() -> Result[Unit, String] {
+  let u = random.uniform(21, 60)?
+  let box = UnitCell.new(Vec3.new(7.0, 0.0, 0.0), Vec3.new(2.0, 6.0, 0.0), Vec3.new(-1.0, 1.5, 6.5))?
+  // Some atoms lie several cells away, as in an unwrapped trajectory.
+  let s = AtomicSystem.periodic((0..<20).map(fn(i: Int) { "Ar" }).collect(), (0..<20).map(fn(i: Int) { box.to_cartesian(Vec3.new(4.0 * u[3 * i] - 2.0, u[3 * i + 1], u[3 * i + 2])) }).collect(), box)?
+  let list = NeighborList.build(s, 4.0, 0.5)?
+  let close = fn(l: NeighborList, t: AtomicSystem) -> Result[Array[F64], String] {
+    let mut out: Array[F64] = []
+    for i in 0..<t.len() {
+      for p in l.first[i]..<l.first[i + 1] {
+        let d = l.separation(t, i, p)?.norm()
+        if d <= 4.0 { out = out.push(d) }
+      }
+    }
+    Ok(out.sorted())
+  }
+  let mut accepted = 0
+  let mut refused = 0
+  for trial in 0..<60 {
+    let e = random.uniform(100 + trial, 69)?
+    let size = 0.0015 * trial.to_f64()
+    let d = (0..<9).map(fn(k: Int) { size * (e[k] - 0.5) + if k % 4 == 0 { 1.0 - 0.3 * size } else { 0.0 } }).collect()
+    let t = s.deform(Mat3.new(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]))?
+    let t = t.with_coords((0..<60).map(fn(k: Int) { t.coords[k] + 0.2 * (e[9 + k] - 0.5) }).collect())?
+    if list.is_valid_for(t) {
+      accepted += 1
+      let a = close(list, t)?
+      let b = close(NeighborList.build(t, 4.0, 0.0)?, t)?
+      if a.len() != b.len() || (0..<a.len()).any(fn(i: Int) { (a[i] - b[i]).abs() > 1.0e-10 }) {
+        return Err("pairs differ in trial " + trial.to_string())
+      }
+    } else { refused += 1 }
+  }
+  assert accepted > 10 && refused > 10
   Ok(())
 }

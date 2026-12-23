@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、分子動力学、extxyz の読み書きを行います。
+description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、分子動力学と軌跡の解析、extxyz の読み書きを行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -123,8 +123,60 @@ fn main() -> Result[Unit, String] effects { Console } {
 - `temperature()` は、固定した座標と、保存される重心の運動を自由度から除きます。分子の回転は除きません。
 - `state.to_json()` で保存し、`State.from_json` で読むと、続けて実行した場合とビット単位で同じ軌跡になります。extxyz の数値から再開しても、乱数の状態と近接リストがないので同じにはなりません。
 - 座標はセルに折り返しません。平均二乗変位をそのまま計算できます。
-- `Nve` では `total_energy()` のずれを確認し、大きければ `dt` を小さくしてください。ずれは `dt` の 2 乗に比例します。
-- 圧力を一定にする動力学は[計画中](https://github.com/ks250206/shiki-ext/issues/15)です。
+- `conserved_energy(options)` は、熱浴とのやり取りを除いた保存量です。どの条件でも、このずれが大きければ `dt` を小さくしてください。ずれは `dt` の 2 乗に比例します。
+
+### 温度と圧力を一定にする
+
+`Npt(barostat)` は、Martyna–Tobias–Klein の運動方程式に、原子とセルのそれぞれの Langevin 熱浴を組み合わせます。平均だけでなく、体積の揺らぎも等温等圧集団に従うので、圧縮率を揺らぎから求められます。平均しか合わない Berendsen の方法は入れていません。
+
+- `md.barostat(温度, 圧力)` は既定の設定を返します。圧力は eV/Å³ です。
+- `change` の既定 `Volume` は体積だけを、`Shape` は長さと角度も変えます。液体のセルはせん断に抵抗しないので、`Shape` は固体に使います。
+- `period`（fs）はセルの慣性を決めます。固体や液体の体積は、これより速く、およそ 2π·`period`·√(N kT / (3 B V)) の周期で振動します（B は体積弾性率）。この周期が `dt` の 20 倍以上になるように選んでください。
+- 応力を返す計算器と 3 軸の周期性が必要で、固定した原子は使えません。
+- `state.pressure()` は原子の運動を含む瞬間の圧力です。小さい系では平均の周りに大きく揺らぎます。
+
+## 軌跡を解析する
+
+`Trajectory` は等間隔の構造から作ります。次の例は、0.1 GPa での軌跡から、4.6 Å までの配位数と、1 ps での平均二乗変位（Å²）を求めます。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.analysis.{Trajectory}
+import atomistic.extxyz.{Frame}
+import atomistic.md
+import atomistic.units
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?.repeat(2, 2, 2)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let barostat = md.Barostat { period: 1500.0, ..md.barostat(40.0, units.from_gpa(0.1)) }
+  let options = md.Options { ensemble: md.Npt(barostat), dt: 5.0 }
+  let mut state = md.start(fcc, 1).with_temperature(40.0)?
+  let mut frames: Array[Frame] = []
+  for _ in 0..<100 {
+    state = md.run(model, state, options, 10, false).map_err(fn(i: md.Interrupted) { i.error.message() })?
+    frames = frames.push(state.frame())
+  }
+  let trajectory = Trajectory.from_frames(frames)?.skip(20)?
+  let rdf = trajectory.rdf(Some(("Ar", "Ar")), 4.6, 46)?
+  println(rdf.coordination[45].to_fixed(1))
+  println(trajectory.msd(None, 20)?.values[20].to_fixed(1))
+  Ok(())
+}
+```
+
+```text title="実行結果"
+Some("12.0")
+Some("0.1")
+```
+
+- `rdf(Some((中心, 相手)), 半径, 区間数)` は元素の組ごとの動径分布関数、`None` は全原子の分布です。フレームごとの体積で規格化します。
+- `msd` と `vacf`（速度の自己相関）は、元素ごとに、すべての開始時刻で平均し、系全体の重心の移動を引きます。セルが変わる軌跡では、セルの伸縮による移動も除きます。
+- `diffusion(元素, 始め, 終わり, 分割数)` は、平均二乗変位の傾きから拡散係数（Å²/fs、1 Å²/fs = 0.1 cm²/s）と標準誤差を返します。当てはめた区間も結果に入ります。区間が直線かどうかは `msd` で確認してください。
+- 座標をセルに折り返した軌跡では、平均二乗変位と拡散係数が誤った値になります。
 
 ## 計算器をつなぐ
 
@@ -172,7 +224,7 @@ Li 0 0 7.5 0 0 0.25
 
 ## 近接リスト
 
-`NeighborList.build(system, cutoff, skin)` は、斜交セル、軸ごとの周期性、カットオフより小さいセルに対応します。各組を 1 回だけ持ち、周期像のずれを `shift` に記録します。原子の移動が `skin` の半分以内なら、`is_valid_for` が `true` を返し、同じリストを `LennardJones.evaluate_with` で使えます。`md.run` はこの再利用を自動で行います。余裕の幅は `with_skin` で変えられ、結果は丸め誤差の範囲で変わりません。
+`NeighborList.build(system, cutoff, skin)` は、斜交セル、軸ごとの周期性、カットオフより小さいセルに対応します。各組を 1 回だけ持ち、周期像のずれを `shift` に記録します。原子の移動とセルの変形が `skin` に収まる間は、`is_valid_for` が `true` を返し、同じリストを `LennardJones.evaluate_with` で使えます。`md.run` はこの再利用を自動で行います。余裕の幅は `with_skin` で変えられ、結果は丸め誤差の範囲で変わりません。
 
 ## 部分占有のある構造
 

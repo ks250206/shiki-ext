@@ -1,0 +1,323 @@
+import std.geometry.{Mat3}
+import std.math
+import matlib.regression
+import cell.{UnitCell}
+import system.{AtomicSystem}
+import neighbor.{NeighborList}
+import extxyz.{Frame}
+
+/// Structures of the same atoms at equal time intervals.
+pub struct Trajectory {
+  pub systems: Array[AtomicSystem],
+  // Time between structures in fs.
+  pub interval: F64,
+  // Å/fs, one array per structure.
+  pub velocities: Option[Array[Array[F64]]],
+}
+
+/// Values at equally spaced times in fs, starting at zero.
+pub struct TimeSeries {
+  pub time: Array[F64],
+  pub values: Array[F64],
+}
+
+/// Pair distribution in bins with centers `r` in Å.
+pub struct Rdf {
+  pub r: Array[F64],
+  // Density of the second kind around the first over its mean density.
+  pub g: Array[F64],
+  // Mean number of atoms of the second kind up to the outer edge of each bin.
+  pub coordination: Array[F64],
+}
+
+/// A diffusion coefficient in Å²/fs; 1 Å²/fs is 0.1 cm²/s. `from` and `to`
+/// are the first and last time in fs of the fit.
+pub struct Diffusion {
+  pub coefficient: F64,
+  // Standard error of the mean over `blocks`.
+  pub error: F64,
+  pub from: F64,
+  pub to: F64,
+  // Coefficient of each part of the trajectory.
+  pub blocks: Array[F64],
+}
+
+fn series(values: Array[F64], interval: F64) -> TimeSeries {
+  TimeSeries { time: (0..<values.len()).map(fn(k: Int) { k.to_f64() * interval }).collect(), values: values }
+}
+
+impl Trajectory {
+  /// `interval` is the time between structures in fs. Diffusion needs
+  /// positions that were never wrapped into the cell.
+  pub fn new(systems: Array[AtomicSystem], interval: F64) -> Result[Self, String] {
+    if systems.is_empty() || systems[0].is_empty() || !(interval > 0.0 && interval.is_finite()) {
+      return Err("expected atoms and a positive time interval")
+    }
+    if systems.iter().any(fn(s: AtomicSystem) { s.numbers != systems[0].numbers || s.pbc != systems[0].pbc || s.cell.is_some() != systems[0].cell.is_some() }) {
+      return Err("the structures have different atoms or periodic axes")
+    }
+    Ok(Trajectory { systems: systems, interval: interval, velocities: None })
+  }
+  /// From frames with the `time_fs` that `md.State.frame` writes. Velocities
+  /// are kept if every frame has them.
+  pub fn from_frames(frames: Array[Frame]) -> Result[Self, String] {
+    let mut times: Array[F64] = []
+    for f in frames {
+      let text = f.info.iter().find(fn(e: (String, String)) { e.0 == "time_fs" }).ok_or("a frame has no time_fs")?.1
+      times = times.push(text.to_f64().ok_or("invalid time_fs")?)
+    }
+    if times.len() < 2 {
+      return Err("expected at least two frames")
+    }
+    let interval = (times[times.len() - 1] - times[0]) / (times.len() - 1).to_f64()
+    if (1..<times.len()).any(fn(k: Int) { !((times[k] - times[k - 1] - interval).abs() <= 1.0e-6 * interval) }) {
+      return Err("the frames are not equally spaced in time")
+    }
+    let t = Trajectory.new(frames.iter().map(fn(f: Frame) { f.system }).collect(), interval)?
+    let velocities = frames.iter().filter_map(fn(f: Frame) { f.velocities }).collect()
+    if velocities.len() == frames.len() { t.with_velocities(velocities) } else { Ok(t) }
+  }
+  /// Velocities in Å/fs, one array of three per atom for each structure.
+  pub fn with_velocities(self: Self, v: Array[Array[F64]]) -> Result[Self, String] {
+    let n = 3 * self.systems[0].len()
+    if v.len() != self.systems.len() || v.iter().any(fn(a: Array[F64]) { a.len() != n || a.iter().any(fn(x: F64) { !x.is_finite() }) }) {
+      return Err("expected three finite velocities per atom and structure")
+    }
+    Ok(Trajectory { velocities: Some(v), ..self })
+  }
+
+  /// Drop the first `count` structures, for example the equilibration.
+  pub fn skip(self: Self, count: Int) -> Result[Self, String] {
+    if count < 0 || count >= self.systems.len() {
+      return Err("expected fewer structures to skip")
+    }
+    Ok(Trajectory { systems: self.systems.iter().skip(count).collect(), velocities: self.velocities.map(fn(v: Array[Array[F64]]) { v.iter().skip(count).collect() }), interval: self.interval })
+  }
+
+  fn chosen(self: Self, element: Option[String]) -> Result[Array[Int], String] {
+    let s = self.systems[0]
+    let found = match element {
+      Some(symbol) => s.indices_of(symbol)?,
+      None => (0..<s.len()).collect(),
+    }
+    if found.is_empty() {
+      return Err("no atom of this element")
+    }
+    Ok(found)
+  }
+
+  /// Radial distribution up to `cutoff` Å around the first element of `pair`
+  /// for the second, or among all atoms. It uses the volume of each
+  /// structure and needs three periodic axes. The mean density counts every
+  /// atom, so an ideal gas of N atoms of one kind gives 1 - 1/N below half
+  /// the cell width.
+  pub fn rdf(self: Self, pair: Option[(String, String)], cutoff: F64, bins: Int) -> Result[Rdf, String] {
+    if self.systems[0].pbc != (true, true, true) || bins < 1 {
+      return Err("a radial distribution needs three periodic axes and at least one bin")
+    }
+    let n = self.systems[0].len()
+    let zero = (0..<n).map(fn(i: Int) { 0.0 }).collect()
+    let mut center = zero
+    let mut around = zero
+    for i in self.chosen(pair.map(fn(p: (String, String)) { p.0 }))? { center[i] = 1.0 }
+    for i in self.chosen(pair.map(fn(p: (String, String)) { p.1 }))? { around[i] = 1.0 }
+    let centers = math.compensated_sum(center)?
+    let others = math.compensated_sum(around)?
+    let mut counts = (0..<bins).map(fn(k: Int) { 0.0 }).collect()
+    let mut weighted = counts
+    let scale = bins.to_f64() / cutoff
+    for s in self.systems {
+      let list = NeighborList.build(s, cutoff, 0.0)?
+      let box = s.cell.ok_or("a radial distribution needs a cell")?
+      let h = box.to_array()
+      let volume = box.volume()
+      let x = s.coords
+      let first = list.first
+      let partner = list.partner
+      let shift = list.shift
+      for i in 0..<n {
+        for p in first[i]..<first[i + 1] {
+          let j = partner[p]
+          // Each pair is listed once but seen from both ends.
+          let w = center[i] * around[j] + center[j] * around[i]
+          if w == 0.0 { continue }
+          let sa = shift[3 * p].to_f64()
+          let sb = shift[3 * p + 1].to_f64()
+          let sc = shift[3 * p + 2].to_f64()
+          let dx = x[3 * j] - x[3 * i] + sa * h[0] + sb * h[3] + sc * h[6]
+          let dy = x[3 * j + 1] - x[3 * i + 1] + sa * h[1] + sb * h[4] + sc * h[7]
+          let dz = x[3 * j + 2] - x[3 * i + 2] + sa * h[2] + sb * h[5] + sc * h[8]
+          let k = ((dx * dx + dy * dy + dz * dz).sqrt() * scale).to_int().unwrap_or(bins)
+          if k < bins {
+            counts[k] += w
+            weighted[k] += w * volume
+          }
+        }
+      }
+    }
+    let frames = self.systems.len().to_f64()
+    let width = cutoff / bins.to_f64()
+    let mut g: Array[F64] = []
+    let mut coordination: Array[F64] = []
+    let mut sum = 0.0
+    for k in 0..<bins {
+      let inner = k.to_f64() * width
+      let outer = inner + width
+      let shell = 4.0 / 3.0 * math.pi() * (outer.powi(3) - inner.powi(3))
+      g = g.push(weighted[k] / (frames * centers * others * shell))
+      sum += counts[k] / (frames * centers)
+      coordination = coordination.push(sum)
+    }
+    Ok(Rdf { r: (0..<bins).map(fn(k: Int) { (k.to_f64() + 0.5) * width }).collect(), g: g, coordination: coordination })
+  }
+
+  // Positions of the chosen atoms relative to the start, without the motion
+  // of the center of mass of all atoms. The strain of a changing cell moves
+  // distant atoms without diffusion, so there each step is the change of the
+  // fractional coordinates in the mean cell of the step.
+  fn paths(self: Self, element: Option[String]) -> Result[Array[Array[F64]], String] {
+    let atoms = self.chosen(element)?
+    let n = self.systems[0].len()
+    let m = self.systems[0].masses
+    let total = math.compensated_sum(m)?
+    let mut y = (0..<(3 * n)).map(fn(k: Int) { 0.0 }).collect()
+    let mut out: Array[Array[F64]] = [(0..<(3 * atoms.len())).map(fn(k: Int) { 0.0 }).collect()]
+    for t in 1..<self.systems.len() {
+      let old = self.systems[t - 1]
+      let new = self.systems[t]
+      let a = old.coords
+      let b = new.coords
+      let mut step = (0..<(3 * n)).map(fn(k: Int) { b[k] - a[k] }).collect()
+      match (old.cell, new.cell) {
+        (Some(c), Some(d)) if c != d => {
+          let mean = UnitCell.new(c.a.add(d.a).scale(0.5), c.b.add(d.b).scale(0.5), c.c.add(d.c).scale(0.5))?
+          let (p, q, r) = d.reciprocal()
+          let (u, v, w) = c.reciprocal()
+          let across = Mat3.from_cols(mean.a, mean.b, mean.c)
+          let f = flat(across.matmul(Mat3.from_rows(p, q, r)))
+          let g = flat(across.matmul(Mat3.from_rows(u, v, w)))
+          step = (0..<(3 * n)).map(fn(k: Int) {
+            let i = k - k % 3
+            let j = 3 * (k % 3)
+            f[j] * b[i] + f[j + 1] * b[i + 1] + f[j + 2] * b[i + 2] - (g[j] * a[i] + g[j + 1] * a[i + 1] + g[j + 2] * a[i + 2])
+          }).collect()
+        },
+        _ => (),
+      }
+      let drift = momentum(step, m, total)
+      y = (0..<(3 * n)).map(fn(k: Int) { y[k] + step[k] - drift[k % 3] }).collect()
+      let now = y
+      out = out.push((0..<(3 * atoms.len())).map(fn(k: Int) { now[3 * atoms[k / 3] + k % 3] }).collect())
+    }
+    Ok(out)
+  }
+
+  /// Mean squared displacement in Å² of one element or of all atoms, for
+  /// times up to `max_lag` intervals, averaged over atoms and starting times.
+  /// The motion of the center of mass of all atoms is removed.
+  pub fn msd(self: Self, element: Option[String], max_lag: Int) -> Result[TimeSeries, String] {
+    check_lag(max_lag, self.systems.len())?
+    let paths = self.paths(element)?
+    Ok(series(displacement(paths, max_lag), self.interval))
+  }
+
+  /// Velocity autocorrelation <v(0) · v(t)> in Å²/fs² of one element or of
+  /// all atoms, for times up to `max_lag` intervals, averaged over atoms and
+  /// starting times and without the motion of the center of mass. A third of
+  /// its time integral is the diffusion coefficient.
+  pub fn vacf(self: Self, element: Option[String], max_lag: Int) -> Result[TimeSeries, String] {
+    check_lag(max_lag, self.systems.len())?
+    let velocities = self.velocities.ok_or("the trajectory has no velocities")?
+    let atoms = self.chosen(element)?
+    let m = self.systems[0].masses
+    let total = math.compensated_sum(m)?
+    let mut all: Array[Array[F64]] = []
+    for v in velocities {
+      let drift = momentum(v, m, total)
+      all = all.push((0..<(3 * atoms.len())).map(fn(k: Int) { v[3 * atoms[k / 3] + k % 3] - drift[k % 3] }).collect())
+    }
+    let mut out: Array[F64] = []
+    for lag in 0..=max_lag {
+      let mut sum = 0.0
+      for t in 0..<(all.len() - lag) {
+        let a = all[t]
+        let b = all[t + lag]
+        let mut part = 0.0
+        for k in 0..<a.len() { part += a[k] * b[k] }
+        sum += part
+      }
+      out = out.push(sum / ((all.len() - lag) * atoms.len()).to_f64())
+    }
+    Ok(series(out, self.interval))
+  }
+
+  /// Diffusion coefficient of one element or of all atoms: a sixth of the
+  /// slope of the mean squared displacement between `from` and `to` fs. The
+  /// trajectory is cut into `blocks` equal parts, each longer than `to`; their
+  /// scatter gives the error. Check with `msd` that the displacement is
+  /// linear in this range, since the error does not cover a wrong range.
+  pub fn diffusion(self: Self, element: Option[String], from: F64, to: F64, blocks: Int) -> Result[Diffusion, String] {
+    let frames = self.systems.len()
+    if !(from >= 0.0 && to > from && to.is_finite()) || blocks < 2 {
+      return Err("expected 0 <= from < to and at least two blocks")
+    }
+    let low = (from / self.interval - 1.0e-9).ceil().to_int().ok_or("time out of range")?
+    let high = (to / self.interval + 1.0e-9).floor().to_int().ok_or("time out of range")?
+    let size = frames / blocks
+    if high >= size {
+      return Err("each block must be longer than the fitted times")
+    }
+    if high <= low {
+      return Err("the fit needs at least two times")
+    }
+    let paths = self.paths(element)?
+    let times = (low..=high).map(fn(k: Int) { k.to_f64() * self.interval }).collect()
+    let mut found: Array[F64] = []
+    for b in 0..<blocks {
+      let d = displacement(paths.iter().skip(b * size).take(size).collect(), high)
+      found = found.push(regression.line(times, d.iter().skip(low).collect())?.slope / 6.0)
+    }
+    let count = blocks.to_f64()
+    let mean = math.compensated_sum(found)? / count
+    let scatter = math.compensated_sum(found.iter().map(fn(x: F64) { (x - mean) * (x - mean) }).collect())?
+    Ok(Diffusion { coefficient: mean, error: (scatter / (count * (count - 1.0))).sqrt(), from: times[0], to: times[times.len() - 1], blocks: found })
+  }
+}
+
+fn flat(m: Mat3) -> Array[F64] { [m.a.x, m.a.y, m.a.z, m.b.x, m.b.y, m.b.z, m.c.x, m.c.y, m.c.z] }
+
+fn check_lag(lag: Int, frames: Int) -> Result[Unit, String] {
+  if lag < 0 || lag >= frames { Err("expected a lag shorter than the trajectory") } else { Ok(()) }
+}
+
+// Mass-weighted mean of a vector per atom.
+fn momentum(v: Array[F64], masses: Array[F64], total: F64) -> Array[F64] {
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut z = 0.0
+  for i in 0..<masses.len() {
+    x += masses[i] * v[3 * i]
+    y += masses[i] * v[3 * i + 1]
+    z += masses[i] * v[3 * i + 2]
+  }
+  [x / total, y / total, z / total]
+}
+
+fn displacement(paths: Array[Array[F64]], max_lag: Int) -> Array[F64] {
+  let mut out: Array[F64] = []
+  for lag in 0..=max_lag {
+    let mut sum = 0.0
+    for t in 0..<(paths.len() - lag) {
+      let a = paths[t]
+      let b = paths[t + lag]
+      let mut part = 0.0
+      for k in 0..<a.len() {
+        let d = b[k] - a[k]
+        part += d * d
+      }
+      sum += part
+    }
+    out = out.push(3.0 * sum / ((paths.len() - lag) * paths[0].len()).to_f64())
+  }
+  out
+}

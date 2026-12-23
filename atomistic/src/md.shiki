@@ -1,6 +1,8 @@
+import std.geometry.{Mat3}
 import std.math
 import std.random
 import std.random.{Rng}
+import cell.{UnitCell}
 import system.{AtomicSystem}
 import neighbor.{NeighborList}
 import record
@@ -18,12 +20,54 @@ pub enum Ensemble {
   // split as BAOAB (Leimkuhler and Matthews, Appl. Math. Res. Express 2013,
   // 34), which is velocity Verlet at zero friction.
   Langevin((F64, F64)),
+  // Constant temperature and pressure.
+  Npt(Barostat),
+}
+
+/// How a barostat changes the cell.
+pub enum CellChange {
+  // The volume only: the cell keeps its shape.
+  Volume,
+  // All lengths and angles. Meant for solids; the cell of a liquid has no
+  // restoring force against shear and can become very flat.
+  Shape,
+}
+
+/// Constant temperature (`kelvin`) and pressure (eV/Å³, `units.from_gpa`
+/// converts). The atoms and the cell follow the equations of Martyna, Tobias
+/// and Klein (J. Chem. Phys. 101, 4177 (1994)), each with its own Langevin
+/// heat bath instead of Nosé-Hoover chains, as in Gao, Fang and Wang
+/// (J. Chem. Phys. 144, 124113 (2016)). This samples the
+/// isothermal-isobaric ensemble, including the fluctuations of the volume.
+/// `friction` and `cell_friction` are in 1/fs. `period` in fs sets the inertia
+/// (N + 1) kT period² of the cell. The volume of a gas responds within about
+/// this time; that of a solid or liquid with bulk modulus B oscillates faster,
+/// with a period of 2 pi `period` sqrt(N kT / (3 B V)), which should be at
+/// least 20 time steps. Without both frictions the
+/// enthalpy is constant instead of the temperature.
+pub struct Barostat {
+  pub kelvin: F64,
+  pub friction: F64,
+  pub pressure: F64,
+  pub period: F64,
+  pub cell_friction: F64,
+  pub change: CellChange,
+}
+
+/// Volume changes with a period of 500 fs and frictions of 0.01 and 0.002/fs.
+pub fn barostat(kelvin: F64, pressure: F64) -> Barostat {
+  Barostat { kelvin: kelvin, friction: 0.01, pressure: pressure, period: 500.0, cell_friction: 0.002, change: Volume }
+}
+
+fn valid_barostat(b: Barostat) -> Bool {
+  b.kelvin > 0.0 && b.kelvin.is_finite() && b.friction >= 0.0 && b.friction.is_finite() && b.pressure.is_finite() && b.period > 0.0 && b.period.is_finite() && b.cell_friction >= 0.0 && b.cell_friction.is_finite()
 }
 
 fn valid_ensemble(e: Ensemble) -> Bool {
   match e {
     Nve => true,
     Langevin((kelvin, friction)) => kelvin >= 0.0 && kelvin.is_finite() && friction >= 0.0 && friction.is_finite(),
+    Npt(b) => valid_barostat(b),
   }
 }
 
@@ -52,6 +96,10 @@ pub struct State {
   pub at_rest: (Bool, Bool, Bool),
   // Reused by calculators that have a neighbor list.
   pub neighbors: Option[NeighborList],
+  // Symmetric strain rate of the cell in 1/fs; zero without a barostat.
+  pub strain_rate: Mat3,
+  // Energy in eV received from the heat baths so far.
+  pub heat: F64,
 }
 
 /// A step waiting for the evaluation of `system`.
@@ -61,7 +109,9 @@ pub struct Moving {
   velocities: Array[F64],
   rng: Rng,
   at_rest: (Bool, Bool, Bool),
-  dt: F64,
+  strain_rate: Mat3,
+  heat: F64,
+  options: Options,
 }
 
 /// A failed evaluation and the last complete state.
@@ -74,7 +124,7 @@ pub struct Interrupted {
 /// Langevin dynamics.
 pub fn start(s: AtomicSystem, seed: Int) -> State {
   let zero = s.coords.iter().map(fn(x: F64) { 0.0 }).collect()
-  State { system: s, velocities: zero, free: zero.iter().map(fn(x: F64) { true }).collect(), evaluation: None, steps: 0, time: 0.0, rng: random.rng(seed), at_rest: (false, false, false), neighbors: None }
+  State { system: s, velocities: zero, free: zero.iter().map(fn(x: F64) { true }).collect(), evaluation: None, steps: 0, time: 0.0, rng: random.rng(seed), at_rest: (false, false, false), neighbors: None, strain_rate: Mat3.zero(), heat: 0.0 }
 }
 
 impl State {
@@ -155,6 +205,27 @@ impl State {
   /// Kinetic plus potential energy in eV, once evaluated.
   pub fn total_energy(self: Self) -> Option[F64] { self.evaluation.map(fn(e: Evaluation) { e.energy + self.kinetic_energy() }) }
 
+  /// Pressure in eV/Å³ with the motion of the atoms; needs a cell and an
+  /// evaluated stress.
+  pub fn pressure(self: Self) -> Option[F64] {
+    match (self.system.cell, self.evaluation.and_then(fn(e: Evaluation) { e.pressure() })) {
+      (Some(c), Some(p)) => Some(p + 2.0 * self.kinetic_energy() / (3.0 * c.volume())),
+      _ => None,
+    }
+  }
+  /// The energy in eV that exact dynamics keeps constant, once evaluated: the
+  /// total energy, with a barostat also PV and the motion of the cell, minus
+  /// the energy received from the heat baths. Its drift measures the error of
+  /// the time step in every ensemble. It is comparable between states only
+  /// if all steps between them used the same options.
+  pub fn conserved_energy(self: Self, o: Options) -> Option[F64] {
+    let cell = match (o.ensemble, self.system.cell) {
+      (Npt(b), Some(c)) => b.pressure * c.volume() + 0.5 * inertia(self.system.len(), b) * square(self.strain_rate),
+      _ => 0.0,
+    }
+    self.total_energy().map(fn(e: F64) { e + cell - self.heat })
+  }
+
   /// An extended XYZ frame with velocities, results, `step` and `time_fs`.
   /// Append the text of `extxyz.write` to a file to record a trajectory.
   pub fn frame(self: Self) -> Frame {
@@ -166,17 +237,20 @@ impl State {
     }
   }
 
-  /// The stress is not saved; the next step computes it if asked to.
   pub fn to_json(self: Self) -> Result[String, String] {
     let (list_coords, cutoff, skin) = match self.neighbors {
       Some(list) => (list.built_at(), list.cutoff, list.skin),
       None => ([], 0.0, 0.0),
     }
-    let (energy, forces) = match self.evaluation {
-      Some(e) => (Some(e.energy), e.forces),
-      None => (None, []),
+    let list_cell = match self.neighbors.and_then(fn(list: NeighborList) { list.built_in() }) {
+      Some(c) => c.to_array(),
+      None => [],
     }
-    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), velocities: self.velocities, free: self.free, energy: energy, forces: forces, steps: self.steps, time: self.time, random: self.rng.state(), at_rest: [self.at_rest.0, self.at_rest.1, self.at_rest.2], list_coords: list_coords, cutoff: cutoff, skin: skin })
+    let (energy, forces, stress) = match self.evaluation {
+      Some(e) => (Some(e.energy), e.forces, e.stress.map(flat).unwrap_or([])),
+      None => (None, [], []),
+    }
+    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), velocities: self.velocities, free: self.free, energy: energy, forces: forces, stress: stress, steps: self.steps, time: self.time, random: self.rng.state(), at_rest: [self.at_rest.0, self.at_rest.1, self.at_rest.2], list_coords: list_coords, list_cell: list_cell, cutoff: cutoff, skin: skin, strain_rate: flat(self.strain_rate), heat: self.heat })
   }
   pub fn from_json(text: String) -> Result[Self, String] {
     let v: Saved = Json.decode(text)?
@@ -185,16 +259,24 @@ impl State {
     }
     let s = record.unpack(v.system)?
     let base = start(s, v.random).with_free(v.free)?.with_velocities(v.velocities)?
-    if v.at_rest.len() != 3 || v.steps < 0 || !v.time.is_finite() {
+    if v.at_rest.len() != 3 || v.steps < 0 || !v.time.is_finite() || !v.heat.is_finite() {
+      return Err("inconsistent dynamics state")
+    }
+    let rate = square_matrix(v.strain_rate)?
+    if rate != rate.transpose() {
       return Err("inconsistent dynamics state")
     }
     let evaluation = match v.energy {
-      Some(energy) => Some(calculator.checked(s, Evaluation { energy: energy, forces: v.forces, stress: None }, false).map_err(fn(e: CalculationError) { e.message() })?),
+      Some(energy) => Some(calculator.checked(s, Evaluation { energy: energy, forces: v.forces, stress: if v.stress.is_empty() { None } else { Some(square_matrix(v.stress)?) } }, false).map_err(fn(e: CalculationError) { e.message() })?),
       None => None,
     }
     // The order of the pairs decides the rounding of the forces.
-    let list = if v.cutoff > 0.0 { Some(NeighborList.build(s.with_coords(v.list_coords)?, v.cutoff, v.skin)?) } else { None }
-    Ok(State { evaluation: evaluation, steps: v.steps, time: v.time, at_rest: (v.at_rest[0], v.at_rest[1], v.at_rest[2]), neighbors: list, ..base })
+    let list = if v.cutoff > 0.0 { {
+      let box = if v.list_cell.is_empty() { None } else { Some(UnitCell.from_array(v.list_cell)?) }
+      Some(NeighborList.build(s.with_cell(box, s.pbc)?.with_coords(v.list_coords)?, v.cutoff, v.skin)?)
+    }
+    } else { None }
+    Ok(State { evaluation: evaluation, steps: v.steps, time: v.time, at_rest: (v.at_rest[0], v.at_rest[1], v.at_rest[2]), neighbors: list, strain_rate: rate, heat: v.heat, ..base })
   }
 }
 
@@ -206,13 +288,194 @@ struct Saved {
   free: Array[Bool],
   energy: Option[F64],
   forces: Array[F64],
+  stress: Array[F64],
   steps: Int,
   time: F64,
   random: Int,
   at_rest: Array[Bool],
   list_coords: Array[F64],
+  list_cell: Array[F64],
   cutoff: F64,
   skin: F64,
+  strain_rate: Array[F64],
+  heat: F64,
+}
+
+fn flat(m: Mat3) -> Array[F64] { [m.a.x, m.a.y, m.a.z, m.b.x, m.b.y, m.b.z, m.c.x, m.c.y, m.c.z] }
+fn square_matrix(v: Array[F64]) -> Result[Mat3, String] {
+  if v.len() != 9 || v.iter().any(fn(x: F64) { !x.is_finite() }) {
+    return Err("expected nine finite numbers")
+  }
+  Ok(Mat3.new(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]))
+}
+fn add(a: Mat3, b: Mat3) -> Mat3 { Mat3.from_rows(a.a.add(b.a), a.b.add(b.b), a.c.add(b.c)) }
+fn square(m: Mat3) -> F64 { m.a.norm_sq() + m.b.norm_sq() + m.c.norm_sq() }
+
+// Inertia W of the cell in eV fs²; its energy is W/2 times the sum of the
+// squared strain rate components.
+fn inertia(atoms: Int, b: Barostat) -> F64 {
+  (atoms.to_f64() + 1.0) * units.BOLTZMANN * b.kelvin * b.period * b.period
+}
+
+// A multiple of the identity, as in every step that changes the volume only.
+fn is_uniform(m: Mat3) -> Bool { m == Mat3.diag(m.a.x, m.a.x, m.a.x) }
+
+// exp(m t) and the integral of exp(m s) over 0 <= s <= t.
+fn propagator(m: Mat3, t: F64) -> Result[(Mat3, Mat3), String] {
+  let size = m.frobenius_norm() * t
+  if !(size < 0.3) {
+    return Err("the cell changes too fast; use a smaller time step or a longer period")
+  }
+  if is_uniform(m) {
+    let x = m.a.x * t
+    let mut term = t
+    let mut sum = t
+    for k in 2..=12 {
+      term *= x / k.to_f64()
+      sum += term
+    }
+    let grow = 1.0 + m.a.x * sum
+    return Ok((Mat3.diag(grow, grow, grow), Mat3.diag(sum, sum, sum)))
+  }
+  let mut term = Mat3.diag(t, t, t)
+  let mut sum = term
+  let mut bound = 1.0
+  for k in 2..=12 {
+    bound *= size / k.to_f64()
+    if bound < 1.0e-17 { break }
+    term = term.matmul(m).scale(t / k.to_f64())
+    sum = add(sum, term)
+  }
+  Ok((add(Mat3.identity(), m.matmul(sum)), sum))
+}
+// a x + b y for each atom.
+fn combine(a: Mat3, x: Array[F64], b: Mat3, y: Array[F64]) -> Array[F64] {
+  if is_uniform(a) && is_uniform(b) {
+    let p = a.a.x
+    let q = b.a.x
+    return (0..<x.len()).map(fn(k: Int) { p * x[k] + q * y[k] }).collect()
+  }
+  let p = flat(a)
+  let q = flat(b)
+  let mut out: Array[F64] = []
+  for i in 0..<(x.len() / 3) {
+    let x0 = x[3 * i]
+    let x1 = x[3 * i + 1]
+    let x2 = x[3 * i + 2]
+    let y0 = y[3 * i]
+    let y1 = y[3 * i + 1]
+    let y2 = y[3 * i + 2]
+    out = out.push(p[0] * x0 + p[1] * x1 + p[2] * x2 + q[0] * y0 + q[1] * y1 + q[2] * y2)
+    out = out.push(p[3] * x0 + p[4] * x1 + p[5] * x2 + q[3] * y0 + q[4] * y1 + q[5] * y2)
+    out = out.push(p[6] * x0 + p[7] * x1 + p[8] * x2 + q[6] * y0 + q[7] * y1 + q[8] * y2)
+  }
+  out
+}
+
+// Half a step of the strain rate: V (P_int - P) + 2K / Nf over W.
+fn push_cell(rate: Mat3, s: AtomicSystem, v: Array[F64], stress: Mat3, b: Barostat, freedom: Int, dt: F64) -> Result[Mat3, String] {
+  let volume = s.cell.ok_or("a barostat needs a cell")?.volume()
+  let m = s.masses
+  let mut kxx = 0.0
+  let mut kyy = 0.0
+  let mut kzz = 0.0
+  let mut kyz = 0.0
+  let mut kxz = 0.0
+  let mut kxy = 0.0
+  for i in 0..<s.len() {
+    let x = v[3 * i]
+    let y = v[3 * i + 1]
+    let z = v[3 * i + 2]
+    kxx += m[i] * x * x
+    kyy += m[i] * y * y
+    kzz += m[i] * z * z
+    kyz += m[i] * y * z
+    kxz += m[i] * x * z
+    kxy += m[i] * x * y
+  }
+  let c = 1.0 / units.ACCELERATION
+  let extra = (kxx + kyy + kzz) * c / freedom.to_f64() - b.pressure * volume
+  let xx = kxx * c - volume * stress.a.x + extra
+  let yy = kyy * c - volume * stress.b.y + extra
+  let zz = kzz * c - volume * stress.c.z + extra
+  let h = 0.5 * dt / inertia(s.len(), b)
+  match b.change {
+    Volume => {
+      let g = h * (xx + yy + zz) / 3.0
+      Ok(add(rate, Mat3.diag(g, g, g)))
+    },
+    Shape => {
+      let yz = kyz * c - 0.5 * volume * (stress.b.z + stress.c.y)
+      let xz = kxz * c - 0.5 * volume * (stress.a.z + stress.c.x)
+      let xy = kxy * c - 0.5 * volume * (stress.a.y + stress.b.x)
+      Ok(add(rate, Mat3.new(h * xx, h * xy, h * xz, h * xy, h * yy, h * yz, h * xz, h * yz, h * zz)))
+    },
+  }
+}
+// Half a step of the velocities in a straining cell.
+fn push_atoms(rate: Mat3, s: AtomicSystem, v: Array[F64], forces: Array[F64], freedom: Int, dt: F64) -> Result[Array[F64], String] {
+  let t = rate.trace() / freedom.to_f64()
+  let (keep, gain) = propagator(add(rate, Mat3.diag(t, t, t)).scale(-1.0), 0.5 * dt)?
+  let m = s.masses
+  Ok(combine(keep, v, gain.scale(units.ACCELERATION), (0..<v.len()).map(fn(k: Int) { forces[k] / m[k / 3] }).collect()))
+}
+// Half a step of the positions and the cell.
+fn stretch(rate: Mat3, x: Array[F64], v: Array[F64], box: UnitCell, dt: F64) -> Result[(Array[F64], UnitCell), String] {
+  let (grow, gain) = propagator(rate, 0.5 * dt)?
+  Ok((combine(grow, x, gain, v), UnitCell.new(grow.mul_vec3(box.a), grow.mul_vec3(box.b), grow.mul_vec3(box.c))?))
+}
+
+fn predict_npt(state: State, e: Evaluation, b: Barostat, o: Options) -> Result[Moving, String] {
+  let s = state.system
+  let dt = o.dt
+  let box = s.cell.ok_or("a barostat needs a cell")?
+  let stress = e.stress.ok_or("a barostat needs the stress of the starting structure")?
+  if s.is_empty() || s.pbc != (true, true, true) || state.free.iter().any(fn(f: Bool) { !f }) {
+    return Err("a barostat needs three periodic axes and atoms without constraints")
+  }
+  let resting = if b.friction > 0.0 { State { at_rest: (false, false, false), ..state } } else { state }
+  let freedom = resting.degrees_of_freedom()
+  if freedom <= 0 {
+    return Err("a barostat needs moving atoms")
+  }
+  let rate = push_cell(state.strain_rate, s, state.velocities, stress, b, freedom, dt)?
+  let v = push_atoms(rate, s, state.velocities, e.forces, freedom, dt)?
+  let (x, middle) = stretch(rate, s.coords, v, box, dt)?
+  // The heat baths act in the middle of the step.
+  let (noise, rng) = state.rng.fill_normal(v.len() + 6, 0.0, 1.0)?
+  let (u, warmed) = thermalize(v, state.free, s.masses, noise, b.kelvin, b.friction, dt)
+  let w = inertia(s.len(), b)
+  let keep = (-b.cell_friction * dt).exp()
+  let size = ((1.0 - keep * keep) * units.BOLTZMANN * b.kelvin / w).sqrt()
+  let n = v.len()
+  let kick = match b.change {
+    Volume => {
+      let g = size * noise[n] / 3.0.sqrt()
+      Mat3.diag(g, g, g)
+    },
+    Shape => {
+      let t = size / 2.0.sqrt()
+      let yz = t * noise[n + 3]
+      let xz = t * noise[n + 4]
+      let xy = t * noise[n + 5]
+      Mat3.new(size * noise[n], xy, xz, xy, size * noise[n + 1], yz, xz, yz, size * noise[n + 2])
+    },
+  }
+  let after = add(rate.scale(keep), kick)
+  let heat = state.heat + warmed + 0.5 * w * (square(after) - square(rate))
+  let (x, box) = stretch(after, x, u, middle, dt)?
+  let moved = s.with_cell(Some(box), s.pbc)?.with_coords(x)?
+  Ok(Moving { system: moved, from: state, velocities: u, rng: rng, at_rest: resting.at_rest, strain_rate: after, heat: heat, options: o })
+}
+
+// Exact friction and noise over a step, and the energy in eV they add.
+fn thermalize(v: Array[F64], free: Array[Bool], masses: Array[F64], noise: Array[F64], kelvin: F64, friction: F64, dt: F64) -> (Array[F64], F64) {
+  let keep = (-friction * dt).exp()
+  let heat = (1.0 - keep * keep) * units.BOLTZMANN * kelvin * units.ACCELERATION
+  let u = (0..<v.len()).map(fn(k: Int) { if free[k] { keep * v[k] + (heat / masses[k / 3]).sqrt() * noise[k] } else { 0.0 } }).collect()
+  let mut gain = 0.0
+  for k in 0..<v.len() { gain += masses[k / 3] * (u[k] * u[k] - v[k] * v[k]) }
+  (u, 0.5 * gain / units.ACCELERATION)
 }
 
 // Half a step of acceleration.
@@ -230,46 +493,73 @@ pub fn predict(state: State, o: Options) -> Result[Moving, CalculationError] {
   }
   let s = state.system
   let dt = o.dt
+  match o.ensemble {
+    Npt(b) => return predict_npt(state, e, b, o).map_err(fn(message: String) { calculator.Unsupported(message) }),
+    _ => (),
+  }
   let v = kick(state.velocities, state.free, s.masses, e.forces, dt)
   let drift = fn(x: Array[F64], u: Array[F64], t: F64) { (0..<x.len()).map(fn(k: Int) { x[k] + t * u[k] }).collect() }
   let mut rng = state.rng
   let mut rest = state.at_rest
+  let mut heat = state.heat
   let mut u = v
   let mut x = s.coords
   match o.ensemble {
     Nve => { x = drift(x, v, dt) },
     Langevin((kelvin, friction)) => {
       x = drift(x, v, 0.5 * dt)
-      let keep = (-friction * dt).exp()
-      let heat = (1.0 - keep * keep) * units.BOLTZMANN * kelvin * units.ACCELERATION
       let (noise, next) = match rng.fill_normal(x.len(), 0.0, 1.0) {
         Ok(drawn) => drawn,
         Err(message) => return Err(calculator.Unsupported(message)),
       }
       rng = next
-      u = (0..<v.len()).map(fn(k: Int) { if state.free[k] { keep * v[k] + (heat / s.masses[k / 3]).sqrt() * noise[k] } else { 0.0 } }).collect()
+      let (after, warmed) = thermalize(v, state.free, s.masses, noise, kelvin, friction, dt)
+      u = after
+      heat += warmed
       x = drift(x, u, 0.5 * dt)
       // The heat bath moves the center of mass.
       if friction > 0.0 { rest = (false, false, false) }
     },
+    Npt(_) => (),
   }
   match s.with_coords(x) {
-    Ok(moved) => Ok(Moving { system: moved, from: state, velocities: u, rng: rng, at_rest: rest, dt: dt }),
+    Ok(moved) => Ok(Moving { system: moved, from: state, velocities: u, rng: rng, at_rest: rest, strain_rate: Mat3.zero(), heat: heat, options: o }),
     Err(_) => Err(calculator.InvalidResult("the trajectory diverged; use a smaller time step")),
+  }
+}
+
+fn uses_stress(o: Options) -> Bool {
+  match o.ensemble {
+    Npt(_) => true,
+    _ => false,
   }
 }
 
 /// The second part of a step, from the evaluation of `moving.system`.
 pub fn correct(moving: Moving, e: Evaluation) -> Result[State, CalculationError] {
-  let e = calculator.checked(moving.system, e, false)?
+  let e = calculator.checked(moving.system, e, uses_stress(moving.options))?
   let old = moving.from
-  let v = kick(moving.velocities, old.free, moving.system.masses, e.forces, moving.dt)
-  Ok(State { system: moving.system, velocities: v, evaluation: Some(e), steps: old.steps + 1, time: old.time + moving.dt, rng: moving.rng, at_rest: moving.at_rest, ..old })
+  let s = moving.system
+  let dt = moving.options.dt
+  let (v, rate) = match (moving.options.ensemble, e.stress) {
+    (Npt(b), Some(stress)) => {
+      let freedom = State { at_rest: moving.at_rest, ..old }.degrees_of_freedom()
+      let finish = fn() -> Result[(Array[F64], Mat3), String] {
+        let v = push_atoms(moving.strain_rate, s, moving.velocities, e.forces, freedom, dt)?
+        Ok((v, push_cell(moving.strain_rate, s, v, stress, b, freedom, dt)?))
+      }
+      finish().map_err(fn(message: String) { calculator.InvalidResult(message) })?
+    },
+    _ => (kick(moving.velocities, old.free, s.masses, e.forces, dt), moving.strain_rate),
+  }
+  Ok(State { system: s, velocities: v, evaluation: Some(e), steps: old.steps + 1, time: old.time + dt, rng: moving.rng, at_rest: moving.at_rest, strain_rate: rate, heat: moving.heat, ..old })
 }
 
 /// Run `steps` steps. Call it again with the result to continue, for example
-/// between frames of a trajectory. With `stress` each state has a stress.
+/// between frames of a trajectory. With `stress`, and
+/// always with a barostat, each state has a stress.
 pub fn run(c: dyn Calculator, from: State, o: Options, steps: Int, stress: Bool) -> Result[State, Interrupted] {
+  let stress = stress || uses_stress(o)
   let mut state = from
   if needs_evaluation(state, stress) {
     let here = state
@@ -300,6 +590,7 @@ fn needs_evaluation(state: State, stress: Bool) -> Bool {
 /// second argument asks for the stress. Its effects become the effects of
 /// this call.
 pub async fn run_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: State, o: Options, steps: Int, stress: Bool) -> Result[State, Interrupted] effects { Async | e } {
+  let stress = stress || uses_stress(o)
   let mut state = from
   if needs_evaluation(state, stress) {
     let here = state
