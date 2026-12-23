@@ -41,6 +41,20 @@ pub struct Spectrum {
   invariant frequencies.len() == weights.len()
 }
 
+/// Frequencies along lines between wave vectors, for a dispersion figure.
+pub struct Bands {
+  // Length in 1/Å, with the factor 2π, up to each wave vector.
+  pub distances: Array[F64],
+  // In THz for each wave vector in ascending order, negative for imaginary
+  // ones. Modes that cross are not told apart.
+  pub frequencies: Array[Array[F64]],
+  // Index of the first wave vector of each route.
+  pub starts: Array[Int],
+  // Distance and name of the given points. Where a route ends and the next
+  // one begins, the names are joined by a bar.
+  pub marks: Array[(F64, String)],
+}
+
 /// Harmonic vibrations of one cell at a temperature, with the zero-point
 /// motion: energies in eV, entropy and heat capacity in eV/K.
 pub struct Thermal {
@@ -244,6 +258,49 @@ impl ForceConstants {
       let w = squares[stride * k]
       (if w < 0.0 { -1.0 } else { 1.0 }) * w.abs().sqrt() * 1000.0 / math.tau()
     }).collect())
+  }
+
+  /// Frequencies along one or more routes, each a list of named wave vectors
+  /// in units of the reciprocal cell vectors, at most `step` 1/Å apart.
+  pub fn bands(self: Self, routes: Array[Array[(String, Vec3)]], step: F64) -> Result[Bands, String] {
+    let (u, v, w) = self.system.cell.ok_or("a dispersion needs a cell")?.reciprocal()
+    if routes.is_empty() || routes.iter().any(fn(r: Array[(String, Vec3)]) { r.len() < 2 }) || !(step > 0.0 && step.is_finite()) {
+      return Err("expected routes of at least two wave vectors and a positive step")
+    }
+    let mut distances: Array[F64] = []
+    let mut frequencies: Array[Array[F64]] = []
+    let mut starts: Array[Int] = []
+    let mut marks: Array[(F64, String)] = []
+    let mut at = 0.0
+    for route in routes {
+      let (name, first) = route[0]
+      starts = starts.push(distances.len())
+      distances = distances.push(at)
+      frequencies = frequencies.push(self.frequencies(first)?)
+      if marks.is_empty() {
+        marks = marks.push((at, name))
+      } else {
+        let last = marks.len() - 1
+        marks[last] = (at, if marks[last].1 == name { name } else { marks[last].1 + "|" + name })
+      }
+      for k in 1..<route.len() {
+        let from = route[k - 1].1
+        let d = route[k].1.sub(from)
+        let length = math.tau() * u.scale(d.x).add(v.scale(d.y)).add(w.scale(d.z)).norm()
+        if !(length > 0.0 && length.is_finite()) || length / step > 100000.0 {
+          return Err("expected different neighboring wave vectors and a longer step")
+        }
+        let n = (length / step).ceil().to_int().unwrap_or(1).max(1)
+        for i in 1..=n {
+          let t = i.to_f64() / n.to_f64()
+          distances = distances.push(at + t * length)
+          frequencies = frequencies.push(self.frequencies(if i == n { route[k].1 } else { from.add(d.scale(t)) })?)
+        }
+        at += length
+        marks = marks.push((at, route[k].0))
+      }
+    }
+    Ok(Bands { distances: distances, frequencies: frequencies, starts: starts, marks: marks })
   }
 
   /// Frequencies on a mesh of wave vectors (i + 1/2) / n between 0 and 1. It

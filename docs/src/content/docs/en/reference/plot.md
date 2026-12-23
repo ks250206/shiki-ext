@@ -343,6 +343,22 @@ pub struct Slot {
 pub struct Profile { pub x: Array[F64], pub observed: Array[F64], pub model: Array[F64], pub background: Array[F64] }
 ```
 
+### `Curve`
+
+A named line. An empty name keeps it out of the legend.
+
+```shiki
+pub struct Curve { pub name: String, pub x: Array[F64], pub y: Array[F64], pub color: String, pub dash: String }
+```
+
+### `Row`
+
+Curves that share a vertical axis. `floor` includes a value in the range.
+
+```shiki
+pub struct Row { pub label: String, pub curves: Array[Curve], pub floor: Option[F64] }
+```
+
 ### `num`
 
 ```shiki
@@ -367,6 +383,14 @@ Lay out heterogeneous panels at final size. No rescaling of strokes or text.
 
 ```shiki
 pub fn compose(preset: plot.journal.JournalPreset, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String]
+```
+
+### `single`
+
+One panel as a complete figure, without a panel letter.
+
+```shiki
+pub fn single(preset: plot.journal.JournalPreset, draw: fn(Slot) -> Result[String, String]) -> Result[String, String]
 ```
 
 ### `frame`
@@ -430,6 +454,23 @@ Try side placements before raising the label. Use a leader for offsets.
 
 ```shiki
 pub fn peak_label(m: plot.journal.AxisMap, x: Array[F64], fit: Array[F64], center: F64, height: F64, label: String, width: F64, ink: String) -> Result[String, String]
+```
+
+### `legend`
+
+Line samples and names inside the frame, one below the other from a top
+corner. The widths of the names are estimated.
+
+```shiki
+pub fn legend(slot: Slot, m: plot.journal.AxisMap, entries: Array[Curve], right: Bool) -> String
+```
+
+### `stacked`
+
+Rows of curves one below the other on the same horizontal axis.
+
+```shiki
+pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> Result[String, String]
 ```
 
 ## `plot.plate.Profile`

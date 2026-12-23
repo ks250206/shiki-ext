@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系と表面・界面の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、移動の障壁、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
+description: 原子系と表面・界面の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、移動の障壁、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力、作図を行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -388,6 +388,60 @@ Some("0.1")
 - `msd` と `vacf`（速度の自己相関）は、元素ごとに、すべての開始時刻で平均し、系全体の重心の移動を引きます。セルが変わる軌跡では、`msd` と `diffusion` はセルの伸縮による移動も除きます。`vacf` は与えられた速度をそのまま使います。
 - `diffusion(元素, 始め, 終わり, 分割数)` は、平均二乗変位の傾きから拡散係数（Å²/fs、1 Å²/fs = 0.1 cm²/s）と標準誤差を返します。当てはめた区間も結果に入ります。区間が直線かどうかは `msd` で確認してください。
 - 座標をセルに折り返した軌跡では、平均二乗変位と拡散係数が誤った値になります。
+
+## 結果を図にする
+
+計算の結果は、分野ごとの `plot` モジュールで論文用の図になります。各関数は 1 枚のパネルを描くので、`plot.plate.compose` で並べるか、`plot.plate.single` で 1 枚の図にします。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.eos
+import atomistic.eos.plot as curve
+import atomistic.system.plot as view
+import plot
+import plot.plate
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(2.0 * h)?)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let mut volumes: Array[F64] = []
+  let mut energies: Array[F64] = []
+  for s in eos.scaled(fcc, [0.86, 0.91, 0.96, 1.01, 1.06, 1.11])? {
+    volumes = volumes.push(s.cell.ok_or("no cell")?.volume())
+    energies = energies.push(model.evaluate(s, false).map_err(fn(e) { e.message() })?.energy)
+  }
+  let fit = eos.fit(eos.Vinet, volumes, energies)?
+  let look = view.View { bonds: view.Within(3.8), ..view.view() }
+  print(plate.compose(plot.JournalPreset.Custom(120.0, 60.0), 2, [
+    fn(slot: plate.Slot) { view.structure_panel(slot, "fcc Ar", fcc, look) },
+    fn(slot: plate.Slot) { curve.energy_panel(slot, "Equation of state", volumes, fit) },
+  ])?)
+  Ok(())
+}
+```
+
+| 関数 | 図 |
+| --- | --- |
+| `system.plot.structure_panel` | 原子、結合、セル。原子ごとのベクトルを矢印で、値を色で示せます |
+| `phonon.plot.dispersion_panel` | `ForceConstants.bands` の分散と、`mesh` の状態密度 |
+| `eos.plot.energy_panel`、`volume_panel`、`enthalpy_panel` | エネルギーと体積、圧力による体積、相の間のエンタルピー差 |
+| `neb.plot.barrier_panel` | 経路に沿うエネルギーと障壁 |
+| `analysis.plot.rdf_panel`、`msd_panel`、`vacf_panel` | 動径分布関数と配位数、平均二乗変位と拡散係数、速度の自己相関 |
+| `md.plot.history_panel` | 温度、保存量のずれ、圧力、体積の時間変化 |
+
+次の図は、LJ のアルゴンをその場で計算して描いたものです。[コード](https://github.com/ks250206/shiki-ext/blob/main/manual/src/simulation.shiki)は `shiki run manual -- atomistic_suite` で実行できます。
+
+<img src="../../atomistic_suite.svg" alt="Ar(111) 上の Kr と力、fcc Ar のフォノン、状態方程式、空孔の移動の障壁、液体の動径分布関数、分子動力学の時間変化" />
+
+- 構造図は `from` の向きから見た平行投影です。`edges` が真なら、セルの面、稜、頂点にある原子を反対側にも描きます。描けるのは周期像を含めて 4096 原子までです。
+- 結合は距離だけで決めます。`Within` は全元素に同じ上限を、`Pairs` は元素の組ごとの上限を使います。
+- 虚数の振動数は 0 より下に描きます。
+- 障壁の曲線は、各像のエネルギーと、力から求めた傾きを通る 3 次式です。計算していない所の値は補間なので、像の間に鞍点がありそうなら像を増やすか、climbing image を使います。
+- 相図は `atomistic.phase` で変換した項目を `matlib.thermo.plot` に渡します。弾性定数の方位依存性は `matlib.mechanics.plot` で描きます。
+
+ファイルへの変換と、投稿先の寸法や書体は[図のガイド](../plot/)を参照してください。
 
 ## 計算器をつなぐ
 

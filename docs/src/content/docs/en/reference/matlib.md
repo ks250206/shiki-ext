@@ -1703,6 +1703,46 @@ Convert an azimuth/elevation in the laboratory frame to a lattice direction and 
 pub fn camera(s: matlib.crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(std.geometry.Vec3, std.geometry.Vec3), String]
 ```
 
+### `radius`
+
+Radius in Å of an element in structure figures, before scaling.
+
+```shiki
+pub fn radius(symbol: String) -> F64
+```
+
+### `element_color`
+
+Default color of an element in structure figures.
+
+```shiki
+pub fn element_color(symbol: String) -> String
+```
+
+### `tint`
+
+A darker (factor below 1) or lighter (1 to 2) shade of a #RRGGBB color.
+
+```shiki
+pub fn tint(color: String, factor: F64) -> String
+```
+
+### `pigment`
+
+The gradient that `ball` fills with. Put it into `<defs>` once.
+
+```shiki
+pub fn pigment(id: String, color: String) -> String
+```
+
+### `ball`
+
+A shaded sphere of radius r at a point of the page.
+
+```shiki
+pub fn ball(x: F64, y: F64, r: F64, color: String, paint: String, occ: F64) -> String
+```
+
 ### `render_crystal_structure_svg`
 
 Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.

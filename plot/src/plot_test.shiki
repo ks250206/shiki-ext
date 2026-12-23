@@ -1,3 +1,5 @@
+import journal as j
+import plate
 import raster
 import lib as plot
 
@@ -20,5 +22,33 @@ import lib as plot
   assert chart.contains("data:image/png;base64,") && chart.contains("1.000 mm")
   assert chart.contains("A&amp;B") && chart.contains("&lt;surface&gt;")
   assert raster.svg(2, 2, [0.0], 1.0, 1.0, options).is_err()
+  Ok(())
+}
+
+@test fn rows_share_an_axis() -> Result[Unit, String] {
+  let line = fn(name: String, y: Array[F64]) { plate.Curve { name: name, x: [0.0, 1.0, 2.0], y: y, color: "#123456", dash: "" } }
+  let row = fn(label: String, y: Array[F64], floor: Option[F64]) { plate.Row { label: label, curves: [line("a", y), line("", y)], floor: floor } }
+  let draw = fn(rows: Array[plate.Row]) { plate.single(j.NatureSingle, fn(s: plate.Slot) { plate.stacked(s, "Title", "Time", rows) }) }
+  let svg = draw([row("*{T} (K)", [1.0, 3.0, 2.0], Some(0.0)), row("Constant", [2.0, 2.0, 2.0], None)])?
+  // One label below both, two curves in each, and one name in each legend.
+  assert svg.split(">Time<").len() == 2 && svg.split("stroke='#123456'").len() == 7 && svg.split(">a<").len() == 3
+  assert svg.starts_with("<svg") && svg.ends_with("</svg>")
+  assert draw([]).is_err() && draw([plate.Row { label: "", curves: [], floor: None }]).is_err()
+  assert draw([row("", [1.0, 0.0 / 0.0, 1.0], None)]).is_err()
+  assert draw((0..<20).map(fn(i: Int) { row("", [1.0, 2.0, 3.0], None) }).collect()).is_err()
+  Ok(())
+}
+
+@test fn long_names_stay_inside() -> Result[Unit, String] {
+  let slot = plate.Slot.single(j.PlotStyle.from_preset(j.Custom(60.0, 50.0), None))
+  let m = plate.frame(40.0, 18.0, slot.width - 10.0, slot.height - 28.0, 0.0, 1.0, 0.0, 1.0)
+  let name = "a long name with *{D} = 1.00 ± 0.10 and more words"
+  let entry = plate.Curve { name: name, x: [], y: [], color: "#123456", dash: "" }
+  for right in [true, false] {
+    let svg = plate.legend(slot, m, [entry], right)
+    let start = svg.split("<text x='")[1].split("'")[0].to_f64().ok_or("no text")?
+    assert start >= m.left + 15.0 && start < m.left + 0.3 * m.width
+  }
+  assert plate.legend(slot, m, [plate.Curve { name: "", ..entry }], true) == ""
   Ok(())
 }

@@ -16,6 +16,7 @@ import matlib.xrd as xrd
 import matlib.xrd.plot as xp
 import matlib.xps.plot as photo
 import data as d
+import simulation
 
 fn indices(h: Array[F64], k: Array[F64], l: Array[F64]) -> Array[String] {
   (0..<h.len()).map(fn(i: Int) { "(" + j.fmt_fixed(h[i], 0) + j.fmt_fixed(k[i], 0) + j.fmt_fixed(l[i], 0) + ")" }).collect()
@@ -62,7 +63,8 @@ async fn main() -> Result[Unit, String] effects { Async, Console } {
     "rietveld_xps" => p.compose(plot.JournalPreset.NatureDouble, 2, [diffraction, xps])?,
     "crystal_tem_pdf" => p.compose(plot.JournalPreset.Custom(183.0, 152.0), 2, [crystal, silicon, poles, pair_distribution])?,
     "characterization_suite" => p.compose(plot.JournalPreset.Custom(183.0, 122.0), 3, [exafs, xrr, strain, terraces, eis, raman])?,
-    _ => return Err("expected rietveld_xps, crystal_tem_pdf or characterization_suite"),
+    "atomistic_suite" => p.compose(plot.JournalPreset.Custom(183.0, 122.0), 3, simulation.suite()?)?,
+    _ => return Err("expected rietveld_xps, crystal_tem_pdf, characterization_suite or atomistic_suite"),
   }
   println(svg)
   Ok(())

@@ -144,6 +144,34 @@ linear in this range, since the error does not cover a wrong range.
 pub fn diffusion(self: Self, element: Option[String], from: F64, to: F64, blocks: Int) -> Result[Diffusion, String]
 ```
 
+## `atomistic.analysis.plot`
+
+### `rdf_panel`
+
+Radial distributions, each with its name, and below them the coordination
+numbers.
+
+```shiki
+pub fn rdf_panel(slot: plot.plate.Slot, title: String, pairs: Array[(String, Rdf)]) -> Result[String, String]
+```
+
+### `msd_panel`
+
+Mean squared displacements. A diffusion coefficient adds its line over the
+times of its fit and its value with the standard error.
+
+```shiki
+pub fn msd_panel(slot: plot.plate.Slot, title: String, parts: Array[(String, TimeSeries, Option[Diffusion])]) -> Result[String, String]
+```
+
+### `vacf_panel`
+
+Velocity autocorrelations divided by their values at time zero.
+
+```shiki
+pub fn vacf_panel(slot: plot.plate.Slot, title: String, parts: Array[(String, TimeSeries)]) -> Result[String, String]
+```
+
 ## `atomistic.build`
 
 ### `Plane`
@@ -665,6 +693,45 @@ phases per atom.
 pub fn enthalpy_at(self: Self, pressure: F64) -> Result[F64, String]
 ```
 
+## `atomistic.eos.plot`
+
+### `Phase`
+
+A phase in the figures over pressure. `atoms` is the number of atoms in the
+energy and volume of the equation.
+
+```shiki
+pub struct Phase { pub name: String, pub equation: Equation, pub atoms: Int }
+```
+
+### `energy_panel`
+
+The fitted energies, given again by their volumes in the order of the fit,
+and the equation of state, relative to the energy at the minimum.
+
+```shiki
+pub fn energy_panel(slot: plot.plate.Slot, title: String, volumes: Array[F64], fit: Fit) -> Result[String, String]
+```
+
+### `volume_panel`
+
+Volume per atom from a lowest to a highest pressure in GPa.
+
+```shiki
+pub fn volume_panel(slot: plot.plate.Slot, title: String, phases: Array[Phase], from: F64, to: F64) -> Result[String, String]
+```
+
+### `enthalpy_panel`
+
+Enthalpy per atom relative to the first phase, from a lowest to a highest
+pressure in GPa. The lowest curve is the stable phase; crossings are
+transitions. Thermal and zero-point motion are included only if they are in
+the energies.
+
+```shiki
+pub fn enthalpy_panel(slot: plot.plate.Slot, title: String, phases: Array[Phase], from: F64, to: F64) -> Result[String, String]
+```
+
 ## `atomistic.extxyz`
 
 ### `Column`
@@ -1105,6 +1172,19 @@ pub fn frame(self: Self) -> Frame
 pub fn to_json(self: Self) -> Result[String, String]
 ```
 
+## `atomistic.md.plot`
+
+### `history_panel`
+
+The temperature, the change of the conserved energy per atom, and, where
+every state has them, the pressure and the changing volume over time. Give
+states in the order of a run with the same options, at least two after its
+first step.
+
+```shiki
+pub fn history_panel(slot: plot.plate.Slot, title: String, states: Array[State], o: Options) -> Result[String, String]
+```
+
 ## `atomistic.neb`
 
 ### `Options`
@@ -1303,6 +1383,28 @@ The same from the last structure.
 pub fn reverse_barrier(self: Self) -> F64
 ```
 
+### `profile`
+
+A smooth curve through the images: `count` distances in Å between each
+two images, and energies in eV. It has the energies of the images and the
+slopes of their forces along the path. The slope at both ends is zero,
+because they must be relaxed.
+
+```shiki
+pub fn profile(self: Self, count: Int) -> Result[(Array[F64], Array[F64]), String]
+```
+
+## `atomistic.neb.plot`
+
+### `barrier_panel`
+
+Energies of the images relative to the first one, the curve of
+`Path.profile` through them and the barrier at the highest image.
+
+```shiki
+pub fn barrier_panel(slot: plot.plate.Slot, title: String, path: Path) -> Result[String, String]
+```
+
 ## `atomistic.neighbor`
 
 ### `NeighborList`
@@ -1437,6 +1539,25 @@ pub struct Spectrum {
 }
 ```
 
+### `Bands`
+
+Frequencies along lines between wave vectors, for a dispersion figure.
+
+```shiki
+pub struct Bands {
+  // Length in 1/Å, with the factor 2π, up to each wave vector.
+  pub distances: Array[F64],
+  // In THz for each wave vector in ascending order, negative for imaginary
+  // ones. Modes that cross are not told apart.
+  pub frequencies: Array[Array[F64]],
+  // Index of the first wave vector of each route.
+  pub starts: Array[Int],
+  // Distance and name of the given points. Where a route ends and the next
+  // one begins, the names are joined by a bar.
+  pub marks: Array[(F64, String)],
+}
+```
+
 ### `Thermal`
 
 Harmonic vibrations of one cell at a temperature, with the zero-point
@@ -1494,6 +1615,15 @@ optical modes in polar crystals is not included.
 pub fn frequencies(self: Self, q: Vec3) -> Result[Array[F64], String]
 ```
 
+### `bands`
+
+Frequencies along one or more routes, each a list of named wave vectors
+in units of the reciprocal cell vectors, at most `step` 1/Å apart.
+
+```shiki
+pub fn bands(self: Self, routes: Array[Array[(String, Vec3)]], step: F64) -> Result[Bands, String]
+```
+
 ### `mesh`
 
 Frequencies on a mesh of wave vectors (i + 1/2) / n between 0 and 1. It
@@ -1523,6 +1653,18 @@ a mode is imaginary, because the structure is not at a minimum.
 
 ```shiki
 pub fn thermal(self: Self, kelvin: F64) -> Result[Thermal, String]
+```
+
+## `atomistic.phonon.plot`
+
+### `dispersion_panel`
+
+Dispersion with vertical lines at the named wave vectors. `density` adds the
+density of states beside it: frequencies from a mesh and the width in THz
+of the Gaussian for each. Imaginary frequencies are below zero.
+
+```shiki
+pub fn dispersion_panel(slot: plot.plate.Slot, title: String, bands: Bands, density: Option[(Spectrum, F64)]) -> Result[String, String]
 ```
 
 ## `atomistic.poscar`
@@ -2220,6 +2362,78 @@ pub fn distance(self: Self, i: Int, j: Int) -> Result[F64, String]
 
 ```shiki
 pub fn center_of_mass(self: Self) -> Result[Vec3, String]
+```
+
+## `atomistic.system.plot`
+
+### `Bonds`
+
+```shiki
+pub enum Bonds {
+  NoBonds,
+  // Between all atoms up to this distance in Å.
+  Within(F64),
+  // Only between these pairs of elements, each up to its distance.
+  Pairs(Array[(String, String, F64)]),
+}
+```
+
+### `Arrows`
+
+Vectors on the atoms, such as forces or displacements: three components for
+each atom, drawn `scale` Å long per unit.
+
+```shiki
+pub struct Arrows { pub vectors: Array[F64], pub scale: F64, pub color: String }
+```
+
+### `Values`
+
+One value for each atom, shown by color with a scale. Values beyond `range`
+have the color of its end; None takes the smallest and largest value.
+
+```shiki
+pub struct Values { pub values: Array[F64], pub label: String, pub range: Option[(F64, F64)] }
+```
+
+### `View`
+
+```shiki
+pub struct View {
+  // Directions in Cartesian coordinates: from the structure to the viewer, and
+  // one that points upward on the page.
+  pub from: Vec3,
+  pub up: Vec3,
+  // Times the radius of each element in Å (matlib.crystal.plot.radius).
+  pub radius: F64,
+  pub bonds: Bonds,
+  pub show_cell: Bool,
+  // Repeat atoms on a face, edge or corner of the cell on the opposite ones,
+  // along periodic axes.
+  pub edges: Bool,
+  // The directions of the cell vectors, or of x, y and z without a cell.
+  pub axes: Bool,
+  pub legend: Bool,
+  // Replace the default colors of elements.
+  pub colors: Array[(String, String)],
+  pub arrows: Option[Arrows],
+  pub values: Option[Values],
+}
+```
+
+### `view`
+
+```shiki
+pub fn view() -> View
+```
+
+### `structure_panel`
+
+Orthographic projection of the atoms as they are: atoms outside the cell
+stay there, and the orientation and handedness of the cell are kept.
+
+```shiki
+pub fn structure_panel(slot: plot.plate.Slot, title: String, s: AtomicSystem, v: View) -> Result[String, String]
 ```
 
 ## `atomistic.units`

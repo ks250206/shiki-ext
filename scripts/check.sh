@@ -18,7 +18,7 @@ done
 python3 scripts/check_guides.py
 shiki run examples | diff -u docs/public/wh.svg -
 shiki run paper | diff -u docs/public/raman.svg -
-for name in rietveld_xps crystal_tem_pdf characterization_suite; do
+for name in rietveld_xps crystal_tem_pdf characterization_suite atomistic_suite; do
   shiki run manual -- "$name" | diff -q "docs/public/$name.svg" -
 done
 python3 scripts/reference.py

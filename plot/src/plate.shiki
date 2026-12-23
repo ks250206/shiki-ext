@@ -49,6 +49,12 @@ pub fn compose(preset: j.JournalPreset, columns: Int, renderers: Array[fn(Slot) 
   Ok(blocks.join("\n") + "</svg>")
 }
 
+/// One panel as a complete figure, without a panel letter.
+pub fn single(preset: j.JournalPreset, draw: fn(Slot) -> Result[String, String]) -> Result[String, String] {
+  let style = j.PlotStyle.from_preset(preset, None)
+  Ok(j.svg_begin(style) + draw(Slot.single(style))? + "</svg>")
+}
+
 pub fn frame(left: F64, top: F64, right: F64, bottom: F64, x0: F64, x1: F64, y0: F64, y1: F64) -> j.AxisMap {
   j.AxisMap { left: left, top: top, width: right - left, height: bottom - top, log_x: false, log_y: false,
     x: chart.Axis { low: x0, high: x1, label: "", intervals: 4 }, y: chart.Axis { low: y0, high: y1, label: "", intervals: 4 }
@@ -185,4 +191,89 @@ pub fn peak_label(m: j.AxisMap, x: Array[F64], fit: Array[F64], center: F64, hei
   let cx = left + 0.5 * width
   let leader = if (cx - u).abs() > 3.0 || v - y > 10.0 { line(u, v - 1.0, cx, y + 2.5, ink, 0.45, "") } else { "" }
   Ok(leader + text(cx, y, 6.35, "middle", label, ink, true))
+}
+
+/// A named line. An empty name keeps it out of the legend.
+pub struct Curve { pub name: String, pub x: Array[F64], pub y: Array[F64], pub color: String, pub dash: String }
+/// Curves that share a vertical axis. `floor` includes a value in the range.
+pub struct Row { pub label: String, pub curves: Array[Curve], pub floor: Option[F64] }
+
+// Estimated width of a text with markup.
+fn wide(value: String, size: F64) -> F64 {
+  let marks = ["_{", "^{", "*{"].iter().fold(0, fn(n: Int, t: String) { n + 3 * (value.split(t).len() - 1) })
+  0.56 * size * (value.len() - marks).to_f64()
+}
+
+/// Line samples and names inside the frame, one below the other from a top
+/// corner. The widths of the names are estimated.
+pub fn legend(slot: Slot, m: j.AxisMap, entries: Array[Curve], right: Bool) -> String {
+  let full = slot.style.legend_font_pt
+  let named = entries.iter().filter(fn(c: Curve) { !c.name.is_empty() }).collect()
+  let longest = named.iter().fold(1.0, fn(w: F64, c: Curve) { w.max(wide(c.name, full)) })
+  // Smaller letters keep a long name inside the frame.
+  let size = full * ((m.width - 28.0) / longest).min(1.0).max(0.5)
+  let x = if right { m.left + m.width - 6.0 - longest * size / full } else { m.left + 22.0 }
+  let mut out = ""
+  for i in 0..<named.len() {
+    let c = named[i]
+    let y = m.top + 9.0 + i.to_f64() * (full + 2.6)
+    out = out + line(x - 15.0, y - 0.34 * size, x - 3.0, y - 0.34 * size, c.color, 1.05, c.dash) + text(x, y, size, "start", c.name, slot.style.palette.text, false)
+  }
+  out
+}
+
+// A tick step that puts at least two numbers on an axis.
+fn pitch(low: F64, high: F64, count: Int) -> F64 {
+  let mut step = j.compute_nice_ticks(low, high, count, 4).step
+  for n in (count + 1)..=(count + 5) {
+    if (high / step).floor() - (low / step).ceil() >= 1.0 { break }
+    step = j.compute_nice_ticks(low, high, n, 4).step
+  }
+  step
+}
+// A vertical label in two lines, small enough for a row.
+fn side(slot: Slot, label: String, y: F64, height: F64) -> String {
+  let parts = label.split(" (")
+  let lines = if parts.len() == 2 { [parts[0], "(" + parts[1]] } else { [label] }
+  let longest = lines.iter().fold(1.0, fn(w: F64, t: String) { w.max(wide(t, 1.0)) })
+  let size = slot.style.label_font_pt.min((height + 4.0) / longest)
+  let mut out = "<g transform='translate(" + j.coord(8.0, y) + ") rotate(-90)'>"
+  for i in 0..<lines.len() { out = out + text(0.0, i.to_f64() * 8.5, size, "middle", lines[i], slot.style.palette.frame, true) }
+  out + "</g>"
+}
+
+/// Rows of curves one below the other on the same horizontal axis.
+pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> Result[String, String] {
+  if rows.is_empty() || rows.iter().any(fn(r: Row) { r.curves.is_empty() }) {
+    return Err("expected curves in every row")
+  }
+  let all = rows.iter().flat_map(fn(r: Row) { r.curves }).collect()
+  let (x0, x1) = extent(all.iter().flat_map(fn(c: Curve) { c.x }).collect())?
+  if !(x1 > x0) {
+    return Err("expected a range of horizontal values")
+  }
+  let (top, gap) = (18.0, 5.0)
+  let height = (slot.height - 28.0 - top + gap) / rows.len().to_f64() - gap
+  if height < 24.0 {
+    return Err("too many rows for this height")
+  }
+  // Put the unit on a second line where a label is longer than its row.
+  let split = rows.iter().any(fn(r: Row) { wide(r.label, slot.style.label_font_pt) > height })
+  let left = if split { 48.0 } else { 40.0 }
+  let mut out = title(slot, name)
+  for i in 0..<rows.len() {
+    let r = rows[i]
+    let (lo, hi) = extent(r.curves.iter().flat_map(fn(c: Curve) { c.y }).collect().concat(match r.floor { Some(v) => [v], None => [] }))?
+    // A constant still needs a scale.
+    let pad = if hi > lo { 0.08 * (hi - lo) } else { (0.05 * hi.abs()).max(1.0e-12) }
+    let low = if r.floor == Some(lo) { lo } else { lo - pad }
+    let y = top + i.to_f64() * (height + gap)
+    let m = frame(left, y, slot.width - 10.0, y + height, x0, x1, low, hi + pad * (if rows.len() == 1 { 2.0 } else { 1.0 }))
+    out = out + axes(slot, m, j.compute_nice_ticks(x0, x1, 4, 4).step, pitch(m.y.low, m.y.high, if height > 80.0 { 5 } else if height > 45.0 { 4 } else { 3 }), if i == rows.len() - 1 { x_label } else { "" }, if split { "" } else { r.label })
+    if split { out = out + side(slot, r.label, y + 0.5 * height, height) }
+    if m.y.low < 0.0 && m.y.high > 0.0 { out = out + line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), "#C9D3DF", 0.55, "3 3") }
+    for c in r.curves { out = out + trace(m, c.x, c.y, c.color, 1.05, c.dash)? }
+    out = out + legend(slot, m, r.curves, true)
+  }
+  Ok(out)
 }

@@ -1,0 +1,79 @@
+import std.geometry.{Mat3, Vec3}
+import plot.plate as p
+import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import atomistic.analysis.{Trajectory}
+import atomistic.analysis.plot as motion
+import atomistic.build
+import atomistic.eos
+import atomistic.eos.plot as curve
+import atomistic.md
+import atomistic.md.plot as run
+import atomistic.neb
+import atomistic.neb.plot as path
+import atomistic.phonon
+import atomistic.phonon.plot as modes
+import atomistic.relax
+import atomistic.system.plot as view
+
+// Argon with a Lennard-Jones potential, all computed here.
+fn why(e: CalculationError) -> String { e.message() }
+fn argon() -> Result[LennardJones, String] { LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40) }
+const HALF: F64 = 2.6745
+fn fcc() -> Result[AtomicSystem, String] { AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, HALF, HALF), Vec3.new(HALF, 0.0, HALF), Vec3.new(HALF, HALF, 0.0)], UnitCell.cubic(2.0 * HALF)?) }
+
+// An adatom pushed out of its hollow, with the forces of the first step.
+pub fn surface(slot: p.Slot) -> Result[String, String] {
+  let slab = build.slab(fcc()?, (1, 1, 1), 1, 0, 7.0)?.repeat(3, 3, 1)?
+  let top = slab.positions().iter().fold(slab.position(0)?, fn(a: Vec3, b: Vec3) { if b.z > a.z + 0.01 || ((b.z - a.z).abs() < 0.01 && b.x + b.y > a.x + a.y) { b } else { a } })
+  let s = slab.insert("Kr", top.add(Vec3.new(-3.3, -1.4, 3.15)))?
+  let model = argon()?.with_pair("Ar", "Kr", 0.0130, 3.52)?.with_pair("Kr", "Kr", 0.0141, 3.65)?
+  let forces = model.evaluate(s, false).map_err(why)?.forces
+  view.structure_panel(slot, "Kr on Ar(111)", s, view.View { from: Vec3.new(3.0, -1.5, 1.2), radius: 1.45, arrows: Some(view.Arrows { vectors: forces, scale: 40.0, color: "#DC2626" }), ..view.view() })
+}
+pub fn dispersion(slot: p.Slot) -> Result[String, String] {
+  let one = AtomicSystem.periodic(["Ar"], [Vec3.zero()], UnitCell.new(Vec3.new(0.0, HALF, HALF), Vec3.new(HALF, 0.0, HALF), Vec3.new(HALF, HALF, 0.0))?)?
+  let f = phonon.compute(argon()?, one, (4, 4, 4), 0.01).map_err(why)?
+  let bands = f.bands([[("Γ", Vec3.zero()), ("X", Vec3.new(0.5, 0.0, 0.5)), ("U", Vec3.new(0.625, 0.25, 0.625))], [("K", Vec3.new(0.375, 0.375, 0.75)), ("Γ", Vec3.zero()), ("L", Vec3.new(0.5, 0.5, 0.5))]], 0.03)?
+  modes.dispersion_panel(slot, "Phonons of fcc Ar", bands, Some((f.mesh(12, 12, 12)?, 0.04)))
+}
+pub fn equation(slot: p.Slot) -> Result[String, String] {
+  let mut volumes: Array[F64] = []
+  let mut energies: Array[F64] = []
+  for s in eos.scaled(fcc()?, [0.82, 0.86, 0.90, 0.94, 0.98, 1.02, 1.06, 1.10])? {
+    volumes = volumes.push(s.cell.ok_or("no cell")?.volume())
+    energies = energies.push(argon()?.evaluate(s, false).map_err(why)?.energy)
+  }
+  curve.energy_panel(slot, "Vinet equation of state", volumes, eos.fit(eos.Vinet, volumes, energies)?)
+}
+pub fn barrier(slot: p.Slot) -> Result[String, String] {
+  // An atom hops into the vacancy beside it.
+  let full = fcc()?.repeat(2, 2, 2)?
+  let (a, b) = (full.remove([1])?, full.set_position(0, full.position(1)?)?.remove([1])?)
+  let settle = fn(s: AtomicSystem) -> Result[(AtomicSystem, F64), String] {
+    let r = relax.minimize(argon()?, relax.start(s), relax.Options { method: relax.Lbfgs(10), fmax: 1.0e-4, ..relax.options() }, 200).map_err(fn(i: relax.Interrupted) { i.error.message() })?
+    Ok((r.system, r.evaluation.energy))
+  }
+  let ((first, ea), (last, eb)) = (settle(a)?, settle(b)?)
+  let o = neb.Options { relax: relax.Options { fmax: 5.0e-4, ..relax.options() }, climb_below: 0.01, spring: 0.1 }
+  let r = neb.minimize(argon()?, neb.start(neb.interpolate(first, last, 5)?, ea, eb)?, o, 300).map_err(fn(i: neb.Interrupted) { i.error.message() })?
+  path.barrier_panel(slot, "Vacancy hop", r)
+}
+fn liquid() -> Result[(md.Options, Array[md.State]), String] {
+  let o = md.Options { ensemble: md.Langevin((110.0, 0.01)), dt: 5.0 }
+  let told = fn(i: md.Interrupted) { i.error.message() }
+  let start = fcc()?.repeat(3, 3, 3)?.deform(Mat3.diag(1.09, 1.09, 1.09))?
+  let model = argon()?
+  let mut state = md.run(model, md.start(start, 7).with_temperature(300.0)?, o, 400, true).map_err(told)?
+  let mut out = [state]
+  for _ in 0..<150 {
+    state = md.run(model, state, o, 5, true).map_err(told)?
+    out = out.push(state)
+  }
+  Ok((o, out))
+}
+pub fn structure(slot: p.Slot, t: Trajectory) -> Result[String, String] { motion.rdf_panel(slot, "Liquid Ar, 110 K", [("Ar–Ar", t.rdf(None, 8.0, 100)?)]) }
+pub fn suite() -> Result[Array[fn(p.Slot) -> Result[String, String]], String] {
+  let (o, states) = liquid()?
+  let t = Trajectory.new(states.iter().map(fn(s: md.State) { s.system }).collect(), 25.0)?
+  Ok([surface, dispersion, equation, barrier, fn(slot: p.Slot) { structure(slot, t) }, fn(slot: p.Slot) { run.history_panel(slot, "Langevin dynamics", states, o) }])
+}

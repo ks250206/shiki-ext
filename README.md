@@ -9,7 +9,7 @@
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
 | [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | 分野別の図に plot |
-| [atomistic](https://ks250206.github.io/shiki-ext/guide/atomistic/) | 原子の並びの編集、表面・界面・固溶体の構築、extxyz・POSCAR、Quantum ESPRESSO の入出力、近接リスト、Lennard-Jones、構造とセルの緩和、状態方程式、弾性定数、フォノン、NEB による障壁、分子動力学（NVE・NVT・NPT）、軌跡の解析 | matlib |
+| [atomistic](https://ks250206.github.io/shiki-ext/guide/atomistic/) | 原子の並びの編集、表面・界面・固溶体の構築、extxyz・POSCAR、Quantum ESPRESSO の入出力、近接リスト、Lennard-Jones、構造とセルの緩和、状態方程式、弾性定数、フォノン、NEB による障壁、分子動力学（NVE・NVT・NPT）、軌跡の解析、結果の作図 | matlib、plot |
 | [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
 
 [science](https://ks250206.github.io/shiki-ext/guide/science/) は**非推奨**です。関数は式の標準ライブラリに移りました。既存のコードは [移行表](DESIGN.md#science-からの移行) に従って `std` を直接 import してください。
@@ -49,6 +49,8 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 <img src="docs/public/crystal_tem_pdf.svg" alt="アナターゼの構造とステレオ投影、Si の電子回折、ルチルの原子対分布" width="930" />
 
 <img src="docs/public/characterization_suite.svg" alt="EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン" width="930" />
+
+<img src="docs/public/atomistic_suite.svg" alt="Ar(111) 上の Kr、フォノン、状態方程式、空孔の移動の障壁、動径分布関数、分子動力学" width="930" />
 
 [熱振動楕円体の作例](https://ks250206.github.io/shiki-ext/guide/materials/#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
 

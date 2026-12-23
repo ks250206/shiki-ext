@@ -1,6 +1,6 @@
 ---
 title: Relax and move explicit atoms
-description: Build atomic systems, surfaces and interfaces, compute energies and forces, relax structures and cells, compute equations of state, elastic constants, phonons and barriers, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
+description: Build atomic systems, surfaces and interfaces, compute energies and forces, relax structures and cells, compute equations of state, elastic constants, phonons and barriers, run molecular dynamics, analyze trajectories, draw the results, and exchange extended XYZ and Quantum ESPRESSO files.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -388,6 +388,60 @@ Some("0.1")
 - `msd` and `vacf` (velocity autocorrelation) average over all starting times for each element and remove the motion of the center of mass of the whole system. If the cell changes, `msd` and `diffusion` also leave out displacements caused by its strain; `vacf` uses the velocities as given.
 - `diffusion(element, from, to, blocks)` returns the diffusion coefficient (Å²/fs, 1 Å²/fs = 0.1 cm²/s) from the slope of the mean squared displacement, its standard error and the fitted range. Check with `msd` that the range is linear.
 - A trajectory wrapped into the cell gives wrong displacements and diffusion coefficients.
+
+## Draw the results
+
+The `plot` module of each area turns results into figures for papers. Each function draws one panel. Arrange panels with `plot.plate.compose`, or make a figure of one with `plot.plate.single`.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.eos
+import atomistic.eos.plot as curve
+import atomistic.system.plot as view
+import plot
+import plot.plate
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(2.0 * h)?)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let mut volumes: Array[F64] = []
+  let mut energies: Array[F64] = []
+  for s in eos.scaled(fcc, [0.86, 0.91, 0.96, 1.01, 1.06, 1.11])? {
+    volumes = volumes.push(s.cell.ok_or("no cell")?.volume())
+    energies = energies.push(model.evaluate(s, false).map_err(fn(e) { e.message() })?.energy)
+  }
+  let fit = eos.fit(eos.Vinet, volumes, energies)?
+  let look = view.View { bonds: view.Within(3.8), ..view.view() }
+  print(plate.compose(plot.JournalPreset.Custom(120.0, 60.0), 2, [
+    fn(slot: plate.Slot) { view.structure_panel(slot, "fcc Ar", fcc, look) },
+    fn(slot: plate.Slot) { curve.energy_panel(slot, "Equation of state", volumes, fit) },
+  ])?)
+  Ok(())
+}
+```
+
+| Function | Figure |
+| --- | --- |
+| `system.plot.structure_panel` | Atoms, bonds and the cell, with vectors on the atoms as arrows and values as colors |
+| `phonon.plot.dispersion_panel` | Dispersion from `ForceConstants.bands`, with the density of states from `mesh` |
+| `eos.plot.energy_panel`, `volume_panel`, `enthalpy_panel` | Energy over volume, volume over pressure, and enthalpy differences between phases |
+| `neb.plot.barrier_panel` | Energy along a path and its barrier |
+| `analysis.plot.rdf_panel`, `msd_panel`, `vacf_panel` | Radial distribution and coordination, mean squared displacement with the diffusion coefficient, and velocity autocorrelation |
+| `md.plot.history_panel` | Temperature, drift of the conserved energy, pressure and volume over time |
+
+This figure is computed from Lennard-Jones argon as it is drawn. Run its [code](https://github.com/ks250206/shiki-ext/blob/main/manual/src/simulation.shiki) with `shiki run manual -- atomistic_suite`.
+
+<img src="../../../atomistic_suite.svg" alt="Kr on Ar(111) with forces, phonons of fcc Ar, an equation of state, the barrier of a vacancy hop, the radial distribution of the liquid, and a molecular dynamics run over time" />
+
+- Structures are drawn in parallel projection, seen from the direction `from`. With `edges`, atoms on a face, edge or corner of the cell also appear on the opposite ones. A figure holds up to 4096 atoms with these images.
+- Bonds depend only on distance. `Within` has one limit for all elements, `Pairs` one for each pair of elements.
+- Imaginary frequencies are drawn below zero.
+- The curve of a barrier is a cubic through the energies of the images, with slopes from their forces. Between images it is interpolated, so add images or use a climbing image if the saddle point may lie there.
+- For phase diagrams, pass the entries of `atomistic.phase` to `matlib.thermo.plot`. `matlib.mechanics.plot` draws how elastic constants depend on direction.
+
+See the [figure guide](../plot/) for file formats, page sizes and fonts.
 
 ## Connect a calculator
 
