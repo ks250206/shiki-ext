@@ -1,0 +1,99 @@
+import plot.journal as j
+import plot.plate as p
+import reliability.{RankFit, WeibullFit}
+import reliability.creep.{LarsonMiller}
+import reliability.fatigue.{Basquin}
+
+const LEVELS: Array[F64] = [0.0001, 0.001, 0.01, 0.05, 0.1, 0.2, 0.5, 0.9, 0.99, 0.999]
+
+fn cloglog(q: F64) -> F64 { (-(-q).ln_1p()).ln() }
+
+/// Weibull plot: the ranks of the failures, the fitted law and the range of
+/// its quantiles at a confidence. A Weibull law is a straight line.
+pub fn weibull_panel(slot: p.Slot, title: String, ranks: RankFit, fit: WeibullFit, confidence: F64, x_label: String) -> Result[String, String] {
+  if fit.law.threshold != 0.0 {
+    return Err("a Weibull plot is for laws without a threshold")
+  }
+  let low = 0.5 * ranks.probability.iter().fold(1.0, fn(a: F64, b: F64) { a.min(b) })
+  let high = 1.0 - 0.5 * (1.0 - ranks.probability.iter().fold(0.0, fn(a: F64, b: F64) { a.max(b) }))
+  let y = (0..=24).map(fn(i: Int) { cloglog(low) + (cloglog(high) - cloglog(low)) * i.to_f64() / 24.0 }).collect()
+  let mut line: Array[F64] = []
+  let mut left: Array[F64] = []
+  let mut right: Array[F64] = []
+  for v in y {
+    let q = -(-(v.exp())).exp_m1()
+    let e = fit.quantile_interval(q, confidence)?
+    line = line.push(fit.law.quantile(q)?)
+    left = left.push(e.0)
+    right = right.push(e.1)
+  }
+  let style = slot.style
+  let x0 = left.concat(ranks.x).iter().fold(ranks.x[0], fn(a: F64, b: F64) { a.min(b) }).ln()
+  let x1 = right.concat(ranks.x).iter().fold(ranks.x[0], fn(a: F64, b: F64) { a.max(b) }).ln()
+  let m = p.frame(38.0, 18.0, slot.width - 10.0, slot.height - 28.0, x0 - 0.04 * (x1 - x0), x1 + 0.04 * (x1 - x0), y[0], y[24])
+  let logs = fn(v: Array[F64]) { v.iter().map(fn(u: F64) { u.ln() }).collect() }
+  let ink = style.palette.series_color(0)
+  let edge = logs(left).concat(logs(right).reverse())
+  let heights = y.concat(y.reverse())
+  let mut out = p.title(slot, title) + "<path d='" + j.build_polyline_path(m, edge, heights)? + "Z' fill='" + ink + "' fill-opacity='0.2'/>"
+  out = out + p.trace(m, logs(line), y, ink, 1.05, "")? + p.marks(m, logs(ranks.x), ranks.probability.iter().map(cloglog).collect(), style.palette.obs)?
+  // A frame with the values on logarithmic and Weibull scales.
+  out = out + "<rect x='" + p.num(m.left) + "' y='" + p.num(m.top) + "' width='" + p.num(m.width) + "' height='" + p.num(m.height) + "' fill='none' stroke='" + style.palette.frame + "' stroke-width='" + p.num(style.frame_stroke_pt) + "'/>"
+  for q in LEVELS {
+    let v = cloglog(q)
+    if v < y[0] || v > y[24] { continue }
+    out = out + p.line(m.left, m.sy(v), m.left + 3.4, m.sy(v), style.palette.frame, 0.65, "") + j.label(m.left - 3.5, m.sy(v) + 0.34 * style.tick_font_pt, style.tick_font_pt, "end", (100.0 * q).to_string())
+  }
+  let ticks = j.compute_nice_ticks((x0 - 0.02 * (x1 - x0)).exp(), (x1 + 0.02 * (x1 - x0)).exp(), 4, 1)
+  for v in ticks.major {
+    if !(v > 0.0 && v.ln() >= m.x.low && v.ln() <= m.x.high) { continue }
+    let x = m.sx(v.ln())
+    out = out + p.line(x, m.top + m.height, x, m.top + m.height - 3.4, style.palette.frame, 0.65, "") + j.label(x, m.top + m.height + style.tick_font_pt + 3.0, style.tick_font_pt, "middle", j.fmt_tick(v, ticks.step))
+  }
+  let name = fn(x: F64, y: F64, text: String) { "<g font-weight='700'>" + j.label(x, y, style.label_font_pt, "middle", text) + "</g>" }
+  out = out + name(m.left + 0.5 * m.width, slot.height - 5.0, x_label) + "<g transform='translate(10," + p.num(m.top + 0.5 * m.height) + ") rotate(-90)'>" + name(0.0, 0.0, "Failed (%)") + "</g>"
+  Ok(out + p.text(m.left + 6.0, m.top + 10.0, style.legend_font_pt, "start", "*{m} = " + j.fmt_fixed(fit.law.shape, 1) + " ± " + j.fmt_fixed(fit.shape_error, 1), style.palette.text, false))
+}
+
+/// Lives over the stress amplitude, with the median and the band from `low`
+/// to `1 − low` of the lives. Run-outs carry an arrow.
+pub fn life_panel(slot: p.Slot, title: String, amplitudes: Array[F64], cycles: Array[F64], failed: Array[Bool], fit: Basquin, low: F64, y_label: String) -> Result[String, String] {
+  if amplitudes.is_empty() || cycles.len() != amplitudes.len() || failed.len() != amplitudes.len() {
+    return Err("expected one life for each amplitude")
+  }
+  let (a, b) = p.extent(amplitudes)?
+  let s = (0..=20).map(fn(i: Int) { a * (b / a).pow(i.to_f64() / 20.0) }).collect()
+  let mut early: Array[F64] = []
+  let mut late: Array[F64] = []
+  for v in s {
+    early = early.push(fit.cycles(v, low)?)
+    late = late.push(fit.cycles(v, 1.0 - low)?)
+  }
+  let middle = s.iter().map(fn(v: F64) { fit.law.cycles(v) }).collect()
+  let (m, frame) = p.field(slot, title, "Cycles", y_label, cycles.concat(early).concat(late), amplitudes, true, false)?
+  let ink = slot.style.palette.series_color(0)
+  let mut out = frame + "<path d='" + j.build_polyline_path(m, early.concat(late.reverse()), s.concat(s.reverse()))? + "Z' fill='" + ink + "' fill-opacity='0.2'/>" + p.trace(m, middle, s, ink, 1.05, "")?
+  for i in 0..<cycles.len() {
+    out = out + p.marks(m, [cycles[i]], [amplitudes[i]], slot.style.palette.obs)?
+    if !failed[i] {
+      let (x, y) = (m.sx(cycles[i]), m.sy(amplitudes[i]))
+      out = out + p.path("M" + j.coord(x + 2.0, y) + "L" + j.coord(x + 8.0, y) + "M" + j.coord(x + 6.0, y - 1.5) + "L" + j.coord(x + 8.0, y) + "L" + j.coord(x + 6.0, y + 1.5), slot.style.palette.obs, 0.7, "")
+    }
+  }
+  Ok(out)
+}
+
+/// The master curve of rupture: stress over the Larson–Miller parameter.
+pub fn master_panel(slot: p.Slot, title: String, stresses: Array[F64], temperatures: Array[F64], lives: Array[F64], fit: LarsonMiller, y_label: String) -> Result[String, String] {
+  let n = stresses.len()
+  if n == 0 || temperatures.len() != n || lives.len() != n {
+    return Err("expected one temperature and life for each stress")
+  }
+  let points = (0..<n).map(fn(i: Int) { 1.0e-3 * fit.of_life(temperatures[i], lives[i]) }).collect()
+  let (a, b) = fit.stresses
+  let s = (0..=40).map(fn(i: Int) { a * (b / a).pow(i.to_f64() / 40.0) }).collect()
+  let mut line: Array[F64] = []
+  for v in s { line = line.push(1.0e-3 * fit.parameter(v)?) }
+  let (m, frame) = p.field(slot, title, "*{T} (" + j.fmt_fixed(fit.constant, 1) + " + log *{t}) / 1000", y_label, points.concat(line), stresses, false, false)?
+  Ok(frame + p.trace(m, line, s, slot.style.palette.series_color(0), 1.05, "")? + p.marks(m, points, stresses, slot.style.palette.obs)?)
+}

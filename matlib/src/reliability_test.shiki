@@ -1,0 +1,206 @@
+import plot.export
+import plot.journal
+import plot.plate
+import reliability.plot as figures
+import std.random
+import std.stats
+import regression
+import reliability as r
+import reliability.{Weibull}
+import reliability.creep
+import reliability.creep.{LarsonMiller, MonkmanGrant, Norton}
+import reliability.fatigue as f
+import reliability.fatigue.{Cycle, Gerber, Goodman, Loading, Morrow, Paris, PowerLaw, StrainLife, Swt, Walker}
+
+fn close(a: F64, b: F64, relative: F64) -> Bool { (a - b).abs() <= relative * b.abs().max(1.0e-300) }
+fn all(n: Int) -> Array[Bool] { Array.filled(n, true) }
+
+@test fn linear_models_match_a_line() -> Result[Unit, String] {
+  let x = [1.0, 2.0, 4.0, 7.0, 9.0, 12.0]
+  let y = [2.1, 2.9, 5.3, 7.7, 10.4, 12.8]
+  let a = regression.linear(x.iter().map(fn(v: F64) { [1.0, 1.0e6 * v] }).collect(), y)?
+  let b = stats.linregress(x, y)?
+  assert close(a.values[0], b.intercept, 1.0e-9) && close(a.values[1], 1.0e-6 * b.slope, 1.0e-9) && close(a.errors[1], 1.0e-6 * b.slope_error, 1.0e-9) && close(a.errors[0], b.intercept_error, 1.0e-9)
+  assert regression.linear([[1.0], [1.0]], [1.0]).is_err() && regression.linear([[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]], [1.0, 2.0, 3.0]).is_err()
+  Ok(())
+}
+
+@test fn weibull_distribution() -> Result[Unit, String] {
+  let w = Weibull.new(10.0, 400.0)?
+  assert close(w.failed(400.0), 1.0 - (-1.0).exp(), 1.0e-14) && close(w.failed(w.quantile(1.0e-6)?), 1.0e-6, 1.0e-10)
+  // Γ(1.1) and the weakest link of eight parts.
+  assert close(w.mean()?, 400.0 * 0.9513507698668732, 1.0e-10)
+  let big = w.resized(8.0)?
+  assert close(1.0 - big.failed(350.0), (1.0 - w.failed(350.0)).pow(8.0), 1.0e-12)
+  assert Weibull { threshold: 100.0, ..w }.failed(90.0) == 0.0 && Weibull.new(0.0, 1.0).is_err() && w.quantile(1.0).is_err()
+  Ok(())
+}
+
+@test fn weibull_estimates_solve_the_likelihood() -> Result[Unit, String] {
+  let x = [312.0, 355.0, 371.0, 389.0, 402.0, 415.0, 430.0, 430.0, 450.0, 450.0]
+  let failed = [true, true, true, true, true, true, true, false, false, false]
+  let a = r.fit(x, failed)?
+  // Against the likelihood written out, at the estimate and around it.
+  let value = fn(m: F64, s: F64) { (0..<x.len()).fold(0.0, fn(t: F64, i: Int) { t - (x[i] / s).pow(m) + (if failed[i] { (m / s).ln() + (m - 1.0) * (x[i] / s).ln() } else { 0.0 }) }) }
+  let (m, s) = (a.law.shape, a.law.scale)
+  assert close(value(m, s), a.log_likelihood, 1.0e-12)
+  let (hm, hs) = (1.0e-4 * m, 1.0e-4 * s)
+  assert ((value(m + hm, s) - value(m - hm, s)) / (2.0 * hm)).abs() < 1.0e-6 && ((value(m, s + hs) - value(m, s - hs)) / (2.0 * hs)).abs() < 1.0e-6
+  let mm = -(value(m + hm, s) - 2.0 * value(m, s) + value(m - hm, s)) / (hm * hm)
+  let ss = -(value(m, s + hs) - 2.0 * value(m, s) + value(m, s - hs)) / (hs * hs)
+  let ms = -(value(m + hm, s + hs) - value(m + hm, s - hs) - value(m - hm, s + hs) + value(m - hm, s - hs)) / (4.0 * hm * hs)
+  let det = mm * ss - ms * ms
+  assert close(a.shape_error, (ss / det).sqrt(), 1.0e-4) && close(a.scale_error, (mm / det).sqrt(), 1.0e-4)
+  let i = a.shape_interval(0.95)?
+  let q = a.quantile_interval(0.5, 0.95)?
+  assert i.0 < m && i.1 > m && q.0 < a.law.quantile(0.5)? && q.1 > a.law.quantile(0.5)?
+  assert r.fit([1.0, 1.0], [true, true]).is_err() && r.fit([1.0, 2.0], [true, false]).is_err() && r.fit([-1.0, 2.0], [true, true]).is_err() && a.shape_interval(1.0).is_err()
+  Ok(())
+}
+
+@test fn weibull_ranks() -> Result[Unit, String] {
+  // Values exactly at the ranks of a law.
+  let w = Weibull.new(7.0, 100.0)?
+  let x = (1..=12).map(fn(i: Int) { w.quantile((i.to_f64() - 0.3) / 12.4).unwrap() }).collect()
+  let a = r.fit_ranks(x.reverse(), all(12))?
+  assert close(a.law.shape, 7.0, 1.0e-10) && close(a.law.scale, 100.0, 1.0e-10) && close(a.r_squared, 1.0, 1.0e-12)
+  // Johnson's ranks: a survivor after the first of four shifts the rest.
+  let b = r.fit_ranks([1.0, 2.0, 3.0, 4.0], [true, false, true, true])?
+  assert close(b.probability[0], 0.7 / 4.4, 1.0e-12) && close(b.probability[1], (1.0 + 4.0 / 3.0 - 0.3) / 4.4, 1.0e-12) && close(b.probability[2], (1.0 + 8.0 / 3.0 - 0.3) / 4.4, 1.0e-12)
+  Ok(())
+}
+
+// Samples of 20 with the end of the test at the 75% quantile.
+fn coverage(seed: Int, samples: Int, size: Int) -> Result[(Int, Int, F64), String] {
+  let w = Weibull.new(5.0, 100.0)?
+  let end = w.quantile(0.75)?
+  let truth = w.quantile(0.1)?
+  let mut g = random.rng(seed)
+  let (mut shapes, mut quantiles, mut sum) = (0, 0, 0.0)
+  for _ in 0..<samples {
+    let (u, next) = g.fill_uniform(size)?
+    g = next
+    let x = u.iter().map(fn(v: F64) { w.quantile(v.max(1.0e-12)).unwrap().min(end) }).collect()
+    let a = r.fit(x, x.iter().map(fn(v: F64) { v < end }).collect())?
+    let i = a.shape_interval(0.9)?
+    let q = a.quantile_interval(0.1, 0.9)?
+    if i.0 < 5.0 && i.1 > 5.0 { shapes += 1 }
+    if q.0 < truth && q.1 > truth { quantiles += 1 }
+    sum += a.law.shape
+  }
+  Ok((shapes, quantiles, sum / samples.to_f64()))
+}
+@test fn weibull_intervals_cover_the_truth() -> Result[Unit, String] {
+  let (shapes, quantiles, _) = coverage(11, 300, 20)?
+  // Nominally 270 of 300, with a standard deviation of 5.
+  assert shapes > 252 && shapes < 286 && quantiles > 252 && quantiles < 286
+  Ok(())
+}
+
+@test fn weibull_threshold() -> Result[Unit, String] {
+  let w = Weibull { threshold: 50.0, ..Weibull.new(2.5, 30.0)? }
+  let x = (1..=200).map(fn(i: Int) { w.quantile((i.to_f64() - 0.5) / 200.0).unwrap() }).collect()
+  let a = r.fit_threshold(x, all(200))?
+  assert close(a.fit.law.threshold, 50.0, 0.02) && close(a.fit.law.shape, 2.5, 0.05) && a.p_value < 1.0e-6
+  let zero = Weibull.new(12.0, 30.0)?
+  let b = r.fit_threshold((1..=100).map(fn(i: Int) { zero.quantile((i.to_f64() - 0.5) / 100.0).unwrap() }).collect(), all(100))?
+  assert b.p_value > 0.2 && b.ratio >= 0.0
+  // An exponential law from its threshold on has no maximum.
+  let steep = Weibull { threshold: 50.0, ..Weibull.new(0.8, 30.0)? }
+  assert r.fit_threshold((1..=40).map(fn(i: Int) { steep.quantile((i.to_f64() - 0.5) / 40.0).unwrap() }).collect(), all(40)).is_err()
+  Ok(())
+}
+
+@test fn basquin_with_run_outs() -> Result[Unit, String] {
+  let truth = PowerLaw.new(1200.0, -0.1)?
+  let exact = f.basquin([500.0, 400.0, 350.0, 300.0], [500.0, 400.0, 350.0, 300.0].iter().map(fn(s: F64) { truth.cycles(s) }).collect(), all(4))?
+  assert close(exact.law.coefficient, 1200.0, 1.0e-9) && close(exact.law.exponent, -0.1, 1.0e-9) && exact.scatter < 1.0e-9
+  // Many tests with scatter, stopped at 10⁶ cycles.
+  let g = random.rng(4)
+  let (z, _) = g.fill_normal(400, 0.0, 0.25)?
+  let s = (0..<400).map(fn(i: Int) { 280.0 + 0.4 * i.to_f64() }).collect()
+  let n = (0..<400).map(fn(i: Int) { (truth.cycles(s[i]) * 10.0.pow(z[i])).min(1.0e6) }).collect()
+  let a = f.basquin(s, n, n.iter().map(fn(v: F64) { v < 1.0e6 }).collect())?
+  assert (a.law.exponent + 0.1).abs() < 3.0 * a.exponent_error && a.exponent_error < 0.003 && close(a.scatter, 0.25, 0.12)
+  assert close(a.law.cycles(400.0).log10(), truth.cycles(400.0).log10(), 0.01)
+  assert close(a.cycles(400.0, 0.5)?, a.law.cycles(400.0), 1.0e-9) && a.cycles(400.0, 0.05)? < a.law.cycles(400.0)
+  assert f.basquin([1.0, 2.0], [1.0, 2.0], [true, true]).is_err() && f.basquin([1.0, 2.0, 3.0, 4.0], [1.0, 2.1, 3.0, 4.0], all(4)).is_err()
+  Ok(())
+}
+
+@test fn strain_lives_and_mean_stress() -> Result[Unit, String] {
+  let truth = StrainLife { elastic: PowerLaw.new(0.0045, -0.09)?, plastic: PowerLaw.new(0.4, -0.6)? }
+  let n = [100.0, 1000.0, 1.0e4, 1.0e5]
+  let a = StrainLife.fit(n, n.iter().map(fn(v: F64) { truth.elastic.amplitude(v) }).collect(), n.iter().map(fn(v: F64) { truth.plastic.amplitude(v) }).collect())?
+  assert close(a.plastic.exponent, -0.6, 1.0e-10) && close(a.cycles(truth.amplitude(3300.0))?, 3300.0, 1.0e-8)
+  assert close(a.elastic.amplitude(a.transition()), a.plastic.amplitude(a.transition()), 1.0e-9)
+  assert close(f.reversed(100.0, 200.0, Goodman(500.0))?, 100.0 / 0.6, 1.0e-12) && close(f.reversed(100.0, 200.0, Gerber(500.0))?, 100.0 / 0.84, 1.0e-12)
+  assert close(f.reversed(100.0, 300.0, Swt)?, 200.0, 1.0e-12) && close(f.reversed(100.0, 300.0, Walker(0.5))?, 200.0, 1.0e-12) && f.reversed(100.0, -100.0, Swt)? == 0.0
+  assert f.reversed(1.0, 500.0, Morrow(500.0)).is_err() && f.reversed(1.0, -5.0, Gerber(500.0)).is_err()
+  Ok(())
+}
+
+@test fn rainflow_of_the_standard() -> Result[Unit, String] {
+  // The example of ASTM E1049, section 5.4.4.
+  let c = f.rainflow([-2.0, 1.0, -3.0, 5.0, -1.0, 3.0, -4.0, 4.0, -2.0])?
+  let count = fn(range: F64) { c.iter().filter(fn(v: Cycle) { v.range == range }).fold(0.0, fn(s: F64, v: Cycle) { s + v.count }) }
+  assert count(3.0) == 0.5 && count(4.0) == 1.5 && count(6.0) == 0.5 && count(8.0) == 1.0 && count(9.0) == 0.5
+  assert c.iter().fold(0.0, fn(s: F64, v: Cycle) { s + v.count }) == 4.0
+  assert c.iter().any(fn(v: Cycle) { v.range == 4.0 && v.mean == 1.0 && v.count == 1.0 })
+  // Points between the turns do not matter.
+  assert f.rainflow([-2.0, 0.0, 1.0, 1.0, -1.0, -3.0, 5.0, -1.0, 3.0, 0.5, -4.0, 4.0, -2.0])? == c
+  // Constant amplitude: the damage is the number of cycles over the life.
+  let life = PowerLaw.new(1000.0, -0.1)?
+  let history = (0..=200).map(fn(i: Int) { if i % 2 == 0 { -200.0 } else { 200.0 } }).collect()
+  assert close(f.miner(f.rainflow(history)?, life, Swt)?, 100.0 / life.cycles(200.0), 1.0e-12)
+  assert f.rainflow([1.0]).is_err()
+  Ok(())
+}
+
+@test fn crack_growth_matches_the_integral() -> Result[Unit, String] {
+  let law = Paris.new(1.0e-11, 3.2, 2.0, 60.0)?
+  let load = Loading { range: 120.0, ratio: 0.1, shape: fn(a: F64) { 1.12 + 0.0 * a } }
+  let k = 1.12 * 120.0 * F64.PI.sqrt()
+  let exact = (0.001.pow(-0.6) - 0.01.pow(-0.6)) / (1.0e-11 * k.pow(3.2) * 0.6)
+  assert close(law.cycles(load, 0.001, 0.01)?.unwrap(), exact, 1.0e-9)
+  let end = law.critical(load, 0.001, 1.0)?
+  assert close(end, (60.0 * 0.9 / k).pow(2.0), 1.0e-9) && law.cycles(load, 0.001, 1.1 * end).is_err()
+  assert law.cycles(Loading { range: 10.0, ..load }, 0.001, 0.01)? == None && law.critical(load, 0.001, 0.002).is_err() && law.critical(load, 1.0, 2.0).is_err()
+  let ranges = [5.0, 10.0, 20.0, 40.0]
+  let again = Paris.fit(ranges, ranges.iter().map(fn(v: F64) { 1.0e-11 * v.pow(3.2) }).collect(), 2.0, 60.0)?
+  assert close(again.exponent, 3.2, 1.0e-10) && close(again.coefficient, 1.0e-11, 1.0e-8)
+  Ok(())
+}
+
+@test fn creep_laws() -> Result[Unit, String] {
+  let truth = Norton { coefficient: 3.0e-4, exponent: 5.2, energy: 310000.0 }
+  let s = [80.0, 100.0, 120.0, 150.0, 80.0, 100.0, 120.0, 60.0]
+  let t = [873.0, 873.0, 873.0, 873.0, 923.0, 923.0, 923.0, 973.0]
+  let a = creep.norton(s, t, (0..<8).map(fn(i: Int) { truth.rate(s[i], t[i]) }).collect())?
+  assert close(a.law.exponent, 5.2, 1.0e-9) && close(a.law.energy, 310000.0, 1.0e-9) && close(a.law.coefficient, 3.0e-4, 1.0e-6)
+  assert creep.norton(s, Array.filled(8, 900.0), s).is_err()
+  let miller = LarsonMiller { constant: 20.0, coefficients: [30000.0, 1000.0, -2500.0], stresses: (60.0, 150.0), scatter: 0.0 }
+  let l = (0..<8).map(fn(i: Int) { miller.life(s[i], t[i]).unwrap() }).collect()
+  let b = creep.larson_miller(s, t, l, 2)?
+  assert close(b.constant, 20.0, 1.0e-6) && close(b.life(90.0, 900.0)?, miller.life(90.0, 900.0)?, 1.0e-6) && close(b.stress(b.life(90.0, 900.0)?, 900.0)?, 90.0, 1.0e-9)
+  assert b.life(200.0, 900.0).is_err() && b.stress(1.0e-3, 900.0).is_err() && creep.larson_miller(s, t, l, 4).is_err()
+  let m = MonkmanGrant.fit([1.0e-8, 1.0e-7, 1.0e-6], [1.0e-8, 1.0e-7, 1.0e-6].iter().map(fn(v: F64) { 0.05 * v.pow(-0.9) }).collect())?
+  assert close(m.exponent, 0.9, 1.0e-10) && close(m.life(3.0e-7), 0.05 * 3.0e-7.pow(-0.9), 1.0e-9)
+  Ok(())
+}
+
+@test fn figures_of_reliability() -> Result[Unit, String] {
+  let x = [312.0, 355.0, 371.0, 389.0, 402.0, 415.0, 430.0, 430.0, 450.0, 462.0]
+  let failed = [true, true, true, true, true, true, true, false, true, true]
+  let s = [300.0, 320.0, 340.0, 360.0, 380.0, 400.0]
+  let n = [2.0e6, 9.0e5, 3.0e5, 2.4e5, 9.0e4, 6.0e4]
+  let whole = [false, true, true, true, true, true]
+  let (creep_s, creep_t, creep_l) = ([60.0, 80.0, 100.0, 120.0, 150.0, 90.0], [923.0, 873.0, 873.0, 873.0, 823.0, 923.0], [3000.0, 9000.0, 3500.0, 1200.0, 4000.0, 300.0])
+  let page = plate.compose(journal.Custom(183.0, 61.0), 3, [
+    fn(at: plate.Slot) { figures.weibull_panel(at, "Strength", r.fit_ranks(x, failed).unwrap(), r.fit(x, failed).unwrap(), 0.9, "Strength (MPa)") },
+    fn(at: plate.Slot) { figures.life_panel(at, "Fatigue", s, n, whole, f.basquin(s, n, whole).unwrap(), 0.05, "Amplitude (MPa)") },
+    fn(at: plate.Slot) { figures.master_panel(at, "Creep", creep_s, creep_t, creep_l, creep.larson_miller(creep_s, creep_t, creep_l, 1).unwrap(), "Stress (MPa)") },
+  ])?
+  assert export.export_pdf(page)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  Ok(())
+}

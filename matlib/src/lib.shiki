@@ -1,6 +1,7 @@
 pub import xrd.{Peak, Radiation, Broadening, WilliamsonHall, cu_ka1, scherrer_nm, williamson_hall}
 pub import optics.{Transition, Tauc, tauc, photon_ev, kubelka_munk}
 pub import kinetics.{Arrhenius}
+pub import reliability.{Weibull}
 pub import thermal.{Kissinger, kissinger}
 pub import sorption.{Bet, bet}
 pub import electrochem.{Tafel, tafel}
