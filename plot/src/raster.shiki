@@ -241,13 +241,16 @@ pub fn picture(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops:
       pixels = pixels.push(c[2])
     }
   }
-  Ok("<image x='" + fmt(box.x) + "' y='" + fmt(box.y) + "' width='" + fmt(box.w) + "' height='" + fmt(box.h) + "' preserveAspectRatio='none' href='" + png(nx, ny, pixels)? + "'/>")
+  painted(nx, ny, pixels, box)
 }
 /// An embedded image from the red, green and blue of its points, 0 to 255,
 /// row by row. The first row is at the top.
 pub fn painted(nx: Int, ny: Int, pixels: Array[Int], box: journal.PlotRect) -> Result[String, String] {
   if nx <= 0 || ny <= 0 || pixels.len() != 3 * nx * ny || pixels.iter().any(fn(v: Int) { v < 0 || v > 255 }) {
     return Err("expected three values from 0 to 255 for each point")
+  }
+  if ![box.x, box.y, box.w, box.h].iter().all(fn(v: F64) { v.is_finite() }) || !(box.w > 0.0 && box.h > 0.0) {
+    return Err("expected a box with a positive size")
   }
   // Large images are cut into strips, each a little higher so that no gap
   // shows between them.

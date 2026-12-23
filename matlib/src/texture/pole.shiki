@@ -35,8 +35,8 @@ pub fn from_disc(x: F64, y: F64) -> Option[Vec3] {
   Some(Vec3 { x: x * f, y: y * f, z: 1.0 - r })
 }
 
-/// Smooth directions with a kernel that falls to one half at `halfwidth`
-/// degrees.
+/// Smooth directions of any length with a kernel that falls to one half at
+/// `halfwidth` degrees.
 pub fn density(directions: Array[Vec3], halfwidth: F64) -> Result[Density, String] { gather(directions, Array.filled(directions.len(), 1.0), halfwidth) }
 
 fn gather(directions: Array[Vec3], weights: Array[F64], halfwidth: F64) -> Result[Density, String] {
@@ -50,7 +50,7 @@ fn gather(directions: Array[Vec3], weights: Array[F64], halfwidth: F64) -> Resul
   let mut count = Array.filled(n, 0.0)
   let half = 0.5 * CELLS.to_f64()
   for m in 0..<directions.len() {
-    let v = directions[m]
+    let v = directions[m].normalize()?
     let w = weights[m]
     let u = if v.z < 0.0 { v.scale(-1.0) } else { v }
     let (a, b) = disc(u)
@@ -144,7 +144,11 @@ impl Inverse {
 }
 
 /// The part of the sphere that holds each direction once, as the corners of a
-/// triangle: red, green and blue in a color map of orientations.
+/// triangle: red, green and blue in a color map of orientations. Where the
+/// class has no mirror plane at an edge of the sector, equivalent directions
+/// lie on two edges or on two parts of one. They have one color, that of the
+/// green side, and the color jumps there: between green and blue in 4/m, 6/m
+/// and -3, and across the equator in -3m and -3.
 pub struct Sector {
   pub red: Vec3,
   pub green: Vec3,
@@ -189,9 +193,15 @@ impl Sector {
     let odd = self.laue == Laue.TrigonalHigh || self.laue == Laue.TrigonalLow
     let up = if u.z >= 0.0 { u } else if odd { u.scale(-1.0) } else { Vec3 { z: -u.z, ..u } }
     let (start, period, mirror) = self.fold
-    let turn = (math.rad_to_deg(up.y.atan2(up.x)) - start) / period
-    let part = (turn - turn.floor()) * period
-    let azimuth = math.deg_to_rad(start + if mirror && part > 0.5 * period { period - part } else { part })
+    let folded = fn(x: F64, y: F64) {
+      let turn = (math.rad_to_deg(y.atan2(x)) - start) / period
+      let part = turn - turn.floor()
+      // Rounding must not take the first edge to the last.
+      if mirror { period * part.min(1.0 - part) } else if part > 1.0 - 1.0e-9 { 0.0 } else { period * part }
+    }
+    // In the equator the inversion leaves a choice.
+    let least = if odd && up.z < 1.0e-9 { folded(up.x, up.y).min(folded(-up.x, -up.y)) } else { folded(up.x, up.y) }
+    let azimuth = math.deg_to_rad(start + least)
     let r = up.x.hypot(up.y)
     Ok(Vec3 { x: r * azimuth.cos(), y: r * azimuth.sin(), z: up.z })
   }

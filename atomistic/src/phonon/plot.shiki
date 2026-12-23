@@ -29,6 +29,10 @@ pub fn dispersion_panel(slot: p.Slot, title: String, bands: Bands, density: Opti
   if n < 2 || bands.frequencies.len() != n || bands.starts.is_empty() || bands.marks.is_empty() {
     return Err("expected bands along a route")
   }
+  let x = bands.distances
+  if !x.iter().all(fn(v: F64) { v.is_finite() }) || (1..<n).any(fn(i: Int) { x[i] < x[i - 1] }) || !(x[n - 1] > x[0]) {
+    return Err("expected increasing distances")
+  }
   let (lo, hi) = p.extent(bands.frequencies.iter().flat_map(fn(v: Array[F64]) { v }).collect())?
   let top = 1.06 * hi.max(1.0e-3)
   // Rounding makes the acoustic modes at the zone center slightly negative.

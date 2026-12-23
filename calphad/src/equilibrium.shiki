@@ -23,6 +23,8 @@ pub struct Equilibrium {
   pub composition: Array[F64],
   // Gibbs energy in J per mole of atoms, and chemical potentials in J/mol.
   pub gibbs: F64,
+  // Not unique where fewer phases with a free composition are stable than
+  // there are components, such as exactly at a compound.
   pub potentials: Array[F64],
   // The largest amount first.
   pub phases: Array[PhaseState],
@@ -129,6 +131,22 @@ fn mixture(p: Pool, x: Array[F64]) -> Result[Mixture, String] {
       if (0..<c).any(fn(i: Int) { basis[i] < 0 && weights[i] > 1.0e-9 }) {
         return Err("no combination of the phases has this composition")
       }
+      // Nothing fixes the potential of a component whose artificial point is
+      // left without weight. Its cost is that potential: take the energy of the
+      // mixture, or more where a point would be below the plane.
+      let level = (0..<c).fold(0.0, fn(a: F64, i: Int) { if basis[i] < 0 { a } else { a + weights[i] * cost[i] } })
+      for i in 0..<c {
+        if basis[i] >= 0 { continue }
+        // The reduced energies change by this much for each unit of the cost.
+        let mut rate = Array.filled(n, 0.0)
+        for k in 0..<c { rate = rate.add_scaled(inverse[i * c + k], p.columns[k]) }
+        let mut down = cost[i] - level
+        for q in 0..<n { if rate[q] < -1.0e-11 { down = down.min(reduced[q].max(0.0) / -rate[q]) } }
+        if down > 0.0 {
+          reduced = reduced.add_scaled(down, rate)
+          for k in 0..<c { mu[k] -= down * inverse[i * c + k] }
+        }
+      }
       return Ok(Mixture { basis: basis, weights: weights, potentials: mu })
     }
     let mut u = Array.filled(c, 0.0)
@@ -191,9 +209,20 @@ fn response(m: Model, y: Array[F64], second: Array[F64]) -> Result[Array[F64], S
       let e = inverse.to_flat()
       let mut out = Array.filled(n * n, 0.0)
       let mut good = true
+      let mut top = 1.0
       for i in 0..<n {
         if e[i * size + i] < -1.0e-9 { good = false }
+        top = top.max(e[i * size + i])
         for k in 0..<n { out[i * n + k] = root[i] * e[i * size + k] * root[k] }
+      }
+      // With two or more free fractions a saddle can hide from the diagonal.
+      if good && n - s > 1 {
+        let mut block = Array.filled(n * n, 0.0)
+        for i in 0..<n {
+          for k in 0..<n { block[i * n + k] = 0.5 * (e[i * size + k] + e[k * size + i]) }
+          block[i * n + i] += 1.0e-9 * top
+        }
+        good = la.cholesky(la.from_flat(n, n, block)?).is_ok()
       }
       if good {
         return Ok(out)
@@ -217,8 +246,35 @@ fn moved(m: Model, y: Array[F64], step: Array[F64], scale: F64) -> Array[F64] {
 }
 fn interior(m: Model, y: Array[F64]) -> Array[F64] { moved(m, y, y.iter().map(fn(v: F64) { (1.0e-5 - v).max(0.0) }).collect(), 1.0) }
 
-// The lowest point of a phase above the plane of the potentials.
+// The lowest point of a phase above the plane of the potentials, per atom.
+// With vacancies or molecules the number of atoms in a formula changes. Then
+// the least energy per atom is where the least energy per formula above a
+// plane that is higher by that energy is zero.
 fn descend(m: Model, start: Array[F64], mu: Array[F64]) -> Result[Array[F64], String] {
+  let count = fn(y: Array[F64]) { m.amounts(y).iter().sum() }
+  let mut y = descended(m, start, mu)?
+  let whole = (0..<m.sites.len()).all(fn(s: Int) {
+    let own = (m.starts[s]..<(m.starts[s] + m.constituents[s].len())).map(fn(i: Int) { m.moles.iter().fold(0.0, fn(a: F64, row: Array[F64]) { a + row[i] }) }).collect()
+    own.iter().all(fn(v: F64) { v == own[0] })
+  })
+  if whole {
+    return Ok(y)
+  }
+  let rt = GAS * m.temperature
+  let above = fn(y: Array[F64]) { (m.local(y, 0).value / rt - dot(m.amounts(y), mu)) / count(y) }
+  if count(y) < 1.0e-9 || above(start) < above(y) { y = interior(m, start) }
+  let mut now = above(y)
+  for _ in 0..<20 {
+    let next = descended(m, y, mu + now)?
+    if count(next) < 1.0e-9 { break }
+    let value = above(next)
+    if value >= now - 1.0e-12 * (1.0 + now.abs()) { break }
+    y = next
+    now = value
+  }
+  Ok(y)
+}
+fn descended(m: Model, start: Array[F64], mu: Array[F64]) -> Result[Array[F64], String] {
   let rt = GAS * m.temperature
   let n = start.len()
   let mut plane = Array.filled(n, 0.0)

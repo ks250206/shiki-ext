@@ -62,4 +62,6 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 `pole.figure` と `pole.inverse` の値は、無秩序な試料を 1 とする倍数です。方位ごとに置く釣り鐘形の広がり `halfwidth` で値が変わるので、図と一緒に記載します。粒の数が少ない測定では、ピークの高さは試料全体を代表しません。
 
+逆極点図の色は、等価な方向で必ず同じになります。鏡映のない Laue 群（4/m、6/m、-3）と -3m では、扇形の端で色が不連続に変わります。
+
 `texture.plot` の `map_panel`、`key_panel`、`pole_panel`、`inverse_panel`、`angle_panel` で図にします。[作例](../reliability/#図にする)の a と b です。

@@ -20,14 +20,20 @@ impl Solidification {
 
 /// Cools a liquid from `start` in steps of `step` K until it is gone, less
 /// than `rest` of it is left, or `end` is reached. Smaller steps come closer
-/// to the limit of continuous freezing.
+/// to the limit of continuous freezing. Where a step would freeze all of the
+/// liquid, shorter ones follow it. Components with a fraction of zero are
+/// left out.
 pub fn solidify(db: Database, composition: Array[(String, F64)], liquid: String, phases: Array[String], start: F64, end: F64, step: F64, rest: F64) -> Result[Solidification, String] {
   if !(end > 0.0 && end < start && start.is_finite() && step > 0.0 && rest >= 0.0 && rest < 1.0) || (start - end) / step > 100000.0 {
     return Err("expected a range of temperature, a step and a fraction to stop at")
   }
-  let names = composition.iter().map(fn(c: (String, F64)) { c.0 }).collect()
+  if composition.iter().any(fn(c: (String, F64)) { !(c.1 >= 0.0) }) {
+    return Err("mole fractions must not be negative")
+  }
+  let present = composition.iter().filter(fn(c: (String, F64)) { c.1 > 0.0 }).collect()
+  let names = present.iter().map(fn(c: (String, F64)) { c.0 }).collect()
   let at = fn(x: Array[F64], t: F64) -> Result[Equilibrium, String] { Isotherm.new(db, names, phases, t)?.equilibrium(x) }
-  let mut x = composition.iter().map(fn(c: (String, F64)) { c.1 }).collect()
+  let mut x = present.iter().map(fn(c: (String, F64)) { c.1 }).collect()
   if at(x, start)?.amount(liquid) < 1.0 - 1.0e-9 {
     return Err("the alloy is not liquid at the start")
   }
@@ -41,29 +47,26 @@ pub fn solidify(db: Database, composition: Array[(String, F64)], liquid: String,
   while t > end && f > rest {
     let mut next = (t - step).max(end)
     let mut e = at(x, next)?
-    let gone = e.amount(liquid) == 0.0
-    if gone {
-      // The rest freezes at the temperature where the liquid disappears.
-      let (mut low, mut high) = (next, t)
-      while high - low > 1.0e-3 {
-        let m = 0.5 * (low + high)
-        let trial = at(x, m)?
-        if trial.amount(liquid) == 0.0 {
-          low = m
-          e = trial
-        } else {
-          high = m
-        }
-      }
-      next = low
+    // The step may pass the end of melting of this liquid, while a shorter one
+    // leaves some that is richer in solute. Only at one temperature, as in a
+    // eutectic, does the rest freeze however short the step is.
+    while e.amount(liquid) == 0.0 && t - next > 1.0e-3 {
+      next = 0.5 * (next + t)
+      e = at(x, next)?
     }
+    let gone = e.amount(liquid) == 0.0
     for p in e.phases {
       if p.name == liquid { continue }
       if !solids.iter().any(fn(s: (String, Array[F64])) { s.0 == p.name }) { solids = solids.push((p.name, Array.filled(temperatures.len(), 0.0))) }
     }
     solids = solids.iter().map(fn(s: (String, Array[F64])) { (s.0, s.1.push(s.1[s.1.len() - 1] + f * e.amount(s.0))) }).collect()
-    if let Some(p) = e.phases.iter().find(fn(p: PhaseState) { p.name == liquid }) { x = p.composition }
-    f = f * e.amount(liquid)
+    // A liquid that separates stays one liquid for the next step.
+    let left_over = e.amount(liquid)
+    if left_over > 0.0 {
+      let parts = e.phases.iter().filter(fn(p: PhaseState) { p.name == liquid }).collect()
+      x = (0..<x.len()).map(fn(i: Int) { parts.iter().fold(0.0, fn(s: F64, p: PhaseState) { s + p.amount * p.composition[i] }) / left_over }).collect()
+    }
+    f = f * left_over
     t = next
     temperatures = temperatures.push(t)
     left = left.push(f)

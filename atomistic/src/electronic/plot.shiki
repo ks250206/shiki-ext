@@ -21,6 +21,11 @@ fn cut(d: Dos, spin: Int, zero: F64, low: F64, high: F64) -> (Array[F64], Array[
   (e, g)
 }
 
+// A dashed line at zero, if the range has it.
+fn level(m: j.AxisMap, color: String) -> String {
+  if m.y.low <= 0.0 && m.y.high >= 0.0 { p.line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), color, 0.45, "3 3") } else { "" }
+}
+
 // Curves against a vertical axis of energy. Spin down goes to the left.
 fn side(slot: p.Slot, left: F64, right: F64, top: F64, foot: F64, curves: Array[(String, Dos)], zero: F64, low: F64, high: F64) -> Result[(j.AxisMap, String), String] {
   let mut most = 0.0
@@ -56,7 +61,7 @@ fn side(slot: p.Slot, left: F64, right: F64, top: F64, foot: F64, curves: Array[
     }
   }
   if both { out = out + p.line(m.sx(0.0), top, m.sx(0.0), foot, pal.muted, 0.45, "") }
-  Ok((m, out + p.line(left, m.sy(0.0), right, m.sy(0.0), pal.muted, 0.45, "3 3")))
+  Ok((m, out + level(m, pal.muted)))
 }
 
 /// Bands along a route in eV from `zero`, such as the Fermi level or the top
@@ -82,7 +87,7 @@ pub fn bands_panel(slot: p.Slot, title: String, bands: Bands, route: Route, zero
     if x > m.left + 0.5 && x < split - 0.5 { out = out + p.line(x, m.top, x, foot, pal.muted, 0.45, "") }
     out = out + point_name(x, foot + 9.6, slot.style.tick_font_pt, name, pal.text)
   }
-  out = out + p.line(m.left, m.sy(0.0), split, m.sy(0.0), pal.muted, 0.45, "3 3")
+  out = out + level(m, pal.muted)
   for s in 0..<bands.energies.len() {
     let (color, dash) = if s == 0 { (pal.residual, "") } else { (pal.series_color(0), "2.5 1.5") }
     for r in 0..<route.starts.len() {
@@ -116,6 +121,11 @@ fn clipped(m: j.AxisMap, points: Array[(F64, F64)], low: F64, high: F64, color: 
         let edge = if (if inside { u } else { v }) > high { high } else { low }
         x = x.push(a + (b - a) * (edge - u) / (v - u))
         y = y.push(edge)
+      } else if (u < low && v > high) || (u > high && v < low) {
+        // A steep band crosses the whole range between two points.
+        let at = fn(edge: F64) { a + (b - a) * (edge - u) / (v - u) }
+        let (first, last) = if u < v { (low, high) } else { (high, low) }
+        out = out + p.trace(m, [at(first), at(last)], [first, last], color, 0.9, dash)?
       }
     }
     if inside {

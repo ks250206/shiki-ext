@@ -253,3 +253,21 @@ fn converts(draw: fn(p.Slot) -> Result[String, String]) -> Result[Bool, String] 
   assert export.export_png(page, 72)?.slice(1, 4).unwrap_or([]) == [80, 78, 71]
   Ok(())
 }
+
+@test fn dispersions_need_increasing_distances() -> Result[Unit, String] {
+  let draw = fn(x: Array[F64]) { modes.dispersion_panel(slot(), "", Bands { distances: x, frequencies: x.iter().map(fn(_: F64) { [1.0, 2.0] }).collect(), starts: [0], marks: [(0.0, "A")] }, None) }
+  assert draw([0.0, 1.0, 1.0, 2.0]).is_ok() && draw([0.0, 0.0]).is_err() && draw([0.0, 1.0 / 0.0]).is_err() && draw([0.0, 0.0 / 0.0, 1.0]).is_err() && draw([0.0, 2.0, 1.0]).is_err()
+  Ok(())
+}
+
+@test fn axes_and_bonds_of_structures() -> Result[Unit, String] {
+  let s = fcc(5.3)?
+  for from in [Vec3.new(0.0, 1.0, 0.0), Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.3, 1.0, -0.2)] {
+    let svg = view.structure_panel(slot(), "", s, View { from: from, axes: true, ..bare() })?
+    let labels = numbers(svg, "<text", "x")
+    assert labels.len() >= 2 && labels.iter().all(fn(x: F64) { x >= 3.0 })
+  }
+  let bonded = fn(d: F64) { view.structure_panel(slot(), "", s, View { bonds: view.Pairs([("Ar", "Ar", 3.9), ("Ar", "Kr", d)]), ..bare() }) }
+  assert bonded(0.0).is_ok() && bonded(2.0).is_ok() && bonded(-1.0).is_err() && bonded(0.0 / 0.0).is_err()
+  Ok(())
+}

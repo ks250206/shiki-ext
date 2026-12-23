@@ -631,9 +631,9 @@ mass 0.477, exact 0.476
 ```
 
 - `calculation` of `qe.input` can also be `nscf` or `bands`. Make the wave vectors of a path with `electronic.path` and pass them as `qe.List`. With 100 or more of them `pw.x` prints eigenvalues only with `verbosity = 'high'`.
-- `gap` holds for the calculated wave vectors. It is too large if a mesh or path misses the band edges. Semilocal functionals give smaller gaps than experiments.
-- `mesh` restores the wave vectors that symmetry removed and integrates with tetrahedra. `dos.x` divides the cells in another way, so coarse meshes differ by some percent.
-- `mass` fits a quadratic function to 19 points (`around`) near a band edge. `pw.x` prints four decimals, so a radius that is too small adds error. Look at `residual` and compare radii of about 0.02 to 0.04 Å⁻¹. It does not work where bands touch, as at the top of the valence band of Si.
+- `gap` holds for the calculated wave vectors. It is too large if a mesh or path misses the band edges. `vertical` is the smallest distance at one wave vector, or `None` where each spin has only full or only empty bands. Semilocal functionals give smaller gaps than experiments.
+- `mesh` restores the wave vectors that symmetry removed and integrates with tetrahedra. It uses time reversal where the operations alone do not fill the mesh. `dos.x` divides the cells in another way, so coarse meshes differ by some percent.
+- `mass` fits a quadratic function to 19 points (`around`) near a band edge. `pw.x` prints four decimals, so a radius that is too small adds error. Look at `residual` and compare radii of about 0.02 to 0.04 Å⁻¹. It does not work where bands touch, as at the top of the valence band of Si. A saddle point is an error.
 - `read_filband`, `read_dos` and `read_projected` read files of `bands.x`, `dos.x` and `projwfc.x`.
 - Draw them with `bands_panel` and `dos_panel` of `electronic.plot`.
 

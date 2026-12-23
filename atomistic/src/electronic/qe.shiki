@@ -32,6 +32,7 @@ pub fn read_bands(text: String) -> Result[Bands, String] {
   let mut done = false
   let mut fermi: Array[F64] = []
   let mut operations: Array[Mat3] = []
+  let mut turned = false
   // The list of points, first Cartesian and then in crystal coordinates.
   let mut count = 0
   let mut crystal = false
@@ -59,12 +60,14 @@ pub fn read_bands(text: String) -> Result[Bands, String] {
       }
       axes = Some(Mat3.from_rows(row(lines[at + 1])?, row(lines[at + 2])?, row(lines[at + 3])?))
     }
+    // With magnetism some operations hold only together with time reversal.
+    if line.starts_with("Time Reversal") { turned = columns(line).get(2) == Some("1") }
     if line.starts_with("cryst.   s(") {
       if at + 2 >= lines.len() {
         return Err("incomplete symmetry operation")
       }
       // Row i has the image of cell vector i, so the matrix acts on the parts of wave vectors.
-      operations = operations.push(Mat3.from_rows(column(lines[at])?, column(lines[at + 1])?, column(lines[at + 2])?))
+      operations = operations.push(Mat3.from_rows(column(lines[at])?, column(lines[at + 1])?, column(lines[at + 2])?).scale(if turned { -1.0 } else { 1.0 }))
     }
     if line.starts_with("number of k points=") {
       count = numbers(after(line, "="), 1)?[0].to_int().unwrap_or(0)
@@ -96,7 +99,7 @@ pub fn read_bands(text: String) -> Result[Bands, String] {
       }
       let k = numbers(after(line, "=").replace("(", " "), 3)?
       let mut e: Array[F64] = []
-      i += 1
+      while i < lines.len() && lines[i].is_empty() { i += 1 }
       while i < lines.len() && !lines[i].is_empty() {
         let words = columns(lines[i])
         e = e.concat(numbers(lines[i], words.len())?)

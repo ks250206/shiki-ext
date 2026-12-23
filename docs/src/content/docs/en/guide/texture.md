@@ -62,4 +62,6 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 Values of `pole.figure` and `pole.inverse` are multiples of a random sample. They change with the `halfwidth` of the bell around each orientation, so state it with the figure. In a map with few grains the heights of the peaks do not stand for the whole sample.
 
+Equivalent directions always have the same color in the inverse pole figure key. In the Laue classes 4/m, 6/m, -3 and -3m the color jumps at some edges of the sector.
+
 Draw them with `map_panel`, `key_panel`, `pole_panel`, `inverse_panel` and `angle_panel` of `texture.plot`: panels a and b of [the example](../reliability/#draw-the-results).

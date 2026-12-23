@@ -212,7 +212,7 @@ pub fn legend(slot: Slot, m: j.AxisMap, entries: Array[Curve], right: Bool) -> S
   let longest = named.iter().fold(1.0, fn(w: F64, c: Curve) { w.max(wide(c.name, full)) })
   // Smaller letters keep a long name inside the frame.
   let size = full * ((m.width - 28.0) / longest).min(1.0).max(0.5)
-  let x = if right { m.left + m.width - 6.0 - longest * size / full } else { m.left + 22.0 }
+  let x = if right { (m.left + m.width - 6.0 - longest * size / full).max(m.left + 22.0) } else { m.left + 22.0 }
   let mut out = ""
   for i in 0..<named.len() {
     let c = named[i]
@@ -306,7 +306,11 @@ pub fn field(slot: Slot, name: String, x_label: String, y_label: String, x: Arra
     let pad = if b > a { 0.05 * (b - a) } else { (0.05 * b.abs()).max(1.0e-12) }
     Ok(chart.Axis { low: a - pad, high: b + pad, label: "", intervals: 4 })
   }
-  let m = j.AxisMap { x: range(x, log_x)?, y: range(y, log_y)?, log_x: log_x, log_y: log_y, left: 38.0, top: 18.0, width: slot.width - 48.0, height: slot.height - 46.0 }
+  // Room for the names of the axes with raised and lowered letters.
+  let style = slot.style
+  let left = (4.25 * style.tick_font_pt + 0.9 * style.label_font_pt).max(38.0)
+  let below = (style.tick_font_pt + 1.2 * style.label_font_pt + 7.0).max(28.0)
+  let m = j.AxisMap { x: range(x, log_x)?, y: range(y, log_y)?, log_x: log_x, log_y: log_y, left: left, top: 18.0, width: slot.width - left - 10.0, height: slot.height - 18.0 - below }
   Ok((m, title(slot, name) + j.framed(m, slot.style, x_label, y_label, true, true)))
 }
 /// Open circles at measured values.

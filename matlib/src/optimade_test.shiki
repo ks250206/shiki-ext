@@ -132,3 +132,31 @@ fn pages_are_followed_to_the_limit() -> Result[Unit, String] {
   assert (Search.new("/v1", 0).is_err())
   Ok(())
 }
+
+@test
+fn elements_have_one_spelling() -> Result[Unit, String] {
+  assert (Filter.elements(["na", "Cl", "NA"])?.to_string() == "(elements HAS ALL \"Na\", \"Cl\") AND (nelements=2)")
+  assert (Filter.elements(["D", "O", "H"])?.to_string() == "(elements HAS ALL \"H\", \"O\") AND (nelements=2)")
+  Ok(())
+}
+
+@test
+fn attached_atoms_do_not_stop_a_page() -> Result[Unit, String] {
+  assert (changed("\"mass\":null", "\"attached\":[],\"nattached\":[]")?.structure().is_ok())
+  let with_group = ROCK_SALT.replace("\"mass\":null", "\"attached\":[\"H\"],\"nattached\":[3]").replace("db-1", "db-2")
+  let page = optimade.read_page(response(ROCK_SALT + "," + with_group, "{\"next\":null}", false))?
+  assert (page.entries.len() == 2 && page.entries[0].structure().is_ok() && page.entries[1].structure().is_err())
+  Ok(())
+}
+
+@test
+fn links_and_dimensions_are_checked() -> Result[Unit, String] {
+  let next = fn(link: String) { optimade.read_page(response(ROCK_SALT, "{\"next\":\"" + link + "\"}", true)) }
+  let p = next("https://Example.org:443/v1/structures?page=2#top")?
+  assert (p.next == Some("/v1/structures?page=2") && p.host == Some("example.org"))
+  assert (next("/v1/structures?page=2")?.host == None)
+  for types in ["[1,1,2]", "[1,0.5,1]", "[1,1,-1]"] {
+    assert (changed("\"dimension_types\":[1,1,1]", "\"dimension_types\":" + types).is_err())
+  }
+  Ok(())
+}

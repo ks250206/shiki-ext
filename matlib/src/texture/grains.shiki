@@ -179,7 +179,12 @@ pub fn find(s: Scan, threshold: F64, smallest: Int) -> Result[Grains, String] {
     }
     let mean = Quaternion { w: w, x: x, y: y, z: z }.normalize()?
     let mut spread = 0.0
-    for k in from..<queue.len() { spread += texture.degrees(mean.conjugate().mul(smooth[queue[k]])) }
+    for k in from..<queue.len() {
+      let turn = texture.degrees(mean.conjugate().mul(smooth[queue[k]]))
+      // No rotation of a crystal onto itself is below 60°, so that an
+      // equivalent is closer only beyond half of that.
+      spread += if turn < 29.9 { turn } else { symmetry[phase].angle(mean, smooth[queue[k]]) }
+    }
     grains = grains.push(Grain { phase: phase, points: points, area: points.to_f64() * s.grid.area(), mean: mean, spread: spread / points.to_f64(), cut: cut })
   }
   Ok(Grains { labels: labels.iter().map(fn(k: Int) { k.max(-1) }).collect(), grains: grains })

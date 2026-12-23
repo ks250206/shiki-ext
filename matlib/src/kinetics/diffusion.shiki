@@ -182,11 +182,22 @@ impl Profile {
       match end {
         Closed => {},
         Held(value) => {
-          let g = self.area(edge) * d(value, t) / (x[i] - edge).abs()
+          // The mean of both sides, as between cells: the edge may hold no
+          // solute, and conduct nothing by itself.
+          let outside = d(value, t)
+          if !(value.is_finite() && outside >= 0.0 && outside.is_finite()) {
+            return Err("a held concentration or its diffusivity is negative or not finite")
+          }
+          let g = self.area(edge) * 0.5 * (own[i] + outside) / (x[i] - edge).abs()
           on[i] -= g / v[i]
           rest[i] += g * value / v[i]
         },
-        Flux(j) => { rest[i] += self.area(edge) * j / v[i] },
+        Flux(j) => {
+          if !j.is_finite() {
+            return Err("a flux is not finite")
+          }
+          rest[i] += self.area(edge) * j / v[i]
+        },
       }
     }
     Ok((low, on, high, rest))
@@ -196,15 +207,19 @@ impl Profile {
     let n = c.len()
     let (l0, m0, h0, r0) = self.change(c, d, self.time, inner, outer)?
     let known = (0..<n).map(fn(i: Int) { c[i] + (1.0 - implicit) * dt * (m0[i] * c[i] + r0[i] + (if i > 0 { l0[i] * c[i - 1] } else { 0.0 }) + (if i + 1 < n { h0[i] * c[i + 1] } else { 0.0 })) }).collect()
-    let size = c.iter().fold(1.0e-300, fn(a: F64, v: F64) { a.max(v.abs()) })
+    let largest = fn(values: Array[F64]) { values.iter().fold(1.0e-300, fn(a: F64, v: F64) { a.max(v.abs()) }) }
     let mut next = c
     for _ in 0..<50 {
       let (l, m, h, r) = self.change(next, d, self.time + dt, inner, outer)?
       let w = -implicit * dt
       let solved = sparse.tridiagonal((1..<n).map(fn(i: Int) { w * l[i] }).collect(), m.iter().map(fn(v: F64) { 1.0 + w * v }).collect(), (0..<(n - 1)).map(fn(i: Int) { w * h[i] }).collect(), (0..<n).map(fn(i: Int) { known[i] - w * r[i] }).collect())?
+      if solved.iter().any(fn(v: F64) { !v.is_finite() }) {
+        return Err("a concentration is not finite")
+      }
       let moved = (0..<n).fold(0.0, fn(a: F64, i: Int) { a.max((solved[i] - next[i]).abs()) })
       next = solved
-      if moved <= 1.0e-10 * size {
+      // The plate may be empty at the start.
+      if moved <= 1.0e-10 * largest(c).max(largest(next)) {
         return Ok(Profile { values: next, time: self.time + dt, ..self })
       }
     }
@@ -222,7 +237,7 @@ pub struct Matano { pub plane: F64, pub concentrations: Array[F64], pub diffusiv
 /// side are left out, because both the slope and the area vanish there.
 pub fn matano(x: Array[F64], c: Array[F64], time: F64, margin: F64) -> Result[Matano, String] {
   let n = x.len()
-  if n < 5 || c.len() != n || !(time > 0.0) || !(margin > 0.0 && margin < 0.5) || (1..<n).any(fn(i: Int) { !(x[i] > x[i - 1]) }) {
+  if n < 5 || c.len() != n || x.concat(c).iter().any(fn(v: F64) { !v.is_finite() }) || !(time > 0.0 && time.is_finite()) || !(margin > 0.0 && margin < 0.5) || (1..<n).any(fn(i: Int) { !(x[i] > x[i - 1]) }) {
     return Err("expected increasing positions, a time and a margin below one half")
   }
   let (a, b) = (c[0], c[n - 1])

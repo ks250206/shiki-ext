@@ -81,6 +81,9 @@ impl Model {
   /// Energy of a change of one atom in eV, from the clusters around it.
   pub fn change(self: Self, arrangement: Array[Int], i: Int, to: Int) -> Result[F64, String] {
     self.supercell.check(arrangement)?
+    if i < 0 || i >= arrangement.len() {
+      return Err("site index out of range")
+    }
     self.supercell.check(arrangement.set(i, to))?
     Ok(self.table.change(self.interactions.values, self.table.values(arrangement), i, arrangement[i], to))
   }
@@ -92,7 +95,11 @@ impl Model {
     if !(kelvin > 0.0 && kelvin.is_finite()) || sweeps < 1 {
       return Err("expected a positive temperature and at least one sweep")
     }
-    self.supercell.check(state.arrangement)?
+    let exact = self.interactions.energy(self.supercell, state.arrangement)?
+    // A continued run has rounding from many changes.
+    if !((state.energy - exact).abs() <= 1.0e-6 * exact.abs().max(1.0)) {
+      return Err("the energy of the state does not belong to its arrangement in this model")
+    }
     let species = self.supercell.parent.species
     let n = species.len()
     let names = species.flatten().unique()

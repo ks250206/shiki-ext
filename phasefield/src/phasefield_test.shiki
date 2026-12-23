@@ -212,3 +212,27 @@ fn close(a: F64, b: F64, relative: F64) -> Bool { (a - b).abs() <= relative * b.
   assert figures.map_panel(slot, "", g, u, (1.0, 1.0), "", 1.0, "nm").is_err() && figures.map_panel(slot, "", g, [1.0], (0.0, 1.0), "", 1.0, "nm").is_err()
   Ok(())
 }
+
+@test fn steps_allow_for_the_latent_heat() -> Result[Unit, String] {
+  let g = Grid.new(32, 32, 0.03)?
+  let plain = Solidification.new(0.0003, 0.01, 0.0, Four, 0.0)?
+  let start = sol.State.nucleus(g, 0.2, 1)?
+  // The largest change of the temperature in one step, after some steps.
+  let change = fn(model: Solidification, parts: Int) -> Result[F64, String] {
+    let mut s = model.advance(start, 100.0 * model.longest_step(g))?
+    let mut most = 0.0
+    for _ in 0..<(30 * parts) {
+      let next = model.advance(s, model.longest_step(g) / parts.to_f64())?
+      most = next.temperature.sub(s.temperature).iter().fold(most, fn(m: F64, v: F64) { m.max(v.abs()) })
+      s = next
+    }
+    Ok(most * parts.to_f64())
+  }
+  for (heat, sharpness) in [(2.0, 30.0), (20.0, 10.0)] {
+    let model = Solidification { latent_heat: heat, sharpness: sharpness, ..plain }
+    // Shorter steps would show if the temperature swings from step to step.
+    let (whole, quarter) = (change(model, 1)?, change(model, 4)?)
+    assert whole < 1.5 * quarter && model.longest_step(g) < plain.longest_step(g)
+  }
+  Ok(())
+}

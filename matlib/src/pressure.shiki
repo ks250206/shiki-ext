@@ -33,14 +33,16 @@ pub enum DiamondEdge {
 const LOWEST: F64 = -1.0
 
 fn within(pressure: F64, limit: F64) -> Result[F64, String] {
-  if pressure >= LOWEST && pressure <= limit {
+  // With room for rounding at the limit itself.
+  if pressure >= LOWEST && pressure <= limit * (1.0 + 1.0e-12) {
     return Ok(pressure)
   }
   Err("a pressure of " + pressure.to_string() + " GPa is outside the calibration, 0 to " + limit.to_string() + " GPa")
 }
 
-// a d (1 + b d), and its inverse.
-fn quadratic(a: F64, b: F64, d: F64) -> F64 { a * d * (1.0 + b * d) }
+// a d (1 + b d), and its inverse. The parabola has its lowest point where
+// 1 + 2 b d = 0, and beyond it the pressure would rise again.
+fn quadratic(a: F64, b: F64, d: F64) -> F64 { if 1.0 + 2.0 * b * d > 0.0 { a * d * (1.0 + b * d) } else { -0.25 * a / b } }
 fn root(a: F64, b: F64, pressure: F64) -> F64 { 2.0 * pressure / (a + (a * a + 4.0 * a * b * pressure).sqrt()) }
 
 fn fraction(value: F64, zero: F64) -> Result[F64, String] {
@@ -263,21 +265,32 @@ impl Standard {
   pub fn volume_at(self: Self, pressure: F64, kelvin: F64) -> Result[F64, String] {
     self.warm(kelvin)?
     self.inside(pressure)?
-    // The pressure falls with the volume until the crystal is no longer
-    // stable. Look for the first volume below the pressure.
-    let mut dense = 0.3 * self.volume
-    while self.total(dense, kelvin) < pressure { dense *= 0.8 }
-    let mut wide = dense
-    let mut above = self.total(dense, kelvin)
-    loop {
-      wide *= 1.01
-      let next = self.total(wide, kelvin)
-      if next <= pressure { break }
-      if next >= above {
-        return Err(self.name + " is not stable at " + pressure.to_string() + " GPa and " + kelvin.to_string() + " K")
+    let unstable = self.name + " is not stable at " + pressure.to_string() + " GPa and " + kelvin.to_string() + " K"
+    // A stable crystal has a pressure that falls with the volume. It does so
+    // around the volume at zero pressure, unless heat has expanded it too far,
+    // but not everywhere. Go from there and stay where the pressure falls.
+    let mut from = self.volume
+    while self.total(from / 1.01, kelvin) <= self.total(from, kelvin) {
+      from /= 1.01
+      if from < 0.3 * self.volume {
+        return Err(unstable)
       }
-      above = next
     }
-    Ok(optimize.brent(fn(v: F64) { self.total(v, kelvin) - pressure }, wide / 1.01, wide, optimize.RootOptions { tol: 1.0e-12 * self.volume, max_iter: 100 })?.root)
+    let mut now = self.total(from, kelvin)
+    let above = now > pressure
+    let mut to = from
+    while (now > pressure) == above && now != pressure {
+      from = to
+      to = if above { to * 1.01 } else { to / 1.01 }
+      let next = self.total(to, kelvin)
+      if !(if above { next < now } else { next > now }) {
+        return Err(unstable)
+      }
+      now = next
+    }
+    if now == pressure {
+      return Ok(to)
+    }
+    Ok(optimize.brent(fn(v: F64) { self.total(v, kelvin) - pressure }, from.min(to), from.max(to), optimize.RootOptions { tol: 1.0e-12 * self.volume, max_iter: 100 })?.root)
   }
 }

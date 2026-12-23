@@ -43,13 +43,14 @@ pub struct Edge {
 pub struct Gap {
   pub valence: Edge,
   pub conduction: Edge,
-  // Smallest vertical distance, between equal spins.
-  pub vertical: F64,
+  // Smallest distance at one wave vector, between equal spins. None where
+  // each spin has only full or only empty bands.
+  pub vertical: Option[F64],
 }
 
 impl Gap {
   pub fn width(self: Self) -> F64 { self.conduction.energy - self.valence.energy }
-  pub fn direct(self: Self) -> Bool { self.vertical - self.width() < 1.0e-6 }
+  pub fn direct(self: Self) -> Bool { self.vertical.map(fn(v: F64) { v - self.width() < 1.0e-6 }).unwrap_or(false) }
   pub fn middle(self: Self) -> F64 { 0.5 * (self.conduction.energy + self.valence.energy) }
 }
 
@@ -146,14 +147,14 @@ impl Bands {
       if counts.iter().any(fn(c: Int) { c > bands }) { continue }
       let mut top: Option[Edge] = None
       let mut bottom: Option[Edge] = None
-      let mut vertical = 1.0e300
+      let mut vertical: Option[F64] = None
       for s in 0..<spins {
         for i in 0..<self.points.len() {
           let e = self.energies[s][i]
           let c = counts[s]
           if c > 0 && top.map(fn(t: Edge) { e[c - 1] > t.energy }).unwrap_or(true) { top = Some(Edge { energy: e[c - 1], spin: s, band: c - 1, point: self.points[i] }) }
           if c < bands && bottom.map(fn(b: Edge) { e[c] < b.energy }).unwrap_or(true) { bottom = Some(Edge { energy: e[c], spin: s, band: c, point: self.points[i] }) }
-          if c > 0 && c < bands { vertical = vertical.min(e[c] - e[c - 1]) }
+          if c > 0 && c < bands { vertical = Some(vertical.unwrap_or(F64.INFINITY).min(e[c] - e[c - 1])) }
         }
       }
       if let (Some(t), Some(b)) = (top, bottom) {
@@ -219,6 +220,38 @@ impl Bands {
     Ok(Dos { energies: at, states: states })
   }
 
+  // The listed point at each place of the mesh, over the operations and signs.
+  fn placed(self: Self, slot: fn(Vec3) -> Option[Int], size: Int, signs: Array[F64]) -> Result[Array[Int], String] {
+    let mut place = Array.filled(size, -1)
+    // Listed points first: with magnetism only they are known to be right.
+    for i in 0..<self.points.len() {
+      let at = slot(self.points[i]).ok_or("wave vector " + (i + 1).to_string() + " is not on this mesh")?
+      if place[at] >= 0 {
+        return Err("a wave vector is listed twice")
+      }
+      place[at] = i
+    }
+    for i in 0..<self.points.len() {
+      for m in self.operations {
+        for sign in signs {
+          if let Some(at) = slot(m.mul_vec3(self.points[i]).scale(sign)) { if place[at] < 0 { place[at] = i } }
+        }
+      }
+    }
+    let missing = place.iter().filter(fn(i: Int) { i < 0 }).count()
+    if missing > 0 {
+      return Err(missing.to_string() + " points of the mesh are missing; use verbosity = 'high' for the symmetry, or nosym and noinv")
+    }
+    let mut members = Array.filled(self.points.len(), 0)
+    for i in place { members[i] = members[i] + 1 }
+    for i in 0..<members.len() {
+      if (members[i].to_f64() / place.len().to_f64() - self.weights[i]).abs() > 1.0e-3 * self.weights[i] + 1.0e-6 {
+        return Err("the weights do not belong to this mesh")
+      }
+    }
+    Ok(place)
+  }
+
   /// Arrange the points on a mesh for the tetrahedron method. `half` tells
   /// which divisions are shifted by half a step, as in K_POINTS automatic. The
   /// points may be those left by symmetry; an output of pw.x with
@@ -239,41 +272,18 @@ impl Bands {
       let (i, j, l) = (x.round().to_int()?, y.round().to_int()?, z.round().to_int()?)
       Some((((i % a + a) % a) * b + (j % b + b) % b) * c + (l % c + c) % c)
     }
-    let mut place = Array.filled(a * b * c, -1)
-    // Listed points first: with magnetism only they are known to be right.
-    for i in 0..<self.points.len() {
-      let at = slot(self.points[i]).ok_or("wave vector " + (i + 1).to_string() + " is not on this mesh")?
-      if place[at] >= 0 {
-        return Err("a wave vector is listed twice")
-      }
-      place[at] = i
-    }
-    for i in 0..<self.points.len() {
-      for m in self.operations {
-        for sign in [1.0, -1.0] {
-          if let Some(at) = slot(m.mul_vec3(self.points[i]).scale(sign)) { if place[at] < 0 { place[at] = i } }
-        }
-      }
-    }
-    let missing = place.iter().filter(fn(i: Int) { i < 0 }).count()
-    if missing > 0 {
-      return Err(missing.to_string() + " points of the mesh are missing; use verbosity = 'high' for the symmetry, or nosym and noinv")
-    }
-    let mut members = Array.filled(self.points.len(), 0)
-    for i in place { members[i] = members[i] + 1 }
-    for i in 0..<members.len() {
-      if (members[i].to_f64() / place.len().to_f64() - self.weights[i]).abs() > 1.0e-3 * self.weights[i] + 1.0e-6 {
-        return Err("the weights do not belong to this mesh")
-      }
-    }
+    // With magnetism -k may differ from k, so take the operations alone where
+    // they fill the mesh.
+    let place = self.placed(slot, a * b * c, [1.0]).or_else(fn(_: String) { self.placed(slot, a * b * c, [1.0, -1.0]) })?
     // Six tetrahedra share the shortest diagonal of each small cell. dos.x
     // takes another one, so the two differ until the mesh is fine.
     let edge = fn(x: F64, y: F64, z: F64) { cartesian(self.cell, Vec3.new(x / a.to_f64(), y / b.to_f64(), z / c.to_f64())).norm() }
     let long = [edge(1.0, 1.0, 1.0), edge(-1.0, 1.0, 1.0), edge(1.0, -1.0, 1.0), edge(1.0, 1.0, -1.0)]
     let flip = (0..<4).fold(0, fn(best: Int, k: Int) { if long[k] < long[best] - 1.0e-9 { k } else { best } })
     let turn = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)][flip]
+    // Two pairs, since four indices of a fine mesh overflow one integer.
     let count = self.points.len()
-    let mut keys: Array[Int] = []
+    let mut keys: Array[(Int, Int)] = []
     for i in 0..<a {
       for j in 0..<b {
         for l in 0..<c {
@@ -284,7 +294,7 @@ impl Bands {
           for (p, q) in [(x, xy), (y, xy), (y, yz), (z, yz), (z, zx), (x, zx)] {
             // Equal sets of points give equal tetrahedra.
             let v = [o, p, q, e].sorted()
-            keys = keys.push(((v[0] * count + v[1]) * count + v[2]) * count + v[3])
+            keys = keys.push((v[0] * count + v[1], v[2] * count + v[3]))
           }
         }
       }
@@ -292,10 +302,10 @@ impl Bands {
     let mut corners: Array[(Int, Int, Int, Int)] = []
     let mut shares: Array[F64] = []
     let one = 1.0 / keys.len().to_f64()
-    let mut before = -1
+    let mut before = (-1, -1)
     for key in keys.sorted() {
       if key == before { shares[shares.len() - 1] = shares[shares.len() - 1] + one } else {
-        corners = corners.push((key / count / count / count, key / count / count % count, key / count % count, key % count))
+        corners = corners.push((key.0 / count, key.0 % count, key.1 / count, key.1 % count))
         shares = shares.push(one)
         before = key
       }
@@ -533,6 +543,9 @@ pub fn mass(cell: UnitCell, points: Array[Vec3], energies: Array[F64]) -> Result
   let e = la.jacobi_eigen(la.from_flat(3, 3, h.a.to_array().concat(h.b.to_array()).concat(h.c.to_array()))?, 1000, 1.0e-15 * (h.a.norm() + h.b.norm() + h.c.norm()))?
   if e.values.iter().any(fn(x: F64) { !(x.abs() * size * size > 1.0e-9) }) {
     return Err("the band is flat in one direction")
+  }
+  if e.values.iter().any(fn(x: F64) { x * e.values[0] < 0.0 }) {
+    return Err("the band has a saddle point here, no extremum")
   }
   let shift = h.inv()?.mul_vec3(g).scale(-1.0)
   if shift.norm() > 2.0 * size {

@@ -746,8 +746,9 @@ pub struct Sample {
   pub energy: F64,
 }
 
-/// Fit the energies of structures. `penalty` in eV² for each squared
-/// interaction of two or more sites keeps them small where the structures
+/// Fit the energies of structures: the least sum of the squared errors per
+/// parent cell and `penalty`, a number without a unit, times the squared
+/// interactions of two or more sites. It keeps them small where the structures
 /// do not determine them; 0 is an ordinary least squares fit. Compare the
 /// cross-validation of different clusters and penalties.
 pub fn fit(space: ClusterSpace, samples: Array[Sample], penalty: F64) -> Result[Interactions, String] {

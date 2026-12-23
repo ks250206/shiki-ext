@@ -213,13 +213,23 @@ impl Path {
       return Err("expected a path and at least one point between images")
     }
     let mut slopes = Array.filled(n, 0.0)
+    let free = self.band.inner.free
+    let size = self.images[0].coords.len()
+    if free.len() != (n - 2) * size {
+      return Err("the band has other images")
+    }
     for i in 1..<(n - 1) {
-      let along = minus(self.images[i + 1].coords, self.images[i - 1].coords)
-      let size = dot(along, along).sqrt()
-      if !(size > 0.0) {
+      // The same tangent as in the forces of the band, without fixed atoms.
+      let step = fn(a: Int, b: Int) {
+        let d = minus(self.images[b].coords, self.images[a].coords);
+        (0..<size).map(fn(k: Int) { if free[(i - 1) * size + k] { d[k] } else { 0.0 } }).collect()
+      }
+      let along = tangent(step(i - 1, i), step(i, i + 1), self.energies[i - 1], self.energies[i], self.energies[i + 1])
+      let length = dot(along, along).sqrt()
+      if !(length > 0.0) {
         return Err("images coincide")
       }
-      slopes[i] = -dot(self.evaluations[i - 1].forces, along) / size
+      slopes[i] = -dot(self.evaluations[i - 1].forces, along) / length
     }
     let mut x = [self.distances[0]]
     let mut y = [self.energies[0]]

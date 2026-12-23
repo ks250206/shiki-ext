@@ -58,7 +58,7 @@ LIQUID 0.820 with 0.241 B
 FCC_A1 0.180 with 0.013 B
 liquidus 737.4 K
 eutectic at 536.2 K
-last liquid 0.468
+last liquid 0.467
 ```
 
 - The amount of a phase is the moles of its atoms, for one mole of atoms in the system. Energies are in J per mole of atoms.

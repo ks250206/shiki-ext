@@ -178,3 +178,50 @@ fn figures_are_drawn() -> Result[Unit, String] {
   assert (plate.single(journal.Custom(61.0, 61.0), fn(at: plate.Slot) { figures.isotherm_panel(at, "Gold", pressure.gold(), [100.0]) }).is_err())
   Ok(())
 }
+
+@test
+fn quadratic_gauges_have_one_branch() -> Result[Unit, String] {
+  // The parabola rises again far on the other side of the zero line.
+  assert (Ruby.Ruby2020.pressure(532.0, 694.25).is_err())
+  assert (DiamondEdge.Akahama2006.pressure(200.0, 1333.0).is_err() && DiamondEdge.Eremets2023.pressure(200.0, 1333.0).is_err())
+  // The limit itself belongs to the range.
+  for r in [Ruby.Ruby2020, Ruby.Dewaele2008, Ruby.Mao1986, Ruby.Mao1978] {
+    for zero in [694.22, 694.24, 694.25, 694.28, 694.3] {
+      assert (near(r.pressure(r.line(r.limit(), zero)?, zero)?, r.limit(), 1.0e-9))
+    }
+  }
+  for d in [DiamondEdge.Akahama2006, DiamondEdge.Eremets2023] {
+    for zero in [1331.0, 1332.5, 1333.0, 1334.0] {
+      assert (near(d.pressure(d.edge(d.limit(), zero)?, zero)?, d.limit(), 1.0e-9))
+    }
+  }
+  Ok(())
+}
+
+@test
+fn soft_standards_have_volumes() -> Result[Unit, String] {
+  // With K' below 4 the pressure of Birch and Murnaghan falls again at high
+  // compression.
+  for (slope, pressures) in [(3.0, [0.0, 10.0, 60.0]), (2.5, [0.0, 10.0, 40.0]), (4.0, [0.0, 100.0, 400.0]), (6.0, [0.0, 100.0, 400.0])] {
+    let s = Standard { form: pressure.BirchMurnaghan, bulk: 100.0, derivative: slope, pressures: (0.0, 500.0), ..pressure.platinum() }
+    for p in pressures {
+      for t in [300.0, 1500.0] {
+        assert (near(s.pressure(s.volume_at(p, t)?, t)?, p, 1.0e-6))
+      }
+    }
+    assert (slope > 3.5 || s.volume_at(500.0, 300.0).is_err())
+  }
+  Ok(())
+}
+
+@test
+fn impacts_stay_inside_the_data() -> Result[Unit, String] {
+  // The parabola of the flyer has a negative pressure at the full velocity.
+  let flyer = Hugoniot { curvature: -0.4, range: (0.0, 2.5), ..copper() }
+  let (a, b) = shock.impact(flyer, Hugoniot { range: (0.0, 9.0), ..aluminium() }, 6.0)?
+  assert (near(a.pressure, b.pressure, 1.0e-9) && near(a.particle + b.particle, 6.0, 1.0e-12) && a.particle <= 2.5)
+  let standard = Hugoniot { curvature: -0.4, range: (0.0, 3.5), ..copper() }
+  let s = shock.match_impedance(standard, 2.5, 2.785, 9.5)?
+  assert (s.particle > 2.5 && s.particle < 5.0)
+  Ok(())
+}

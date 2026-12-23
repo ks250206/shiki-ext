@@ -369,3 +369,57 @@ fn figures_of_textures() -> Result[Unit, String] {
   assert (plate.single(journal.Custom(61.0, 61.0), fn(at: plate.Slot) { figures.angle_panel(at, "No boundary", [], 5.0, true) }).is_err())
   Ok(())
 }
+
+@test
+fn headers_of_ctf_files_are_checked() -> Result[Unit, String] {
+  assert (scan.read_ctf(CTF.replace("Phases\t2", "Phases\t-1")).is_err() && scan.read_ctf(CTF.replace("Phases\t2", "Phases\t-3")).is_err())
+  for step in ["0", "-0.5", "nan"] {
+    assert (CTF.contains("YStep\t0,5") && scan.read_ctf(CTF.replace("YStep\t0,5", "YStep\t" + step)).is_err())
+  }
+  Ok(())
+}
+
+@test
+fn densities_take_any_length() -> Result[Unit, String] {
+  let v = [vec(1.0, 2.0, 3.0), vec(-1.0, 0.2, 0.1)]
+  let a = pole.density(v.iter().map(fn(u: Vec3) { u.normalize().unwrap() }).collect(), 10.0)?
+  let b = pole.density([v[0].scale(5.0), v[1].scale(0.01)], 10.0)?
+  for u in v {
+    assert (close(a.at(u)?, b.at(u)?, 1.0e-9))
+  }
+  assert (pole.density([vec(0.0, 0.0, 0.0)], 10.0).is_err())
+  Ok(())
+}
+
+@test
+fn colors_do_not_depend_on_the_equivalent() -> Result[Unit, String] {
+  let mut directions = [vec(0.0, 0.0, 1.0), vec(1.0, 1.0, 1.0), vec(0.3, -0.5, 0.2)]
+  // Also in the equator, where the sectors have edges.
+  for i in 0..<24 { directions = directions.push(vec(math.deg_to_rad(15.0 * i.to_f64()).cos(), math.deg_to_rad(15.0 * i.to_f64()).sin(), 0.0)) }
+  for laue in [Laue.CubicHigh, Laue.HexagonalHigh, Laue.HexagonalLow, Laue.TrigonalHigh, Laue.TrigonalLow, Laue.TetragonalHigh, Laue.TetragonalLow, Laue.Orthorhombic] {
+    let k = pole.sector(laue)?
+    for v in directions {
+      let c = k.color(v)?
+      for u in laue.symmetry().directions(v) {
+        for w in [u, u.scale(-1.0)] {
+          let o = k.color(w)?
+          assert (close(o.0, c.0, 1.0e-6) && close(o.1, c.1, 1.0e-6) && close(o.2, c.2, 1.0e-6))
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+@test
+fn the_spread_counts_equivalent_orientations() -> Result[Unit, String] {
+  // A cubic crystal that turns by 100° about z in small steps.
+  let n = 101
+  let turns = (0..<n).map(fn(i: Int) { texture.from_bunge(i.to_f64(), 0.0, 0.0) }).collect()
+  let phase = Phase { name: "x", laue: Laue.CubicHigh, lattice: Lattice.cubic(4.0)? }
+  let s = Scan.new(Grid.try_from(false, n, n, 1, 1.0, 1.0)?, [phase], Array.filled(n, 0), turns, [])?
+  let g = grains.find(s, 5.0, 1)?.grains[0]
+  let mean = (0..<n).fold(0.0, fn(a: F64, i: Int) { a + Laue.CubicHigh.symmetry().angle(g.mean, turns[i]) }) / n.to_f64()
+  assert (g.points == n && close(g.spread, mean, 1.0e-6) && g.spread < 25.0)
+  Ok(())
+}

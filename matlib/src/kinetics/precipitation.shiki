@@ -140,6 +140,8 @@ pub fn precipitate_from(alloy: Alloy, temperature: fn(F64) -> F64, start: State,
   let mut dt = 1.0e-6 * (times[0] - start.time)
   let mut left = 200000
   for end in times {
+    // Below this a step is rounding, of the interval or of the clock.
+    let least = (1.0e-12 * (end - now.time)).max(4.0e-16 * end.abs())
     while now.time < end {
       left -= 1
       if left < 0 {
@@ -148,11 +150,11 @@ pub fn precipitate_from(alloy: Alloy, temperature: fn(F64) -> F64, start: State,
       let span = dt.min(end - now.time)
       let (next, change) = stepped(alloy, temperature, now, span)?
       // Shorter steps where the matrix or the size changes much.
-      if change > 1.0 && span > 1.0e-12 * end {
+      if change > 1.0 && span > least {
         dt = 0.5 * span
         continue
       }
-      now = if end - now.time - span <= 1.0e-12 * end { State { time: end, ..next } } else { next }
+      now = if end - now.time - span <= least { State { time: end, ..next } } else { next }
       if span == dt || change > 0.5 { dt = span * (0.7 / change.max(0.2)).min(1.5) }
     }
     out = out.push(now)

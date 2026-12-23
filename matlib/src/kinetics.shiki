@@ -19,7 +19,7 @@ impl Arrhenius {
   pub fn at(self: Self, t: F64) -> F64 { self.prefactor * (-self.energy / (constants.R().value() * t)).exp() }
   /// Three or more values at temperatures in K. With two, use `new`.
   pub fn fit(temperatures: Array[F64], values: Array[F64]) -> Result[ArrheniusFit, String] {
-    if temperatures.len() != values.len() || values.len() < 3 || (0..<values.len()).any(fn(i: Int) { !(temperatures[i] > 0.0 && values[i] > 0.0) }) {
+    if temperatures.len() != values.len() || values.len() < 3 || (0..<values.len()).any(fn(i: Int) { !(temperatures[i] > 0.0 && temperatures[i].is_finite() && values[i] > 0.0 && values[i].is_finite()) }) {
       return Err("expected at least three positive values and temperatures")
     }
     let f = stats.linregress(temperatures.iter().map(fn(t: F64) { 1.0 / t }).collect(), values.iter().map(fn(v: F64) { v.ln() }).collect())?
@@ -31,7 +31,7 @@ impl Arrhenius {
   /// is the Dt of the solutions in `kinetics.diffusion`.
   pub fn exposure(self: Self, times: Array[F64], temperatures: Array[F64]) -> Result[F64, String] {
     let n = times.len()
-    if n < 2 || n != temperatures.len() || temperatures.iter().any(fn(t: F64) { !(t > 0.0) }) || (1..<n).any(fn(i: Int) { !(times[i] > times[i - 1]) }) {
+    if n < 2 || n != temperatures.len() || temperatures.iter().any(fn(t: F64) { !(t > 0.0 && t.is_finite()) }) || times.iter().any(fn(t: F64) { !t.is_finite() }) || (1..<n).any(fn(i: Int) { !(times[i] > times[i - 1]) }) {
       return Err("expected increasing times and positive temperatures")
     }
     let mut total = 0.0

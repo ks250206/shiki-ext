@@ -280,3 +280,17 @@ fn figures_of_an_alloy() -> Result[Unit, String] {
   assert (figures.formation_panel(slot, "", "B", points.iter().take(3).collect()).is_err() && figures.temperature_panel(slot, "", [1.0], averages, true).is_err())
   Ok(())
 }
+
+@test
+fn simulations_check_their_input() -> Result[Unit, String] {
+  let space = alloy.clusters(square()?, [3.1])?
+  let s = Supercell.repeat(space.parent, 3, 3, 1)?
+  let sim = mc.Model.new(Interactions.new(space, [0.0, 0.0, 0.02])?, s)?
+  let blank = s.blank()
+  assert (sim.change(blank, 8, 1).is_ok() && sim.change(blank, 9, 1).is_err() && sim.change(blank, -1, 1).is_err() && sim.change(blank, 0, 2).is_err())
+  let begin = sim.start(blank, 3)?
+  // A state of a model with other energies.
+  let other = mc.Model.new(Interactions.new(space, [0.1, 0.0, 0.02])?, s)?
+  assert (sim.run(begin, 500.0, mc.SemiGrand([]), 5).is_ok() && sim.run(other.start(blank, 3)?, 500.0, mc.SemiGrand([]), 5).is_err())
+  Ok(())
+}

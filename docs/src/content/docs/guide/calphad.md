@@ -58,7 +58,7 @@ LIQUID 0.820 with 0.241 B
 FCC_A1 0.180 with 0.013 B
 liquidus 737.4 K
 eutectic at 536.2 K
-last liquid 0.468
+last liquid 0.467
 ```
 
 - 相の量はその相に含まれる原子のモル数で、系全体を 1 モルとします。エネルギーは原子 1 モルあたりの J です。

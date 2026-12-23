@@ -204,3 +204,70 @@ fn coverage(seed: Int, samples: Int, size: Int) -> Result[(Int, Int, F64), Strin
   assert export.export_pdf(page)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
   Ok(())
 }
+
+@test fn a_threshold_with_early_run_outs() -> Result[Unit, String] {
+  let w = Weibull { threshold: 50.0, ..Weibull.new(2.5, 30.0)? }
+  let x = (1..=200).map(fn(i: Int) { w.quantile((i.to_f64() - 0.5) / 200.0).unwrap() }).collect()
+  let plain = r.fit_threshold(x, all(200))?
+  // Specimens taken out below the threshold say nothing.
+  let early = r.fit_threshold(x.concat([10.0, 30.0]), all(200).concat([false, false]))?
+  assert close(early.fit.law.threshold, plain.fit.law.threshold, 1.0e-5) && close(early.fit.log_likelihood, plain.fit.log_likelihood, 1.0e-6)
+  Ok(())
+}
+
+@test fn a_threshold_of_zero_is_found() -> Result[Unit, String] {
+  let mut rng = random.rng(5)
+  let mut zeros = 0
+  for shape in [2.0, 3.0, 4.0] {
+    let w = Weibull.new(shape, 100.0)?
+    for _ in 0..<6 {
+      let mut x: Array[F64] = []
+      for _ in 0..<60 {
+        let (u, next) = rng.next_f64()
+        rng = next
+        x = x.push(w.quantile(u)?)
+      }
+      let f = r.fit_threshold(x, all(60))?
+      let two = r.fit(x, all(60))?
+      assert f.fit.log_likelihood >= two.log_likelihood
+      if f.fit.law.threshold == 0.0 { zeros += 1 }
+      // No threshold on a fine grid up to 0.9 of the lowest value does better.
+      let low = x.iter().fold(x[0], fn(a: F64, b: F64) { a.min(b) })
+      for i in 0..<30 {
+        let u = 0.03 * i.to_f64() * low
+        assert r.fit(x.iter().map(fn(v: F64) { v - u }).collect(), all(60))?.log_likelihood <= f.fit.log_likelihood + 1.0e-6
+      }
+    }
+  }
+  assert zeros > 2
+  // In small samples the likelihood has no bound near the lowest value, but
+  // may still fall from a threshold of zero on.
+  let w = Weibull.new(1.6, 100.0)?
+  let mut falls = 0
+  for _ in 0..<60 {
+    let mut x: Array[F64] = []
+    for _ in 0..<8 {
+      let (u, next) = rng.next_f64()
+      rng = next
+      x = x.push(w.quantile(u)?)
+    }
+    let two = r.fit(x, all(8))?.log_likelihood
+    let low = x.iter().fold(x[0], fn(a: F64, b: F64) { a.min(b) })
+    if r.fit(x.iter().map(fn(v: F64) { v - 0.01 * low }).collect(), all(8))?.log_likelihood < two {
+      falls += 1
+      assert r.fit_threshold(x, all(8))?.fit.log_likelihood >= two
+    }
+  }
+  assert falls > 0
+  Ok(())
+}
+
+@test fn cycles_to_the_critical_length() -> Result[Unit, String] {
+  let law = Paris.new(1.0e-11, 3.0, 2.0, 60.0)?
+  for i in 0..<200 {
+    let load = Loading { range: 80.0 + 0.7 * i.to_f64(), ratio: 0.1, shape: fn(a: F64) { 1.12 + 0.0 * a } }
+    let a0 = 0.001 + 1.0e-6 * i.to_f64()
+    assert law.cycles(load, a0, law.critical(load, a0, 1.0)?)? != None
+  }
+  Ok(())
+}

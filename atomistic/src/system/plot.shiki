@@ -177,6 +177,11 @@ pub fn structure_panel(slot: p.Slot, title: String, s: AtomicSystem, v: View) ->
       }
     }
   }
+  if let Pairs(list) = v.bonds {
+    if !list.iter().all(fn(q: (String, String, F64)) { q.2 >= 0.0 && q.2.is_finite() }) {
+      return Err("expected finite bond distances")
+    }
+  }
   let reach = match v.bonds { NoBonds => 0.0, Within(d) => d, Pairs(list) => list.iter().fold(0.0, fn(m: F64, q: (String, String, F64)) { m.max(q.2) }) }
   if !(reach >= 0.0 && reach.is_finite()) {
     return Err("expected finite bond distances")
@@ -209,10 +214,13 @@ pub fn structure_panel(slot: p.Slot, title: String, s: AtomicSystem, v: View) ->
   out = out + layers.sort_by_key(fn(q: (F64, String)) { q.0 }).iter().map(fn(q: (F64, String)) { q.1 }).collect().join("")
   let text = slot.style.palette.text
   if v.axes {
-    let (x, y) = (17.0, slot.height - 24.0)
     let axes = match s.cell { Some(c) => [(c.a, "a"), (c.b, "b"), (c.c, "c")], None => [(Vec3.unit_x(), "x"), (Vec3.unit_y(), "y"), (Vec3.unit_z(), "z")] }
+    let mut ends: Array[Vec3] = []
+    for a in axes { ends = ends.push(project(a.0.normalize()?)) }
+    // Names to the left stay on the page.
+    let (x, y) = (ends.iter().fold(17.0, fn(x: F64, d: Vec3) { x.max(6.0 - 18.0 * d.x) }), slot.height - 24.0)
     for k in 0..<3 {
-      let d = project(axes[k].0.normalize()?)
+      let d = ends[k]
       let color = ["#DC2626", "#16A34A", "#2563EB"][k]
       // An axis toward the viewer has no direction on the page.
       if d.x.hypot(d.y) < 0.08 { continue }

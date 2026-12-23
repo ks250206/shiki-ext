@@ -22,6 +22,9 @@ pub fn transformation_panel(slot: p.Slot, title: String, kinetics: Transformatio
     return Err("expected a range of temperature and at least one fraction")
   }
   let grid = (0..=160).map(fn(i: Int) { low + (high - low) * i.to_f64() / 160.0 }).collect()
+  if rates.iter().any(fn(r: F64) { !(r > 0.0 && r.is_finite()) }) {
+    return Err("expected positive cooling rates")
+  }
   let mut curves: Array[Curve] = []
   let mut fastest = 1.0e300
   for f in fractions {
@@ -44,9 +47,6 @@ pub fn transformation_panel(slot: p.Slot, title: String, kinetics: Transformatio
   }
   let mut reached: Array[(F64, F64, String)] = []
   for r in rates {
-    if !(r > 0.0) {
-      return Err("expected positive cooling rates")
-    }
     let t = (0..=200).map(fn(i: Int) { first * ((high - low) / (r * first)).pow(i.to_f64() / 200.0) }).filter(fn(v: F64) { v <= last }).collect()
     out = out + p.trace(m, t, t.iter().map(fn(v: F64) { high - r * v }).collect(), slot.style.palette.text, 0.55, "3 2")?
     for k in 0..<fractions.len() {

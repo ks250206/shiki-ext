@@ -77,10 +77,9 @@ impl Filter {
 
   /// Structures of exactly these elements.
   pub fn elements(symbols: Array[String]) -> Result[Self, String] {
-    let distinct = symbols.unique()
-    for s in distinct {
-      let _ = Element.from_symbol(s)?
-    }
+    let mut known: Array[String] = []
+    for s in symbols { known = known.push(Element.from_symbol(s)?.symbol) }
+    let distinct = known.unique()
     Ok(Filter.has_all("elements", distinct)?.and(Filter.number("nelements", Comparison.Equal, distinct.len().to_f64())?))
   }
 
@@ -108,6 +107,8 @@ pub struct Occupant {
   pub name: String,
   pub parts: Array[(String, F64)],
   pub empty: F64,
+  // Symbols of atoms bound to the site, whose positions are not known.
+  pub attached: Array[String],
 }
 
 /// One structure as the database gives it. A database may leave out anything
@@ -135,8 +136,9 @@ pub struct Page {
   pub entries: Array[Entry],
   // Structures in the search, if the database counts them.
   pub found: Option[Int],
-  // Path of the next page.
+  // Path of the next page and, if the link is a full address, its host.
   pub next: Option[String],
+  pub host: Option[String],
 }
 
 fn field(v: serde.Value, key: String) -> Option[serde.Value] {
@@ -175,15 +177,16 @@ fn occupant(v: serde.Value) -> Result[Occupant, String] {
   if shares.iter().any(fn(x: F64) { !(x >= 0.0) }) || (total - 1.0).abs() > 0.005 {
     return Err("the concentrations of species " + name + " add up to " + total.to_string())
   }
-  if field(v, "attached").is_some() {
-    return Err("species " + name + " has attached atoms without positions")
+  let attached = match field(v, "attached") {
+    None => [],
+    Some(list) => strings(list, "attached")?,
   }
   let mut parts: Array[(String, F64)] = []
   let mut empty = 0.0
   for i in 0..<symbols.len() {
     if symbols[i] == "vacancy" { empty += shares[i] / total } else if shares[i] > 0.0 { parts = parts.push((symbols[i], shares[i] / total)) }
   }
-  Ok(Occupant { name: name, parts: parts, empty: empty })
+  Ok(Occupant { name: name, parts: parts, empty: empty, attached: attached })
 }
 
 fn entry(v: serde.Value, provider: String, license: Option[String]) -> Result[Entry, String] {
@@ -208,10 +211,13 @@ fn entry(v: serde.Value, provider: String, license: Option[String]) -> Result[En
     }
     let along = match field(a, "dimension_types") {
       None => [false, false, false],
-      Some(types) => numbers(types, "dimension_types")?.iter().map(fn(x: F64) { x == 1.0 }).collect(),
-    }
-    if along.len() != 3 {
-      return Err("dimension_types needs three numbers")
+      Some(types) => {
+        let given = numbers(types, "dimension_types")?
+        if given.len() != 3 || given.iter().any(fn(x: F64) { x != 0.0 && x != 1.0 }) {
+          return Err("dimension_types needs three numbers, each 0 or 1")
+        }
+        given.iter().map(fn(x: F64) { x == 1.0 }).collect()
+      },
     }
     let mut positions: Array[Vec3] = []
     if let Some(list) = field(a, "cartesian_site_positions") {
@@ -246,22 +252,24 @@ fn complaint(v: serde.Value) -> Option[String] {
   Some(list.iter().map(fn(e: serde.Value) { text_field(e, "detail").or(text_field(e, "title")).unwrap_or("unknown error").split("\n")[0] }).collect().join("; "))
 }
 
-// The path of a link, which is a text or an object with "href".
-fn next_path(v: serde.Value) -> Result[Option[String], String] {
-  let link = match field(v, "links") {
-    None => return Ok(None),
+// The path and the host of a link, which is a text or an object with "href".
+fn next_path(v: serde.Value) -> Result[(Option[String], Option[String]), String] {
+  let given = match field(v, "links") {
+    None => return Ok((None, None)),
     Some(links) => match field(links, "next") {
-      None => return Ok(None),
+      None => return Ok((None, None)),
       Some(next) => next.as_string().or(text_field(next, "href")).ok_or("the link to the next page is not text")?,
     },
   }
-  if link.starts_with("/") {
-    return Ok(Some(link))
+  // What follows # is not for the database.
+  let link = given.split("#")[0]
+  if link.starts_with("/") && !link.starts_with("//") {
+    return Ok((Some(link), None))
   }
   let start = link.find("://").ok_or("the link to the next page is not an address")? + 3
   let rest = link.substring(start, link.len()).unwrap_or("")
   match rest.find("/") {
-    Some(i) => Ok(rest.substring(i, rest.len())),
+    Some(i) => Ok((rest.substring(i, rest.len()), Some(rest.substring(0, i).unwrap_or("").split(":")[0].to_lower()))),
     None => Err("the link to the next page has no path"),
   }
 }
@@ -282,11 +290,11 @@ pub fn read_page(text: String) -> Result[Page, String] {
   let license = field(meta, "license").and_then(fn(l: serde.Value) { l.as_string().or(text_field(l, "href")) })
   let mut entries: Array[Entry] = []
   for item in field(v, "data").and_then(fn(d: serde.Value) { d.as_array() }).ok_or("not a list of structures")? { entries = entries.push(entry(item, provider, license)?) }
-  let next = next_path(v)?
+  let (next, host) = next_path(v)?
   if field(meta, "more_data_available").and_then(fn(m: serde.Value) { m.as_bool() }) == Some(true) && next.is_none() {
     return Err("the database has more structures but no link to them")
   }
-  Ok(Page { entries: entries, found: field(meta, "data_returned").and_then(fn(n: serde.Value) { n.as_int() }), next: next })
+  Ok(Page { entries: entries, found: field(meta, "data_returned").and_then(fn(n: serde.Value) { n.as_int() }), next: next, host: host })
 }
 
 impl Entry {
@@ -316,6 +324,9 @@ impl Entry {
     for i in 0..<self.positions.len() {
       let name = self.at_sites[i]
       let s = self.species.iter().find(fn(o: Occupant) { o.name == name }).ok_or(bad("species " + name + " is not described"))?
+      if !s.attached.is_empty() {
+        return Err(bad("species " + name + " has attached atoms without positions"))
+      }
       if s.parts.is_empty() { continue }
       let mut parts: Array[SiteOccupancy] = []
       for part in s.parts {
@@ -366,6 +377,8 @@ pub struct Search {
   pub found: Option[Int],
   // Path of the page to get next. None once the search is complete.
   pub next: Option[String],
+  // Host in the link to that page, if it has one.
+  pub host: Option[String],
   most: Int,
   seen: Array[String],
 }
@@ -376,7 +389,7 @@ impl Search {
     if most < 1 {
       return Err("expected to ask for at least one structure")
     }
-    Ok(Search { entries: [], found: None, next: Some(first), most: most, seen: [] })
+    Ok(Search { entries: [], found: None, next: Some(first), host: None, most: most, seen: [] })
   }
 
   /// Add the response to a request for `next`.
@@ -391,7 +404,7 @@ impl Search {
         return Err("the pages of the database do not end")
       }
     }
-    Ok(Search { entries: entries.take(self.most), found: self.found.or(page.found), next: next, seen: seen, ..self })
+    Ok(Search { entries: entries.take(self.most), found: self.found.or(page.found), next: next, host: page.host, seen: seen, ..self })
   }
 }
 
@@ -402,13 +415,17 @@ impl Search {
 pub async fn search(database: Database, filter: Filter, page: Int, most: Int) -> Result[Search, String] effects { Async, Network } {
   let mut out = Search.new(first_path(database.base, filter, page.min(most))?, most)?
   while let Some(path) = out.next {
-    let reply = await web.https(database.host, database.address, http.with_request_header(http.get(path), "Accept", "application/json"))?
-    let body = bytes.from_utf8(reply.body)?
+    let reply = await web.https(database.host, database.address, http.with_request_header(http.get(path), "Accept", "application/vnd.api+json, application/json"))?
     if reply.status < 200 || reply.status >= 300 {
-      let reason = serde.parse_json(body).ok().and_then(complaint).map(fn(e: String) { ": " + e }).unwrap_or("")
+      let reason = bytes.from_utf8(reply.body).ok().and_then(fn(t: String) { serde.parse_json(t).ok() }).and_then(complaint).map(fn(e: String) { ": " + e }).unwrap_or("")
       return Err(database.host + " answered " + reply.status.to_string() + reason)
     }
-    out = out.add(body)?
+    out = out.add(bytes.from_utf8(reply.body)?)?
+    if let (Some(_), Some(host)) = (out.next, out.host) {
+      if host != database.host.to_lower() {
+        return Err("the next page is on another host, " + host + "; search there")
+      }
+    }
   }
   Ok(out)
 }

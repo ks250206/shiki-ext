@@ -14,7 +14,9 @@ import grid.{Grid}
 /// diffusivity is 1.
 pub struct Solidification {
   pub relaxation: F64,
-  /// ε₀, δ, j and θ₀.
+  /// ε₀, δ, j and θ₀. From δ = 1 / (j² − 1) on, 1/15 for four folds and 1/35
+  /// for six, some directions of the interface are unstable and it breaks up
+  /// into corners whose shape depends on the grid.
   pub thickness: F64, pub anisotropy: F64, pub folds: Folds, pub angle: F64,
   /// α below 1, and γ.
   pub drive: F64, pub sharpness: F64,
@@ -77,14 +79,21 @@ impl Solidification {
     2.0.sqrt() * self.thickness * (1.0 + self.anisotropy * (j * (direction - self.angle)).cos()) * self.drive_at(temperature) / self.relaxation
   }
   fn drive_at(self: Self, t: F64) -> F64 { self.drive / F64.PI * (self.sharpness * (1.0 - t)).atan() }
-  /// About two thirds of the longest stable step.
+  /// About two thirds of the longest stable step. The heat that the interface
+  /// releases slows it at once, so much latent heat or a sharp drive needs
+  /// shorter steps.
   pub fn longest_step(self: Self, grid: Grid) -> F64 {
     let k = 16.0 / (3.0 * grid.spacing * grid.spacing)
     let e = self.thickness * (1.0 + self.anisotropy)
     // The stiffest direction of a strongly anisotropic interface.
     let j = match self.folds { Four => 4.0, Six => 6.0 }
     let stiff = e * e + self.thickness * self.thickness * j * j * self.anisotropy * (1.0 + 2.0 * self.anisotropy)
-    1.3 / (k * (stiff / self.relaxation).max(1.0) + 1.0 / self.relaxation)
+    // The largest rate of the linear equations of φ and T for the shortest
+    // wave where φ = 1/2 and T = 1.
+    let own = (k * stiff + 1.0) / self.relaxation
+    let heat = self.latent_heat * self.drive * self.sharpness / (4.0 * F64.PI * self.relaxation)
+    let sum = own + k + heat
+    2.6 / (sum + (sum * sum - 4.0 * own * k).max(0.0).sqrt())
   }
   /// The state after a duration, in steps no longer than `longest_step`.
   /// ε should be about a third of the spacing or more.

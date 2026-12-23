@@ -324,6 +324,6 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```
 
 - `Database` takes the host name, the address to connect to and the path with the version, such as `/v1`. The connection needs a network policy.
-- The last argument of `search` is the largest number of entries. `Search` tells whether it stopped there.
-- `structure()` returns an error for entries without positions and for disorder that it cannot represent. The result has no symmetry; find the space group if you need it.
+- The last argument of `search` is the largest number of entries. `Search` tells whether it stopped there. A next page on another host is an error: search that host instead.
+- `structure()` returns an error for entries without positions, for disorder that it cannot represent and for bound atoms whose places are unknown (`attached`). The result has no symmetry; find the space group if you need it.
 - Databases may hold both calculated and measured structures. Keep `id`, `provider` and `license` of each `Entry` with your results.

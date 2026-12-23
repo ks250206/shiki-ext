@@ -150,7 +150,7 @@ fn power(t: Array[Token], start: Int, depth: Int) -> Result[(Expression, Int), S
     return Ok((base, after))
   }
   let minus = sign_at(t, after + 1) == '-'
-  let (raised, end) = atom(t, if minus { after + 2 } else { after + 1 }, depth)?
+  let (raised, end) = atom(t, if minus || sign_at(t, after + 1) == '+' { after + 2 } else { after + 1 }, depth)?
   match raised {
     Number(x) => Ok((Power(base, if minus { -x } else { x }), end)),
     _ => Err("expected a number as an exponent"),
@@ -250,7 +250,8 @@ impl Piecewise {
     if cut.is_empty() {
       return Err("expected a range of temperature")
     }
-    let given = !text.trim().starts_with(",") && cut.len() > 1 && number(cut[0]).is_ok()
+    // A negative number belongs to the expression: temperatures are positive.
+    let given = !text.trim().starts_with(",") && cut.len() > 1 && !cut[0].starts_with("-") && number(cut[0]).is_ok()
     let low = if given { number(cut[0])? } else { range.0 }
     let parts = head.split(";")
     if parts.len() < 2 {
@@ -262,6 +263,9 @@ impl Piecewise {
     for i in 1..<parts.len() {
       let words = parts[i].split_whitespace()
       let bare = i + 1 == parts.len() && (words.is_empty() || words[0].to_upper() == "N")
+      if words.is_empty() && !bare {
+        return Err("expected a limit of temperature between ';' and ';'")
+      }
       let high = if bare { range.1 } else { number(words[0])? }
       if !(high > last) {
         return Err("limits of temperature must increase")
@@ -269,10 +273,11 @@ impl Piecewise {
       pieces = pieces.push((high, parse(source)?))
       last = high
       let more = if !bare && words.len() > 1 { words[1].to_upper() } else { "N" }
-      if more == "Y" {
-        if i + 1 == parts.len() {
-          return Err("expected another range of temperature")
-        }
+      if more == "Y" && i + 1 == parts.len() {
+        return Err("expected another range of temperature")
+      }
+      // The expression may follow the Y without a blank.
+      if more.starts_with("Y") && i + 1 < parts.len() {
         let rest = parts[i].trim().strip_prefix(words[0]).unwrap_or("").trim()
         source = rest.slice(1, rest.len()).unwrap_or("")
       } else if i + 1 == parts.len() {
@@ -285,7 +290,7 @@ impl Piecewise {
     Err("the last range of temperature has no end")
   }
   pub fn at(self: Self, t: F64, lookup: fn(String) -> Result[Jet, String]) -> Result[Jet, String] {
-    if t < self.low || t > self.pieces[self.pieces.len() - 1].0 {
+    if !(t >= self.low && t <= self.pieces[self.pieces.len() - 1].0) {
       return Err(t.to_string() + " K is outside the range " + self.low.to_string() + " to " + self.pieces[self.pieces.len() - 1].0.to_string() + " K")
     }
     for p in self.pieces {

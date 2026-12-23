@@ -284,7 +284,7 @@ pub fn read_ctf(text: String) -> Result[Scan, String] {
     if ["XCells", "YCells", "XStep", "YStep"].contains(key) {
       sizes = sizes.push((key, cells.get(1).and_then(number).ok_or("line " + (i + 1).to_string() + ": invalid " + key)?))
     } else if key == "Phases" {
-      let n = cells.get(1).and_then(whole).ok_or("invalid number of phases")?
+      let n = cells.get(1).and_then(whole).filter(fn(n: Int) { n >= 0 }).ok_or("invalid number of phases")?
       for k in 1..=n {
         let row = lines.get(i + k).ok_or("the header ends early")?.split("\t")
         let numbers = fn(k: Int) -> Result[Array[F64], String] {
@@ -329,9 +329,10 @@ pub fn read_ctf(text: String) -> Result[Scan, String] {
   }
   let size = fn(name: String) { sizes.iter().find(fn(s: (String, F64)) { s.0 == name }).map(fn(s: (String, F64)) { s.1 }).ok_or("the header has no " + name) }
   let columns = size("XCells")?.to_int().ok_or("invalid XCells")?
-  // A line scan has one row and a step of 0 across it.
+  // A line scan may have a step of 0 across it.
   let dx = size("XStep")?
   let dy = size("YStep")?
-  let grid = Grid.try_from(false, columns, columns, size("YCells")?.to_int().ok_or("invalid YCells")?, dx, if dy > 0.0 { dy } else { dx })?
+  let rows = size("YCells")?.to_int().ok_or("invalid YCells")?
+  let grid = Grid.try_from(false, columns, columns, rows, if columns == 1 && dx == 0.0 { dy } else { dx }, if rows == 1 && dy == 0.0 { dx } else { dy })?
   Scan.new(grid, phases, phase, turns, named(others, more))
 }

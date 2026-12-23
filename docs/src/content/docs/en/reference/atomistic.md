@@ -136,8 +136,9 @@ pub fn occupation(n: Int, f: Int, k: Int) -> F64
 
 ### `fit`
 
-Fit the energies of structures. `penalty` in eV² for each squared
-interaction of two or more sites keeps them small where the structures
+Fit the energies of structures: the least sum of the squared errors per
+parent cell and `penalty`, a number without a unit, times the squared
+interactions of two or more sites. It keeps them small where the structures
 do not determine them; 0 is an ordinary least squares fit. Compare the
 cross-validation of different clusters and penalties.
 
@@ -1198,8 +1199,9 @@ may miss the band edges, and so may a path.
 pub struct Gap {
   pub valence: Edge,
   pub conduction: Edge,
-  // Smallest vertical distance, between equal spins.
-  pub vertical: F64,
+  // Smallest distance at one wave vector, between equal spins. None where
+  // each spin has only full or only empty bands.
+  pub vertical: Option[F64],
 }
 ```
 

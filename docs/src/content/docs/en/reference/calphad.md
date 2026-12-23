@@ -54,7 +54,8 @@ pub fn binary(db: Database, components: (String, String), phases: Array[String],
 
 ### `over_temperature`
 
-Equilibria of one composition at several temperatures.
+Equilibria of one composition at several temperatures. Components with a
+fraction of zero are left out.
 
 ```shiki
 pub fn over_temperature(db: Database, composition: Array[(String, F64)], phases: Array[String], temperatures: Array[F64]) -> Result[Array[Equilibrium], String]
@@ -154,6 +155,8 @@ pub struct Equilibrium {
   pub composition: Array[F64],
   // Gibbs energy in J per mole of atoms, and chemical potentials in J/mol.
   pub gibbs: F64,
+  // Not unique where fewer phases with a free composition are stable than
+  // there are components, such as exactly at a compound.
   pub potentials: Array[F64],
   // The largest amount first.
   pub phases: Array[PhaseState],
@@ -578,7 +581,9 @@ pub struct Solidification {
 
 Cools a liquid from `start` in steps of `step` K until it is gone, less
 than `rest` of it is left, or `end` is reached. Smaller steps come closer
-to the limit of continuous freezing.
+to the limit of continuous freezing. Where a step would freeze all of the
+liquid, shorter ones follow it. Components with a fraction of zero are
+left out.
 
 ```shiki
 pub fn solidify(db: Database, composition: Array[(String, F64)], liquid: String, phases: Array[String], start: F64, end: F64, step: F64, rest: F64) -> Result[Solidification, String]

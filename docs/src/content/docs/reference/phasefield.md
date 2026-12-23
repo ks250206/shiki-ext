@@ -426,7 +426,9 @@ diffusivity is 1.
 ```shiki
 pub struct Solidification {
   pub relaxation: F64,
-  /// ε₀, δ, j and θ₀.
+  /// ε₀, δ, j and θ₀. From δ = 1 / (j² − 1) on, 1/15 for four folds and 1/35
+  /// for six, some directions of the interface are unstable and it breaks up
+  /// into corners whose shape depends on the grid.
   pub thickness: F64, pub anisotropy: F64, pub folds: Folds, pub angle: F64,
   /// α below 1, and γ.
   pub drive: F64, pub sharpness: F64,
@@ -480,7 +482,9 @@ pub fn flat_speed(self: Self, temperature: F64, direction: F64) -> F64
 
 ### `longest_step`
 
-About two thirds of the longest stable step.
+About two thirds of the longest stable step. The heat that the interface
+releases slows it at once, so much latent heat or a sharp drive needs
+shorter steps.
 
 ```shiki
 pub fn longest_step(self: Self, grid: Grid) -> F64

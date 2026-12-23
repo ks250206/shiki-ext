@@ -84,10 +84,15 @@ pub fn binary(db: Database, components: (String, String), phases: Array[String],
   Ok(Binary { components: components, range: (from, to), regions: regions.concat(open).iter().filter(fn(r: Region) { r.temperatures.len() > 1 }).collect(), invariants: invariants })
 }
 
-/// Equilibria of one composition at several temperatures.
+/// Equilibria of one composition at several temperatures. Components with a
+/// fraction of zero are left out.
 pub fn over_temperature(db: Database, composition: Array[(String, F64)], phases: Array[String], temperatures: Array[F64]) -> Result[Array[Equilibrium], String] {
-  let names = composition.iter().map(fn(c: (String, F64)) { c.0 }).collect()
-  let x = composition.iter().map(fn(c: (String, F64)) { c.1 }).collect()
+  if composition.iter().any(fn(c: (String, F64)) { !(c.1 >= 0.0) }) {
+    return Err("mole fractions must not be negative")
+  }
+  let present = composition.iter().filter(fn(c: (String, F64)) { c.1 > 0.0 }).collect()
+  let names = present.iter().map(fn(c: (String, F64)) { c.0 }).collect()
+  let x = present.iter().map(fn(c: (String, F64)) { c.1 }).collect()
   let mut out: Array[Equilibrium] = []
   for t in temperatures { out = out.push(Isotherm.new(db, names, phases, t)?.equilibrium(x)?) }
   Ok(out)

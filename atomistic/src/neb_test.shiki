@@ -249,3 +249,31 @@ impl Calculator for Loaded {
   assert (p.fmax - q.fmax).abs() < 1.0e-8 && p.energies[2] > p.energies[1]
   Ok(())
 }
+
+@test fn profiles_follow_the_tangents_of_the_band() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  let slopes = fn(p: Path) -> Result[Array[F64], String] {
+    let (x, y) = p.profile(999)?
+    Ok((1..<(p.images.len() - 1)).map(fn(i: Int) { (y[1000 * i + 1] - y[1000 * i - 1]) / (x[1000 * i + 1] - x[1000 * i - 1]) }).collect())
+  }
+  // One evaluation of a bent band, whose secants differ from its tangents.
+  let (a, b) = (v.stationary(-1.0), v.stationary(1.0))
+  let at = [a, Vec3.new(-0.8, 0.0, 0.0), Vec3.new(-0.5, 0.6, 0.0), Vec3.new(0.2, 0.5, 0.0), b]
+  let images = at.iter().map(fn(x: Vec3) { AtomicSystem.molecule(["H"], [x]) }).collect().iter().filter_map(fn(s: Result[AtomicSystem, String]) { s.ok() }).collect()
+  let p = told(neb.minimize(v, neb.start(images, v.energy(a.x), v.energy(b.x))?, neb.options(), 0))?
+  assert p.energies[0] < p.energies[1] && p.energies[1] < p.energies[2]
+  let up = at[2].sub(at[1]).normalize()?
+  let f = p.evaluations[0].forces
+  assert (slopes(p)?[0] + f[0] * up.x + f[1] * up.y + f[2] * up.z).abs() < 0.02
+  // A force on a fixed atom that differs by rounding between the images.
+  let wall = fn(shift: F64) -> Result[Path, String] {
+    let far = Vec3.new(9.0, 0.0, 0.0)
+    let images = neb.interpolate(AtomicSystem.molecule(["H", "H"], [a, far])?, AtomicSystem.molecule(["H", "H"], [b, far.add(Vec3.new(shift, 0.0, 0.0))])?, 5)?
+    told(neb.minimize(Loaded { inner: v }, neb.start(images, v.energy(a.x), v.energy(b.x))?.fix_atoms([1])?, neb.options(), 0))
+  }
+  let (exact, off) = (slopes(wall(0.0)?)?, slopes(wall(9.0e-7)?)?)
+  for i in 0..<5 {
+    assert (exact[i] - off[i]).abs() < 1.0e-5
+  }
+  Ok(())
+}

@@ -53,7 +53,7 @@ t = 1000.000: mean 0.500, energy 104.293, wavelength 29.520
 ## 粒成長と凝固
 
 - `grains.Boundaries.new(energy, mobility, width)` は、粒界のエネルギー、移動度、幅から粒成長のモデルを作ります。`grains.State.voronoi` で初期の粒を作り、`advance` で進め、`grains()` で粒の数と面積を調べます。粒界の性質は方位差によらず一定です。
-- `solidification.Solidification` は、過冷した純物質の樹枝状の凝固です（Kobayashi のモデル）。温度は無次元で、界面の速度は薄い界面の極限の定量計算ではありません。形の傾向を見るために使います。
+- `solidification.Solidification` は、過冷した純物質の樹枝状の凝固です（Kobayashi のモデル）。温度は無次元で、界面の速度は薄い界面の極限の定量計算ではありません。形の傾向を見るために使います。刻みは、潜熱の大きさも含めて自動で決めます。異方性が 1/15（4 回対称）か 1/35（6 回対称）を超えると不安定な向きができ、角の形が格子に依存します。
 
 どの状態も `to_json` と `from_json` で保存と再開ができます。乱数の状態も含みます。
 

@@ -278,7 +278,8 @@ impl Paris {
           let m = 0.5 * (low + high)
           if over(m)? { high = m } else { low = m }
         }
-        return Ok(0.5 * (low + high))
+        // The side that still holds.
+        return Ok(low)
       }
       low = high
     }
@@ -295,7 +296,7 @@ impl Paris {
       return Ok(None)
     }
     for i in 1..=200 {
-      let k = self.checked(load, start * (end / start).pow(i.to_f64() / 200.0))?
+      let k = self.checked(load, if i == 200 { end } else { start * (end / start).pow(i.to_f64() / 200.0) })?
       if k <= self.threshold {
         return Ok(None)
       }

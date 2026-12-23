@@ -238,13 +238,19 @@ pub fn fit_ranks(values: Array[F64], failed: Array[Bool]) -> Result[RankFit, Str
 }
 
 /// Fit three parameters by maximum likelihood with a threshold between zero
-/// and the lowest failure. An error if the likelihood rises without bound
-/// toward the lowest failure, as it can for small samples.
+/// and the lowest failure. An error if the likelihood only rises toward the
+/// lowest failure, where it has no bound, as it can for small samples.
+/// Specimens that stayed intact below the threshold do not count, and the fit
+/// lists the values without them and less the threshold.
 pub fn fit_threshold(values: Array[F64], failed: Array[Bool]) -> Result[ThresholdFit, String] {
   data(values, failed)?
-  let lowest = values.iter().fold(values[0], fn(a: F64, b: F64) { a.min(b) })
+  let all = (0..<values.len()).collect()
+  let lowest = all.iter().filter(fn(i: Int) { failed[i] }).fold(1.0e300, fn(a: F64, i: Int) { a.min(values[i]) })
   let zero = fitted(values, failed, 0.0)?
-  let shifted = fn(u: F64) { fitted(values.iter().map(fn(v: F64) { v - u }).collect(), failed, u) }
+  let shifted = fn(u: F64) {
+    let left = all.iter().filter(fn(i: Int) { values[i] > u }).collect()
+    fitted(left.iter().map(fn(i: Int) { values[i] - u }).collect(), left.iter().map(fn(i: Int) { failed[i] }).collect(), u)
+  }
   let height = fn(u: F64) {
     match shifted(u) {
       Ok(f) => f.log_likelihood,
@@ -254,18 +260,15 @@ pub fn fit_threshold(values: Array[F64], failed: Array[Bool]) -> Result[Threshol
   // Thresholds that come close to the lowest value in equal ratios.
   let grid = (0..=80).map(fn(i: Int) { lowest * (1.0 - 10.0.pow(-i.to_f64() / 20.0)) }).collect()
   let heights = grid.iter().map(height).collect()
-  let mut best = 0
-  for i in 1..<grid.len() {
-    // The first maximum: the likelihood rises again where the shape is below 1.
-    if heights[i] > heights[best] { best = i } else if i > best + 3 && best > 0 { break }
+  // The highest of the maxima. The rise toward the lowest failure is none:
+  // there the shape is below 1, and the likelihood has no bound.
+  let mut best: Option[WeibullFit] = if heights[0] >= heights[1] { Some(zero) } else { None }
+  for i in 0..<(grid.len() - 1) {
+    if heights[i] < heights[i + 1] || (i > 0 && heights[i] < heights[i - 1]) { continue }
+    let f = shifted(numeric.minimize(fn(u: F64) { -height(u) }, grid[(i - 1).max(0)], grid[i + 1], 1.0e-9 * lowest)?)?
+    if f.law.shape > 1.0 && best.map(fn(b: WeibullFit) { f.log_likelihood > b.log_likelihood }).unwrap_or(true) { best = Some(f) }
   }
-  if best == grid.len() - 1 {
-    return Err("the likelihood rises toward a threshold at the lowest value; use two parameters")
-  }
-  let f = if best == 0 { zero } else { shifted(numeric.minimize(fn(u: F64) { -height(u) }, grid[best - 1], grid[best + 1], 1.0e-9 * lowest)?)? }
-  if best > 0 && f.law.shape <= 1.0 {
-    return Err("the likelihood rises toward a threshold at the lowest value; use two parameters")
-  }
+  let f = best.ok_or("the likelihood rises toward a threshold at the lowest value; use two parameters")?
   let ratio = (2.0 * (f.log_likelihood - zero.log_likelihood)).max(0.0)
   // The threshold cannot be negative, so half of the samples give zero.
   Ok(ThresholdFit { fit: f, ratio: ratio, p_value: if ratio == 0.0 { 1.0 } else { 0.5 * (1.0 - stats.chi2(1.0)?.cdf(ratio)?) } })

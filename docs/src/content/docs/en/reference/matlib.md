@@ -3767,6 +3767,8 @@ pub struct Occupant {
   pub name: String,
   pub parts: Array[(String, F64)],
   pub empty: F64,
+  // Symbols of atoms bound to the site, whose positions are not known.
+  pub attached: Array[String],
 }
 ```
 
@@ -3803,8 +3805,9 @@ pub struct Page {
   pub entries: Array[Entry],
   // Structures in the search, if the database counts them.
   pub found: Option[Int],
-  // Path of the next page.
+  // Path of the next page and, if the link is a full address, its host.
   pub next: Option[String],
+  pub host: Option[String],
 }
 ```
 
@@ -3830,6 +3833,7 @@ pub struct Search {
   pub entries: Array[Entry],
   pub found: Option[Int],
   pub next: Option[String],
+  pub host: Option[String],
   /* private fields */
 }
 ```
@@ -4664,8 +4668,10 @@ pub fn fit_ranks(values: Array[F64], failed: Array[Bool]) -> Result[RankFit, Str
 ### `fit_threshold`
 
 Fit three parameters by maximum likelihood with a threshold between zero
-and the lowest failure. An error if the likelihood rises without bound
-toward the lowest failure, as it can for small samples.
+and the lowest failure. An error if the likelihood only rises toward the
+lowest failure, where it has no bound, as it can for small samples.
+Specimens that stayed intact below the threshold do not count, and the fit
+lists the values without them and less the threshold.
 
 ```shiki
 pub fn fit_threshold(values: Array[F64], failed: Array[Bool]) -> Result[ThresholdFit, String]
@@ -6486,7 +6492,11 @@ pub struct Inverse {
 ### `Sector`
 
 The part of the sphere that holds each direction once, as the corners of a
-triangle: red, green and blue in a color map of orientations.
+triangle: red, green and blue in a color map of orientations. Where the
+class has no mirror plane at an edge of the sector, equivalent directions
+lie on two edges or on two parts of one. They have one color, that of the
+green side, and the color jumps there: between green and blue in 4/m, 6/m
+and -3, and across the equator in -3m and -3.
 
 ```shiki
 pub struct Sector {
@@ -6510,8 +6520,8 @@ pub fn from_disc(x: F64, y: F64) -> Option[Vec3]
 
 ### `density`
 
-Smooth directions with a kernel that falls to one half at `halfwidth`
-degrees.
+Smooth directions of any length with a kernel that falls to one half at
+`halfwidth` degrees.
 
 ```shiki
 pub fn density(directions: Array[Vec3], halfwidth: F64) -> Result[Density, String]

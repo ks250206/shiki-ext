@@ -53,7 +53,7 @@ t = 1000.000: mean 0.500, energy 104.293, wavelength 29.520
 ## Grain growth and solidification
 
 - `grains.Boundaries.new(energy, mobility, width)` makes a model of grain growth from the energy, mobility and width of the boundaries. `grains.State.voronoi` makes the first grains, `advance` moves them, and `grains()` counts and measures them. All boundaries are alike, whatever their misorientation.
-- `solidification.Solidification` grows dendrites of a pure, undercooled substance (Kobayashi's model). Temperatures have no unit, and the speeds are not those of a quantitative thin-interface model. Use it for trends in the shape.
+- `solidification.Solidification` grows dendrites of a pure, undercooled substance (Kobayashi's model). Temperatures have no unit, and the speeds are not those of a quantitative thin-interface model. Use it for trends in the shape. It chooses the time step itself and allows for the latent heat. With an anisotropy above 1/15 for four folds or 1/35 for six, some directions of the interface are unstable and the shape of the corners depends on the grid.
 
 Every state can be saved and continued with `to_json` and `from_json`, including the random numbers.
 
