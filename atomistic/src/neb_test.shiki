@@ -1,0 +1,251 @@
+import std.geometry.{Mat3, Vec3}
+import cell.{UnitCell}
+import system.{AtomicSystem}
+import calculator
+import calculator.{Calculator, CalculationError, Evaluation}
+import lj.{LennardJones}
+import relax
+import neb
+import neb.{Band, Interrupted, Options, Path}
+
+fn told(r: Result[Path, Interrupted]) -> Result[Path, String] { r.map_err(fn(i: Interrupted) { i.error.message() }) }
+
+// One atom in E = (x² - 1)² + tilt x + 4 (y - (1 - x²)/2)² + z². The valley is
+// y = (1 - x²)/2, and on it dE/dx = 4 x (x² - 1) + tilt.
+struct Valley { tilt: F64 }
+impl Calculator for Valley {
+  fn evaluate(self: Self, s: AtomicSystem, _stress: Bool) -> Result[Evaluation, CalculationError] {
+    let (x, y, z) = (s.coords[0], s.coords[1], s.coords[2])
+    let w = y - 0.5 * (1.0 - x * x)
+    let slope = 4.0 * x * (x * x - 1.0) + self.tilt + 8.0 * w * x
+    Ok(Evaluation { energy: (x * x - 1.0).powi(2) + self.tilt * x + 4.0 * w * w + z * z, forces: [-slope, -8.0 * w, -2.0 * z], stress: None })
+  }
+}
+impl Valley {
+  // The stationary point next to x by Newton's method.
+  fn stationary(self: Self, from: F64) -> Vec3 {
+    let mut x = from
+    for _ in 0..<50 { x -= (4.0 * x * (x * x - 1.0) + self.tilt) / (12.0 * x * x - 4.0) }
+    Vec3.new(x, 0.5 * (1.0 - x * x), 0.0)
+  }
+  fn energy(self: Self, x: F64) -> F64 { (x * x - 1.0).powi(2) + self.tilt * x }
+  fn band(self: Self, count: Int) -> Result[Band, String] {
+    let (a, b) = (self.stationary(-1.0), self.stationary(1.0))
+    let images = neb.interpolate(AtomicSystem.molecule(["H"], [a])?, AtomicSystem.molecule(["H"], [b])?, count)?
+    neb.start(images, self.energy(a.x), self.energy(b.x))
+  }
+}
+
+@test fn finds_a_known_saddle() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  let top = v.stationary(0.1)
+  // An even number of images, none near the saddle by symmetry.
+  for method in [relax.Fire, relax.Lbfgs(8)] {
+    let o = Options { relax: relax.Options { method: method, fmax: 1.0e-4, ..relax.options() }, ..neb.options() }
+    let p = told(neb.minimize(v, v.band(6)?, o, 1000))?
+    assert p.converged && p.fmax <= 1.0e-4 && p.band.climbing && p.images.len() == 8
+    let k = p.highest()
+    let at = p.images[k].position(0)?
+    assert at.sub(top).norm() < 1.0e-4
+    assert (p.barrier() - (v.energy(top.x) - p.energies[0])).abs() < 1.0e-7
+    assert (p.reverse_barrier() - p.barrier() - (p.energies[0] - p.energies[7])).abs() < 1.0e-12
+    assert p.images[0] == v.band(6)?.first && p.energies[0] == v.energy(v.stationary(-1.0).x)
+  }
+  Ok(())
+}
+
+// Steepest descent from both sides of the saddle: the minimum energy path.
+fn descent(v: Valley) -> Result[Array[Vec3], String] {
+  let mut out: Array[Vec3] = []
+  let top = v.stationary(0.1)
+  for side in [-1.0, 1.0] {
+    let mut at = top.add(Vec3.new(side * 1.0e-3, -side * 1.0e-3 * top.x, 0.0))
+    for _ in 0..<1500 {
+      let f = v.evaluate(AtomicSystem.molecule(["H"], [at])?, false).map_err(fn(e: CalculationError) { e.message() })?.forces
+      let size = (f[0] * f[0] + f[1] * f[1]).sqrt()
+      if size < 0.002 { break }
+      at = at.add(Vec3.new(f[0], f[1], 0.0).scale(0.001 / size))
+      out = out.push(at)
+    }
+  }
+  Ok(out)
+}
+
+@test fn plain_band_is_the_steepest_descent() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  let exact = descent(v)?
+  let o = Options { relax: relax.Options { fmax: 1.0e-4, ..relax.options() }, climb_below: 0.0, ..neb.options() }
+  let mut errors: Array[F64] = []
+  for count in [6, 13, 27] {
+    let p = told(neb.minimize(v, v.band(count)?, o, 6000))?
+    assert p.converged && !p.band.climbing
+    let step = p.distances[count + 1] / (count + 1).to_f64()
+    for m in 0..=count {
+      // Neighboring gaps differ by at most fmax / spring.
+      assert (p.distances[m + 1] - p.distances[m] - step).abs() < 1.0e-4 * (count + 1).to_f64()
+    }
+    let mut worst = 0.0
+    for s in p.band.inner_images()? {
+      let at = s.position(0)?
+      worst = worst.max(exact.iter().map(fn(q: Vec3) { q.sub(at).norm() }).fold(1.0, fn(a: F64, b: F64) { a.min(b) }))
+    }
+    errors = errors.push(worst)
+    // Without a climbing image the top is missed from below.
+    assert p.barrier() < v.energy(v.stationary(0.1).x) - p.energies[0]
+  }
+  // More images follow the curve better.
+
+  assert errors[0] < 0.03 && errors[1] < 0.7 * errors[0] && errors[2] < 0.4 * errors[0]
+  Ok(())
+}
+
+@test fn path_without_a_barrier() -> Result[Unit, String] {
+  // Between two points on one side of the hill, no image may climb.
+  let v = Valley { tilt: 0.0 }
+  let at = fn(x: F64) -> Result[AtomicSystem, String] { AtomicSystem.molecule(["H"], [Vec3.new(x, 0.5 * (1.0 - x * x), 0.0)]) }
+  let b = neb.start(neb.interpolate(at(-1.0)?, at(-0.2)?, 4)?, v.energy(-1.0), v.energy(-0.2))?
+  let p = told(neb.minimize(v, b, neb.options(), 1000))?
+  assert p.converged && p.highest() == 5 && p.reverse_barrier() == 0.0
+  for m in 0..<5 {
+    assert p.energies[m] < p.energies[m + 1]
+  }
+  Ok(())
+}
+
+fn argon() -> Result[LennardJones, String] { LennardJones.new(5.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40) }
+fn relaxed(s: AtomicSystem, fixed: Array[Int]) -> Result[(AtomicSystem, F64), String] {
+  let o = relax.Options { method: relax.Lbfgs(10), fmax: 1.0e-6, ..relax.options() }
+  let r = relax.minimize(argon()?, relax.start(s).fix_atoms(fixed)?, o, 300).map_err(fn(i: relax.Interrupted) { i.error.message() })?
+  assert r.converged
+  Ok((r.system, r.evaluation.energy))
+}
+// A crystal without atom 0, and the same after atom 1 has moved there.
+fn hop() -> Result[(AtomicSystem, AtomicSystem), String] {
+  let h = 2.65
+  let full = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(2.0 * h)?)?.repeat(2, 2, 2)?
+  // The target lies across the boundary: (4 h, 4 h, 4 h) instead of the origin.
+  Ok((full.remove([0])?, full.set_position(1, Vec3.new(4.0 * h, 4.0 * h, 4.0 * h))?.remove([0])?))
+}
+
+@test fn vacancy_hop_matches_the_symmetric_saddle() -> Result[Unit, String] {
+  let (before, after) = hop()?
+  let ((a, ea), (b, eb)) = (relaxed(before, [])?, relaxed(after, [])?)
+  assert (ea - eb).abs() < 1.0e-9
+  // By symmetry the saddle has the atom halfway, where no force acts on it.
+  let middle = neb.interpolate(before, after, 1)?[1]
+  assert middle.position(0)?.sub(Vec3.new(0.0, 0.5 * 2.65, 0.5 * 2.65)).norm() < 1.0e-12
+  let (_, top) = relaxed(middle, [0])?
+  let o = Options { relax: relax.Options { method: relax.Fire, fmax: 3.0e-4, ..relax.options() }, climb_below: 0.01, spring: 0.1 }
+  let p = told(neb.minimize(argon()?, neb.start(neb.interpolate(a, b, 3)?, ea, eb)?, o, 400))?
+  assert p.converged && p.highest() == 2 && p.barrier() > 0.01
+  assert (p.barrier() - (top - ea)).abs() < 1.0e-5
+  assert (p.energies[1] - p.energies[3]).abs() < 1.0e-4
+  Ok(())
+}
+
+@test fn saved_bands_continue_exactly() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  for method in [relax.Fire, relax.Lbfgs(4)] {
+    let o = Options { relax: relax.Options { method: method, fmax: 1.0e-9, ..relax.options() }, climb_below: 1.0, ..neb.options() }
+    let whole = told(neb.minimize(v, v.band(5)?, o, 40))?
+    for at in [3, 25] {
+      let part = told(neb.minimize(v, v.band(5)?, o, at))?
+      let text = part.band.to_json()?
+      let band = Band.from_json(text)?
+      assert band == part.band && band.steps() == at
+      assert told(neb.minimize(v, band, o, 40 - at))? == whole
+      assert Band.from_json(text.replace("atomistic.neb.1", "other")).is_err()
+    }
+  }
+  Ok(())
+}
+
+@test async fn asynchronous_evaluation_matches() -> Result[Unit, String] effects { Async } {
+  let v = Valley { tilt: 0.4 }
+  let batch = async fn(images: Array[AtomicSystem]) -> Result[Array[Evaluation], CalculationError] effects { Async } {
+    let mut out: Array[Evaluation] = []
+    for s in images { out = out.push(v.evaluate(s, false)?) }
+    Ok(out)
+  }
+  assert told(await neb.minimize_async(batch, v.band(5)?, neb.options(), 200))? == told(neb.minimize(v, v.band(5)?, neb.options(), 200))?
+  Ok(())
+}
+
+@test fn fixed_atoms_and_refused_input() -> Result[Unit, String] {
+  let (before, after) = hop()?
+  let images = neb.interpolate(before, after, 2)?
+  let b = neb.start(images, 0.0, 0.0)?.fix_atoms([5, 9])?
+  let p = told(neb.minimize(argon()?, b, neb.options(), 5))?
+  for s in p.images {
+    assert s.position(5)? == before.position(5)? && s.position(9)? == before.position(9)?
+  }
+  assert p.images[2].position(0)? != images[2].position(0)?
+  assert b.fix_atoms([0]).is_err() && b.fix_atoms([31]).is_err()
+  // Images wrapped into the cell give the same band.
+  assert (neb.start([images[0], images[1].wrapped()?, images[2].wrapped()?, after.wrapped()?], 0.0, 0.0)?.inner_images()?[1].position(0)?.sub(images[2].position(0)?)).norm() < 1.0e-9
+  assert neb.interpolate(before, after, 0).is_err() && neb.interpolate(before, after.substitute(3, "Kr")?, 2).is_err()
+  assert neb.start([before, after], 0.0, 0.0).is_err()
+  let wrong = Evaluation { energy: 0.0, forces: [0.0], stress: None }
+  assert neb.advance(b, [wrong, wrong], neb.options()).is_err() && neb.advance(b, [], neb.options()).is_err()
+  // Equal images have no direction.
+  match neb.minimize(argon()?, neb.start([before, before, before], 0.0, 0.0)?, neb.options(), 3) {
+    Ok(_) => Err("expected a failure"),
+    Err(i) => {
+      assert i.error == calculator.InvalidResult("two images of the band coincide")
+      Ok(())
+    },
+  }
+}
+
+@test fn the_band_shows_when_it_climbs() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  // The band may climb from the start, so the first evaluation decides.
+  let o = Options { climb_below: 1.0e3, ..neb.options() }
+  let p = told(neb.minimize(v, v.band(5)?, o, 0))?
+  assert !p.converged && p.band.climbing && p.band.steps() == 0
+  assert p.band.inner_images()? == v.band(5)?.inner_images()?
+  Ok(())
+}
+
+// A strong force on the second atom, which is fixed.
+struct Loaded { inner: Valley }
+impl Calculator for Loaded {
+  fn evaluate(self: Self, s: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] {
+    let e = self.inner.evaluate(s, stress)?
+    Ok(Evaluation { forces: e.forces.iter().take(3).collect().concat([1.0e5, 0.0, 0.0]), ..e })
+  }
+}
+
+@test fn forces_on_fixed_atoms_do_not_leak() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  let run = fn(shift: F64) -> Result[Path, String] {
+    let (a, b) = (v.stationary(-1.0), v.stationary(1.0))
+    let wall = Vec3.new(9.0, 0.0, 0.0)
+    let images = neb.interpolate(AtomicSystem.molecule(["H", "H"], [a, wall])?, AtomicSystem.molecule(["H", "H"], [b, wall.add(Vec3.new(shift, 0.0, 0.0))])?, 5)?
+    told(neb.minimize(Loaded { inner: v }, neb.start(images, v.energy(a.x), v.energy(b.x))?.fix_atoms([1])?, neb.options(), 300))
+  }
+  let (exact, off) = (run(0.0)?, run(9.0e-7)?)
+  assert exact.converged && off.converged && (exact.barrier() - off.barrier()).abs() < 1.0e-6
+  Ok(())
+}
+
+@test fn orientation_and_handedness_of_the_cell() -> Result[Unit, String] {
+  // The same hop in a mirrored, turned crystal with tilted cell vectors, where
+  // the moving atom leaves through a side of the cell.
+  let (before, after) = hop()?
+  let c = before.cell.unwrap()
+  let box = UnitCell.new(c.a, c.b.add(c.a), c.c.sub(c.b))?
+  let mirror = Mat3.new(-0.6, 0.8, 0.0, 0.8, 0.6, 0.0, 0.0, 0.0, 1.0)
+  let changed = fn(s: AtomicSystem) -> Result[AtomicSystem, String] { s.with_cell(Some(box), s.pbc)?.deform(mirror) }
+  let (first, last) = (changed(before)?, changed(after)?)
+  assert first.cell.unwrap().is_left_handed()
+  let shifted = last.set_position(0, last.position(0)?.add(last.cell.unwrap().translation((1, -1, 0))))?
+  let o = Options { relax: relax.Options { fmax: 1.0e-9, ..relax.options() }, climb_below: 0.01, spring: 0.1 }
+  let path = fn(a: AtomicSystem, b: AtomicSystem) -> Result[Path, String] { told(neb.minimize(argon()?, neb.start(neb.interpolate(a, b, 3)?, 0.0, 0.0)?, o, 15)) }
+  let (p, q) = (path(before, after)?, path(first, shifted)?)
+  for i in 1..=3 {
+    assert (p.energies[i] - q.energies[i]).abs() < 1.0e-9
+  }
+  assert (p.fmax - q.fmax).abs() < 1.0e-8 && p.energies[2] > p.energies[1]
+  Ok(())
+}

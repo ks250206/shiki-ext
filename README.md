@@ -4,13 +4,15 @@
 
 式 Edition 2026 の科学計算と材料分析のライブラリです。**式 CLI 0.9.0 以降**が必要です。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
 
-数値計算は `science` から式の標準ライブラリを呼び、`matlib` が材料固有の型と物理モデルを定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
+数値計算には式の標準ライブラリを使い、`matlib` が材料固有の型と物理モデル、`atomistic` が原子の並びの計算を定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
-| [science](https://ks250206.github.io/shiki-ext/guide/science/) | 数値計算、自動微分、テンソル、求積、FFT、回帰、単位、グラフ、信号処理 | 式標準のみ |
-| [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | science、分野別の図に plot |
+| [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | 分野別の図に plot |
+| [atomistic](https://ks250206.github.io/shiki-ext/guide/atomistic/) | 原子の並びの編集、表面・界面・固溶体の構築、extxyz・POSCAR、Quantum ESPRESSO の入出力、近接リスト、Lennard-Jones、構造とセルの緩和、状態方程式、弾性定数、フォノン、NEB による障壁、分子動力学（NVE・NVT・NPT）、軌跡の解析 | matlib |
 | [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
+
+[science](https://ks250206.github.io/shiki-ext/guide/science/) は**非推奨**です。関数は式の標準ライブラリに移りました。既存のコードは [移行表](DESIGN.md#science-からの移行) に従って `std` を直接 import してください。
 
 [参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 3 パッケージは MoonBit なしで動きます。
 
@@ -57,8 +59,8 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 アプリと `shiki-ext` を隣に置き、アプリ側で使うパッケージだけを登録します。
 
 ```sh
-shiki add science --path ../shiki-ext/science
 shiki add matlib --path ../shiki-ext/matlib
+shiki add atomistic --path ../shiki-ext/atomistic
 shiki add plot --path ../shiki-ext/plot
 ```
 
@@ -82,7 +84,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 開発と検証
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
-- API 一覧　[science](https://ks250206.github.io/shiki-ext/reference/science/) · [matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
+- API 一覧　[matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [atomistic](https://ks250206.github.io/shiki-ext/reference/atomistic/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
 - 式 CLI 0.9.0 の組み込み Stage 2 と Stage 0 で、全パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
 
 ```sh

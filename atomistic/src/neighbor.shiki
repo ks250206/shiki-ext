@@ -1,0 +1,219 @@
+import std.geometry.{Vec3, Mat3}
+import cell.{UnitCell}
+import system.{AtomicSystem}
+
+/// Every pair of atoms within `reach` Å, listed once. Pairs of atom i are
+/// `partner[first[i]..<first[i + 1]]`, and the separation of pair p is
+/// r[partner] + translation(shift) - r[i] with three `shift` entries per
+/// pair. Shifts refer to the positions as given, wrapped or not. A small cell
+/// can pair one atom with several images of another, or of itself.
+pub struct NeighborList {
+  pub first: Array[Int],
+  pub partner: Array[Int],
+  pub shift: Array[Int],
+  pub cutoff: F64,
+  pub skin: F64,
+  // State the list was built for.
+  origin: Array[F64],
+  cell: Option[UnitCell],
+  pbc: (Bool, Bool, Bool),
+}
+
+fn floor_div(a: Int, n: Int) -> Int { if a >= 0 { a / n } else { -((n - 1 - a) / n) } }
+
+impl NeighborList {
+  /// Build with linked cells in time proportional to the number of pairs.
+  /// `skin` is added to the cutoff so that the list can be reused.
+  pub fn build(s: AtomicSystem, cutoff: F64, skin: F64) -> Result[Self, String] {
+    if !(cutoff > 0.0 && cutoff.is_finite() && skin >= 0.0 && skin.is_finite()) {
+      return Err("expected a positive cutoff and a nonnegative skin")
+    }
+    let n = s.len()
+    let reach = cutoff + skin
+    let x = s.coords
+    // Without a cell, bin along x, y and z.
+    let box = match s.cell {
+      Some(c) => c,
+      None => UnitCell.cubic(1.0)?,
+    }
+    let periodic = [s.pbc.0, s.pbc.1, s.pbc.2]
+    let (u, v, w) = box.reciprocal()
+    let (wu, wv, ww) = box.widths()
+    let width = [wu, wv, ww]
+    // Fractional coordinates, whole cells removed along periodic axes.
+    let mut frac: Array[F64] = []
+    let mut turns: Array[Int] = []
+    for i in 0..<n {
+      let p = Vec3.new(x[3 * i], x[3 * i + 1], x[3 * i + 2])
+      let f = [u.dot(p), v.dot(p), w.dot(p)]
+      for k in 0..<3 {
+        let whole = if periodic[k] { f[k].floor() } else { 0.0 }
+        frac = frac.push(f[k] - whole)
+        turns = turns.push(whole.to_int().ok_or("atom too far from the cell")?)
+      }
+    }
+    // Bins span one cell along periodic axes and the occupied range otherwise.
+    let mut low = [0.0, 0.0, 0.0]
+    let mut span = [1.0, 1.0, 1.0]
+    let mut bins = [1, 1, 1]
+    for k in 0..<3 {
+      if !periodic[k] && n > 0 {
+        let mut a = frac[k]
+        let mut b = frac[k]
+        for i in 0..<n {
+          a = a.min(frac[3 * i + k])
+          b = b.max(frac[3 * i + k])
+        }
+        low[k] = a
+        span[k] = (b - a).max(reach / width[k])
+      }
+      bins[k] = (span[k] * width[k] / reach).floor().min(1.0e6).to_int().unwrap_or(1).max(1)
+    }
+    // Sparse systems need no more bins than atoms.
+    while bins[0] * bins[1] * bins[2] > 2 * n + 8 {
+      let k = if bins[0] >= bins[1] && bins[0] >= bins[2] { 0 } else if bins[1] >= bins[2] { 1 } else { 2 }
+      bins[k] = (bins[k] + 1) / 2
+    }
+    let mut range = [0, 0, 0]
+    for k in 0..<3 {
+      let r = (reach * bins[k].to_f64() / (span[k] * width[k]) * (1.0 + 1.0e-12)).ceil()
+      let r = r.to_int().ok_or("cutoff too large for this cell")?
+      if r > 1000 {
+        return Err("cutoff too large for this cell")
+      }
+      // Bins beyond the occupied range are empty without periodicity.
+      range[k] = if periodic[k] { r } else { r.min(bins[k] - 1) }
+    }
+    let place = (0..<(3 * n)).map(fn(m: Int) {
+      let k = m % 3
+      ((frac[m] - low[k]) / span[k] * bins[k].to_f64()).floor().to_int().unwrap_or(0).max(0).min(bins[k] - 1)
+    }).collect()
+    let mut head = (0..<(bins[0] * bins[1] * bins[2])).map(fn(q: Int) { -1 }).collect()
+    let mut next = (0..<n).map(fn(i: Int) { -1 }).collect()
+    for i in 0..<n {
+      let q = (place[3 * i] * bins[1] + place[3 * i + 1]) * bins[2] + place[3 * i + 2]
+      next[i] = head[q]
+      head[q] = i
+    }
+    let h = box.to_array()
+    let limit = reach * reach
+    let mut first = [0]
+    let mut partner: Array[Int] = []
+    let mut shift: Array[Int] = []
+    for i in 0..<n {
+      let xi = x[3 * i]
+      let yi = x[3 * i + 1]
+      let zi = x[3 * i + 2]
+      for da in -range[0]..=range[0] {
+        let ta = place[3 * i] + da
+        let ma = if periodic[0] { floor_div(ta, bins[0]) } else { 0 }
+        let ba = ta - ma * bins[0]
+        if ba < 0 || ba >= bins[0] { continue }
+        for db in -range[1]..=range[1] {
+          let tb = place[3 * i + 1] + db
+          let mb = if periodic[1] { floor_div(tb, bins[1]) } else { 0 }
+          let bb = tb - mb * bins[1]
+          if bb < 0 || bb >= bins[1] { continue }
+          for dc in -range[2]..=range[2] {
+            let tc = place[3 * i + 2] + dc
+            let mc = if periodic[2] { floor_div(tc, bins[2]) } else { 0 }
+            let bc = tc - mc * bins[2]
+            if bc < 0 || bc >= bins[2] { continue }
+            let mut j = head[(ba * bins[1] + bb) * bins[2] + bc]
+            while j >= 0 {
+              if j >= i {
+                let sa = ma + turns[3 * i] - turns[3 * j]
+                let sb = mb + turns[3 * i + 1] - turns[3 * j + 1]
+                let sc = mc + turns[3 * i + 2] - turns[3 * j + 2]
+                // Keep one of the two opposite images of the same atom.
+                if j > i || sa > 0 || (sa == 0 && (sb > 0 || (sb == 0 && sc > 0))) {
+                  let fa = sa.to_f64()
+                  let fb = sb.to_f64()
+                  let fc = sc.to_f64()
+                  let dx = x[3 * j] + fa * h[0] + fb * h[3] + fc * h[6] - xi
+                  let dy = x[3 * j + 1] + fa * h[1] + fb * h[4] + fc * h[7] - yi
+                  let dz = x[3 * j + 2] + fa * h[2] + fb * h[5] + fc * h[8] - zi
+                  if dx * dx + dy * dy + dz * dz <= limit {
+                    partner = partner.push(j)
+                    // One push per statement keeps this loop on the fast numeric path.
+                    shift = shift.push(sa)
+                    shift = shift.push(sb)
+                    shift = shift.push(sc)
+                  }
+                }
+              }
+              j = next[j]
+            }
+          }
+        }
+      }
+      first = first.push(partner.len())
+    }
+    Ok(NeighborList { first: first, partner: partner, shift: shift, cutoff: cutoff, skin: skin, origin: x, cell: s.cell, pbc: s.pbc })
+  }
+
+  /// The positions the list was built for. Building again from them with the
+  /// same cell, cutoff and skin gives the same pairs in the same order.
+  pub fn built_at(self: Self) -> Array[F64] { self.origin }
+  /// The cell the list was built for.
+  pub fn built_in(self: Self) -> Option[UnitCell] { self.cell }
+
+  /// Number of pairs, each counted once.
+  pub fn len(self: Self) -> Int { self.partner.len() }
+  pub fn is_empty(self: Self) -> Bool { self.partner.is_empty() }
+
+  /// Separation of pair `p`, whose first atom is `i`, at the positions of `s`.
+  pub fn separation(self: Self, s: AtomicSystem, i: Int, p: Int) -> Result[Vec3, String] {
+    if p < 0 || p >= self.len() {
+      return Err("pair index out of range")
+    }
+    let d = s.position(self.partner[p])?.sub(s.position(i)?)
+    Ok(match s.cell {
+      Some(box) => d.add(box.translation((self.shift[3 * p], self.shift[3 * p + 1], self.shift[3 * p + 2]))),
+      None => d,
+    })
+  }
+
+  /// Whether the list still holds every pair within the cutoff. The skin has
+  /// to cover twice the largest move of an atom relative to the strain of the
+  /// cell, plus the contraction of the cell. Another atom count or
+  /// periodicity always needs a new list.
+  pub fn is_valid_for(self: Self, s: AtomicSystem) -> Bool {
+    if s.coords.len() != self.origin.len() || s.pbc != self.pbc {
+      return false
+    }
+    let mut m = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let mut slack = self.skin
+    if s.cell != self.cell {
+      match (self.cell, s.cell) {
+        (Some(old), Some(new)) => {
+          let (u, v, w) = old.reciprocal()
+          let f = Mat3.from_cols(new.a, new.b, new.c).matmul(Mat3.from_rows(u, v, w))
+          m = [f.a.x, f.a.y, f.a.z, f.b.x, f.b.y, f.b.z, f.c.x, f.c.y, f.c.z]
+          // Lengths shrink by at most the norm of the strain.
+          let strain = Mat3.from_rows(f.a.sub(Vec3.new(1.0, 0.0, 0.0)), f.b.sub(Vec3.new(0.0, 1.0, 0.0)), f.c.sub(Vec3.new(0.0, 0.0, 1.0))).frobenius_norm()
+          slack = (1.0 - strain) * (self.cutoff + self.skin) - self.cutoff
+        },
+        _ => return false,
+      }
+    }
+    if slack < 0.0 {
+      return false
+    }
+    let x = s.coords
+    let o = self.origin
+    let limit = 0.25 * slack * slack
+    for i in 0..<s.len() {
+      let a = o[3 * i]
+      let b = o[3 * i + 1]
+      let c = o[3 * i + 2]
+      let dx = x[3 * i] - (m[0] * a + m[1] * b + m[2] * c)
+      let dy = x[3 * i + 1] - (m[3] * a + m[4] * b + m[5] * c)
+      let dz = x[3 * i + 2] - (m[6] * a + m[7] * b + m[8] * c)
+      if dx * dx + dy * dy + dz * dz > limit {
+        return false
+      }
+    }
+    true
+  }
+}

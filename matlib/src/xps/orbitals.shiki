@@ -1,6 +1,6 @@
+import std.math
 // Scofield (1976) relative sensitivity factors, C 1s = 1.
 // Table adapted from moonMatlib 0aaf477, xps/quantification.mbt (MIT).
-import science
 
 pub enum XpsSource { AlKa, MgKa, AgLa, CrKa, Custom(F64) }
 impl XpsSource {
@@ -119,7 +119,7 @@ pub fn quantify_atomic_percent(inputs: Array[QuantificationInput], source: XpsSo
     normalized = normalized.push(line.area / (rsf * line.transmission * factor))
     factors = factors.push(rsf)
   }
-  let sum = science.compensated_sum(normalized)?
+  let sum = math.compensated_sum(normalized)?
   if !sum.is_finite() || sum <= 0.0 {
     return Err("zero corrected area")
   }

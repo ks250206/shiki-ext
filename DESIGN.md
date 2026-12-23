@@ -1,10 +1,10 @@
 # 標準ライブラリと拡張パッケージの分担
 
-式 CLI 0.9.0 以降を使います。`science` と `plot` は式の標準ライブラリだけに依存し、`matlib` が材料固有の型、単位、物理モデルを決めます。`matlib.<分野>.plot` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
+式 CLI 0.9.0 以降を使います。`plot` は式の標準ライブラリだけに依存し、`matlib` が材料固有の型、単位、物理モデルを決めます。`atomistic` は `matlib` と標準ライブラリに依存し、逆向きの依存はありません。`science` は非推奨で、どのパッケージからも使いません。`matlib.<分野>.plot` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
 
 ## 科学計算
 
-`science` は標準の型と関数を再公開し、引数の順序や結果のまとめ方が異なる箇所に変換用の関数を置きます。たとえば `science.fit.weighted_line` は `std.stats.weighted_linregress` の結果に、重み付き中心から計算した予測値と残差を加えます。材料の型、描画、ファイル操作には依存しません。
+数値計算には次の標準モジュールを直接使います。
 
 | 用途 | 標準ライブラリ |
 | --- | --- |
@@ -14,7 +14,35 @@
 | 信号処理、フーリエ変換 | `std.signal`、`std.dsp`、`std.fft`、組み込みの `Complex[F64]` |
 | 不確かさ、単位、メモリ上の数値テキスト | `std.uncertain`、`std.units`、`std.csv` |
 
-`science.bayes.SparseGaussianProcess` は `std.gp.SparseGaussianProcess` を保持します。`fit` は指定された誘導点を `std.gp.fit_sparse` に渡し、`fit_kmeans` は `science.stats.kmeans` の重心を誘導点に使います。`predict_one` と `predict` は標準のモデルから事後平均と標準偏差を返します。`matlib.discovery` の呼び出し方は変わりません。
+### science からの移行
+
+`science` は標準の型と関数の再公開と、引数の並びを変える関数だけを残した非推奨のパッケージです。型は標準ライブラリと同じなので、import を順に置き換えられます。同じ名前と引数で移れない呼び出しは次のとおりです。
+
+| `science` | 標準ライブラリ |
+| --- | --- |
+| `dot(x, y)` | `std.math.compensated_dot(x, y)` |
+| `numeric.trapz(y, x)`、`integrate.simpson(y, x)` | `std.integrate.trapezoid(x, y)`、`simpson_samples(x, y)` |
+| `optimize.levenberg_marquardt(f, p, iter, eval)` | `std.numeric.levenberg_marquardt(f, p, LmOptions { … })` |
+| `signal.asls`、`snip_with`、`savgol_filter_xy` | `std.signal` の同名の関数に `AslsOptions`、`SnipOptions`、`SavgolXyOptions` を渡す |
+| `complex.exp(z)` など | `z.exp()` などのメソッド |
+| `stats.pca`、`stats.kmeans`、`stats.Scaler` | `std.learn.pca`、`std.learn.kmeans`、`std.ml.fit_scaler` |
+| `bayes.SparseGaussianProcess.fit_kmeans` | `std.learn.kmeans` の重心を `std.gp.fit_sparse` に渡す |
+| `line`、`weighted_line` | `std.stats.linregress`、`weighted_linregress`（予測値と残差は返さない） |
+
+`matlib` の線形化したモデルは、予測値と残差を持つ `matlib.regression.Line` を返します。
+
+## 原子シミュレーション
+
+`matlib.crystal.Structure` は対称性と占有率を持つ結晶学の型で、格子を長さと角度で表します。`atomistic.AtomicSystem` は明示した原子の直交座標を持ち、セルの向き、左手系、軸ごとの周期性、セルの外の座標をそのまま保ちます。`Structure` から `AtomicSystem` には変換できますが、逆向きの変換は情報を失うので用意しません。
+
+- 状態、計算器、結果を分けます。`AtomicSystem` は速度、力、エネルギーを持ちません。
+- 緩和は状態と評価結果から次の状態を返す関数 `relax.advance` で進めます。計算器の効果や非同期処理は最適化器に入りません。分子動力学も、評価の前の `md.predict` と後の `md.correct` に分けます。温度や圧力の制御は、平均だけでなく揺らぎも正しい統計集団を与える方法に限ります。
+- 内部の単位は eV、Å、fs、amu です。応力は引張を正とします。
+- 計算器は求められた量を返せないとき、0 で埋めずに `CalculationError` を返します。
+- 実行時に Python を使いません。式の外の計算器は、プロセス、通信、C ABI、WIT で接続します。
+- ASE（LGPL）のコードは取り込みません。文献と公開された書式の仕様から実装します。
+
+計画と進み具合は [#4](https://github.com/ks250206/shiki-ext/issues/4) にまとめています。
 
 ## 作図と出力
 

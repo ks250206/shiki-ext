@@ -1,0 +1,138 @@
+import std.geometry
+import std.geometry.{Vec3, Mat3}
+import std.random
+import cell.{UnitCell}
+import system.{AtomicSystem}
+import calculator.{CalculationError}
+import lj.{LennardJones}
+import relax
+import relax.{Options, State, Relaxation, Interrupted, CellMode}
+import units
+
+fn argon() -> Result[LennardJones, String] {
+  LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)
+}
+fn fcc(a: F64) -> Result[AtomicSystem, String] {
+  let h = 0.5 * a
+  AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(a)?)
+}
+// Strained by a few percent and shaken.
+fn disturbed() -> Result[AtomicSystem, String] {
+  let s = fcc(5.3)?.deform(Mat3.new(1.03, 0.02, 0.0, 0.01, 0.98, -0.02, 0.0, 0.01, 1.01))?
+  let u = random.uniform(9, 12)?
+  s.with_coords((0..<12).map(fn(k: Int) { s.coords[k] + 0.1 * (2.0 * u[k] - 1.0) }).collect())
+}
+fn relaxed(from: State, method: relax.Method) -> Result[Relaxation, String] {
+  let o = Options { method: method, fmax: 1.0e-6, smax: 1.0e-8, ..relax.options() }
+  let r = relax.minimize(argon()?, from, o, 1000).map_err(fn(i: Interrupted) { i.error.message() })?
+  if !r.converged {
+    return Err("not converged, fmax " + r.fmax.to_string() + " smax " + r.smax.to_string())
+  }
+  Ok(r)
+}
+fn full() -> CellMode { relax.Vectors((true, true, true)) }
+
+@test fn finds_the_minimum_of_the_volume_curve() -> Result[Unit, String] {
+  let model = argon()?
+  for gpa in [0.0, 1.0] {
+    let p = units.from_gpa(gpa)
+    let h = fn(a: F64) -> Result[F64, String] {
+      Ok(model.evaluate(fcc(a)?, false).map_err(fn(e: CalculationError) { e.message() })?.energy + p * a.powi(3))
+    }
+    // Bisect the slope of the enthalpy of the perfect crystal.
+    let mut low = 4.9
+    let mut high = 5.5
+    for _ in 0..<30 {
+      let mid = 0.5 * (low + high)
+      if h(mid + 1.0e-4)? > h(mid - 1.0e-4)? { high = mid } else { low = mid }
+    }
+    for method in [relax.Fire, relax.Lbfgs(10)] {
+      let start = relax.start(disturbed()?).with_variable_cell(full(), p)?
+      let r = relaxed(start, method)?
+      assert (r.system.cell.unwrap().volume() - low.powi(3)).abs() < 1.0e-3
+      assert (r.state.enthalpy(r.evaluation) - h(low)?).abs() < 1.0e-8
+      let s = argon()?.evaluate(r.system, true).map_err(fn(e: CalculationError) { e.message() })?.stress.unwrap()
+      assert (units.to_gpa(-s.trace() / 3.0) - gpa).abs() < 1.0e-5 && s.approx_eq(Mat3.diag(-p, -p, -p), 0.0, 1.0e-7)
+    }
+  }
+  Ok(())
+}
+
+@test fn orientation_does_not_matter() -> Result[Unit, String] {
+  let s = disturbed()?
+  let p = units.from_gpa(0.5)
+  let a = relaxed(relax.start(s).with_variable_cell(full(), p)?, relax.Lbfgs(10))?
+  let mirror = Mat3.diag(1.0, 1.0, -1.0)
+  let turn = geometry.rodrigues_rotation(Vec3.new(1.0, -2.0, 0.7), 1.1)?.matmul(mirror)
+  let t = s.deform(turn)?
+  assert t.cell.unwrap().is_left_handed() != s.cell.unwrap().is_left_handed()
+  let b = relaxed(relax.start(t).with_variable_cell(full(), p)?, relax.Lbfgs(10))?
+  assert (a.state.enthalpy(a.evaluation) - b.state.enthalpy(b.evaluation)).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn restricted_modes() -> Result[Unit, String] {
+  let s = disturbed()?
+  let box = s.cell.unwrap()
+  let volume = relaxed(relax.start(s).with_variable_cell(relax.ConstantVolume, 0.3)?, relax.Lbfgs(10))?
+  let t = argon()?.evaluate(volume.system, true).map_err(fn(e: CalculationError) { e.message() })?.stress.unwrap()
+  let mean = t.trace() / 3.0
+  assert (volume.system.cell.unwrap().volume() - box.volume()).abs() < 1.0e-9 && t.approx_eq(Mat3.diag(mean, mean, mean), 0.0, 1.0e-7)
+  let shape = relaxed(relax.start(s).with_variable_cell(relax.Isotropic, 0.0)?, relax.Lbfgs(10))?
+  let k = (shape.system.cell.unwrap().volume() / box.volume()).pow(1.0 / 3.0)
+  assert (k - 1.0).abs() > 1.0e-4
+  for (x, y) in [(shape.system.cell.unwrap().a, box.a), (shape.system.cell.unwrap().b, box.b), (shape.system.cell.unwrap().c, box.c)] {
+    assert x.approx_eq(y.scale(k), 0.0, 1.0e-9)
+  }
+  let kept = relaxed(relax.start(s).with_variable_cell(relax.Vectors((true, true, false)), 0.0)?, relax.Lbfgs(10))?
+  assert kept.system.cell.unwrap().c == box.c && kept.system.cell.unwrap().a != box.a
+  // Fewer degrees of freedom cannot give a lower energy.
+  let free = relaxed(relax.start(s).with_variable_cell(full(), 0.0)?, relax.Lbfgs(10))?
+  for r in [volume, shape, kept] {
+    assert r.evaluation.energy > free.evaluation.energy - 1.0e-9
+  }
+  Ok(())
+}
+
+@test fn cell_relaxation_resumes() -> Result[Unit, String] {
+  let start = relax.start(disturbed()?).fix_atoms([2])?.with_variable_cell(relax.Vectors((true, false, true)), 0.002)?
+  let model = argon()?
+  let told = fn(i: Interrupted) { i.error.message() }
+  for method in [relax.Fire, relax.Lbfgs(5)] {
+    let o = Options { method: method, fmax: 1.0e-9, ..relax.options() }
+    let whole = relax.minimize(model, start, o, 20).map_err(told)?
+    let part = relax.minimize(model, start, o, 8).map_err(told)?
+    let restored = State.from_json(part.state.to_json()?)?
+    assert restored == part.state
+    assert relax.minimize(model, restored, o, 12).map_err(told)? == whole
+    // A fixed atom keeps its fractional coordinates.
+    let f = fn(s: AtomicSystem) -> Result[Vec3, String] { Ok(s.cell.unwrap().to_fractional(s.position(2)?)) }
+    assert f(whole.system)?.approx_eq(f(start.system)?, 0.0, 1.0e-12)
+  }
+  Ok(())
+}
+
+@test fn variable_cells_need_a_crystal_and_a_stress() -> Result[Unit, String] {
+  let s = disturbed()?
+  assert relax.start(s.with_cell(s.cell, (true, true, false))?).with_variable_cell(full(), 0.0).is_err()
+  assert relax.start(s).with_variable_cell(relax.Vectors((false, false, false)), 0.0).is_err()
+  let state = relax.start(s).with_variable_cell(full(), 0.0)?
+  let e = argon()?.evaluate(s, false).map_err(fn(e: CalculationError) { e.message() })?
+  assert relax.advance(state, e, relax.options()).is_err()
+  Ok(())
+}
+
+@test fn partly_fixed_atoms_follow_the_cell() -> Result[Unit, String] {
+  let s = disturbed()?
+  // One atom keeps x, another one y and z, in the frame of the first cell.
+  let free = (0..<12).map(fn(k: Int) { k != 3 && k != 7 && k != 8 }).collect()
+  let start = relax.start(s).with_free(free)?.with_variable_cell(full(), units.from_gpa(0.2))?
+  let r = relaxed(start, relax.Lbfgs(10))?
+  let (old, new) = (s.cell.unwrap(), r.system.cell.unwrap())
+  // The atoms seen from the undeformed cell.
+  let back = fn(i: Int) -> Result[Vec3, String] { Ok(old.to_cartesian(new.to_fractional(r.system.position(i)?))) }
+  assert (back(1)?.x - s.coords[3]).abs() < 1.0e-9 && (back(2)?.y - s.coords[7]).abs() < 1.0e-9 && (back(2)?.z - s.coords[8]).abs() < 1.0e-9
+  assert (back(1)?.y - s.coords[4]).abs() > 1.0e-4
+  assert (new.volume() / old.volume() - 1.0).abs() > 1.0e-3 && r.fmax <= 1.0e-6
+  Ok(())
+}

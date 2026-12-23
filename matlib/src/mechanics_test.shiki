@@ -1,7 +1,7 @@
+import std.geometry as vec
 import plot as graph
 import mechanics as mech
 import mechanics.plot as charts
-import science.vector as vec
 
 @test fn elastic_limits() -> Result[Unit, String] {
   let m = mech.ElasticTensor.isotropic(100.0, 60.0)?

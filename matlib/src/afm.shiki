@@ -1,7 +1,7 @@
+import regression
+import std.signal as sig
 import std.bytes
 import std.math
-import science.signal as sig
-import science
 import std.stats
 
 pub struct Roughness {
@@ -24,7 +24,7 @@ pub fn roughness(height_nm: Array[F64]) -> Result[Roughness, String] {
   if !(high - low).is_finite() {
     return Err("height range overflow")
   }
-  Ok(Roughness { mean_nm: mean, sa_nm: stats.mean(deviation)?, sq_nm: science.rms(deviation)?, sz_nm: high - low })
+  Ok(Roughness { mean_nm: mean, sa_nm: stats.mean(deviation)?, sq_nm: math.rms(deviation)?, sz_nm: high - low })
 }
 
 pub struct AfmImage {
@@ -210,10 +210,10 @@ fn basis(n: Int, order: Int) -> Result[Array[Array[F64]], String] {
   for _ in 0..<(order + 1).min(n) {
     let mut v = powers
     for u in terms {
-      let p = science.dot(v, u)?
+      let p = math.compensated_dot(v, u)?
       for i in 0..<n { v[i] = v[i] - p * u[i] }
     }
-    let norm = science.dot(v, v)?.sqrt()
+    let norm = math.compensated_dot(v, v)?.sqrt()
     for i in 0..<n {
       v[i] = v[i] / norm
       powers[i] = powers[i] * ((2.0 * i.to_f64() + 1.0) / n.to_f64() - 1.0)
@@ -229,7 +229,7 @@ pub fn align_rows_poly(im: AfmImage, order: Int) -> Result[AfmImage, String] {
     let row = row_at(im, y)
     let start = y * im.nx
     for u in terms {
-      let p = science.dot(row, u)?
+      let p = math.compensated_dot(row, u)?
       for x in 0..<im.nx { out[start + x] = out[start + x] - p * u[x] }
     }
   }
@@ -241,10 +241,10 @@ pub fn level_polynomial(im: AfmImage, order: Int) -> Result[AfmImage, String] {
   let mut out = im.z_nm
   for i in 0..<bx.len() {
     let mut projected: Array[F64] = []
-    for y in 0..<im.ny { projected = projected.push(science.dot(row_at(im, y), bx[i])?) }
+    for y in 0..<im.ny { projected = projected.push(math.compensated_dot(row_at(im, y), bx[i])?) }
     for j in 0..<by.len() {
       if i + j > order { continue }
-      let coef = science.dot(projected, by[j])?
+      let coef = math.compensated_dot(projected, by[j])?
       for y in 0..<im.ny {
         for x in 0..<im.nx {
           let p = y * im.nx + x
@@ -271,7 +271,7 @@ pub fn remove_scars(im: AfmImage, threshold_sigma: F64) -> Result[AfmImage, Stri
   let center = stats.median(residual)?
   let deviations = residual.iter().map(fn(v: F64) { (v - center).abs() }).collect()
   let mad = 1.4826 * stats.median(deviations)?
-  let sigma = if mad < 1e-12 { science.rms(deviations)? } else { mad }
+  let sigma = if mad < 1e-12 { math.rms(deviations)? } else { mad }
   let mut out = z
   if sigma > 1e-15 {
     for i in im.nx..<(z.len() - im.nx) {
@@ -456,7 +456,7 @@ pub fn height_height_correlation(im: AfmImage, max_lag_px: Int) -> Result[HhcfRe
       }
     }
   }
-  let alpha = if a.len() < 2 { 0.5 } else { (0.5 * science.line(a, b)?.slope).max(0.0).min(1.0) }
+  let alpha = if a.len() < 2 { 0.5 } else { (0.5 * regression.line(a, b)?.slope).max(0.0).min(1.0) }
   if !found && alpha > 0.05 && h[n - 1] > 0.0 {
     let ratio = -math.ln_1p(-h[n - 1] / limit)?
     if ratio > 1e-12 { xi = r[n - 1] / ratio.pow(0.5 / alpha) }

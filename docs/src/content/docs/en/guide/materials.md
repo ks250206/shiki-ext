@@ -230,7 +230,7 @@ Use `parse_cif` for data blocks and `parse_cif_structures` for structures. Aniso
 import matlib.crystal as c
 import matlib.crystal.plot as view
 import plot
-import science.vector as vec
+import std.geometry as vec
 
 fn main() -> Result[Unit, String] effects { Console } {
   let cell = c.Lattice.cubic(3.905)?
@@ -259,6 +259,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## From a simulation cell to a space group
 
 `Structure.from_poscar` takes an array of symbols for VASP 4 and accepts `[]` for VASP 5. Use `from_extxyz` for the first XYZ frame and `from_qe_output` for the final ATOMIC_POSITIONS block. These readers initially assign P1. A plain XYZ frame receives 5 Å of padding on each side.
+
+A `Structure` stores its lattice as lengths and angles, so the structure is turned to put a along x and b in the xy plane. Atoms keep their arrangement, also for left-handed cell vectors. Forces and stresses of the file do not fit the turned axes. To keep the axes, or to read an extended XYZ file that is periodic along some axes only, use `extxyz`, `poscar` and `qe` of [atomistic](../atomistic/). `from_extxyz` rejects input such as `pbc="T T F"`.
 
 This example starts from a primitive face-centred cubic cell with one Cu atom. The tolerance is in Å. The conventional POSCAR contains four atoms.
 

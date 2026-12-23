@@ -1,10 +1,10 @@
+import regression
+import std.geometry as vec
 import std.ml
 import crystal
-import science.vector as vec
 import std.constants
 import std.linalg as la
 import std.math
-import science
 
 pub struct Tensile {
   pub true_strain: Array[F64],
@@ -32,14 +32,14 @@ pub fn engineering_to_true(strain: Array[F64], stress_mpa: Array[F64]) -> Result
 pub struct Hollomon {
   pub strength_mpa: F64,
   pub exponent: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 
 /// Fit true stress in MPa against positive true plastic strain in log space.
 pub fn hollomon(plastic_strain: Array[F64], true_stress_mpa: Array[F64]) -> Result[Hollomon, String] {
   let x = plastic_strain.iter().map(fn(e: F64) { e.ln() }).collect()
   let y = true_stress_mpa.iter().map(fn(s: F64) { s.ln() }).collect()
-  let fit = science.line(x, y)?
+  let fit = regression.line(x, y)?
   let k = fit.intercept.exp()
   if !k.is_finite() || k <= 0.0 {
     return Err("invalid strength coefficient")
@@ -79,7 +79,7 @@ fn normal(n: vec.Vec3) -> Array[F64] {
   [n.x * n.x, n.y * n.y, n.z * n.z, n.y * n.z, n.x * n.z, n.x * n.y]
 }
 fn modulus(s: la.Matrix, stress: Array[F64]) -> Result[F64, String] {
-  let inv = science.dot(stress, s.mul_vec(stress)?)?
+  let inv = math.compensated_dot(stress, s.mul_vec(stress)?)?
   if !(inv > 0.0) {
     return Err("nonpositive directional compliance")
   }
@@ -187,7 +187,7 @@ impl ElasticTensor {
   }
   pub fn directional_compressibility_tpa1(self: Self, n: vec.Vec3) -> Result[F64, String] {
     let e = self.compliance()?.mul_vec([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])?
-    Ok(1000.0 * science.dot(normal(n.normalize()?), e)?)
+    Ok(1000.0 * math.compensated_dot(normal(n.normalize()?), e)?)
   }
   pub fn young_polar_slice(self: Self, u: vec.Vec3, v: vec.Vec3, n_angles: Int) -> Result[(Array[F64], Array[F64]), String] {
     if n_angles < 3 {
@@ -277,7 +277,7 @@ pub fn analyze_tensile(curve: StressStrainCurve, elastic_max_strain: F64, offset
   if stop < 2 || stop > peak + 1 {
     return Err("invalid elastic fit region")
   }
-  let fit = science.line(x.slice(0, stop).unwrap_or([]), y.slice(0, stop).unwrap_or([]))?
+  let fit = regression.line(x.slice(0, stop).unwrap_or([]), y.slice(0, stop).unwrap_or([]))?
   if fit.slope <= 0.0 {
     return Err("nonpositive elastic modulus")
   }

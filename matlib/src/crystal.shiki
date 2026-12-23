@@ -1,7 +1,7 @@
+import std.geometry as mat
 import crystal.reduction as reduction
 pub import crystal.reduction.{niggli_reduce, find_lattice_point_group}
 import crystal.tables as tables
-import science.matrix as mat
 import std.linalg as la
 import composition as chem
 pub import elements.{Element}
@@ -14,10 +14,9 @@ pub import elements.{Element}
 
 import std.math
 import std.constants
-import science
 import spectroscopy as spec
 
-pub import science.vector.{Vec3}
+pub import std.geometry.{Vec3}
 pub import spectroscopy.{Lattice, CrystalSystem}
 
 fn add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
@@ -1417,7 +1416,7 @@ pub fn density_g_cm3(s: Structure) -> Result[F64, String] {
     let mass = atom.species.element.atomic_weight
     masses = masses.push(mass * atom.occupancy)
   }
-  let density = science.compensated_sum(masses)? / (s.volume() * (constants.N_A().value() * 1.0e-24))
+  let density = math.compensated_sum(masses)? / (s.volume() * (constants.N_A().value() * 1.0e-24))
   if !(density.is_finite() && density > 0.0) {
     return Err("invalid crystal density")
   }
@@ -2310,7 +2309,19 @@ fn distinct_elements(atoms: Array[Atom]) -> Array[String] {
   for a in atoms { if !names.contains(a.element) { names = names.push(a.element) } }
   names
 }
+// The pbc entry of a lower-case extended XYZ header, single-spaced.
+fn extxyz_pbc(header: String) -> Option[String] {
+  let padded = " " + header.replace("\t", " ")
+  let tail = padded.substring(padded.find(" pbc=")? + 5, padded.len())?
+  let value = if tail.starts_with("\"") { tail.split("\"")[1] } else { tail.split(" ")[0] }
+  Some(value.replace(",", " ").split_whitespace().join(" "))
+}
+
+// A Lattice is right-handed. For left-handed vectors, reverse all three and
+// the fractional coordinates: the lattice points and the atoms stay in place,
+// where keeping the coordinates would give the mirror image.
 fn ordered_cell(basis: mat.Mat3, symbols: Array[String], points: Array[Vec3], fractional: Bool) -> Result[Structure, String] {
+  let hand = if basis.det() < 0.0 { -1.0 } else { 1.0 }
   let m = basis.transpose()
   let l = Lattice.from_vectors(m.a, m.b, m.c)?
   if symbols.len() != points.len() || points.is_empty() {
@@ -2320,12 +2331,16 @@ fn ordered_cell(basis: mat.Mat3, symbols: Array[String], points: Array[Vec3], fr
   for i in 0..<points.len() {
     let p = if fractional { points[i] } else { basis.solve(points[i])? }
     let e = element_of(symbols[i])
-    sites = sites.push(Site.single(e + (i + 1).to_string(), e, wrap3(p), 1.0, 0.0)?)
+    sites = sites.push(Site.single(e + (i + 1).to_string(), e, wrap3(p.scale(hand)), 1.0, 0.0)?)
   }
   Structure.try_from(l, sites, [identity()], "P 1")
 }
 
 impl Structure {
+  /// The structure is turned so that a lies along x and b in the xy plane, as
+  /// for every Structure. Atoms keep their arrangement, also for left-handed
+  /// cell vectors. Forces or stresses of the file do not fit the turned axes;
+  /// `atomistic.poscar` keeps the original ones.
   /// VASP 4 requires a species override. VASP 5 may pass an empty array.
   pub fn from_poscar(text: String, species_override: Array[String]) -> Result[Self, String] {
     let lines = text.replace("\r", "").split("\n")
@@ -2404,7 +2419,9 @@ impl Structure {
     }
     Ok(["Shiki", "1.0", vector_lines(self.lattice, "\n"), names.join(" "), counts.join(" "), if cartesian { "Cartesian" } else { "Direct" }, positions.join("\n"), ""].join("\n"))
   }
-  /// Read the first frame. Plain XYZ receives 5 Å of padding on each side.
+  /// Read the first frame, turned like in `from_poscar`. Plain XYZ receives
+  /// 5 Å of padding on each side. A cell that is not periodic along all three
+  /// axes is an error; `atomistic.extxyz` reads those.
   pub fn from_extxyz(text: String) -> Result[Self, String] {
     let lines = text.replace("\r", "").split("\n")
     if lines.len() < 3 {
@@ -2451,6 +2468,11 @@ impl Structure {
       let f = tail.substring(0, end).unwrap_or("").split_whitespace()
       if f.len() != 9 {
         return Err("expected nine lattice entries")
+      }
+      if let Some(flags) = extxyz_pbc(header) {
+        if !["t t t", "true true true", "1 1 1"].contains(flags) {
+          return Err("this structure needs three periodic axes, but the file has pbc=\"" + flags + "\"; read it with atomistic.extxyz")
+        }
       }
       return ordered_cell(mat.Mat3.from_cols(triplet(f, 0)?, triplet(f, 3)?, triplet(f, 6)?), symbols, points, false)
     }
@@ -2602,7 +2624,10 @@ fn read_qe(text: String, output: Bool) -> Result[Structure, String] {
   last.ok_or("missing ATOMIC_POSITIONS")
 }
 impl Structure {
+  /// Turned like in `from_poscar`.
   pub fn from_qe_input(text: String) -> Result[Self, String] { read_qe(text, false) }
+  /// The last positions in the output, turned like in `from_poscar`.
+  /// `atomistic.qe` keeps the axes and reads energy, forces and stress.
   pub fn from_qe_output(text: String) -> Result[Self, String] { read_qe(text, true) }
   /// Geometry and input template. Supply pseudopotentials matching the chosen functional.
   pub fn to_qe_input(self: Self, calculation: String, ecutwfc: F64, ecutrho: F64, mesh: (Int, Int, Int)) -> Result[String, String] {

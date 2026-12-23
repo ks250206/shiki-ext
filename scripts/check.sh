@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" science/src matlib/src plot/src examples/src; then
+if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" science/src matlib/src plot/src examples/src atomistic/src; then
   echo "Material models must be implemented by matlib" >&2
   exit 1
 fi
-for package in science plot matlib examples paper manual render compat; do
+if grep -nRE --include="*.shiki" "^(pub )?import science\b" matlib/src plot/src atomistic/src examples/src manual/src paper/src; then
+  echo "science is deprecated; import std modules" >&2
+  exit 1
+fi
+for package in science plot matlib atomistic examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"

@@ -1,6 +1,6 @@
+import std.geometry
 import std.constants
 import std.math
-import science.spatial
 
 pub fn ideal_mixing_gibbs_j_mol(x: F64, t: F64) -> Result[F64, String] {
   if !(t.is_finite() && t > 0.0 && x >= 0.0 && x <= 1.0) {
@@ -90,7 +90,7 @@ impl RedlichKisterModel {
     let x = math.linspace(0.0, 1.0, 513)?
     let mut g: Array[F64] = []
     for v in x { g = g.push(self.mixing_gibbs_j_mol(v, t)?) }
-    let hull = spatial.lower_hull(x, g)?
+    let hull = geometry.lower_hull(x, g)?
     let mut left = 0
     let mut right = 1
     for i in 1..<hull.len() {

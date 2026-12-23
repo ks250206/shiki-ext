@@ -1,6 +1,6 @@
+import std.integrate
 import xps
 import spectroscopy as spec
-import science.integrate
 import std.math
 
 @test fn scofield() -> Result[Unit, String] {

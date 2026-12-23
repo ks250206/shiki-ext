@@ -1,3 +1,4 @@
+import std.geometry as vec
 import plot as graph
 import crystal.plot as structure
 import xrd
@@ -5,7 +6,6 @@ import xrd.plot as pairplot
 import discovery
 import mechanics
 import crystal as cell
-import science.vector as vec
 import tem
 import tem.plot as diffraction
 

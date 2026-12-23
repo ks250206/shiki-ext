@@ -1,6 +1,6 @@
 // Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
-import science.vector as vec
-import science.matrix
+import std.geometry as vec
+import std.linalg
 import std.math
 import elements
 
@@ -298,7 +298,9 @@ impl Lattice {
   pub fn hexagonal(a: F64, c: F64) -> Result[Self, String] { Lattice.from_parameters(a, a, c, 90.0, 90.0, 120.0) }
   pub fn rhombohedral(a: F64, alpha: F64) -> Result[Self, String] { Lattice.from_parameters(a, a, a, alpha, alpha, alpha) }
 
-  /// Preserve the metric. The Cartesian frame always has a on x and b in xy.
+  /// Preserve the metric. The Cartesian frame always has a on x and b in xy and
+  /// is right-handed. Left-handed vectors therefore need the negated fractional
+  /// coordinates; keeping the coordinates gives the mirror image.
   pub fn from_vectors(a: vec.Vec3, b: vec.Vec3, c: vec.Vec3) -> Result[Self, String] {
     if a.dot(b.cross(c)) == 0.0 {
       return Err("coplanar unit-cell vectors")
@@ -306,18 +308,18 @@ impl Lattice {
     Lattice.from_parameters(a.norm(), b.norm(), c.norm(), math.rad_to_deg(b.angle(c)?), math.rad_to_deg(a.angle(c)?), math.rad_to_deg(a.angle(b)?))
   }
   /// Basis vectors in columns, so Cartesian positions equal basis * fractional.
-  pub fn basis(self: Self) -> matrix.Mat3 {
+  pub fn basis(self: Self) -> vec.Mat3 {
     let ca = math.deg_to_rad(self.alpha_deg).cos()
     let cb = math.deg_to_rad(self.beta_deg).cos()
     let cg = math.deg_to_rad(self.gamma_deg).cos()
     let sg = math.deg_to_rad(self.gamma_deg).sin()
     let v = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg).max(0.0).sqrt()
-    matrix.Mat3.new(self.a, self.b * cg, self.c * cb, 0.0, self.b * sg, self.c * (ca - cb * cg) / sg, 0.0, 0.0, self.c * v / sg)
+    vec.Mat3.new(self.a, self.b * cg, self.c * cb, 0.0, self.b * sg, self.c * (ca - cb * cg) / sg, 0.0, 0.0, self.c * v / sg)
   }
   pub fn a_vec(self: Self) -> vec.Vec3 { self.basis().transpose().a }
   pub fn b_vec(self: Self) -> vec.Vec3 { self.basis().transpose().b }
   pub fn c_vec(self: Self) -> vec.Vec3 { self.basis().transpose().c }
-  pub fn to_linalg_matrix(self: Self) -> Result[matrix.Matrix, String] { self.basis().transpose().to_matrix() }
+  pub fn to_linalg_matrix(self: Self) -> Result[linalg.Matrix, String] { self.basis().transpose().to_matrix() }
   pub fn frac_to_cart(self: Self, v: vec.Vec3) -> vec.Vec3 { self.basis().mul_vec3(v) }
   pub fn cart_to_frac(self: Self, v: vec.Vec3) -> Result[vec.Vec3, String] { self.basis().solve(v) }
   pub fn frac_norm_sq(self: Self, v: vec.Vec3) -> F64 { self.frac_to_cart(v).norm_sq() }

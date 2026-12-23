@@ -1,0 +1,200 @@
+import std.geometry
+import std.geometry.{Vec3, Mat3}
+import cell.{UnitCell}
+import system.{AtomicSystem}
+import calculator
+import calculator.{Calculator, CalculationError, Evaluation}
+import lj.{LennardJones}
+import md
+import md.{Options, State, Interrupted, Barostat}
+import units
+
+fn told(i: Interrupted) -> String { i.error.message() }
+fn argon() -> Result[LennardJones, String] {
+  LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)
+}
+fn crystal(n: Int) -> Result[AtomicSystem, String] {
+  let h = 0.5 * 5.3
+  AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(5.3)?)?.repeat(n, n, n)
+}
+
+// Atoms that feel no forces in a cell that is an elastic solid of the
+// reference volume: energy V0 (mu tr(E²) + lambda / 2 tr(E)²) for the strain
+// E = (F^T F - 1) / 2. Without moduli this is an ideal gas.
+struct Elastic {
+  reference: UnitCell,
+  lambda: F64,
+  mu: F64,
+}
+fn strain_of(reference: UnitCell, box: UnitCell) -> (Mat3, Mat3) {
+  let (u, v, w) = reference.reciprocal()
+  let f = Mat3.from_cols(box.a, box.b, box.c).matmul(Mat3.from_rows(u, v, w))
+  let g = f.transpose().matmul(f)
+  (f, Mat3.new(0.5 * (g.a.x - 1.0), 0.5 * g.a.y, 0.5 * g.a.z, 0.5 * g.b.x, 0.5 * (g.b.y - 1.0), 0.5 * g.b.z, 0.5 * g.c.x, 0.5 * g.c.y, 0.5 * (g.c.z - 1.0)))
+}
+impl Calculator for Elastic {
+  fn evaluate(self: Self, system: AtomicSystem, _stress: Bool) -> Result[Evaluation, CalculationError] {
+    let box = system.cell.ok_or(calculator.Unsupported("no cell"))?
+    let (f, e) = strain_of(self.reference, box)
+    let square = e.a.norm_sq() + e.b.norm_sq() + e.c.norm_sq()
+    let p = self.lambda * e.trace()
+    let s = e.scale(2.0 * self.mu)
+    let s = Mat3.new(s.a.x + p, s.a.y, s.a.z, s.b.x, s.b.y + p, s.b.z, s.c.x, s.c.y, s.c.z + p)
+    let energy = self.reference.volume() * (self.mu * square + 0.5 * self.lambda * e.trace() * e.trace())
+    Ok(Evaluation { energy: energy, forces: system.coords.iter().map(fn(x: F64) { 0.0 }).collect(), stress: Some(f.matmul(s).matmul(f.transpose()).scale(self.reference.volume() / box.volume())) })
+  }
+}
+fn gas(n: Int, box: UnitCell) -> Result[AtomicSystem, String] {
+  AtomicSystem.periodic((0..<n).map(fn(i: Int) { "Ar" }).collect(), (0..<n).map(fn(i: Int) { Vec3.zero() }).collect(), box)
+}
+fn mean(v: Array[F64]) -> F64 { v.iter().fold(0.0, fn(a: F64, b: F64) { a + b }) / v.len().to_f64() }
+fn variance(v: Array[F64]) -> F64 {
+  let m = mean(v)
+  mean(v.iter().map(fn(x: F64) { (x - m) * (x - m) }).collect())
+}
+
+@test fn volume_of_an_ideal_gas_has_the_exact_distribution() -> Result[Unit, String] {
+  let n = 8
+  let kelvin = 300.0
+  let kt = units.BOLTZMANN * kelvin
+  let p = 1.0e-4
+  let box = UnitCell.cubic((9.0 * kt / p).pow(1.0 / 3.0))?
+  let model = Elastic { reference: box, lambda: 0.0, mu: 0.0 }
+  let b = Barostat { period: 50.0, friction: 0.02, cell_friction: 0.02, ..md.barostat(kelvin, p) }
+  let o = Options { ensemble: md.Npt(b), dt: 10.0 }
+  let mut state = md.run(model, md.start(gas(n, box)?, 11).with_temperature(kelvin)?, o, 200, false).map_err(told)?
+  let mut volumes: Array[F64] = []
+  let mut kinetic: Array[F64] = []
+  for _ in 0..<3000 {
+    state = md.run(model, state, o, 1, false).map_err(told)?
+    volumes = volumes.push(state.system.cell.unwrap().volume() * p / kt)
+    kinetic = kinetic.push(state.kinetic_energy() / kt)
+  }
+  // V^N exp(-PV / kT) is a gamma distribution: mean and variance of PV / kT
+  // are both N + 1. A barostat with a wrong ensemble gets the variance wrong.
+  assert (mean(volumes) - 9.0).abs() < 0.4 && (variance(volumes) - 9.0).abs() < 1.3
+  assert (mean(kinetic) - 12.0).abs() < 0.3 && (variance(kinetic) - 12.0).abs() < 1.2
+  Ok(())
+}
+
+@test fn shape_fluctuates_with_the_elastic_constants() -> Result[Unit, String] {
+  let n = 4
+  let kelvin = 300.0
+  let kt = units.BOLTZMANN * kelvin
+  let box = UnitCell.new(Vec3.new(10.0, 0.0, 0.0), Vec3.new(2.0, 9.0, 0.0), Vec3.new(-1.0, 1.0, 11.0))?
+  let v = box.volume()
+  let (lambda, mu) = (1000.0 * kt / v, 800.0 * kt / v)
+  let model = Elastic { reference: box, lambda: lambda, mu: mu }
+  let b = Barostat { change: md.Shape, period: 400.0, friction: 0.02, cell_friction: 0.02, ..md.barostat(kelvin, n.to_f64() * kt / v) }
+  let o = Options { ensemble: md.Npt(b), dt: 5.0 }
+  let mut state = md.run(model, md.start(gas(n, box)?, 12).with_temperature(kelvin)?, o, 200, false).map_err(told)?
+  let mut shear: Array[F64] = []
+  let mut trace: Array[F64] = []
+  for _ in 0..<3000 {
+    state = md.run(model, state, o, 1, false).map_err(told)?
+    let (_, e) = strain_of(box, state.system.cell.unwrap())
+    shear = shear.push((e.a.y * e.a.y + e.b.z * e.b.z + e.a.z * e.a.z) / 3.0)
+    trace = trace.push(e.trace())
+  }
+  // Small strains are Gaussian: kT / (4 mu V) for a shear component and
+  // kT / (V (lambda + 2 mu / 3)) for the volume.
+  assert (mean(shear) * 4.0 * mu * v / kt - 1.0).abs() < 0.1
+  assert (variance(trace) * (lambda + 2.0 * mu / 3.0) * v / kt - 1.0).abs() < 0.15
+  Ok(())
+}
+
+@test fn conserved_energy_is_second_order() -> Result[Unit, String] {
+  let model = argon()?
+  let s = crystal(2)?.deform(geometry.rodrigues_rotation(Vec3.new(1.0, 2.0, -1.0), 0.8)?)?
+  let start = md.start(s, 5).with_temperature(20.0)?
+  for change in [md.Volume, md.Shape] {
+    let b = Barostat { friction: 0.0, cell_friction: 0.0, period: 2000.0, change: change, ..md.barostat(20.0, units.from_gpa(0.3)) }
+    let worst = fn(dt: F64, steps: Int) -> Result[(F64, F64), String] {
+      let o = Options { ensemble: md.Npt(b), dt: dt }
+      let mut state = md.run(model, start, o, 0, false).map_err(told)?
+      let first = state.conserved_energy(o).unwrap()
+      let volume = state.system.cell.unwrap().volume()
+      let mut top = 0.0
+      let mut moved = 0.0
+      for _ in 0..<steps {
+        state = md.run(model, state, o, 1, false).map_err(told)?
+        top = top.max((state.conserved_energy(o).unwrap() - first).abs())
+        moved = moved.max((state.system.cell.unwrap().volume() / volume - 1.0).abs())
+      }
+      assert state.degrees_of_freedom() == 93 && state.heat == 0.0
+      Ok((top, moved))
+    }
+    let (coarse, _) = worst(16.0, 50)?
+    let (fine, moved) = worst(8.0, 100)?
+    assert coarse / fine > 3.4 && coarse / fine < 4.7 && moved > 0.01
+  }
+  Ok(())
+}
+
+@test fn heat_baths_are_accounted_for() -> Result[Unit, String] {
+  let model = argon()?
+  let start = md.start(crystal(2)?, 6).with_temperature(40.0)?
+  for e in [md.Langevin((40.0, 0.01)), md.Npt(Barostat { period: 200.0, ..md.barostat(40.0, 0.0) }), md.Npt(Barostat { period: 200.0, change: md.Shape, ..md.barostat(40.0, 0.0) })] {
+    let o = Options { ensemble: e, dt: 5.0 }
+    let a = md.run(model, start, o, 0, false).map_err(told)?
+    let r = md.run(model, a, o, 400, false).map_err(told)?
+    let drift = (r.conserved_energy(o).unwrap() - a.conserved_energy(o).unwrap()).abs()
+    assert drift < 0.003 && r.heat.abs() > 10.0 * drift
+  }
+  Ok(())
+}
+
+@test fn barostat_resumes_with_the_same_bits() -> Result[Unit, String] {
+  let model = argon()?
+  let start = md.start(crystal(2)?.translate(Vec3.new(-3.0, 40.0, 0.1))?, 3).with_temperature(60.0)?
+  for change in [md.Volume, md.Shape] {
+    let o = Options { ensemble: md.Npt(Barostat { period: 200.0, change: change, ..md.barostat(60.0, 0.001) }), dt: 5.0 }
+    let whole = md.run(model, start, o, 60, false).map_err(told)?
+    let part = md.run(model, start, o, 37, false).map_err(told)?
+    let list = part.neighbors.unwrap()
+    assert list.built_in() != part.system.cell && list.built_at() != part.system.coords
+    assert md.run(model, State.from_json(part.to_json()?)?, o, 23, false).map_err(told)? == whole
+  }
+  Ok(())
+}
+
+@test fn barostat_needs_free_atoms_in_a_crystal() -> Result[Unit, String] {
+  let model = argon()?
+  let s = crystal(2)?
+  let o = Options { ensemble: md.Npt(md.barostat(50.0, 0.0)), dt: 5.0 }
+  assert md.run(model, md.start(s, 1).fix_atoms([0])?, o, 1, false).is_err()
+  assert md.run(model, md.start(s.with_cell(s.cell, (true, true, false))?, 1), o, 1, false).is_err()
+  // A state evaluated without the stress gets it before the first step.
+  let state = md.run(model, md.start(s, 1), Options { ensemble: md.Nve, dt: 5.0 }, 1, false).map_err(told)?
+  assert md.predict(state, o).is_err() && state.pressure().is_none()
+  let r = md.run(model, state, o, 1, false).map_err(told)?
+  assert r.pressure().is_some() && r.strain_rate == r.strain_rate.transpose()
+  // Another ensemble stops the cell.
+  assert md.run(model, r, Options { ensemble: md.Nve, dt: 5.0 }, 1, false).map_err(told)?.strain_rate == Mat3.zero()
+  Ok(())
+}
+
+@test fn volume_barostat_after_a_shape_barostat() -> Result[Unit, String] {
+  let model = argon()?
+  let shape = Barostat { change: md.Shape, period: 300.0, cell_friction: 0.02, ..md.barostat(40.0, 0.0) }
+  let volume = Barostat { change: md.Volume, friction: 0.0, cell_friction: 0.0, period: 1000.0, ..shape }
+  // A left-handed cell with tilted vectors.
+  let s = crystal(2)?.deform(Mat3.new(-1.0, 0.02, 0.0, 0.0, 1.0, 0.01, 0.0, 0.0, 1.0))?
+  let bent = md.run(model, md.start(s, 5).with_temperature(40.0)?, Options { ensemble: md.Npt(shape), dt: 4.0 }, 100, false).map_err(told)?
+  let o = Options { ensemble: md.Npt(volume), dt: 4.0 }
+  assert (bent.strain_rate.a.x - bent.strain_rate.b.y).abs() > 1.0e-7
+  let end = md.run(model, bent, o, 100, false).map_err(told)?
+  let (a, b) = (bent.system.cell.unwrap(), end.system.cell.unwrap())
+  let k = (b.volume() / a.volume()).pow(1.0 / 3.0)
+  assert (k - 1.0).abs() > 1.0e-4 && a.is_left_handed() && b.is_left_handed()
+  for (u, v) in [(a.a, b.a), (a.b, b.b), (a.c, b.c)] {
+    assert u.scale(k).sub(v).norm() < 1.0e-9
+  }
+  assert (end.conserved_energy(o).unwrap() - bent.conserved_energy(o).unwrap()).abs() < 1.0e-3
+  // A diverging cell is a bad result, not an unsupported request.
+  let wild = State { strain_rate: Mat3.diag(1.0, 1.0, 1.0), ..bent }
+  match md.predict(wild, o) {
+    Err(calculator.InvalidResult(_)) => Ok(()),
+    _ => Err("expected an invalid result"),
+  }
+}

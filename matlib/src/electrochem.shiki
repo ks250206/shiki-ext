@@ -1,16 +1,16 @@
+import regression
+import std.csv
+import std.numeric
+import std.signal
 import std.constants
 import std.ml
 import std.stats
-import science.signal
-import science.io
-import science.optimize
-import science
 import std.math
 
 pub struct Tafel {
   pub slope_mv_dec: F64,
   pub exchange_ma_cm2: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 
 /// Fit signed overpotential against log₁₀ |j| on one branch. Current density in mA/cm².
@@ -25,7 +25,7 @@ pub fn tafel(overpotential_v: Array[F64], current_ma_cm2: Array[F64]) -> Result[
     }
   }
   let x = current_ma_cm2.iter().map(fn(j: F64) { j.abs().ln() / math.ln10() }).collect()
-  let fit = science.line(x, overpotential_v)?
+  let fit = regression.line(x, overpotential_v)?
   if fit.slope == 0.0 {
     return Err("zero Tafel slope")
   }
@@ -40,7 +40,7 @@ fn pairs(x: Array[F64], y: Array[F64]) -> Bool {
   x.len() == y.len() && x.len() >= 2 && x.iter().all(fn(v: F64) { v.is_finite() }) && y.iter().all(fn(v: F64) { v.is_finite() })
 }
 fn positive(v: F64) -> Bool { v.is_finite() && v > 0.0 }
-fn score(f: science.Line) -> Result[F64, String] {
+fn score(f: regression.Line) -> Result[F64, String] {
   if f.y.iter().all(fn(v: F64) { v == f.y[0] }) {
     return Ok(1.0)
   }
@@ -111,7 +111,7 @@ pub fn estimate_cdl_ecsa(rates: Array[F64], delta_j: Array[F64], specific_mf_cm2
   if !positive(specific_mf_cm2) || !rates.iter().all(positive) {
     return Err("invalid specific capacitance or scan rate")
   }
-  let line = science.line(rates, delta_j.iter().map(fn(v: F64) { 0.5 * v }).collect())?
+  let line = regression.line(rates, delta_j.iter().map(fn(v: F64) { 0.5 * v }).collect())?
   if line.slope <= 0.0 {
     return Err("nonpositive double-layer capacitance")
   }
@@ -123,16 +123,16 @@ pub fn fit_butler_volmer(eta: Array[F64], j: Array[F64], n_electrons: F64, temp_
     return Err("invalid Butler-Volmer parameters")
   }
   let scale = n_electrons * constants.F().value() / (constants.R().value() * temp_k)
-  let mut params = [optimize.Parameter.try_from(0.0, -35.0, 25.0)?, optimize.Parameter.try_from(0.5, 0.0, 1.0)?]
-  if !constrain_sum_one { params = params.push(optimize.Parameter.try_from(0.5, 0.0, 1.0)?) }
+  let mut params = [numeric.Parameter.try_from(0.0, -35.0, 25.0)?, numeric.Parameter.try_from(0.5, 0.0, 1.0)?]
+  if !constrain_sum_one { params = params.push(numeric.Parameter.try_from(0.5, 0.0, 1.0)?) }
   let model = fn(a: Array[F64]) {
     let ac = if constrain_sum_one { 1.0 - a[1] } else { a[2] }
     eta.iter().map(fn(v: F64) { (a[0] + a[1] * scale * v).exp() - (a[0] - ac * scale * v).exp() }).collect()
   }
-  let fit = optimize.levenberg_marquardt(fn(a: Array[F64]) {
+  let fit = numeric.levenberg_marquardt(fn(a: Array[F64]) {
     let y = model(a)
     Ok((0..<j.len()).map(fn(i: Int) { j[i] - y[i] }).collect())
-  }, params, 150, 1500)?
+  }, params, numeric.LmOptions { max_iterations: 150, max_evaluations: 1500, tolerance: 1.0e-10 })?
   let a = fit.values
   let y = model(a)
   Ok(ButlerVolmerResult { j0_ma_cm2: a[0].exp(), alpha_anodic: a[1], alpha_cathodic: if constrain_sum_one { 1.0 - a[1] } else { a[2] }, r_squared: ml.r2(j, y)?, converged: fit.converged, y_calc: y })
@@ -151,7 +151,7 @@ impl CvScan {
   }
 }
 pub fn parse_cv_xy(text: String, rate: F64) -> Result[CvScan, String] {
-  let (v, i) = io.parse_xy_columns(text, 0, 1)?
+  let (v, i) = csv.parse_xy_columns(text, 0, 1)?
   CvScan.new(v, i, rate)
 }
 pub struct CvPeakAnalysis {
@@ -176,7 +176,7 @@ pub fn fit_randles_sevcik(rates: Array[F64], currents: Array[F64], electrons: F6
   if !rates.iter().all(positive) || ![electrons, area_cm2, conc_mol_cm3, temp_k].iter().all(positive) {
     return Err("invalid Randles-Sevcik conditions")
   }
-  let f = science.line(rates.iter().map(fn(v: F64) { v.sqrt() }).collect(), currents)?
+  let f = regression.line(rates.iter().map(fn(v: F64) { v.sqrt() }).collect(), currents)?
   let nf = electrons * constants.F().value()
   let ratio = f.slope / (0.4463 * nf * area_cm2 * conc_mol_cm3 * (nf / (constants.R().value() * temp_k)).sqrt())
   Ok(RandlesSevcikResult { diffusion_cm2_s: ratio * ratio, slope_a_sqrt_s_v: f.slope, intercept_a: f.intercept, r_squared: score(f)? })
@@ -188,7 +188,7 @@ pub fn dunn_capacitive_analysis(rates: Array[F64], current: Array[F64], potentia
   }
   let x = rates.iter().map(fn(v: F64) { v.sqrt() }).collect()
   let y = (0..<x.len()).map(fn(i: Int) { current[i] / x[i] }).collect()
-  let f = science.line(x, y)?
+  let f = regression.line(x, y)?
   let frac = x.iter().map(fn(t: F64) {
     let total = f.slope * t + f.intercept
     if total.abs() < 1e-30 { 0.0 } else { (f.slope * t / total).max(0.0).min(1.0) }
@@ -199,7 +199,7 @@ pub fn power_law_b_value(rates: Array[F64], current: Array[F64]) -> Result[(F64,
   if !rates.iter().all(positive) || current.iter().any(fn(v: F64) { v == 0.0 }) {
     return Err("invalid logarithmic data")
   }
-  let f = science.line(rates.iter().map(fn(v: F64) { v.ln() }).collect(), current.iter().map(fn(v: F64) { v.abs().ln() }).collect())?
+  let f = regression.line(rates.iter().map(fn(v: F64) { v.ln() }).collect(), current.iter().map(fn(v: F64) { v.abs().ln() }).collect())?
   Ok((f.slope, score(f)?))
 }
 
@@ -228,7 +228,7 @@ pub fn analyze_gitt_pulse(pulse: GittPulse, molar_volume_cm3_mol: F64, active_ma
   let mut slope = 0.0
   let mut r2 = 0.0
   if !p.time_s.is_empty() {
-    let f = science.line(p.time_s.iter().map(fn(t: F64) { t.sqrt() }).collect(), p.voltage_v)?
+    let f = regression.line(p.time_s.iter().map(fn(t: F64) { t.sqrt() }).collect(), p.voltage_v)?
     slope = f.slope
     r2 = score(f)?
   }
@@ -249,7 +249,7 @@ impl HalfCycle {
   pub fn length(self: Self) -> Int { self.voltage_v.len() }
 }
 pub fn parse_half_cycle_xy(text: String) -> Result[HalfCycle, String] {
-  let (v, q) = io.parse_xy_columns(text, 0, 1)?
+  let (v, q) = csv.parse_xy_columns(text, 0, 1)?
   HalfCycle.new(v, q)
 }
 pub struct CycleData { pub cycle_number: Int, pub charge: HalfCycle, pub discharge: HalfCycle }
@@ -276,7 +276,7 @@ fn energy(h: HalfCycle) -> Result[(F64, F64), String] {
   }
   let mut areas: Array[F64] = []
   for i in 1..<q.len() { areas = areas.push(0.5 * (v[i] + v[i - 1]) * (q[i] - q[i - 1])) }
-  let signed = science.compensated_sum(areas)?
+  let signed = math.compensated_sum(areas)?
   let wh = if dq > 0.0 { signed } else { -signed }
   if !positive(wh) {
     return Err("nonpositive energy")

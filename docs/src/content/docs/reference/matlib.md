@@ -236,25 +236,25 @@ pub struct AfmPlotConfig {
 ### `render_afm_svg`
 
 ```shiki
-pub fn render_afm_svg(im: afm.AfmImage, cfg: AfmPlotConfig) -> Result[String, String]
+pub fn render_afm_svg(im: matlib.afm.AfmImage, cfg: AfmPlotConfig) -> Result[String, String]
 ```
 
 ### `paper`
 
 ```shiki
-pub fn paper(im: afm.AfmImage, cfg: AfmPlotConfig, preset: plot.JournalPreset) -> Result[String, String]
+pub fn paper(im: matlib.afm.AfmImage, cfg: AfmPlotConfig, preset: plot.JournalPreset) -> Result[String, String]
 ```
 
 ### `line_profile`
 
 ```shiki
-pub fn line_profile(line: afm.LineProfile) -> Result[plot.Panel, String]
+pub fn line_profile(line: matlib.afm.LineProfile) -> Result[plot.Panel, String]
 ```
 
 ### `height_panel`
 
 ```shiki
-pub fn height_panel(slot: plot.plate.Slot, title: String, im: afm.AfmImage) -> Result[String, String]
+pub fn height_panel(slot: plot.plate.Slot, title: String, im: matlib.afm.AfmImage) -> Result[String, String]
 ```
 
 ## `matlib.afm.plot.AfmPlotConfig`
@@ -623,7 +623,7 @@ pub struct Site {
 
 ```shiki
 pub struct Structure {
-  pub lattice: spectroscopy.Lattice,
+  pub lattice: matlib.spectroscopy.Lattice,
   pub sites: Array[Site],
   pub operations: Array[Operation],
   pub space_group: String,
@@ -847,7 +847,7 @@ pub struct SitePositionConstraint { pub multiplicity: Int, pub site_symmetry_ord
 ```shiki
 pub struct SymmetryDataset {
   pub space_group: SpaceGroup, pub number: Int, pub hall_number: Int, pub hm_symbol: String, pub hall: String,
-  pub point_group: String, pub operations: Array[Operation], pub basis_transform: science.matrix.Mat3,
+  pub point_group: String, pub operations: Array[Operation], pub basis_transform: std.geometry.Mat3,
   pub origin_shift: Vec3, pub standard_lattice: Lattice, pub equivalent_atoms: Array[Int],
   pub asymmetric_sites: Array[Site], pub wyckoff_labels: Array[String],
 }
@@ -970,7 +970,7 @@ pub fn density_g_cm3(s: Structure) -> Result[F64, String]
 ### `crystal_system_from_number`
 
 ```shiki
-pub fn crystal_system_from_number(n: Int) -> Result[spectroscopy.CrystalSystem, String]
+pub fn crystal_system_from_number(n: Int) -> Result[matlib.spectroscopy.CrystalSystem, String]
 ```
 
 ### `b_iso_to_u_iso`
@@ -1049,7 +1049,7 @@ Return the primitive P1 structure and P such that A_primitive = A P
 up to rigid rotation. Translation cosets give a triangular basis directly.
 
 ```shiki
-pub fn find_primitive_cell(s: Structure, tol: F64) -> Result[(Structure, science.matrix.Mat3), String]
+pub fn find_primitive_cell(s: Structure, tol: F64) -> Result[(Structure, std.geometry.Mat3), String]
 ```
 
 ### `detect_space_group`
@@ -1107,7 +1107,7 @@ pub fn from_beta(b: Array[F64], l: Lattice) -> Result[Self, String]
 ### `cartesian`
 
 ```shiki
-pub fn cartesian(self: Self, l: Lattice) -> science.matrix.Mat3
+pub fn cartesian(self: Self, l: Lattice) -> std.geometry.Mat3
 ```
 
 ### `to_beta`
@@ -1478,6 +1478,10 @@ pub fn from_cif_block(block: CifBlock) -> Result[Self, String]
 
 ### `from_poscar`
 
+The structure is turned so that a lies along x and b in the xy plane, as
+for every Structure. Atoms keep their arrangement, also for left-handed
+cell vectors. Forces or stresses of the file do not fit the turned axes;
+`atomistic.poscar` keeps the original ones.
 VASP 4 requires a species override. VASP 5 may pass an empty array.
 
 ```shiki
@@ -1486,7 +1490,9 @@ pub fn from_poscar(text: String, species_override: Array[String]) -> Result[Self
 
 ### `from_extxyz`
 
-Read the first frame. Plain XYZ receives 5 Å of padding on each side.
+Read the first frame, turned like in `from_poscar`. Plain XYZ receives
+5 Å of padding on each side. A cell that is not periodic along all three
+axes is an error; `atomistic.extxyz` reads those.
 
 ```shiki
 pub fn from_extxyz(text: String) -> Result[Self, String]
@@ -1494,11 +1500,16 @@ pub fn from_extxyz(text: String) -> Result[Self, String]
 
 ### `from_qe_input`
 
+Turned like in `from_poscar`.
+
 ```shiki
 pub fn from_qe_input(text: String) -> Result[Self, String]
 ```
 
 ### `from_qe_output`
+
+The last positions in the output, turned like in `from_poscar`.
+`atomistic.qe` keeps the axes and reads energy, forces and stress.
 
 ```shiki
 pub fn from_qe_output(text: String) -> Result[Self, String]
@@ -1549,7 +1560,7 @@ pub fn multiplicity_hkl(self: Self, h: Int, k: Int, l: Int, include_friedel: Boo
 ### `composition`
 
 ```shiki
-pub fn composition(self: Self) -> Result[composition.Composition, String]
+pub fn composition(self: Self) -> Result[matlib.composition.Composition, String]
 ```
 
 ### `unit_cell_molar_mass`
@@ -1679,7 +1690,7 @@ pub struct CrystalPlotConfig {
   pub show_ellipsoids: Bool, pub ellipsoid_probability: F64,
   pub colors: Array[(String, String)],
   pub polyhedra: Array[PolyhedronSpec],
-  pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: science.vector.Vec3, pub up_along: science.vector.Vec3,
+  pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: std.geometry.Vec3, pub up_along: std.geometry.Vec3,
   pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
 }
 ```
@@ -1689,7 +1700,7 @@ pub struct CrystalPlotConfig {
 Convert an azimuth/elevation in the laboratory frame to a lattice direction and up vector.
 
 ```shiki
-pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(science.vector.Vec3, science.vector.Vec3), String]
+pub fn camera(s: matlib.crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(std.geometry.Vec3, std.geometry.Vec3), String]
 ```
 
 ### `render_crystal_structure_svg`
@@ -1697,7 +1708,7 @@ pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Res
 Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.
 
 ```shiki
-pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String]
+pub fn render_crystal_structure_svg(s: matlib.crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String]
 ```
 
 ### `structure_panel`
@@ -1705,7 +1716,7 @@ pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig
 Draw into a journal grid. The enclosing slot controls typography and size.
 
 ```shiki
-pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate.Slot) -> Result[String, String]
+pub fn structure_panel(s: matlib.crystal.Structure, cfg: CrystalPlotConfig, slot: plot.plate.Slot) -> Result[String, String]
 ```
 
 ## `matlib.crystal.plot.CrystalPlotConfig`
@@ -1752,7 +1763,7 @@ Niggli reduction, column basis A' = A P. P is stored in row-major order.
 Follows the eight steps used by moonMatlib/crystal/symmetry_finder.mbt.
 
 ```shiki
-pub fn niggli_reduce(lattice: spectroscopy.Lattice, eps_rel: F64) -> Result[(spectroscopy.Lattice, Array[Int]), String]
+pub fn niggli_reduce(lattice: matlib.spectroscopy.Lattice, eps_rel: F64) -> Result[(matlib.spectroscopy.Lattice, Array[Int]), String]
 ```
 
 ### `find_lattice_point_group`
@@ -1761,7 +1772,7 @@ Test integer column triples in a Niggli basis, then conjugate each
 unimodular rotation back to the supplied coordinate frame.
 
 ```shiki
-pub fn find_lattice_point_group(lattice: spectroscopy.Lattice, tol: F64) -> Result[Array[Array[Int]], String]
+pub fn find_lattice_point_group(lattice: matlib.spectroscopy.Lattice, tol: F64) -> Result[Array[Array[Int]], String]
 ```
 
 ## `matlib.discovery`
@@ -1844,7 +1855,7 @@ pub struct ContinuousOptResult { pub best_x: Array[F64], pub best_y: F64, pub hi
 
 ```shiki
 pub struct ConstrainedCompositionResult {
-  pub best_weights: Array[F64], pub best_composition: composition.Composition, pub best_y: F64, pub best_feasible: Bool,
+  pub best_weights: Array[F64], pub best_composition: matlib.composition.Composition, pub best_y: F64, pub best_feasible: Bool,
   pub history_weights: Array[Array[F64]], pub history_y: Array[F64], pub history_constraints: Array[Array[F64]],
 }
 ```
@@ -1853,7 +1864,7 @@ pub struct ConstrainedCompositionResult {
 
 ```shiki
 pub struct MultiObjectiveOptResult {
-  pub pareto_weights: Array[Array[F64]], pub pareto_compositions: Array[composition.Composition],
+  pub pareto_weights: Array[Array[F64]], pub pareto_compositions: Array[matlib.composition.Composition],
   pub pareto_objectives: Array[Array[F64]], pub history_weights: Array[Array[F64]],
   pub history_objectives: Array[Array[F64]], pub hypervolume: Option[F64],
 }
@@ -1878,7 +1889,7 @@ pub fn fit_pca(x: Array[Array[F64]], n_components: Int) -> Result[PcaResult, Str
 Material descriptors for a complete Magpie property record. Missing values are errors.
 
 ```shiki
-pub fn featurize_composition(c: composition.Composition, label: String) -> Result[FeatureVector, String]
+pub fn featurize_composition(c: matlib.composition.Composition, label: String) -> Result[FeatureVector, String]
 ```
 
 ### `extract_pareto_front`
@@ -1896,7 +1907,7 @@ pub fn suggest_next_candidate(x: Array[Array[F64]], y: Array[F64], candidates: A
 ### `suggest_next_composition`
 
 ```shiki
-pub fn suggest_next_composition(observed: Array[(composition.Composition, F64)], candidates: Array[composition.Composition], maximize: Bool, acquisition: AcquisitionKind, noise: F64) -> Result[PoolSuggestion, String]
+pub fn suggest_next_composition(observed: Array[(matlib.composition.Composition, F64)], candidates: Array[matlib.composition.Composition], maximize: Bool, acquisition: AcquisitionKind, noise: F64) -> Result[PoolSuggestion, String]
 ```
 
 ### `cross_validate_gp`
@@ -1918,7 +1929,7 @@ pub fn fit_sparse_gp_surrogate(x: Array[Array[F64]], y: Array[F64], m: Int, nois
 Composition features followed by seven cell descriptors and a shell-volume-normalized RDF.
 
 ```shiki
-pub fn featurize_structure(s: crystal.Structure, rdf_r_max: F64, rdf_n_bins: Int, bond_cutoff: F64) -> Result[FeatureVector, String]
+pub fn featurize_structure(s: matlib.crystal.Structure, rdf_r_max: F64, rdf_n_bins: Int, bond_cutoff: F64) -> Result[FeatureVector, String]
 ```
 
 ### `suggest_batch_compositions`
@@ -1926,7 +1937,7 @@ pub fn featurize_structure(s: crystal.Structure, rdf_r_max: F64, rdf_n_bins: Int
 Kriging believer batch selection over a seeded candidate pool.
 
 ```shiki
-pub fn suggest_batch_compositions(endmembers: Array[composition.Composition], observed_weights: Array[Array[F64]], observations: Array[F64], count: Int, maximize: Bool, xi: F64, seed: Int) -> Result[Array[(Array[F64], composition.Composition)], String]
+pub fn suggest_batch_compositions(endmembers: Array[matlib.composition.Composition], observed_weights: Array[Array[F64]], observations: Array[F64], count: Int, maximize: Bool, xi: F64, seed: Int) -> Result[Array[(Array[F64], matlib.composition.Composition)], String]
 ```
 
 ### `optimize_composition_constrained`
@@ -1934,13 +1945,13 @@ pub fn suggest_batch_compositions(endmembers: Array[composition.Composition], ob
 Inequality constraints are feasible at g(c) ≤ 0. Expected improvement is weighted by the probability of feasibility.
 
 ```shiki
-pub fn optimize_composition_constrained(endmembers: Array[composition.Composition], objective: fn(composition.Composition) -> F64, constraints: Array[fn(composition.Composition) -> F64], n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[ConstrainedCompositionResult, String]
+pub fn optimize_composition_constrained(endmembers: Array[matlib.composition.Composition], objective: fn(matlib.composition.Composition) -> F64, constraints: Array[fn(matlib.composition.Composition) -> F64], n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[ConstrainedCompositionResult, String]
 ```
 
 ### `optimize_composition_simplex`
 
 ```shiki
-pub fn optimize_composition_simplex(endmembers: Array[composition.Composition], objective: fn(composition.Composition) -> F64, n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[(ContinuousOptResult, composition.Composition), String]
+pub fn optimize_composition_simplex(endmembers: Array[matlib.composition.Composition], objective: fn(matlib.composition.Composition) -> F64, n_init: Int, n_iter: Int, maximize: Bool, seed: Int) -> Result[(ContinuousOptResult, matlib.composition.Composition), String]
 ```
 
 ### `optimize_composition_pareto`
@@ -1948,7 +1959,7 @@ pub fn optimize_composition_simplex(endmembers: Array[composition.Composition], 
 Seeded random scalarization of standardized objectives, with expected improvement on a finite pool.
 
 ```shiki
-pub fn optimize_composition_pareto(endmembers: Array[composition.Composition], objectives: fn(composition.Composition) -> Array[F64], maximize: Array[Bool], n_init: Int, n_iter: Int, reference: Array[F64], seed: Int) -> Result[MultiObjectiveOptResult, String]
+pub fn optimize_composition_pareto(endmembers: Array[matlib.composition.Composition], objectives: fn(matlib.composition.Composition) -> Array[F64], maximize: Array[Bool], n_init: Int, n_iter: Int, reference: Array[F64], seed: Int) -> Result[MultiObjectiveOptResult, String]
 ```
 
 ## `matlib.discovery.PcaResult`
@@ -2006,7 +2017,7 @@ pub fn transform(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], 
 ### `pareto`
 
 ```shiki
-pub fn pareto(values: Array[Array[F64]], front: discovery.ParetoResult, x_label: String, y_label: String) -> Result[plot.Panel, String]
+pub fn pareto(values: Array[Array[F64]], front: matlib.discovery.ParetoResult, x_label: String, y_label: String) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.eis`
@@ -2289,7 +2300,7 @@ pub struct EisPlotConfig { pub preset: plot.JournalPreset, pub equal_aspect: Boo
 Plot real impedance against negative imaginary impedance in ohms.
 
 ```shiki
-pub fn nyquist(s: eis.Spectrum) -> Result[plot.Panel, String]
+pub fn nyquist(s: matlib.eis.Spectrum) -> Result[plot.Panel, String]
 ```
 
 ### `bode`
@@ -2297,13 +2308,13 @@ pub fn nyquist(s: eis.Spectrum) -> Result[plot.Panel, String]
 Log frequency with log magnitude and linear phase in degrees.
 
 ```shiki
-pub fn bode(s: eis.Spectrum) -> Result[Array[plot.Panel], String]
+pub fn bode(s: matlib.eis.Spectrum) -> Result[Array[plot.Panel], String]
 ```
 
 ### `drt`
 
 ```shiki
-pub fn drt(result: eis.DrtResult) -> Result[plot.Panel, String]
+pub fn drt(result: matlib.eis.DrtResult) -> Result[plot.Panel, String]
 ```
 
 ### `nyquist_figure`
@@ -2311,13 +2322,13 @@ pub fn drt(result: eis.DrtResult) -> Result[plot.Panel, String]
 Preserve impedance geometry by using the same number of points per ohm on each axis.
 
 ```shiki
-pub fn nyquist_figure(s: eis.Spectrum) -> Result[plot.FigurePanel, String]
+pub fn nyquist_figure(s: matlib.eis.Spectrum) -> Result[plot.FigurePanel, String]
 ```
 
 ### `render_eis_nyquist_svg`
 
 ```shiki
-pub fn render_eis_nyquist_svg(s: eis.Spectrum, model: Option[eis.Spectrum], cfg: EisPlotConfig) -> Result[String, String]
+pub fn render_eis_nyquist_svg(s: matlib.eis.Spectrum, model: Option[matlib.eis.Spectrum], cfg: EisPlotConfig) -> Result[String, String]
 ```
 
 ### `nyquist_panel`
@@ -2356,7 +2367,7 @@ pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
 pub struct Tafel {
   pub slope_mv_dec: F64,
   pub exchange_ma_cm2: F64,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -2616,19 +2627,19 @@ pub fn length(self: Self) -> Int
 Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
-pub fn tafel(result: electrochem.Tafel) -> Result[Array[plot.Panel], String]
+pub fn tafel(result: matlib.electrochem.Tafel) -> Result[Array[plot.Panel], String]
 ```
 
 ### `dqdv`
 
 ```shiki
-pub fn dqdv(d: electrochem.DifferentialCapacity) -> Result[plot.Panel, String]
+pub fn dqdv(d: matlib.electrochem.DifferentialCapacity) -> Result[plot.Panel, String]
 ```
 
 ### `cv`
 
 ```shiki
-pub fn cv(scans: Array[(String, electrochem.CvScan)]) -> Result[plot.Panel, String]
+pub fn cv(scans: Array[(String, matlib.electrochem.CvScan)]) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.elements`
@@ -2725,7 +2736,7 @@ pub struct Tensile {
 pub struct Hollomon {
   pub strength_mpa: F64,
   pub exponent: F64,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -2766,7 +2777,7 @@ pub struct AcousticProperties {
 
 ```shiki
 pub struct YoungExtrema {
-  pub e_min_gpa: F64, pub dir_min: science.vector.Vec3, pub e_max_gpa: F64, pub dir_max: science.vector.Vec3, pub anisotropy_ratio: F64,
+  pub e_min_gpa: F64, pub dir_min: std.geometry.Vec3, pub e_max_gpa: F64, pub dir_max: std.geometry.Vec3, pub anisotropy_ratio: F64,
 }
 ```
 
@@ -2906,31 +2917,31 @@ pub fn acoustic_debye(self: Self, density_g_cm3: F64, avg_atomic_mass_g_mol: F64
 ### `acoustic_debye_from_structure`
 
 ```shiki
-pub fn acoustic_debye_from_structure(self: Self, s: crystal.Structure) -> Result[AcousticProperties, String]
+pub fn acoustic_debye_from_structure(self: Self, s: matlib.crystal.Structure) -> Result[AcousticProperties, String]
 ```
 
 ### `directional_young_gpa`
 
 ```shiki
-pub fn directional_young_gpa(self: Self, n: science.vector.Vec3) -> Result[F64, String]
+pub fn directional_young_gpa(self: Self, n: std.geometry.Vec3) -> Result[F64, String]
 ```
 
 ### `directional_shear_gpa`
 
 ```shiki
-pub fn directional_shear_gpa(self: Self, axis: science.vector.Vec3, transverse: science.vector.Vec3) -> Result[F64, String]
+pub fn directional_shear_gpa(self: Self, axis: std.geometry.Vec3, transverse: std.geometry.Vec3) -> Result[F64, String]
 ```
 
 ### `directional_compressibility_tpa1`
 
 ```shiki
-pub fn directional_compressibility_tpa1(self: Self, n: science.vector.Vec3) -> Result[F64, String]
+pub fn directional_compressibility_tpa1(self: Self, n: std.geometry.Vec3) -> Result[F64, String]
 ```
 
 ### `young_polar_slice`
 
 ```shiki
-pub fn young_polar_slice(self: Self, u: science.vector.Vec3, v: science.vector.Vec3, n_angles: Int) -> Result[(Array[F64], Array[F64]), String]
+pub fn young_polar_slice(self: Self, u: std.geometry.Vec3, v: std.geometry.Vec3, n_angles: Int) -> Result[(Array[F64], Array[F64]), String]
 ```
 
 ### `young_extrema_gpa`
@@ -2956,13 +2967,13 @@ pub fn new(strain: Array[F64], stress_mpa: Array[F64]) -> Result[Self, String]
 Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
-pub fn hollomon(result: mechanics.Hollomon) -> Result[Array[plot.Panel], String]
+pub fn hollomon(result: matlib.mechanics.Hollomon) -> Result[Array[plot.Panel], String]
 ```
 
 ### `stress_strain`
 
 ```shiki
-pub fn stress_strain(curve: mechanics.StressStrainCurve, props: mechanics.TensileProperties) -> Result[plot.Panel, String]
+pub fn stress_strain(curve: matlib.mechanics.StressStrainCurve, props: matlib.mechanics.TensileProperties) -> Result[plot.Panel, String]
 ```
 
 ### `render_elastic_polar_svg`
@@ -2993,7 +3004,7 @@ pub enum Transition { Direct, Indirect, DirectForbidden, IndirectForbidden }
 pub struct Tauc {
   pub gap_ev: F64,
   pub transition: Transition,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -3005,7 +3016,7 @@ pub struct UrbachResult {
   pub urbach_esd_mev: F64,
   pub alpha0: F64,
   pub r_squared: F64,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -3048,6 +3059,14 @@ pub struct TmmFitResult {
   pub r_squared: Option[F64],
   pub converged: Bool,
 }
+```
+
+### `ev_to_wavelength_nm`
+
+Vacuum wavelength in nm of a photon energy in eV.
+
+```shiki
+pub fn ev_to_wavelength_nm(ev: F64) -> Result[F64, String]
 ```
 
 ### `photon_ev`
@@ -3194,7 +3213,7 @@ pub fn new(name: String, thickness_nm: F64, n: F64, k: F64) -> Result[Self, Stri
 Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
-pub fn tauc(result: optics.Tauc) -> Result[Array[plot.Panel], String]
+pub fn tauc(result: matlib.optics.Tauc) -> Result[Array[plot.Panel], String]
 ```
 
 ## `matlib.raman`
@@ -3241,7 +3260,7 @@ pub struct GrapheneDefectMetrics { pub id_ig_ratio: F64, pub crystallite_size_la
 pub struct RamanFitResult {
   pub converged: Bool, pub peaks: Array[RamanPeakSpec], pub peak_areas: Array[F64], pub y_calc: Array[F64],
   pub components: Array[Array[F64]], pub residuals: Array[F64], pub r_squared: F64, pub reduced_chi_sq: F64,
-  pub fit: optimize.LeastSquaresResult,
+  pub fit: std.numeric.LeastSquaresResult,
 }
 ```
 
@@ -3425,13 +3444,13 @@ pub struct RamanPlotConfig { pub preset: plot.JournalPreset, pub show_components
 Reconstruct the fitted observations from the residuals so that baseline conventions agree.
 
 ```shiki
-pub fn fit(s: raman.RamanSpectrum, result: raman.RamanFitResult) -> Result[Array[plot.Panel], String]
+pub fn fit(s: matlib.raman.RamanSpectrum, result: matlib.raman.RamanFitResult) -> Result[Array[plot.Panel], String]
 ```
 
 ### `render_raman_svg`
 
 ```shiki
-pub fn render_raman_svg(s: raman.RamanSpectrum, result: raman.RamanFitResult, cfg: RamanPlotConfig) -> Result[String, String]
+pub fn render_raman_svg(s: matlib.raman.RamanSpectrum, result: matlib.raman.RamanFitResult, cfg: RamanPlotConfig) -> Result[String, String]
 ```
 
 ### `component_panel`
@@ -3446,6 +3465,33 @@ pub fn component_panel(slot: plot.plate.Slot, title: String, x: Array[F64], obs:
 
 ```shiki
 pub fn default() -> Self
+```
+
+## `matlib.regression`
+
+### `Line`
+
+Straight line with the fitted coordinates, predictions and residuals
+(observed minus predicted). `rms` is the unweighted RMS residual.
+
+```shiki
+pub struct Line {
+  pub slope: F64,
+  pub intercept: F64,
+  pub x: Array[F64],
+  pub y: Array[F64],
+  pub predicted: Array[F64],
+  pub residuals: Array[F64],
+  pub rms: F64,
+}
+```
+
+### `line`
+
+Fit y = slope × x + intercept by ordinary least squares. Two distinct points suffice.
+
+```shiki
+pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String]
 ```
 
 ## `matlib.sem`
@@ -3661,26 +3707,26 @@ pub fn to_png_bytes(self: Self) -> Result[Array[Int], String]
 
 ```shiki
 pub struct SemPlotConfig {
-  pub title: String, pub show_scale_bar: Bool, pub particles_overlay: Option[sem.SemParticleStats],
+  pub title: String, pub show_scale_bar: Bool, pub particles_overlay: Option[matlib.sem.SemParticleStats],
 }
 ```
 
 ### `histogram`
 
 ```shiki
-pub fn histogram(result: sem.SemParticleStats) -> Result[plot.Panel, String]
+pub fn histogram(result: matlib.sem.SemParticleStats) -> Result[plot.Panel, String]
 ```
 
 ### `render_sem_svg`
 
 ```shiki
-pub fn render_sem_svg(im: sem.SemImage, cfg: SemPlotConfig) -> Result[String, String]
+pub fn render_sem_svg(im: matlib.sem.SemImage, cfg: SemPlotConfig) -> Result[String, String]
 ```
 
 ### `paper`
 
 ```shiki
-pub fn paper(im: sem.SemImage, cfg: SemPlotConfig, preset: plot.JournalPreset) -> Result[String, String]
+pub fn paper(im: matlib.sem.SemImage, cfg: SemPlotConfig, preset: plot.JournalPreset) -> Result[String, String]
 ```
 
 ## `matlib.sem.plot.SemPlotConfig`
@@ -3718,7 +3764,7 @@ pub struct Bet {
   pub monolayer_mmol_g: F64,
   pub c: F64,
   pub area_m2_g: F64,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -3756,7 +3802,7 @@ pub struct Isotherm {
 ```shiki
 pub struct BetResult {
   pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub c_constant: F64, pub p_min: F64, pub p_max: F64,
-  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: science.Line,
+  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: matlib.regression.Line,
 }
 ```
 
@@ -3951,19 +3997,19 @@ pub fn quantity_cm3_stp_g(self: Self) -> Array[F64]
 Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
-pub fn bet(result: sorption.Bet) -> Result[Array[plot.Panel], String]
+pub fn bet(result: matlib.sorption.Bet) -> Result[Array[plot.Panel], String]
 ```
 
 ### `isotherm`
 
 ```shiki
-pub fn isotherm(iso: sorption.Isotherm) -> Result[plot.Panel, String]
+pub fn isotherm(iso: matlib.sorption.Isotherm) -> Result[plot.Panel, String]
 ```
 
 ### `bjh`
 
 ```shiki
-pub fn bjh(result: sorption.BjhResult) -> Result[plot.Panel, String]
+pub fn bjh(result: matlib.sorption.BjhResult) -> Result[plot.Panel, String]
 ```
 
 ## `matlib.spectroscopy`
@@ -4135,10 +4181,12 @@ pub fn rhombohedral(a: F64, alpha: F64) -> Result[Self, String]
 
 ### `from_vectors`
 
-Preserve the metric. The Cartesian frame always has a on x and b in xy.
+Preserve the metric. The Cartesian frame always has a on x and b in xy and
+is right-handed. Left-handed vectors therefore need the negated fractional
+coordinates; keeping the coordinates gives the mirror image.
 
 ```shiki
-pub fn from_vectors(a: science.vector.Vec3, b: science.vector.Vec3, c: science.vector.Vec3) -> Result[Self, String]
+pub fn from_vectors(a: std.geometry.Vec3, b: std.geometry.Vec3, c: std.geometry.Vec3) -> Result[Self, String]
 ```
 
 ### `basis`
@@ -4146,49 +4194,49 @@ pub fn from_vectors(a: science.vector.Vec3, b: science.vector.Vec3, c: science.v
 Basis vectors in columns, so Cartesian positions equal basis * fractional.
 
 ```shiki
-pub fn basis(self: Self) -> matrix.Mat3
+pub fn basis(self: Self) -> std.geometry.Mat3
 ```
 
 ### `a_vec`
 
 ```shiki
-pub fn a_vec(self: Self) -> science.vector.Vec3
+pub fn a_vec(self: Self) -> std.geometry.Vec3
 ```
 
 ### `b_vec`
 
 ```shiki
-pub fn b_vec(self: Self) -> science.vector.Vec3
+pub fn b_vec(self: Self) -> std.geometry.Vec3
 ```
 
 ### `c_vec`
 
 ```shiki
-pub fn c_vec(self: Self) -> science.vector.Vec3
+pub fn c_vec(self: Self) -> std.geometry.Vec3
 ```
 
 ### `to_linalg_matrix`
 
 ```shiki
-pub fn to_linalg_matrix(self: Self) -> Result[matrix.Matrix, String]
+pub fn to_linalg_matrix(self: Self) -> Result[std.linalg.Matrix, String]
 ```
 
 ### `frac_to_cart`
 
 ```shiki
-pub fn frac_to_cart(self: Self, v: science.vector.Vec3) -> science.vector.Vec3
+pub fn frac_to_cart(self: Self, v: std.geometry.Vec3) -> std.geometry.Vec3
 ```
 
 ### `cart_to_frac`
 
 ```shiki
-pub fn cart_to_frac(self: Self, v: science.vector.Vec3) -> Result[science.vector.Vec3, String]
+pub fn cart_to_frac(self: Self, v: std.geometry.Vec3) -> Result[std.geometry.Vec3, String]
 ```
 
 ### `frac_norm_sq`
 
 ```shiki
-pub fn frac_norm_sq(self: Self, v: science.vector.Vec3) -> F64
+pub fn frac_norm_sq(self: Self, v: std.geometry.Vec3) -> F64
 ```
 
 ### `reciprocal`
@@ -4224,13 +4272,13 @@ and distance in Å. Bound each successive coordinate by the current
 Cartesian distance, including for skew unit cells.
 
 ```shiki
-pub fn minimum_image(self: Self, a: science.vector.Vec3, b: science.vector.Vec3) -> Result[(science.vector.Vec3, F64), String]
+pub fn minimum_image(self: Self, a: std.geometry.Vec3, b: std.geometry.Vec3) -> Result[(std.geometry.Vec3, F64), String]
 ```
 
 ### `periodic_distance`
 
 ```shiki
-pub fn periodic_distance(self: Self, a: science.vector.Vec3, b: science.vector.Vec3) -> Result[F64, String]
+pub fn periodic_distance(self: Self, a: std.geometry.Vec3, b: std.geometry.Vec3) -> Result[F64, String]
 ```
 
 ### `matches_crystal_system`
@@ -4270,7 +4318,7 @@ pub struct SaedSpot {
 ```shiki
 pub struct SaedPattern {
   pub zone_axis: (Int, Int, Int), pub voltage_kv: F64, pub wavelength_angstrom: F64, pub g_max: F64,
-  pub detector_x: science.vector.Vec3, pub detector_y: science.vector.Vec3, pub beam_dir: science.vector.Vec3,
+  pub detector_x: std.geometry.Vec3, pub detector_y: std.geometry.Vec3, pub beam_dir: std.geometry.Vec3,
   pub spots: Array[SaedSpot],
 }
 ```
@@ -4317,7 +4365,7 @@ pub fn electron_wavelength_angstrom(voltage_kv: F64) -> Result[F64, String]
 Mott–Bethe scattering amplitude for a neutral atom. s = sin(θ)/λ in Å⁻¹.
 
 ```shiki
-pub fn electron_form_factor(element: crystal.Element, s: F64) -> Result[F64, String]
+pub fn electron_form_factor(element: matlib.crystal.Element, s: F64) -> Result[F64, String]
 ```
 
 ### `reciprocal_vector_cart`
@@ -4325,19 +4373,19 @@ pub fn electron_form_factor(element: crystal.Element, s: F64) -> Result[F64, Str
 Reciprocal vector in Å⁻¹ without a 2π factor.
 
 ```shiki
-pub fn reciprocal_vector_cart(lat: crystal.Lattice, h: Int, k: Int, l: Int) -> Result[science.vector.Vec3, String]
+pub fn reciprocal_vector_cart(lat: matlib.crystal.Lattice, h: Int, k: Int, l: Int) -> Result[std.geometry.Vec3, String]
 ```
 
 ### `interdirectional_angle_deg`
 
 ```shiki
-pub fn interdirectional_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String]
+pub fn interdirectional_angle_deg(lat: matlib.crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String]
 ```
 
 ### `interplanar_angle_deg`
 
 ```shiki
-pub fn interplanar_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String]
+pub fn interplanar_angle_deg(lat: matlib.crystal.Lattice, a: (Int, Int, Int), b: (Int, Int, Int)) -> Result[F64, String]
 ```
 
 ### `simulate_saed`
@@ -4345,7 +4393,7 @@ pub fn interplanar_angle_deg(lat: crystal.Lattice, a: (Int, Int, Int), b: (Int, 
 Kinematic diffraction with isotropic Debye–Waller factors and a finite slab.
 
 ```shiki
-pub fn simulate_saed(s: crystal.Structure, zone: (Int, Int, Int), cfg: SaedConfig) -> Result[SaedPattern, String]
+pub fn simulate_saed(s: matlib.crystal.Structure, zone: (Int, Int, Int), cfg: SaedConfig) -> Result[SaedPattern, String]
 ```
 
 ### `stereographic_projection`
@@ -4353,7 +4401,7 @@ pub fn simulate_saed(s: crystal.Structure, zone: (Int, Int, Int), cfg: SaedConfi
 Project primitive upper-hemisphere poles onto the equatorial disk.
 
 ```shiki
-pub fn stereographic_projection(lat: crystal.Lattice, center: (Int, Int, Int), center_kind: PoleKind, pole_kind: PoleKind, max_index: Int, north_ref: Option[(Int, Int, Int)]) -> Result[Stereogram, String]
+pub fn stereographic_projection(lat: matlib.crystal.Lattice, center: (Int, Int, Int), center_kind: PoleKind, pole_kind: PoleKind, max_index: Int, north_ref: Option[(Int, Int, Int)]) -> Result[Stereogram, String]
 ```
 
 ### `wulff_net_curves`
@@ -4389,25 +4437,25 @@ pub struct StereogramPlotConfig { pub preset: plot.JournalPreset, pub show_wulff
 Spot positions on the detector plane. Relative intensities are in pattern.spots.
 
 ```shiki
-pub fn saed(pattern: tem.SaedPattern) -> Result[plot.Panel, String]
+pub fn saed(pattern: matlib.tem.SaedPattern) -> Result[plot.Panel, String]
 ```
 
 ### `stereogram`
 
 ```shiki
-pub fn stereogram(p: tem.Stereogram) -> Result[plot.Panel, String]
+pub fn stereogram(p: matlib.tem.Stereogram) -> Result[plot.Panel, String]
 ```
 
 ### `saed_figure`
 
 ```shiki
-pub fn saed_figure(pattern: tem.SaedPattern) -> Result[plot.FigurePanel, String]
+pub fn saed_figure(pattern: matlib.tem.SaedPattern) -> Result[plot.FigurePanel, String]
 ```
 
 ### `stereogram_figure`
 
 ```shiki
-pub fn stereogram_figure(p: tem.Stereogram) -> Result[plot.FigurePanel, String]
+pub fn stereogram_figure(p: matlib.tem.Stereogram) -> Result[plot.FigurePanel, String]
 ```
 
 ### `render_saed_svg`
@@ -4415,25 +4463,25 @@ pub fn stereogram_figure(p: tem.Stereogram) -> Result[plot.FigurePanel, String]
 Equal reciprocal lengths on both detector axes. Marker area scales with relative intensity above a visibility floor.
 
 ```shiki
-pub fn render_saed_svg(pattern: tem.SaedPattern, cfg: SaedPlotConfig) -> Result[String, String]
+pub fn render_saed_svg(pattern: matlib.tem.SaedPattern, cfg: SaedPlotConfig) -> Result[String, String]
 ```
 
 ### `render_stereogram_svg`
 
 ```shiki
-pub fn render_stereogram_svg(p: tem.Stereogram, cfg: StereogramPlotConfig) -> Result[String, String]
+pub fn render_stereogram_svg(p: matlib.tem.Stereogram, cfg: StereogramPlotConfig) -> Result[String, String]
 ```
 
 ### `diffraction_panel`
 
 ```shiki
-pub fn diffraction_panel(slot: plot.plate.Slot, title: String, pattern: tem.SaedPattern, limit: Int) -> Result[String, String]
+pub fn diffraction_panel(slot: plot.plate.Slot, title: String, pattern: matlib.tem.SaedPattern, limit: Int) -> Result[String, String]
 ```
 
 ### `pole_panel`
 
 ```shiki
-pub fn pole_panel(slot: plot.plate.Slot, title: String, projection: tem.Stereogram) -> Result[String, String]
+pub fn pole_panel(slot: plot.plate.Slot, title: String, projection: matlib.tem.Stereogram) -> Result[String, String]
 ```
 
 ## `matlib.tem.plot.SaedPlotConfig`
@@ -4465,7 +4513,7 @@ pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
 ```shiki
 pub struct Kissinger {
   pub activation_kj_mol: F64,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -4630,19 +4678,19 @@ pub fn length(self: Self) -> Int
 Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
-pub fn kissinger(result: thermal.Kissinger) -> Result[Array[plot.Panel], String]
+pub fn kissinger(result: matlib.thermal.Kissinger) -> Result[Array[plot.Panel], String]
 ```
 
 ### `dsc`
 
 ```shiki
-pub fn dsc(curve: thermal.DscCurve, peak: thermal.DscPeakResult) -> Result[plot.Panel, String]
+pub fn dsc(curve: matlib.thermal.DscCurve, peak: matlib.thermal.DscPeakResult) -> Result[plot.Panel, String]
 ```
 
 ### `tga`
 
 ```shiki
-pub fn tga(curve: thermal.TgaCurve, result: thermal.TgaAnalysis) -> Result[Array[plot.Panel], String]
+pub fn tga(curve: matlib.thermal.TgaCurve, result: matlib.thermal.TgaAnalysis) -> Result[Array[plot.Panel], String]
 ```
 
 ## `matlib.thermo`
@@ -4790,7 +4838,7 @@ pub fn grand_potential_ev(self: Self, ph: F64, e_she_v: F64, temp_k: F64) -> F64
 ```shiki
 pub struct PhaseEntry {
   pub name: String,
-  pub composition: composition.Composition,
+  pub composition: matlib.composition.Composition,
   pub energy_per_atom_ev: F64,
 }
 ```
@@ -4820,7 +4868,7 @@ pub struct HullStability {
 ```shiki
 pub struct GrandPotentialEntry {
   pub name: String,
-  pub composition: composition.Composition,
+  pub composition: matlib.composition.Composition,
   pub grand_potential_ev_per_non_open: F64,
   pub open_fraction_per_non_open: F64,
 }
@@ -4874,7 +4922,7 @@ Convex envelope along A_x Host. Specific capacity uses the mass of the
 most intercalated composition. Off-axis decomposition is not considered.
 
 ```shiki
-pub fn compute_voltage_profile(pd: PhaseDiagram, ion: String, host: composition.Composition, reference_ev: Option[F64], charge: Int) -> Result[VoltageProfile, String]
+pub fn compute_voltage_profile(pd: PhaseDiagram, ion: String, host: matlib.composition.Composition, reference_ev: Option[F64], charge: Int) -> Result[VoltageProfile, String]
 ```
 
 ## `matlib.thermo.phase.PhaseDiagram`
@@ -4948,13 +4996,13 @@ pub fn from_total_energy(name: String, formula: String, energy_ev: F64) -> Resul
 Sampled stability regions and water stability limits, on a SHE scale.
 
 ```shiki
-pub fn pourbaix(grid: thermo.PourbaixGrid) -> Result[plot.Panel, String]
+pub fn pourbaix(grid: matlib.thermo.PourbaixGrid) -> Result[plot.Panel, String]
 ```
 
 ### `binary_hull`
 
 ```shiki
-pub fn binary_hull(pd: thermo.PhaseDiagram) -> Result[plot.Panel, String]
+pub fn binary_hull(pd: matlib.thermo.PhaseDiagram) -> Result[plot.Panel, String]
 ```
 
 ### `species_markup_with_charge`
@@ -4974,7 +5022,7 @@ pub fn species_markup(name: String) -> String
 Stable phases joined along common lower-hull facets. Axes are atomic fractions.
 
 ```shiki
-pub fn render_ternary_phase_svg(pd: thermo.PhaseDiagram, preset: plot.JournalPreset) -> Result[String, String]
+pub fn render_ternary_phase_svg(pd: matlib.thermo.PhaseDiagram, preset: plot.JournalPreset) -> Result[String, String]
 ```
 
 ## `matlib.thermo.solution`
@@ -5331,37 +5379,37 @@ pub struct XafsPlotConfig { pub preset: plot.JournalPreset, pub show_real_part: 
 Plot the absorption derivative versus photon energy in eV.
 
 ```shiki
-pub fn derivative(edge: xafs.Edge) -> Result[plot.Panel, String]
+pub fn derivative(edge: matlib.xafs.Edge) -> Result[plot.Panel, String]
 ```
 
 ### `normalized`
 
 ```shiki
-pub fn normalized(s: xafs.NormalizedXafs) -> Result[plot.Panel, String]
+pub fn normalized(s: matlib.xafs.NormalizedXafs) -> Result[plot.Panel, String]
 ```
 
 ### `k_space`
 
 ```shiki
-pub fn k_space(f: xafs.ExafsFitResult) -> Result[plot.Panel, String]
+pub fn k_space(f: matlib.xafs.ExafsFitResult) -> Result[plot.Panel, String]
 ```
 
 ### `r_space`
 
 ```shiki
-pub fn r_space(f: xafs.ExafsFitResult) -> Result[plot.Panel, String]
+pub fn r_space(f: matlib.xafs.ExafsFitResult) -> Result[plot.Panel, String]
 ```
 
 ### `render_exafs_r_svg`
 
 ```shiki
-pub fn render_exafs_r_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
+pub fn render_exafs_r_svg(f: matlib.xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
 ```
 
 ### `render_exafs_k_svg`
 
 ```shiki
-pub fn render_exafs_k_svg(f: xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
+pub fn render_exafs_k_svg(f: matlib.xafs.ExafsFitResult, cfg: XafsPlotConfig) -> Result[String, String]
 ```
 
 ### `radial_panel`
@@ -5643,7 +5691,7 @@ pub fn parse_xps_xy(text: String, label: String) -> Result[Spectrum, String]
 ### `simulate_xps`
 
 ```shiki
-pub fn simulate_xps(energy: Array[F64], peaks: Array[profiles.PeakSpec], baseline: Option[Array[F64]], label: String) -> Result[Spectrum, String]
+pub fn simulate_xps(energy: Array[F64], peaks: Array[matlib.xps.profiles.PeakSpec], baseline: Option[Array[F64]], label: String) -> Result[Spectrum, String]
 ```
 
 ### `tougaard_cross_section`
@@ -5681,7 +5729,7 @@ pub fn calibrate_c1s(self: Self, measured_ev: F64, reference_ev: F64) -> Result[
 ### `kinetic_energy`
 
 ```shiki
-pub fn kinetic_energy(self: Self, source: orbitals.XpsSource, work_function_ev: F64) -> Result[Array[F64], String]
+pub fn kinetic_energy(self: Self, source: matlib.xps.orbitals.XpsSource, work_function_ev: F64) -> Result[Array[F64], String]
 ```
 
 ### `smooth_savgol`
@@ -5806,19 +5854,19 @@ pub struct PeakLayer { pub label: String, pub center: F64, pub area: F64, pub co
 Reverse the binding energy axis regardless of acquisition order.
 
 ```shiki
-pub fn spectrum(s: xps.Spectrum) -> Result[plot.Panel, String]
+pub fn spectrum(s: matlib.xps.Spectrum) -> Result[plot.Panel, String]
 ```
 
 ### `fit_panels`
 
 ```shiki
-pub fn fit_panels(result: xps.XpsFit, max_points: Int) -> Result[Array[plot.Panel], String]
+pub fn fit_panels(result: matlib.xps.XpsFit, max_points: Int) -> Result[Array[plot.Panel], String]
 ```
 
 ### `plot_fit`
 
 ```shiki
-pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String]
+pub fn plot_fit(s: matlib.xps.Spectrum, result: matlib.xps.XpsFit) -> Result[String, String]
 ```
 
 ### `paper`
@@ -5826,13 +5874,13 @@ pub fn plot_fit(s: xps.Spectrum, result: xps.XpsFit) -> Result[String, String]
 Render all measured points up to the std.plot series limit.
 
 ```shiki
-pub fn paper(result: xps.XpsFit, preset: plot.JournalPreset) -> Result[String, String]
+pub fn paper(result: matlib.xps.XpsFit, preset: plot.JournalPreset) -> Result[String, String]
 ```
 
 ### `plot_xps_svg`
 
 ```shiki
-pub fn plot_xps_svg(result: xps.XpsFit, cfg: XpsPlotConfig) -> Result[String, String]
+pub fn plot_xps_svg(result: matlib.xps.XpsFit, cfg: XpsPlotConfig) -> Result[String, String]
 ```
 
 ### `component_panel`
@@ -6035,7 +6083,7 @@ pub struct Radiation {
 pub struct WilliamsonHall {
   pub size_nm: F64,
   pub microstrain: F64,
-  pub fit: science.Line,
+  pub fit: matlib.regression.Line,
 }
 ```
 
@@ -6070,7 +6118,7 @@ pub struct BackgroundParams { pub coeffs: Array[F64] }
 ```shiki
 pub struct PhaseSpec {
   pub name: String,
-  pub peaks: Array[crystal.PatternPeak],
+  pub peaks: Array[matlib.crystal.PatternPeak],
   pub profile: ProfileParams,
   pub scale: F64,
 }
@@ -6090,7 +6138,7 @@ pub struct RietveldMetrics {
 pub struct RietveldResult {
   pub phases: Array[PhaseSpec], pub background: BackgroundParams, pub zero_shift: F64,
   pub two_theta: Array[F64], pub observed: Array[F64], pub calculated: Array[F64],
-  pub metrics: RietveldMetrics, pub fit: optimize.LeastSquaresResult,
+  pub metrics: RietveldMetrics, pub fit: std.numeric.LeastSquaresResult,
 }
 ```
 
@@ -6194,7 +6242,7 @@ pub struct DiffractionConfig {
 
 ```shiki
 pub struct Reflection {
-  pub index: crystal.Reflection, pub wavelength: F64, pub weight: F64,
+  pub index: matlib.crystal.Reflection, pub wavelength: F64, pub weight: F64,
   pub f_re: F64, pub f_im: F64, pub f_sq: F64,
   pub lp_factor: F64, pub pref_orient: F64, pub intensity: F64,
 }
@@ -6204,7 +6252,7 @@ pub struct Reflection {
 
 ```shiki
 pub struct LeBailReflection {
-  pub index: crystal.Reflection, pub extracted_intensity: F64, pub extracted_f_sq: F64,
+  pub index: matlib.crystal.Reflection, pub extracted_intensity: F64, pub extracted_f_sq: F64,
 }
 ```
 
@@ -6248,7 +6296,7 @@ pub struct RietveldOptions {
 
 ```shiki
 pub struct RefinedPhase {
-  pub structure: crystal.Structure, pub profile: ProfileParams, pub scale: F64, pub background: BackgroundParams, pub zero_shift: F64,
+  pub structure: matlib.crystal.Structure, pub profile: ProfileParams, pub scale: F64, pub background: BackgroundParams, pub zero_shift: F64,
 }
 ```
 
@@ -6394,13 +6442,13 @@ Weight and volume percentages, respectively. Density is proportional
 to cell mass divided by volume, with a common unit conversion factor.
 
 ```shiki
-pub fn hill_howard_quantification(structures: Array[crystal.Structure], scales: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
+pub fn hill_howard_quantification(structures: Array[matlib.crystal.Structure], scales: Array[F64]) -> Result[(Array[F64], Array[F64]), String]
 ```
 
 ### `scales_from_weight_fractions`
 
 ```shiki
-pub fn scales_from_weight_fractions(structures: Array[crystal.Structure], weights: Array[F64], total: F64) -> Result[Array[F64], String]
+pub fn scales_from_weight_fractions(structures: Array[matlib.crystal.Structure], weights: Array[F64], total: F64) -> Result[Array[F64], String]
 ```
 
 ### `rsm_from_scans`
@@ -6414,7 +6462,7 @@ pub fn rsm_from_scans(omega: Array[F64], two_theta: Array[F64], intensity: Array
 ### `rsm_q_from_lattice`
 
 ```shiki
-pub fn rsm_q_from_lattice(lat: crystal.Lattice, h: Int, k: Int, l: Int, normal: (Int, Int, Int)) -> Result[(F64, F64), String]
+pub fn rsm_q_from_lattice(lat: matlib.crystal.Lattice, h: Int, k: Int, l: Int, normal: (Int, Int, Int)) -> Result[(F64, F64), String]
 ```
 
 ### `simulate_epitaxial_rsm`
@@ -6444,7 +6492,7 @@ pub fn epitaxial_relaxation(film: RsmPeakAnalysis, sub: RsmPeakAnalysis, bulk_a:
 X-ray weighted pair distribution G(r) in Å⁻². Uses isotropic displacements and a tapered odd-extension sinc for finite Qmax.
 
 ```shiki
-pub fn simulate_pdf(s: crystal.Structure, config: PdfConfig) -> Result[PdfPattern, String]
+pub fn simulate_pdf(s: matlib.crystal.Structure, config: PdfConfig) -> Result[PdfPattern, String]
 ```
 
 ### `microstructure_from_profile`
@@ -6474,13 +6522,13 @@ Recompute spacings for a new cell and retain the same Miller indices.
 The powder intensity uses the average of the two Bijvoet mates.
 
 ```shiki
-pub fn evaluate_reflections(s: crystal.Structure, indices: Array[crystal.Reflection], cfg: DiffractionConfig) -> Result[Array[Reflection], String]
+pub fn evaluate_reflections(s: matlib.crystal.Structure, indices: Array[matlib.crystal.Reflection], cfg: DiffractionConfig) -> Result[Array[Reflection], String]
 ```
 
 ### `generate_reflections`
 
 ```shiki
-pub fn generate_reflections(s: crystal.Structure, cfg: DiffractionConfig) -> Result[Array[Reflection], String]
+pub fn generate_reflections(s: matlib.crystal.Structure, cfg: DiffractionConfig) -> Result[Array[Reflection], String]
 ```
 
 ### `refine_lebail`
@@ -6489,7 +6537,7 @@ Le Bail intensity extraction for a fixed lattice, zero point, background
 and peak profile. No site model or scattering coefficients are required.
 
 ```shiki
-pub fn refine_lebail(lattice: crystal.Lattice, group: crystal.SpaceGroup, x: Array[F64], observed: Array[F64], cfg: DiffractionConfig, profile: ProfileParams, bg: BackgroundParams, shift: F64, max_iterations: Int) -> Result[LeBailResult, String]
+pub fn refine_lebail(lattice: matlib.crystal.Lattice, group: matlib.crystal.SpaceGroup, x: Array[F64], observed: Array[F64], cfg: DiffractionConfig, profile: ProfileParams, bg: BackgroundParams, shift: F64, max_iterations: Int) -> Result[LeBailResult, String]
 ```
 
 ### `refine_structure`
@@ -6554,7 +6602,7 @@ pub fn new(name: String, x: F64, z: F64, height: F64, wx: F64, wz: F64, tilt: F6
 ### `from_crystal_lattice`
 
 ```shiki
-pub fn from_crystal_lattice(name: String, lat: crystal.Lattice, h: Int, k: Int, l: Int, height: F64, normal: (Int, Int, Int), wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String]
+pub fn from_crystal_lattice(name: String, lat: matlib.crystal.Lattice, h: Int, k: Int, l: Int, height: F64, normal: (Int, Int, Int), wx: F64, wz: F64, tilt: F64, eta: F64) -> Result[Self, String]
 ```
 
 ### `from_lattice`
@@ -6586,7 +6634,7 @@ pub fn new(two_theta_deg: F64, width: F64, instrument: F64) -> Self
 Cache structure factors while the lattice and atomic sites are fixed.
 
 ```shiki
-pub fn new(name: String, s: crystal.Structure, config: crystal.DiffractionOptions, profile: ProfileParams, scale: F64) -> Result[Self, String]
+pub fn new(name: String, s: matlib.crystal.Structure, config: matlib.crystal.DiffractionOptions, profile: ProfileParams, scale: F64) -> Result[Self, String]
 ```
 
 ### `from_reflections`
@@ -6732,7 +6780,7 @@ pub struct BraggRow {
 Plot the fitted data and signed residuals in the regression coordinates.
 
 ```shiki
-pub fn williamson_hall(result: xrd.WilliamsonHall) -> Result[Array[plot.Panel], String]
+pub fn williamson_hall(result: matlib.xrd.WilliamsonHall) -> Result[Array[plot.Panel], String]
 ```
 
 ### `pattern`
@@ -6740,13 +6788,13 @@ pub fn williamson_hall(result: xrd.WilliamsonHall) -> Result[Array[plot.Panel], 
 Draw standard powder reflections at their full scattering angles.
 
 ```shiki
-pub fn pattern(peaks: Array[crystal.PatternPeak]) -> Result[plot.Panel, String]
+pub fn pattern(peaks: Array[matlib.crystal.PatternPeak]) -> Result[plot.Panel, String]
 ```
 
 ### `rietveld`
 
 ```shiki
-pub fn rietveld(result: xrd.RietveldResult) -> Result[Array[plot.Panel], String]
+pub fn rietveld(result: matlib.xrd.RietveldResult) -> Result[Array[plot.Panel], String]
 ```
 
 ### `stack`
@@ -6760,7 +6808,7 @@ pub fn stack(x: Array[F64], curves: Array[Array[F64]], labels: Array[String], of
 Shared abscissa and measured-minus-fitted residuals, with the regression estimates in the frame.
 
 ```shiki
-pub fn williamson_hall_figure(result: xrd.WilliamsonHall) -> Result[plot.FigurePanel, String]
+pub fn williamson_hall_figure(result: matlib.xrd.WilliamsonHall) -> Result[plot.FigurePanel, String]
 ```
 
 ### `render_rsm_svg`
@@ -6768,25 +6816,25 @@ pub fn williamson_hall_figure(result: xrd.WilliamsonHall) -> Result[plot.FigureP
 qz increases upwards. Intensities below the specified floor share the lowest log color.
 
 ```shiki
-pub fn render_rsm_svg(m: xrd.RsmMap, cfg: RsmPlotConfig) -> Result[String, String]
+pub fn render_rsm_svg(m: matlib.xrd.RsmMap, cfg: RsmPlotConfig) -> Result[String, String]
 ```
 
 ### `render_pdf_svg`
 
 ```shiki
-pub fn render_pdf_svg(p: xrd.PdfPattern, cfg: PdfPlotConfig) -> Result[String, String]
+pub fn render_pdf_svg(p: matlib.xrd.PdfPattern, cfg: PdfPlotConfig) -> Result[String, String]
 ```
 
 ### `render_williamson_hall_svg`
 
 ```shiki
-pub fn render_williamson_hall_svg(result: xrd.WilliamsonHall, cfg: WilliamsonHallPlotConfig) -> Result[String, String]
+pub fn render_williamson_hall_svg(result: matlib.xrd.WilliamsonHall, cfg: WilliamsonHallPlotConfig) -> Result[String, String]
 ```
 
 ### `plot_rietveld_svg`
 
 ```shiki
-pub fn plot_rietveld_svg(result: xrd.RietveldResult, cfg: XrdPlotConfig) -> Result[String, String]
+pub fn plot_rietveld_svg(result: matlib.xrd.RietveldResult, cfg: XrdPlotConfig) -> Result[String, String]
 ```
 
 ### `plot_xrd_stack_svg`
@@ -6806,13 +6854,13 @@ pub fn rietveld_panel(slot: plot.plate.Slot, title: String, raw: plot.plate.Prof
 ### `pdf_panel`
 
 ```shiki
-pub fn pdf_panel(slot: plot.plate.Slot, title: String, pattern: xrd.PdfPattern, qmax: F64, distances: Array[(F64, String)]) -> Result[String, String]
+pub fn pdf_panel(slot: plot.plate.Slot, title: String, pattern: matlib.xrd.PdfPattern, qmax: F64, distances: Array[(F64, String)]) -> Result[String, String]
 ```
 
 ### `strain_panel`
 
 ```shiki
-pub fn strain_panel(slot: plot.plate.Slot, title: String, data: xrd.RsmMap, strain: xrd.EpitaxialStrainResult) -> Result[String, String]
+pub fn strain_panel(slot: plot.plate.Slot, title: String, data: matlib.xrd.RsmMap, strain: matlib.xrd.EpitaxialStrainResult) -> Result[String, String]
 ```
 
 ## `matlib.xrd.plot.PdfBondMarker`
@@ -6954,7 +7002,7 @@ pub struct ReflectivityFitResult {
   pub residuals: Array[F64],
   pub rms_log_residual: F64,
   pub variables: Array[Variable],
-  pub fit: optimize.LeastSquaresResult,
+  pub fit: std.numeric.LeastSquaresResult,
 }
 ```
 
@@ -7009,13 +7057,13 @@ pub fn lookup_xray_anomalous(symbol: String, wavelength: F64) -> (F64, F64)
 ### `neutron_sld_from_structure`
 
 ```shiki
-pub fn neutron_sld_from_structure(s: crystal.Structure) -> Result[F64, String]
+pub fn neutron_sld_from_structure(s: matlib.crystal.Structure) -> Result[F64, String]
 ```
 
 ### `xray_sld_from_structure`
 
 ```shiki
-pub fn xray_sld_from_structure(s: crystal.Structure, wavelength: F64) -> Result[Complex[F64], String]
+pub fn xray_sld_from_structure(s: matlib.crystal.Structure, wavelength: F64) -> Result[Complex[F64], String]
 ```
 
 ### `reflectivity_point`
@@ -7068,7 +7116,7 @@ pub fn from_optical_constants(name: String, thickness: F64, delta: F64, beta: F6
 ### `from_structure`
 
 ```shiki
-pub fn from_structure(name: String, thickness: F64, s: crystal.Structure, probe: ReflectivityProbe, sigma: F64) -> Result[Self, String]
+pub fn from_structure(name: String, thickness: F64, s: matlib.crystal.Structure, probe: ReflectivityProbe, sigma: F64) -> Result[Self, String]
 ```
 
 ## `matlib.xrr.ReflectivityProbe`
@@ -7102,13 +7150,13 @@ pub fn reflectivity(q: Array[F64], data: Array[F64]) -> Result[plot.Panel, Strin
 ### `profile`
 
 ```shiki
-pub fn profile(s: xrr.SldProfile) -> Result[plot.Panel, String]
+pub fn profile(s: matlib.xrr.SldProfile) -> Result[plot.Panel, String]
 ```
 
 ### `render_xrr_svg`
 
 ```shiki
-pub fn render_xrr_svg(f: xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Result[String, String]
+pub fn render_xrr_svg(f: matlib.xrr.ReflectivityFitResult, cfg: XrrPlotConfig) -> Result[String, String]
 ```
 
 ### `reflectivity_panel`
@@ -7167,14 +7215,14 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib.composition` ← `elements` · `ElementProperty`, `lookup_element_property`, `lookup_element_property_by_z`, `shannon_ionic_radius`
 - `matlib.crystal` ← `crystal.reduction` · `niggli_reduce`, `find_lattice_point_group`
 - `matlib.crystal` ← `elements` · `Element`
-- `matlib.crystal` ← `science.vector` · `Vec3`
 - `matlib.crystal` ← `spectroscopy` · `Lattice`, `CrystalSystem`
-- `matlib.optics` ← `science.units` · `ev_to_wavelength_nm`
+- `matlib.crystal` ← `std.geometry` · `Vec3`
 - `matlib.thermo` ← `thermo.aqueous` · `EllinghamLine`, `ellingham_crossover_temp_k`, `water_her_potential_v`, `water_oer_potential_v`, `PourbaixSpecies`, `PourbaixGrid`, `dominant_pourbaix_species`, `compute_pourbaix_diagram`
 - `matlib.thermo` ← `thermo.phase` · `VoltageStep`, `VoltageProfile`, `compute_voltage_profile`, `PhaseEntry`, `PhaseDiagram`, `DecompositionProduct`, `HullStability`, `GrandPotentialEntry`, `GrandPotentialResult`
 - `matlib.thermo` ← `thermo.solution` · `RedlichKisterModel`, `MiscibilityGap`, `regular_solution_critical_temp_k`, `ideal_mixing_gibbs_j_mol`
 - `matlib.xps` ← `xps.orbitals` · `XpsSource`, `OrbitalRef`, `lookup_orbital`, `lookup_orbital_rsf`, `QuantificationInput`, `QuantificationResult`, `quantify_atomic_percent`
 - `matlib.xps` ← `xps.profiles` · `Lineshape`, `PeakSpec`, `add_spin_orbit_doublet`, `eval_lineshape`, `gaussian`, `lorentzian`, `gl_profile`, `sgl_profile`, `asymmetric_gl_profile`, `faddeeva`, `erf`, `erfc`, `erfcx`, `doniach_sunjic_raw`, `doniach_sunjic_voigt`, `voigt_profile`, `voigt_fwhm`
-- `matlib.xps.profiles` ← `science.special` · `erf`, `erfc`, `erfcx`
+- `matlib.xps.profiles` ← `std.math` · `erf`, `erfc`
+- `matlib.xps.profiles` ← `std.special` · `erfcx`
 - `matlib.xrd` ← `crystal` · `FormFactorCoeffs`, `lookup_form_factor`, `structure_factor`, `reflections`, `DiffractionOptions`, `PatternPeak`
 - `matlib.xrr` ← `xrr.scattering` · `lookup_neutron_scattering_length_fm`

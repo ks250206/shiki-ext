@@ -1,0 +1,26 @@
+import std.math
+
+// Internal units: eV, Å, fs, amu and K. These are not a coherent set, so a
+// force divided by a mass needs ACCELERATION. Exact SI values except the
+// atomic mass constant (CODATA 2018, 1.66053906660e-27 kg).
+
+/// Boltzmann constant in eV/K.
+pub const BOLTZMANN: F64 = 8.617333262145179e-5
+/// (eV/Å)/amu expressed in Å/fs².
+pub const ACCELERATION: F64 = 0.0096485332156653278
+/// 1 eV/Å³ in GPa.
+pub const PRESSURE_GPA: F64 = 160.2176634
+
+/// Convert a pressure or stress from eV/Å³ to GPa.
+pub fn to_gpa(value: F64) -> F64 { value * PRESSURE_GPA }
+/// Convert a pressure or stress from GPa to eV/Å³.
+pub fn from_gpa(value: F64) -> F64 { value / PRESSURE_GPA }
+
+/// Kinetic energy in eV of flat Cartesian velocities in Å/fs, masses in amu.
+pub fn kinetic_energy(masses: Array[F64], velocities: Array[F64]) -> Result[F64, String] {
+  if velocities.len() != 3 * masses.len() {
+    return Err("expected three velocity components per atom")
+  }
+  let terms = (0..<velocities.len()).map(fn(k: Int) { masses[k / 3] * velocities[k] * velocities[k] }).collect()
+  Ok(0.5 * math.compensated_sum(terms)? / ACCELERATION)
+}

@@ -1,10 +1,10 @@
-import science.spatial
+import std.geometry
+import std.math
 import composition
 import elements
 import std.optimize
 import std.linalg
 import std.constants
-import science
 
 pub struct PhaseEntry {
   pub name: String,
@@ -57,7 +57,7 @@ pub struct PhaseDiagram {
 }
 fn fractions(c: composition.Composition, elements: Array[String]) -> Result[Array[F64], String] {
   let x = elements.iter().map(fn(e: String) { c.atomic_fraction(e) }).collect()
-  if (science.compensated_sum(x)? - 1.0).abs() > 1.0e-10 {
+  if (math.compensated_sum(x)? - 1.0).abs() > 1.0e-10 {
     return Err("phase contains an element outside this system")
   }
   Ok(x)
@@ -115,7 +115,7 @@ impl PhaseDiagram {
     self.stable_indices.iter().map(fn(i: Int) { self.entries[i] }).collect()
   }
   pub fn formation_energy(self: Self, entry: PhaseEntry) -> Result[F64, String] {
-    Ok(entry.energy_per_atom_ev - science.dot(fractions(entry.composition, self.elements)?, self.element_refs)?)
+    Ok(entry.energy_per_atom_ev - math.compensated_dot(fractions(entry.composition, self.elements)?, self.element_refs)?)
   }
   pub fn evaluate(self: Self, entry: PhaseEntry, tol: F64, allow_negative: Bool) -> Result[HullStability, String] {
     if !tol.is_finite() || tol < 0.0 {
@@ -189,7 +189,7 @@ impl PhaseDiagram {
       if let Ok(mu) = linalg.solve(linalg.from_rows(rows)?, rhs) {
         let mut valid = true
         for i in self.stable_indices {
-          if science.dot(mu, fractions(self.entries[i].composition, self.elements)?)? > self.energies[i] + 1.0e-8 { valid = false }
+          if math.compensated_dot(mu, fractions(self.entries[i].composition, self.elements)?)? > self.energies[i] + 1.0e-8 { valid = false }
         }
         if valid {
           let mut pairs: Array[(String, F64)] = []
@@ -251,7 +251,7 @@ pub fn compute_voltage_profile(pd: PhaseDiagram, ion: String, host: composition.
       names = names.push(entry.name)
     }
   }
-  let hull = spatial.lower_hull(x, energy)?
+  let hull = geometry.lower_hull(x, energy)?
   if hull.len() < 2 {
     return Err("need two distinct intercalation levels")
   }

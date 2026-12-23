@@ -1,7 +1,8 @@
+import std.integrate
+import std.special
 import std.math
-import science.special
-import science.integrate
-pub import science.special.{erf, erfc, erfcx}
+pub import std.math.{erf, erfc}
+pub import std.special.{erfcx}
 
 pub fn faddeeva(x: F64, y: F64) -> Complex[F64] { special.wofz(Complex(x, y)) }
 fn sigma(fwhm: F64) -> F64 { fwhm / (2.0 * (2.0 * math.ln2()).sqrt()) }

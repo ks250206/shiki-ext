@@ -1,4 +1,4 @@
-import science.signal as sig
+import std.signal as sig
 import std.math
 import std.stats
 import std.image

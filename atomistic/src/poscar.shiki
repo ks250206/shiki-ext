@@ -1,0 +1,173 @@
+import std.geometry.{Vec3}
+import cell.{UnitCell}
+import system.{AtomicSystem}
+
+/// VASP structure. `free` marks movable components along the three cell
+/// vectors, as in selective dynamics. Velocities are Cartesian in Å/fs.
+pub struct Poscar {
+  pub comment: String,
+  pub system: AtomicSystem,
+  pub free: Option[Array[Bool]],
+  pub velocities: Option[Array[F64]],
+}
+
+fn numbers(line: String, count: Int) -> Result[Array[F64], String] {
+  let f = line.split_whitespace()
+  if f.len() < count {
+    return Err("expected " + count.to_string() + " numbers in POSCAR")
+  }
+  let mut out: Array[F64] = []
+  for i in 0..<count {
+    let v = f[i].to_f64().ok_or("invalid POSCAR number " + f[i])?
+    if !v.is_finite() {
+      return Err("non-finite POSCAR number")
+    }
+    out = out.push(v)
+  }
+  Ok(out)
+}
+fn is_cartesian(mode: String) -> Bool {
+  let m = mode.trim().to_lower()
+  m.starts_with("c") || m.starts_with("k")
+}
+
+/// Read a VASP 5 POSCAR or CONTCAR without changing the cell orientation or
+/// wrapping atoms. Predictor-corrector data after the velocities is ignored.
+pub fn read(text: String) -> Result[Poscar, String] {
+  let lines = text.lines()
+  if lines.len() < 8 {
+    return Err("incomplete POSCAR")
+  }
+  let count = lines[1].split_whitespace().len()
+  if count != 1 && count != 3 {
+    return Err("expected one or three POSCAR scale factors")
+  }
+  let factor = numbers(lines[1], count)?
+  let raw = numbers(lines[2], 3)?.concat(numbers(lines[3], 3)?).concat(numbers(lines[4], 3)?)
+  let scale = if count == 3 {
+    if factor.iter().any(fn(v: F64) { v <= 0.0 }) {
+      return Err("POSCAR scale factors must be positive")
+    }
+    factor
+  } else if factor[0] > 0.0 {
+    [factor[0], factor[0], factor[0]]
+  } else if factor[0] < 0.0 {
+    // A negative factor is the cell volume.
+    let k = (-factor[0] / UnitCell.from_array(raw)?.volume()).pow(1.0 / 3.0)
+    [k, k, k]
+  } else {
+    return Err("zero POSCAR scale factor")
+  }
+  let box = UnitCell.from_array((0..<9).map(fn(k: Int) { raw[k] * scale[k % 3] }).collect())?
+  let names = lines[5].split_whitespace()
+  let counts = lines[6].split_whitespace()
+  if names.is_empty() || names[0].to_int().is_some() {
+    return Err("POSCAR lacks the line of element symbols (VASP 5 format)")
+  }
+  if names.len() != counts.len() {
+    return Err("expected one POSCAR atom count per element")
+  }
+  let mut symbols: Array[String] = []
+  for k in 0..<names.len() {
+    let n = counts[k].to_int().ok_or("invalid POSCAR atom count")?
+    if n < 0 || n > lines.len() {
+      return Err("invalid POSCAR atom count")
+    }
+    // Potential labels such as Li_sv or O/hash name the element first.
+    let symbol = names[k].split("_")[0].split("/")[0]
+    for _ in 0..<n { symbols = symbols.push(symbol) }
+  }
+  let n = symbols.len()
+  let mut row = 7
+  let selective = lines[row].trim().to_lower().starts_with("s")
+  if selective { row += 1 }
+  if lines.len() < row + 1 + n {
+    return Err("missing POSCAR positions")
+  }
+  let mode = lines[row].trim().to_lower()
+  if !is_cartesian(mode) && !mode.starts_with("d") {
+    return Err("unknown POSCAR coordinate mode")
+  }
+  let mut positions: Array[Vec3] = []
+  let mut free: Array[Bool] = []
+  for i in 0..<n {
+    let line = lines[row + 1 + i]
+    let v = numbers(line, 3)?
+    positions = positions.push(if is_cartesian(mode) { Vec3.new(v[0] * scale[0], v[1] * scale[1], v[2] * scale[2]) } else { box.to_cartesian(Vec3.new(v[0], v[1], v[2])) })
+    if selective {
+      let f = line.split_whitespace()
+      if f.len() < 6 {
+        return Err("missing selective dynamics flags")
+      }
+      for k in 3..<6 {
+        match f[k].replace(".", "").to_lower().substring(0, 1) {
+          Some("t") => { free = free.push(true) },
+          Some("f") => { free = free.push(false) },
+          _ => return Err("invalid selective dynamics flag " + f[k]),
+        }
+      }
+    }
+  }
+  row += 1 + n
+  let mut velocities: Option[Array[F64]] = None
+  // A velocity block follows a blank or mode line.
+  let given = lines.iter().skip(row).take(2).collect()
+  if given.iter().any(fn(line: String) { !line.trim().is_empty() }) {
+    let head = given[0].trim()
+    if !head.is_empty() && !is_cartesian(head) {
+      return Err("only Cartesian velocities can follow the POSCAR positions")
+    }
+    if lines.len() < row + 1 + n {
+      return Err("missing POSCAR velocities")
+    }
+    let mut v: Array[F64] = []
+    for i in 0..<n { v = v.concat(numbers(lines[row + 1 + i], 3)?) }
+    velocities = Some(v)
+  }
+  Ok(Poscar { comment: lines[0].trim(), system: AtomicSystem.periodic(symbols, positions, box)?, free: if selective { Some(free) } else { None }, velocities: velocities })
+}
+
+/// Write Cartesian coordinates in atom order. An element that appears in
+/// separate runs is listed once per run. IDs and masses are not stored.
+pub fn write(p: Poscar) -> Result[String, String] {
+  let s = p.system
+  let n = s.len()
+  let box = s.cell.ok_or("POSCAR needs a cell")?
+  if s.pbc != (true, true, true) {
+    return Err("POSCAR is periodic along all three axes")
+  }
+  if n == 0 || p.comment.contains("\n") || p.comment.contains("\r") {
+    return Err("POSCAR needs atoms and a one-line comment")
+  }
+  if p.free.is_some_and(fn(f: Array[Bool]) { f.len() != 3 * n }) || p.velocities.is_some_and(fn(v: Array[F64]) { v.len() != 3 * n || v.iter().any(fn(x: F64) { !x.is_finite() }) }) {
+    return Err("expected three flags and finite velocities per atom")
+  }
+  let symbols = s.symbols()?
+  let mut names: Array[String] = []
+  let mut counts: Array[Int] = []
+  for i in 0..<n {
+    if i > 0 && symbols[i] == symbols[i - 1] {
+      counts[counts.len() - 1] += 1
+    } else {
+      names = names.push(symbols[i])
+      counts = counts.push(1)
+    }
+  }
+  let triple = fn(v: Array[F64], i: Int) { v[3 * i].to_string() + " " + v[3 * i + 1].to_string() + " " + v[3 * i + 2].to_string() }
+  let v = box.to_array()
+  let mut lines = [p.comment, "1.0", triple(v, 0), triple(v, 1), triple(v, 2), names.join(" "), counts.iter().map(fn(c: Int) { c.to_string() }).collect().join(" ")]
+  if p.free.is_some() { lines = lines.push("Selective dynamics") }
+  lines = lines.push("Cartesian")
+  for i in 0..<n {
+    let flags = match p.free {
+      Some(f) => (0..<3).map(fn(k: Int) { if f[3 * i + k] { " T" } else { " F" } }).collect().join(""),
+      None => "",
+    }
+    lines = lines.push(triple(s.coords, i) + flags)
+  }
+  if let Some(u) = p.velocities {
+    lines = lines.push("Cartesian")
+    for i in 0..<n { lines = lines.push(triple(u, i)) }
+  }
+  Ok(lines.join("\n") + "\n")
+}

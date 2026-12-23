@@ -1,0 +1,102 @@
+import std.geometry.{Mat3}
+import matlib.mechanics.{ElasticTensor}
+import system.{AtomicSystem}
+import calculator
+import calculator.{Calculator, CalculationError, Evaluation}
+import relax
+import relax.{Interrupted, Options}
+import units
+
+/// Elastic constants at zero temperature.
+pub struct Constants {
+  // In GPa, for the axes of the structure. Under a hydrostatic pressure P
+  // these are the stress-strain coefficients: C11 - P, C12 + P and C44 - P in
+  // terms of the energy derivatives C of a cubic crystal. They decide the
+  // stability, and give the bulk modulus -V dP/dV.
+  pub tensor: ElasticTensor,
+  // Stress of the unstrained structure in eV/Å³, positive in tension.
+  pub stress: Mat3,
+  // Largest difference in GPa between two components that symmetry makes
+  // equal, before averaging. If it is not small, the stress of the unstrained
+  // structure is not hydrostatic, the forces were not converged, the strain is
+  // too large or the k points break the symmetry.
+  pub asymmetry: F64,
+}
+
+// Voigt components 11, 22, 33, 23, 13, 12 of the symmetric part.
+fn voigt(m: Mat3) -> Array[F64] { [m.a.x, m.b.y, m.c.z, 0.5 * (m.b.z + m.c.y), 0.5 * (m.a.z + m.c.x), 0.5 * (m.a.y + m.b.x)] }
+
+fn deformation(component: Int, e: F64) -> Mat3 {
+  let on = fn(k: Int, size: F64) { if component == k { size } else { 0.0 } }
+  // Voigt shear strains are twice the tensor components.
+  let (yz, xz, xy) = (on(3, 0.5 * e), on(4, 0.5 * e), on(5, 0.5 * e))
+  Mat3.new(1.0 + on(0, e), xy, xz, xy, 1.0 + on(1, e), yz, xz, yz, 1.0 + on(2, e))
+}
+
+/// The structures to evaluate for `fit`: strains +amount and -amount for each
+/// of the Voigt components 11, 22, 33, 23, 13 and 12. Give the relaxed
+/// structure. For relaxed constants, relax the atoms of each result in its
+/// fixed cell before taking the stress.
+pub fn strained(s: AtomicSystem, amount: F64) -> Result[Array[AtomicSystem], String] {
+  if s.cell.is_none() || s.pbc != (true, true, true) {
+    return Err("expected three periodic axes")
+  }
+  if !(amount > 0.0 && amount <= 0.05) {
+    return Err("expected a strain above 0 and up to 0.05")
+  }
+  let mut out: Array[AtomicSystem] = []
+  for k in 0..<6 {
+    out = out.push(s.deform(deformation(k, amount))?)
+    out = out.push(s.deform(deformation(k, -amount))?)
+  }
+  Ok(out)
+}
+
+/// Elastic constants from the stresses of the structures of `strained`, in
+/// the same order, by central differences.
+pub fn fit(amount: F64, evaluations: Array[Evaluation]) -> Result[Constants, String] {
+  if !(amount > 0.0 && amount <= 0.05) || evaluations.len() != 12 {
+    return Err("expected the strain given to strained and its twelve evaluations")
+  }
+  let mut stresses: Array[Array[F64]] = []
+  for e in evaluations {
+    let stress = e.stress.ok_or("missing stress")?
+    if !stress.frobenius_norm().is_finite() || !stress.approx_eq(stress.transpose(), 0.0, 1.0e-6) {
+      return Err("expected finite symmetric stresses")
+    }
+    stresses = stresses.push(voigt(stress))
+  }
+  let scale = units.to_gpa(0.5 / amount)
+  let columns = (0..<6).map(fn(k: Int) { (0..<6).map(fn(i: Int) { scale * (stresses[2 * k][i] - stresses[2 * k + 1][i]) }).collect() }).collect()
+  // The strains cancel in the mean, up to second order.
+  let m = (0..<6).map(fn(i: Int) { stresses.iter().fold(0.0, fn(sum: F64, v: Array[F64]) { sum + v[i] }) / 12.0 }).collect()
+  let mut asymmetry = 0.0
+  for i in 0..<6 {
+    for j in 0..<i { asymmetry = asymmetry.max((columns[j][i] - columns[i][j]).abs()) }
+  }
+  let rows = (0..<6).map(fn(i: Int) { (0..<6).map(fn(j: Int) { 0.5 * (columns[j][i] + columns[i][j]) }).collect() }).collect()
+  Ok(Constants { tensor: ElasticTensor.from_matrix(rows)?, stress: Mat3.new(m[0], m[5], m[4], m[5], m[1], m[3], m[4], m[3], m[2]), asymmetry: asymmetry })
+}
+
+/// Elastic constants of a relaxed structure with a calculator that gives
+/// stresses. With `relaxation`, an optimizer and its largest number of steps,
+/// the atoms relax in each strained cell; without it they follow the strain,
+/// which is exact if every atom is a center of inversion. `fmax` needs to
+/// be much smaller than the forces that the strain causes.
+pub fn compute(c: dyn Calculator, s: AtomicSystem, amount: F64, relaxation: Option[(Options, Int)]) -> Result[Constants, CalculationError] {
+  let mut out: Array[Evaluation] = []
+  for t in strained(s, amount).map_err(fn(message: String) { calculator.Unsupported(message) })? {
+    let settled = match relaxation {
+      None => t,
+      Some((o, steps)) => {
+        let r = relax.minimize(c, relax.start(t), o, steps).map_err(fn(i: Interrupted) { i.error })?
+        if !r.converged {
+          return Err(calculator.NotConverged("the atoms of a strained structure still feel " + r.fmax.to_string() + " eV/Å"))
+        }
+        r.system
+      },
+    }
+    out = out.push(calculator.checked(settled, c.evaluate(settled, true)?, true)?)
+  }
+  fit(amount, out).map_err(fn(message: String) { calculator.InvalidResult(message) })
+}
