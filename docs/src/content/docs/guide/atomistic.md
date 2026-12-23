@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
+description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式と弾性定数、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -85,6 +85,61 @@ Some("126.02 Å³")
 - 収束の条件に、残りの応力の最大成分 `smax`（eV/Å³）が加わります。既定の 0.0001 は 0.016 GPa です。
 - `r.state.enthalpy(r.evaluation)` でエンタルピーを得ます。
 - 固定した原子は、セルの変形に合わせて動きます（分率座標を保ちます）。
+
+## 状態方程式と弾性定数
+
+`eos` はエネルギー・体積の点に、3 次の Birch–Murnaghan か Vinet の状態方程式を当てはめます。`elastic` は、小さなひずみに対する応力から弾性定数を求めます。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import atomistic.elastic
+import atomistic.eos
+import atomistic.units
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let why = fn(e: CalculationError) { e.message() }
+
+  let fractions = [0.86, 0.90, 0.94, 0.98, 1.02, 1.06, 1.10]
+  let mut volumes: Array[F64] = []
+  let mut energies: Array[F64] = []
+  for s in eos.scaled(fcc, fractions)? {
+    volumes = volumes.push(s.cell.unwrap().volume())
+    energies = energies.push(model.evaluate(s, false).map_err(why)?.energy)
+  }
+  let curve = eos.fit(eos.Vinet, volumes, energies)?.equation
+  let v = curve.volume_at(units.from_gpa(1.0))?
+  let show = fn(x: F64) { x.to_fixed(2).unwrap_or("?") }
+  println("V(0), V(1 GPa) = " + show(curve.volume) + ", " + show(v) + " Å³")
+  println("B(0), B(1 GPa) = " + show(units.to_gpa(curve.bulk)) + ", " + show(units.to_gpa(curve.bulk_at(v))) + " GPa")
+
+  let compressed = eos.scaled(fcc, [v / fcc.cell.unwrap().volume()])?[0]
+  let c = elastic.compute(model, compressed, 0.002, None).map_err(why)?
+  let moduli = c.tensor.polycrystalline_moduli()?
+  println("B, G (1 GPa) = " + show(moduli.bulk_hill_gpa) + ", " + show(moduli.shear_hill_gpa) + " GPa")
+  Ok(())
+}
+```
+
+```text title="実行結果"
+V(0), V(1 GPa) = 153.08, 125.94 Å³
+B(0), B(1 GPa) = 2.34, 9.03 GPa
+B, G (1 GPa) = 9.23, 3.86 GPa
+```
+
+- `eos.scaled` は、分率座標を保って体積を変えた構造を返します。対称性で原子とセルの形が決まらない結晶では、それぞれを `relax.ConstantVolume` で緩和してからエネルギーを取ります。
+- `eos.fit` には 5 つ以上の体積が必要です。最もエネルギーの低い体積が点の範囲にないときは、外挿せずにエラーにします。`Fit.range` の外の体積に当たる圧力の値は外挿です。
+- 例の 1 GPa で 2 つの B が約 2% 違うのは、状態方程式が広い体積範囲への近似だからです。`elastic` の値は、その体積での応力の微分です。
+- `enthalpy_at` を原子数で割って相の間で比べると、静的な転移圧力を見積もれます。熱振動と零点振動は含みません。
+- `elastic.compute` には、あらかじめ緩和した構造を渡します。最後の引数に `Some((options, steps))` を渡すと、ひずんだセルの中で原子を緩和します。すべての原子が反転中心にある結晶では、`None` でも正確です。
+- 結果の `tensor` は `matlib.mechanics.ElasticTensor` で、多結晶の平均、方向ごとのヤング率、Debye 温度の計算に使えます。静水圧 P のもとでは応力・ひずみ係数を返します。立方晶では、エネルギーの 2 階微分 C に対して C11 − P、C12 + P、C44 − P で、力学的な安定性の判定に使う値です。
+- `asymmetry` は、等しいはずの成分の差の最大値です。大きい場合は、力の収束、ひずみの大きさ、k 点の網を見直します。
+
+`pw.x` のような外部の計算では、`eos.scaled` や `elastic.strained` の構造を `qe.write_input` で書き、実行後に `qe.read_output` で読んだ結果を `eos.fit` や `elastic.fit` に渡します。ダイヤモンド構造の Si（PBE、36 Ry）では、この方法で格子定数 5.469 Å、体積弾性率 88.4 GPa、C11 = 152.7、C12 = 56.2、C44 = 74.9 GPa になりました。内部の原子を緩和しない C44 は 99.7 GPa です。
 
 ## 分子動力学
 

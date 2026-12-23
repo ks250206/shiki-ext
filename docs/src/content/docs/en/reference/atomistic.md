@@ -369,6 +369,171 @@ Multiply each cell vector by a 3x3 matrix, for example 1 + strain.
 pub fn deform(self: Self, m: Mat3) -> Result[Self, String]
 ```
 
+## `atomistic.elastic`
+
+### `Constants`
+
+Elastic constants at zero temperature.
+
+```shiki
+pub struct Constants {
+  // In GPa, for the axes of the structure. Under a hydrostatic pressure P
+  // these are the stress-strain coefficients: C11 - P, C12 + P and C44 - P in
+  // terms of the energy derivatives C of a cubic crystal. They decide the
+  // stability, and give the bulk modulus -V dP/dV.
+  pub tensor: ElasticTensor,
+  // Stress of the unstrained structure in eV/Å³, positive in tension.
+  pub stress: Mat3,
+  // Largest difference in GPa between two components that symmetry makes
+  // equal, before averaging. If it is not small, the stress of the unstrained
+  // structure is not hydrostatic, the forces were not converged, the strain is
+  // too large or the k points break the symmetry.
+  pub asymmetry: F64,
+}
+```
+
+### `strained`
+
+The structures to evaluate for `fit`: strains +amount and -amount for each
+of the Voigt components 11, 22, 33, 23, 13 and 12. Give the relaxed
+structure. For relaxed constants, relax the atoms of each result in its
+fixed cell before taking the stress.
+
+```shiki
+pub fn strained(s: AtomicSystem, amount: F64) -> Result[Array[AtomicSystem], String]
+```
+
+### `fit`
+
+Elastic constants from the stresses of the structures of `strained`, in
+the same order, by central differences.
+
+```shiki
+pub fn fit(amount: F64, evaluations: Array[Evaluation]) -> Result[Constants, String]
+```
+
+### `compute`
+
+Elastic constants of a relaxed structure with a calculator that gives
+stresses. With `relaxation`, an optimizer and its largest number of steps,
+the atoms relax in each strained cell; without it they follow the strain,
+which is exact if every atom is a center of inversion. `fmax` needs to
+be much smaller than the forces that the strain causes.
+
+```shiki
+pub fn compute(c: dyn Calculator, s: AtomicSystem, amount: F64, relaxation: Option[(Options, Int)]) -> Result[Constants, CalculationError]
+```
+
+## `atomistic.eos`
+
+### `Form`
+
+Energy of a static crystal as a function of volume.
+
+```shiki
+pub enum Form {
+  // Third order in the Eulerian strain (Birch, Phys. Rev. 71, 809, 1947).
+  BirchMurnaghan,
+  // Better at strong compression (Vinet et al., J. Phys. Condens. Matter 1,
+  // 1941, 1989).
+  Vinet,
+}
+```
+
+### `Equation`
+
+Energies in eV, volumes in Å³ and pressures in eV/Å³, for as many atoms as
+the energies that were fitted. No thermal or zero-point motion.
+
+```shiki
+pub struct Equation {
+  pub form: Form,
+  // At zero pressure: energy, volume, bulk modulus and its pressure derivative.
+  pub energy: F64,
+  pub volume: F64,
+  pub bulk: F64,
+  pub derivative: F64,
+  invariant energy.is_finite() && volume > 0.0 && volume.is_finite() && bulk > 0.0 && bulk.is_finite() && derivative > 1.0 && derivative.is_finite()
+}
+```
+
+### `Fit`
+
+```shiki
+pub struct Fit {
+  pub equation: Equation,
+  // Given minus fitted energies in eV.
+  pub residuals: Array[F64],
+  pub rms: F64,
+  // Smallest and largest fitted volume. Pressures beyond them extrapolate.
+  pub range: (F64, F64),
+}
+```
+
+### `scaled`
+
+The same crystal at each volume, given as fractions of the present one.
+The shape of the cell and the fractional coordinates stay. Unless symmetry
+fixes them, relax each structure with `relax.ConstantVolume`.
+
+```shiki
+pub fn scaled(s: AtomicSystem, fractions: Array[F64]) -> Result[Array[AtomicSystem], String]
+```
+
+### `fit`
+
+Fit total energies in eV to volumes in Å³. At least five volumes around
+the minimum are needed, for four parameters. The minimum must lie between
+them; this function does not extrapolate to find it. All energies need the
+same settings, for example the same cutoff and k point density.
+
+```shiki
+pub fn fit(form: Form, volumes: Array[F64], energies: Array[F64]) -> Result[Fit, String]
+```
+
+## `atomistic.eos.Equation`
+
+### `energy_at`
+
+```shiki
+pub fn energy_at(self: Self, volume: F64) -> F64
+```
+
+### `pressure_at`
+
+Minus the volume derivative of the energy.
+
+```shiki
+pub fn pressure_at(self: Self, volume: F64) -> F64
+```
+
+### `bulk_at`
+
+Bulk modulus -V dP/dV at a volume.
+
+```shiki
+pub fn bulk_at(self: Self, volume: F64) -> F64
+```
+
+### `volume_at`
+
+The volume at a pressure, on the branch that contains zero pressure.
+Fails under more tension than the equation can hold, or where it turns
+over at strong compression.
+
+```shiki
+pub fn volume_at(self: Self, pressure: F64) -> Result[F64, String]
+```
+
+### `enthalpy_at`
+
+Enthalpy E + PV at a pressure, the lowest for the stable phase. Compare
+phases per atom.
+
+```shiki
+pub fn enthalpy_at(self: Self, pressure: F64) -> Result[F64, String]
+```
+
 ## `atomistic.extxyz`
 
 ### `Column`

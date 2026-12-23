@@ -1,6 +1,6 @@
 ---
 title: Relax and move explicit atoms
-description: Build atomic systems, compute energies and forces, relax structures and cells, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
+description: Build atomic systems, compute energies and forces, relax structures and cells, fit equations of state and elastic constants, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -85,6 +85,61 @@ Some("126.02 Å³")
 - Convergence also requires that no component of the remaining stress exceeds `smax` (eV/Å³). The default of 0.0001 is 0.016 GPa.
 - `r.state.enthalpy(r.evaluation)` returns the enthalpy.
 - Fixed atoms follow the strain of the cell and keep their fractional coordinates.
+
+## Equation of state and elastic constants
+
+`eos` fits a third-order Birch–Murnaghan or a Vinet equation of state to energies at several volumes. `elastic` obtains elastic constants from the stresses of small strains.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import atomistic.elastic
+import atomistic.eos
+import atomistic.units
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let why = fn(e: CalculationError) { e.message() }
+
+  let fractions = [0.86, 0.90, 0.94, 0.98, 1.02, 1.06, 1.10]
+  let mut volumes: Array[F64] = []
+  let mut energies: Array[F64] = []
+  for s in eos.scaled(fcc, fractions)? {
+    volumes = volumes.push(s.cell.unwrap().volume())
+    energies = energies.push(model.evaluate(s, false).map_err(why)?.energy)
+  }
+  let curve = eos.fit(eos.Vinet, volumes, energies)?.equation
+  let v = curve.volume_at(units.from_gpa(1.0))?
+  let show = fn(x: F64) { x.to_fixed(2).unwrap_or("?") }
+  println("V(0), V(1 GPa) = " + show(curve.volume) + ", " + show(v) + " Å³")
+  println("B(0), B(1 GPa) = " + show(units.to_gpa(curve.bulk)) + ", " + show(units.to_gpa(curve.bulk_at(v))) + " GPa")
+
+  let compressed = eos.scaled(fcc, [v / fcc.cell.unwrap().volume()])?[0]
+  let c = elastic.compute(model, compressed, 0.002, None).map_err(why)?
+  let moduli = c.tensor.polycrystalline_moduli()?
+  println("B, G (1 GPa) = " + show(moduli.bulk_hill_gpa) + ", " + show(moduli.shear_hill_gpa) + " GPa")
+  Ok(())
+}
+```
+
+```text title="Output"
+V(0), V(1 GPa) = 153.08, 125.94 Å³
+B(0), B(1 GPa) = 2.34, 9.03 GPa
+B, G (1 GPa) = 9.23, 3.86 GPa
+```
+
+- `eos.scaled` changes the volume and keeps the fractional coordinates. If symmetry does not fix the atoms and the shape of the cell, relax each structure with `relax.ConstantVolume` before taking its energy.
+- `eos.fit` needs at least five volumes. It does not extrapolate to find the minimum, which must lie between them. Pressures whose volume is outside `Fit.range` are extrapolated.
+- The two values of B at 1 GPa differ by about 2% because the equation of state approximates a wide range of volumes. `elastic` differentiates the stress at that volume.
+- Divide `enthalpy_at` by the number of atoms to compare phases and estimate a static transition pressure. Thermal and zero-point motion are not included.
+- Give `elastic.compute` a relaxed structure. With `Some((options, steps))` as the last argument, the atoms relax in each strained cell. `None` is also exact when every atom is a center of inversion.
+- The `tensor` is a `matlib.mechanics.ElasticTensor`, which gives polycrystal averages, directional moduli and a Debye temperature. At a hydrostatic pressure P it holds the stress-strain coefficients, which decide the mechanical stability. For a cubic crystal these are C11 − P, C12 + P and C44 − P in terms of the second derivatives C of the energy.
+- `asymmetry` is the largest difference between components that should be equal. If it is large, check the convergence of the forces, the size of the strain and the k point mesh.
+
+With an external program such as `pw.x`, write the structures of `eos.scaled` or `elastic.strained` with `qe.write_input`, and pass the results of `qe.read_output` to `eos.fit` or `elastic.fit`. For diamond-structure Si (PBE, 36 Ry) this gave a lattice parameter of 5.469 Å, a bulk modulus of 88.4 GPa, C11 = 152.7, C12 = 56.2 and C44 = 74.9 GPa. Without relaxing the atoms C44 is 99.7 GPa.
 
 ## Molecular dynamics
 
