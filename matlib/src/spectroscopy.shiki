@@ -298,7 +298,9 @@ impl Lattice {
   pub fn hexagonal(a: F64, c: F64) -> Result[Self, String] { Lattice.from_parameters(a, a, c, 90.0, 90.0, 120.0) }
   pub fn rhombohedral(a: F64, alpha: F64) -> Result[Self, String] { Lattice.from_parameters(a, a, a, alpha, alpha, alpha) }
 
-  /// Preserve the metric. The Cartesian frame always has a on x and b in xy.
+  /// Preserve the metric. The Cartesian frame always has a on x and b in xy and
+  /// is right-handed. Left-handed vectors therefore need the negated fractional
+  /// coordinates; keeping the coordinates gives the mirror image.
   pub fn from_vectors(a: vec.Vec3, b: vec.Vec3, c: vec.Vec3) -> Result[Self, String] {
     if a.dot(b.cross(c)) == 0.0 {
       return Err("coplanar unit-cell vectors")

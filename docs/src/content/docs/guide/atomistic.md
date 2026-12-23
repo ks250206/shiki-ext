@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、分子動力学と軌跡の解析、extxyz の読み書きを行います。
+description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -192,6 +192,72 @@ Some("0.1")
 | 速度、質量 | Å/fs、amu |
 
 `LennardJones` はカットオフで打ち切り、長距離の補正を加えません。`shifted` を `true` にするとエネルギーはカットオフで連続になりますが、力は不連続のままです。元素の組ごとの係数がないときはエラーにします。混合則は仮定しません。
+
+## Quantum ESPRESSO の入力と出力
+
+`qe.write_input` は `pw.x` の入力を作ります。構造の向きと座標をそのまま書き、力と応力の出力を有効にします。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, UnitCell}
+import atomistic.qe
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.715
+  let box = UnitCell.new(Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0))?
+  let q = 1.3575
+  let silicon = AtomicSystem.build(["Si", "Si"], [Vec3.zero(), Vec3.new(q, q, q + 0.02)], Some(box), (true, true, true))?
+  let species = [qe.Species { label: "Si", file: "Si.UPF", magnetization: None }]
+  let settings = qe.Input {
+    extra: [("CONTROL", "pseudo_dir", qe.Text("pseudo")), ("ELECTRONS", "conv_thr", qe.Number(1.0e-10))],
+    ..qe.input(species, 40.0, qe.Mesh(((6, 6, 6), (false, false, false)))),
+  }
+  print(qe.write_input(silicon, settings)?)
+  Ok(())
+}
+```
+
+```text title="実行結果"
+&CONTROL
+  calculation = 'scf'
+  pseudo_dir = 'pseudo'
+  tprnfor = .true.
+  tstress = .true.
+/
+&SYSTEM
+  ibrav = 0
+  nat = 2
+  ntyp = 1
+  ecutwfc = 40
+  ecutrho = 160
+/
+&ELECTRONS
+  conv_thr = 0.0000000001
+/
+ATOMIC_SPECIES
+Si 28.085 Si.UPF
+CELL_PARAMETERS angstrom
+0 2.715 2.715
+2.715 0 2.715
+2.715 2.715 0
+ATOMIC_POSITIONS angstrom
+Si 0 0 0
+Si 1.3575 1.3575 1.3775
+K_POINTS automatic
+6 6 6 0 0 0
+```
+
+- カットオフ（Ry）、k 点、擬ポテンシャルに既定値はありません。計算対象ごとに収束を確かめて指定します。`ecutrho` を省くと `ecutwfc` の 4 倍です。ウルトラソフトと PAW には足りないので、`ecutrho` を指定します。
+- そのほかの項目は `extra` に、namelist、名前、値の組で渡します。この関数が決める `nat` などの項目や、同じ項目の重複はエラーにします。
+- 同じ元素を区別するには、`Fe1` と `Fe2` のように番号を付けた種類を作り、`labels` で原子ごとに指定します。`magnetization` を指定すると、スピン分極の計算になります。
+
+`qe.read_output` は `pw.x` のテキスト出力を読みます。`steps` には、構造とエネルギー、力、応力の組が計算順に入ります。応力の符号は、このパッケージに合わせて引張を正に直します。
+
+- `last()` は、計算が正常に終わったときだけ最後の結果を返します。SCF の未収束は `NotConverged`、時間切れは `Timeout`、`pw.x` のエラーと途中で切れた出力は `External`、原子数の不一致は `InvalidResult` です。それまでに終わった構造は、失敗した計算でも `steps` に残ります。
+- `pw.x` に緩和させた場合は、`relaxed` で収束を確かめます。ステップ数の上限で止まった計算は、`problem` が `None` でも `relaxed` が `false` です。
+- 最初の構造の座標は、出力では格子定数の 10⁻⁷ 程度、格子ベクトルは 10⁻⁶ 程度に丸められています。精度が必要なら、入力に使った構造を使います。
+
+`pw.x` の実行と、非同期の緩和や動力学への直接の接続は、まだ含みません。読み取りは `pw.x` 6.7 の出力で確認しています。
 
 ## ファイルを読み書きする
 

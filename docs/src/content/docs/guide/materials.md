@@ -269,6 +269,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 `Structure.from_poscar` の第 2 引数には VASP 4 なら元素記号の配列、VASP 5 なら `[]` を渡します。`from_extxyz` は最初のフレーム、`from_qe_output` は最後の ATOMIC_POSITIONS を読み取ります。いずれも最初は P1 として扱います。格子指定のない通常の XYZ には各方向の両側に 5 Å ずつ余白を加えます。
 
+`Structure` は格子を長さと角度で持つので、読んだ構造は a が x 軸、b が xy 面に乗る向きに回ります。左手系の格子ベクトルでも、原子の立体配置は変わりません。ファイルにある力や応力は、回した後の向きとは合いません。向きを保つ場合と、一部の軸だけが周期的な extxyz を読む場合は、[atomistic](../atomistic/) の `extxyz`、`poscar`、`qe` を使います。`from_extxyz` は `pbc="T T F"` のような入力をエラーにします。
+
 次の例は Cu 原子 1 個を含む面心立方の原始胞を読み込みます。対称性判定の許容差は Å で指定します。慣用胞の POSCAR には原子が 4 個含まれます。
 
 ```shiki

@@ -21,6 +21,50 @@ import crystal as c
   Ok(())
 }
 
+// Six times the signed volume of the tetrahedron of the first four atoms,
+// from nearest images: it changes sign in a mirror image.
+fn handedness(s: c.Structure) -> F64 {
+  let d = fn(i: Int) {
+    let p = s.sites[i].position.sub(s.sites[0].position)
+    s.to_cartesian(v.Vec3.new(p.x - p.x.round(), p.y - p.y.round(), p.z - p.z.round()))
+  }
+  d(1).dot(d(2).cross(d(3)))
+}
+
+@test fn left_handed_cells_keep_the_arrangement() -> Result[Unit, String] {
+  let atoms = "\nC 0.5 0.5 -1\nH 1.5 0.5 -1\nN 0.5 1.7 -1\nO 0.5 0.5 0.4"
+  let right = c.Structure.from_extxyz("4\nLattice=\"5 0 0 1 6 0 0 1 7\"" + atoms)?
+  // The same lattice from left-handed vectors, with both ends of c.
+  let left = c.Structure.from_extxyz("4\nLattice=\"5 0 0 1 6 0 0 -1 -7\" pbc=\"T T T\"" + atoms)?
+  assert (handedness(right) - 1.68).abs() < 1.0e-10 && (handedness(left) - 1.68).abs() < 1.0e-10
+  assert (left.volume() - 210.0).abs() < 1.0e-9
+  let head = "x\n1\n5 0 0\n1 6 0\n0 -1 -7\nC H N O\n1 1 1 1\n"
+  let cart = c.Structure.from_poscar(head + "Cartesian" + "\n0.5 0.5 -1\n1.5 0.5 -1\n0.5 1.7 -1\n0.5 0.5 0.4", [])?
+  let direct = c.Structure.from_poscar(head + "Direct\n0 0 0\n0.2 0 0\n0 0.2 0\n0 0 -0.2", [])?
+  let qe = c.Structure.from_qe_input("&SYSTEM ibrav=0, nat=4 /\nCELL_PARAMETERS angstrom\n5 0 0\n1 6 0\n0 -1 -7\nATOMIC_POSITIONS angstrom" + atoms)?
+  assert (handedness(cart) - 1.68).abs() < 1.0e-10 && (handedness(qe) - 1.68).abs() < 1.0e-10
+  // Displacements a/5, b/5 and -c/5: 210 / 125.
+  assert (handedness(direct) - 1.68).abs() < 1.0e-10
+  assert (handedness(c.Structure.from_extxyz(left.to_extxyz()?)?) - 1.68).abs() < 1.0e-10
+  Ok(())
+}
+
+@test fn partly_periodic_cells_are_refused() -> Result[Unit, String] {
+  let read = fn(pbc: String) { c.Structure.from_extxyz("1\nLattice=\"5 0 0 0 5 0 0 0 5\"" + pbc + "\nH 0 0 0") }
+  for pbc in ["", " pbc=\"T T T\"", " pbc=\"True  True True\"", " pbc=\"1 1 1\" energy=1"] {
+    assert read(pbc).is_ok()
+  }
+  for pbc in [" pbc=\"T T F\"", " pbc=\"F F F\"", " pbc=\"0 1 1\""] {
+    match read(pbc) {
+      Ok(_) => return Err("accepted" + pbc),
+      Err(message) => {
+        assert message.contains("atomistic.extxyz")
+      },
+    }
+  }
+  Ok(())
+}
+
 @test fn qe_conventions() -> Result[Unit, String] {
   let input = "&SYSTEM\n ibrav=2, nat=1, celldm(1)=1.0d1\n/\nATOMIC_POSITIONS (alat)\nFe1 -0.25 0 0.25"
   let fcc = c.Structure.from_qe_input(input)?

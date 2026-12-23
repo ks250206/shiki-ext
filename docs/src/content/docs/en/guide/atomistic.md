@@ -1,6 +1,6 @@
 ---
 title: Relax and move explicit atoms
-description: Build atomic systems, compute energies and forces, relax structures and cells, run molecular dynamics, analyze trajectories and read extended XYZ.
+description: Build atomic systems, compute energies and forces, relax structures and cells, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -192,6 +192,72 @@ Wrap a calculator that uses a process or a network in an `async fn(AtomicSystem,
 | Velocity, mass | Å/fs, amu |
 
 `LennardJones` is truncated at the cutoff without a long-range correction. With `shifted` the energy is continuous there, but the force still jumps. A pair of elements without parameters is an error, and no mixing rule is assumed.
+
+## Quantum ESPRESSO input and output
+
+`qe.write_input` makes an input for `pw.x`. It keeps the axes and positions of the structure and asks for forces and stress.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, UnitCell}
+import atomistic.qe
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.715
+  let box = UnitCell.new(Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0))?
+  let q = 1.3575
+  let silicon = AtomicSystem.build(["Si", "Si"], [Vec3.zero(), Vec3.new(q, q, q + 0.02)], Some(box), (true, true, true))?
+  let species = [qe.Species { label: "Si", file: "Si.UPF", magnetization: None }]
+  let settings = qe.Input {
+    extra: [("CONTROL", "pseudo_dir", qe.Text("pseudo")), ("ELECTRONS", "conv_thr", qe.Number(1.0e-10))],
+    ..qe.input(species, 40.0, qe.Mesh(((6, 6, 6), (false, false, false)))),
+  }
+  print(qe.write_input(silicon, settings)?)
+  Ok(())
+}
+```
+
+```text title="Output"
+&CONTROL
+  calculation = 'scf'
+  pseudo_dir = 'pseudo'
+  tprnfor = .true.
+  tstress = .true.
+/
+&SYSTEM
+  ibrav = 0
+  nat = 2
+  ntyp = 1
+  ecutwfc = 40
+  ecutrho = 160
+/
+&ELECTRONS
+  conv_thr = 0.0000000001
+/
+ATOMIC_SPECIES
+Si 28.085 Si.UPF
+CELL_PARAMETERS angstrom
+0 2.715 2.715
+2.715 0 2.715
+2.715 2.715 0
+ATOMIC_POSITIONS angstrom
+Si 0 0 0
+Si 1.3575 1.3575 1.3775
+K_POINTS automatic
+6 6 6 0 0 0
+```
+
+- Cutoffs (Ry), k points and pseudopotentials have no defaults. Choose them from a convergence test for your material. Without `ecutrho` the density cutoff is four times `ecutwfc`, which is too low for ultrasoft and PAW pseudopotentials.
+- Give other entries in `extra` as namelist, name and value. Repeated entries and those set by this function, such as `nat`, are errors.
+- To tell atoms of one element apart, define species such as `Fe1` and `Fe2` and name one per atom in `labels`. A `magnetization` makes the calculation spin polarized.
+
+`qe.read_output` reads the text output of `pw.x`. `steps` holds each structure with its energy, forces and stress, in order. The stress changes sign to be positive in tension, as elsewhere in this package.
+
+- `last()` gives the last result only if the run ended well. An unconverged SCF is `NotConverged`, a time limit `Timeout`, an error of `pw.x` or a cut output `External`, and a wrong number of atoms `InvalidResult`. Structures finished before a failure stay in `steps`.
+- When `pw.x` relaxes the structure itself, check `relaxed`. A run that used all its steps has `relaxed` false although `problem` is `None`.
+- The output rounds the first positions to about 10⁻⁷ and the cell vectors to about 10⁻⁶ of the lattice parameter. Use the structure that made the input where this matters.
+
+Running `pw.x`, and connecting it to the asynchronous relaxation and dynamics, are not included yet. Reading was checked with outputs of `pw.x` 6.7.
 
 ## Read and write files
 

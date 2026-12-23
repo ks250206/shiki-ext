@@ -1478,6 +1478,10 @@ pub fn from_cif_block(block: CifBlock) -> Result[Self, String]
 
 ### `from_poscar`
 
+The structure is turned so that a lies along x and b in the xy plane, as
+for every Structure. Atoms keep their arrangement, also for left-handed
+cell vectors. Forces or stresses of the file do not fit the turned axes;
+`atomistic.poscar` keeps the original ones.
 VASP 4 requires a species override. VASP 5 may pass an empty array.
 
 ```shiki
@@ -1486,7 +1490,9 @@ pub fn from_poscar(text: String, species_override: Array[String]) -> Result[Self
 
 ### `from_extxyz`
 
-Read the first frame. Plain XYZ receives 5 Å of padding on each side.
+Read the first frame, turned like in `from_poscar`. Plain XYZ receives
+5 Å of padding on each side. A cell that is not periodic along all three
+axes is an error; `atomistic.extxyz` reads those.
 
 ```shiki
 pub fn from_extxyz(text: String) -> Result[Self, String]
@@ -1494,11 +1500,16 @@ pub fn from_extxyz(text: String) -> Result[Self, String]
 
 ### `from_qe_input`
 
+Turned like in `from_poscar`.
+
 ```shiki
 pub fn from_qe_input(text: String) -> Result[Self, String]
 ```
 
 ### `from_qe_output`
+
+The last positions in the output, turned like in `from_poscar`.
+`atomistic.qe` keeps the axes and reads energy, forces and stress.
 
 ```shiki
 pub fn from_qe_output(text: String) -> Result[Self, String]
@@ -4170,7 +4181,9 @@ pub fn rhombohedral(a: F64, alpha: F64) -> Result[Self, String]
 
 ### `from_vectors`
 
-Preserve the metric. The Cartesian frame always has a on x and b in xy.
+Preserve the metric. The Cartesian frame always has a on x and b in xy and
+is right-handed. Left-handed vectors therefore need the negated fractional
+coordinates; keeping the coordinates gives the mirror image.
 
 ```shiki
 pub fn from_vectors(a: science.vector.Vec3, b: science.vector.Vec3, c: science.vector.Vec3) -> Result[Self, String]

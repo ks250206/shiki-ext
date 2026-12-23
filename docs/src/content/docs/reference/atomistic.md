@@ -925,6 +925,146 @@ separate runs is listed once per run. IDs and masses are not stored.
 pub fn write(p: Poscar) -> Result[String, String]
 ```
 
+## `atomistic.qe`
+
+### `Step`
+
+A structure and its results.
+
+```shiki
+pub struct Step {
+  pub system: AtomicSystem,
+  pub evaluation: Evaluation,
+}
+```
+
+### `Output`
+
+The text output of `pw.x`. `steps` has every structure with an energy and
+forces, in order, in the axes of the calculation. They are valid even if
+the run failed later, for which `problem` gives the reason.
+
+```shiki
+pub struct Output {
+  pub steps: Array[Step],
+  pub problem: Option[CalculationError],
+  // A relaxation by pw.x met its criteria. It stays false, without a
+  // problem, when pw.x ran out of steps.
+  pub relaxed: Bool,
+}
+```
+
+### `Value`
+
+A namelist value.
+
+```shiki
+pub enum Value {
+  Flag(Bool),
+  Whole(Int),
+  Number(F64),
+  Text(String),
+}
+```
+
+### `Species`
+
+A kind of atom. `label` is an element symbol, or one with a suffix such as
+Fe1 to tell atoms of one element apart.
+
+```shiki
+pub struct Species {
+  pub label: String,
+  // Pseudopotential file in `pseudo_dir`.
+  pub file: String,
+  // Starting magnetization from -1 to 1; any makes the calculation spin
+  // polarized.
+  pub magnetization: Option[F64],
+}
+```
+
+### `KPoints`
+
+```shiki
+pub enum KPoints {
+  Gamma,
+  // Divisions, and whether to shift the mesh by half a division.
+  Mesh(((Int, Int, Int), (Bool, Bool, Bool))),
+}
+```
+
+### `Input`
+
+Settings for `pw.x`. There are no defaults for physical choices: cutoffs
+in Ry, k points and pseudopotentials need a convergence test.
+
+```shiki
+pub struct Input {
+  // scf, relax, vc-relax, md or vc-md.
+  pub calculation: String,
+  pub species: Array[Species],
+  // Species label of each atom, or empty to use the element symbols.
+  pub labels: Array[String],
+  pub ecutwfc: F64,
+  // Defaults to four times `ecutwfc`, which is too low for ultrasoft and PAW
+  // pseudopotentials.
+  pub ecutrho: Option[F64],
+  pub kpoints: KPoints,
+  // Further entries as (namelist, name, value), for example
+  // ("SYSTEM", "occupations", Text("smearing")).
+  pub extra: Array[(String, String, Value)],
+}
+```
+
+### `element_of`
+
+The element of a species label such as Fe, fe2, O_h or C-core.
+
+```shiki
+pub fn element_of(label: String) -> Result[String, String]
+```
+
+### `read_output`
+
+Read the text output of `pw.x`: scf, relax, vc-relax, md or vc-md. The
+energy is the one after `!`, which belongs to the forces also with
+smearing. Stress is converted to eV/Å³, positive in tension, which is the
+opposite sign of the output. The structure before the first move is
+printed with only about 1e-6 of a cell length; keep the one that made the
+input where this matters.
+
+```shiki
+pub fn read_output(text: String) -> Output
+```
+
+### `input`
+
+An scf calculation with forces and stress.
+
+```shiki
+pub fn input(species: Array[Species], ecutwfc: F64, kpoints: KPoints) -> Input
+```
+
+### `write_input`
+
+Write an input for `pw.x` with the axes and positions of `s`. Forces and
+stress are requested unless `extra` says otherwise. A left-handed cell is
+written with all three vectors reversed, which is the same crystal.
+
+```shiki
+pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String]
+```
+
+## `atomistic.qe.Output`
+
+### `last`
+
+The last structure of a run that ended without a problem.
+
+```shiki
+pub fn last(self: Self) -> Result[Step, CalculationError]
+```
+
 ## `atomistic.record`
 
 ### `SystemRecord`
