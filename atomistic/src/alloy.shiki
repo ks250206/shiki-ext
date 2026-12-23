@@ -1,0 +1,811 @@
+import std.geometry.{Mat3, Vec3}
+import std.linalg as la
+import std.math
+import std.random
+import cell.{UnitCell}
+import system.{AtomicSystem}
+
+/// Lattice of an alloy: the ideal places of the atoms in one cell, and the
+/// species that each may hold. "X" stands for a vacancy.
+pub struct Parent {
+  pub cell: UnitCell,
+  // In units of the cell vectors.
+  pub sites: Array[Vec3],
+  pub species: Array[Array[String]],
+  symmetry: Array[Operation],
+}
+
+// A rotation of whole cells, and for each site its image and the cell of
+// the image.
+struct Operation {
+  turn: Mat3,
+  image: Array[Int],
+  shift: Array[(Int, Int, Int)],
+}
+
+/// Clusters that symmetry makes equal. A cluster of a lattice with more than
+/// two species on a site has one entry for each choice of the functions that
+/// describe the occupation.
+pub struct Cluster {
+  // Number of sites; 0 for the constant.
+  pub size: Int,
+  // Longest distance in Å.
+  pub diameter: F64,
+  // Clusters of this kind for each cell of the parent.
+  pub multiplicity: Int,
+  // Site, cell and function of each point of each cluster.
+  members: Array[Array[Point]],
+}
+
+struct Point {
+  site: Int,
+  at: (Int, Int, Int),
+  function: Int,
+}
+
+pub struct ClusterSpace {
+  pub parent: Parent,
+  pub clusters: Array[Cluster],
+}
+
+/// Repeated cells of the parent. Row i of `matrix` gives cell vector i in units
+/// of those of the parent. Site s of cell c has the index c * sites + s in an
+/// arrangement, which is a list of positions in the species of each site.
+pub struct Supercell {
+  pub parent: Parent,
+  pub matrix: Array[Array[Int]],
+  // The same lattice as a triangle, for the index of a cell.
+  hermite: Array[Array[Int]],
+}
+
+fn whole(x: F64) -> Int { x.round().to_int().unwrap_or(0) }
+fn modulo(a: Int, n: Int) -> Int { (a % n + n) % n }
+fn down(a: Int, n: Int) -> Int { (a - modulo(a, n)) / n }
+
+impl Parent {
+  /// A lattice from places in units of the cell vectors.
+  pub fn new(cell: UnitCell, sites: Array[(Vec3, Array[String])]) -> Result[Self, String] {
+    if sites.is_empty() || !sites.iter().any(fn(s: (Vec3, Array[String])) { s.1.len() > 1 }) {
+      return Err("expected a site with at least two species")
+    }
+    for (_, names) in sites {
+      if names.is_empty() || names.unique().len() != names.len() || names.len() > 8 {
+        return Err("expected one to eight different species on each site")
+      }
+    }
+    let places = sites.iter().map(fn(s: (Vec3, Array[String])) { s.0 }).collect()
+    for i in 0..<places.len() {
+      for j in 0..<i {
+        let d = places[i].sub(places[j])
+        if cell.to_cartesian(Vec3.new(d.x - d.x.round(), d.y - d.y.round(), d.z - d.z.round())).norm() < 0.1 {
+          return Err("two sites are at the same place")
+        }
+      }
+    }
+    let species = sites.iter().map(fn(s: (Vec3, Array[String])) { s.1 }).collect()
+    Ok(Parent { cell: cell, sites: places, species: species, symmetry: operations(cell, places, species)? })
+  }
+
+  /// A lattice from a crystal, where atoms of some elements stand for sites
+  /// with several species, such as ("Al", ["Al", "Cu"]).
+  pub fn from_system(s: AtomicSystem, mixed: Array[(String, Array[String])]) -> Result[Self, String] {
+    let cell = s.cell.ok_or("an alloy needs a cell")?
+    if s.pbc != (true, true, true) {
+      return Err("expected a crystal with three periodic axes")
+    }
+    let mut sites: Array[(Vec3, Array[String])] = []
+    let names = s.symbols()?
+    for i in 0..<s.len() {
+      sites = sites.push((cell.to_fractional(s.position(i)?), mixed.iter().find(fn(m: (String, Array[String])) { m.0 == names[i] }).map(fn(m: (String, Array[String])) { m.1 }).unwrap_or([names[i]])))
+    }
+    Parent.new(cell, sites)
+  }
+
+  /// Number of symmetry operations for each cell.
+  pub fn order(self: Self) -> Int { self.symmetry.len() }
+
+  /// Supercells of `count` cells that symmetry does not make equal, with short
+  /// cell vectors.
+  pub fn supercells(self: Self, count: Int) -> Result[Array[Supercell], String] {
+    if count < 1 || count > 64 {
+      return Err("expected 1 to 64 cells")
+    }
+    let mut seen: Array[Array[Array[Int]]] = []
+    let mut out: Array[Supercell] = []
+    let turns = self.symmetry.iter().map(fn(o: Operation) { o.turn }).collect()
+    for a in 1..=count {
+      for b in 1..=count {
+        if count % (a * b) != 0 { continue }
+        let c = count / (a * b)
+        for f in 0..<a {
+          for d in 0..<a {
+            for e in 0..<b {
+              let h = [[a, 0, 0], [f, b, 0], [d, e, c]]
+              if seen.contains(h) { continue }
+              for m in turns {
+                let g = triangle(h.iter().map(fn(r: Array[Int]) { rotated(m, r) }).collect())?
+                if !seen.contains(g) { seen = seen.push(g) }
+              }
+              out = out.push(Supercell.new(self, reduced(self.cell, h))?)
+            }
+          }
+        }
+      }
+    }
+    Ok(out)
+  }
+}
+
+fn rotated(m: Mat3, r: Array[Int]) -> Array[Int] {
+  let v = m.mul_vec3(Vec3.new(r[0].to_f64(), r[1].to_f64(), r[2].to_f64()))
+  [whole(v.x), whole(v.y), whole(v.z)]
+}
+
+fn cartesian(cell: UnitCell, r: Array[Int]) -> Vec3 { cell.translation((r[0], r[1], r[2])) }
+
+// Rotations that keep the lengths and angles of the cell, with the
+// translations that bring sites to equal ones.
+fn operations(cell: UnitCell, sites: Array[Vec3], species: Array[Array[String]]) -> Result[Array[Operation], String] {
+  let axes = [cell.a, cell.b, cell.c]
+  let near = 1.0e-3
+  let longest = axes.iter().fold(0.0, fn(m: F64, v: Vec3) { m.max(v.norm()) }) + near
+  // A lattice vector no longer than this has parts below length / width.
+  let w = cell.widths()
+  let reach = fn(x: F64) { (longest / x).floor().to_int().unwrap_or(0) }
+  let mut all: Array[Array[Int]] = []
+  for i in -reach(w.0)..=reach(w.0) {
+    for j in -reach(w.1)..=reach(w.1) {
+      for k in -reach(w.2)..=reach(w.2) { all = all.push([i, j, k]) }
+    }
+  }
+  let place = all.iter().map(fn(r: Array[Int]) { cartesian(cell, r) }).collect()
+  let like = fn(v: Vec3) { (0..<all.len()).filter(fn(i: Int) { (place[i].norm() - v.norm()).abs() < near }).collect() }
+  let same = fn(x: Int, y: Int, a: Vec3, b: Vec3) { (place[x].dot(place[y]) - a.dot(b)).abs() < near * longest }
+  let (first, second, third) = (like(cell.a), like(cell.b), like(cell.c))
+  // The sites of the rarest kind give the possible translations.
+  let count = fn(i: Int) { species.iter().filter(fn(s: Array[String]) { s == species[i] }).count() }
+  let rare = (0..<sites.len()).fold(0, fn(best: Int, i: Int) { if count(i) < count(best) { i } else { best } })
+  let mut out: Array[Operation] = []
+  for i in first {
+    for j in second {
+      if !same(i, j, cell.a, cell.b) { continue }
+      for k in third {
+        if !same(i, k, cell.a, cell.c) || !same(j, k, cell.b, cell.c) { continue }
+        let f = fn(r: Array[Int]) { Vec3.new(r[0].to_f64(), r[1].to_f64(), r[2].to_f64()) }
+        let turn = Mat3.from_rows(f(all[i]), f(all[j]), f(all[k])).transpose()
+        for t in 0..<sites.len() {
+          if species[t] != species[rare] { continue }
+          let move = sites[t].sub(turn.mul_vec3(sites[rare]))
+          let mut image: Array[Int] = []
+          let mut shift: Array[(Int, Int, Int)] = []
+          for s in 0..<sites.len() {
+            let p = turn.mul_vec3(sites[s]).add(move)
+            for q in 0..<sites.len() {
+              let d = p.sub(sites[q])
+              let r = Vec3.new(d.x.round(), d.y.round(), d.z.round())
+              if species[q] == species[s] && cell.to_cartesian(d.sub(r)).norm() < 5.0 * near {
+                image = image.push(q)
+                shift = shift.push((whole(r.x), whole(r.y), whole(r.z)))
+                break
+              }
+            }
+            if image.len() <= s { break }
+          }
+          if image.len() == sites.len() { out = out.push(Operation { turn: turn, image: image, shift: shift }) }
+        }
+      }
+    }
+  }
+  if out.is_empty() { Err("no symmetry operation, not even the identity") } else { Ok(out) }
+}
+
+impl Operation {
+  fn apply(self: Self, p: Point) -> Point {
+    let r = rotated(self.turn, [p.at.0, p.at.1, p.at.2])
+    let s = self.shift[p.site]
+    Point { site: self.image[p.site], at: (r[0] + s.0, r[1] + s.1, r[2] + s.2), function: p.function }
+  }
+}
+
+// One number for each point, so that clusters can be compared.
+fn code(p: Point) -> Int { ((((p.at.0 + 512) * 1024 + p.at.1 + 512) * 1024 + p.at.2 + 512) * 1024 + p.site) * 8 + p.function }
+
+// The cluster moved to a cell that does not depend on where it was.
+fn standard(c: Array[Point]) -> (Array[Int], Array[Point]) {
+  let mut best: Array[Int] = []
+  let mut out = c
+  for o in c {
+    let moved = c.iter().map(fn(p: Point) { Point { at: (p.at.0 - o.at.0, p.at.1 - o.at.1, p.at.2 - o.at.2), ..p } }).collect().sort_by_key(code)
+    let codes = moved.iter().map(code).collect()
+    if best.is_empty() || less(codes, best) {
+      best = codes
+      out = moved
+    }
+  }
+  (best, out)
+}
+fn less(a: Array[Int], b: Array[Int]) -> Bool {
+  for i in 0..<a.len() { if a[i] != b[i] {
+    return a[i] < b[i]
+  }
+  }
+  false
+}
+
+/// All clusters of a lattice: the constant, the points, the pairs up to
+/// `cutoffs[0]` Å, the triplets whose distances are all up to `cutoffs[1]`,
+/// and so on. No cutoff may be longer than the one before it.
+pub fn clusters(parent: Parent, cutoffs: Array[F64]) -> Result[ClusterSpace, String] {
+  if cutoffs.len() > 5 || (1..<cutoffs.len()).any(fn(i: Int) { cutoffs[i] > cutoffs[i - 1] }) || !cutoffs.iter().all(fn(r: F64) { r >= 0.0 && r < 100.0 }) {
+    return Err("expected up to five cutoffs that are not negative and do not increase")
+  }
+  let most = cutoffs.iter().fold(0.0, fn(m: F64, r: F64) { m.max(r) }) + 1.0e-4
+  let place = fn(p: Point) { parent.cell.to_cartesian(parent.sites[p.site]).add(parent.cell.translation(p.at)) }
+  let w = parent.cell.widths()
+  // Sites may lie outside their cell, so take the spread of the sites too.
+  let spread = fn(of: fn(Vec3) -> F64) {
+    let v = parent.sites.iter().map(of).collect();
+    v.iter().fold(v[0], fn(m: F64, x: F64) { m.max(x) }) - v.iter().fold(v[0], fn(m: F64, x: F64) { m.min(x) })
+  }
+  let reach = fn(width: F64, extra: F64) { (most / width + extra).ceil().to_int().unwrap_or(0) }
+  let (na, nb, nc) = (reach(w.0, spread(fn(v: Vec3) { v.x })), reach(w.1, spread(fn(v: Vec3) { v.y })), reach(w.2, spread(fn(v: Vec3) { v.z })))
+  let mut out = [Cluster { size: 0, diameter: 0.0, multiplicity: 1, members: [[]] }]
+  let mut seen: Array[Array[Int]] = []
+  // Clusters without functions: extend each found one by one site.
+  let mut level: Array[Array[Point]] = []
+  for s in 0..<parent.sites.len() { if parent.species[s].len() > 1 { level = level.push([Point { site: s, at: (0, 0, 0), function: 0 }]) } }
+  for size in 1..=(cutoffs.len() + 1) {
+    if size > 1 {
+      let limit = cutoffs[size - 2] + 1.0e-4
+      let mut next: Array[Array[Point]] = []
+      let mut known: Array[Array[Int]] = []
+      for c in level {
+        let first = place(c[0])
+        if c.iter().any(fn(p: Point) { c.iter().any(fn(q: Point) { place(p).sub(place(q)).norm() > limit }) }) { continue }
+        for i in -na..=na {
+          for j in -nb..=nb {
+            for k in -nc..=nc {
+              for s in 0..<parent.sites.len() {
+                if parent.species[s].len() < 2 { continue }
+                let p = Point { site: s, at: (c[0].at.0 + i, c[0].at.1 + j, c[0].at.2 + k), function: 0 }
+                let at = place(p)
+                if at.sub(first).norm() > limit || c.iter().any(fn(q: Point) {
+                  let d = at.sub(place(q)).norm();
+                  d > limit || d < 1.0e-3
+                }) { continue }
+                let (codes, moved) = standard(c.push(p))
+                if known.contains(codes) { continue }
+                // Only one of each orbit is extended further.
+                for o in parent.symmetry {
+                  let image = standard(moved.iter().map(fn(q: Point) { o.apply(q) }).collect()).0
+                  if !known.contains(image) { known = known.push(image) }
+                }
+                next = next.push(moved)
+                if known.len() > 20000 {
+                  return Err("too many clusters; use shorter cutoffs")
+                }
+              }
+            }
+          }
+        }
+      }
+      level = next
+    }
+    let mut found: Array[Cluster] = []
+    for c in level {
+      let mut diameter = 0.0
+      for p in c {
+        for q in c { diameter = diameter.max(place(p).sub(place(q)).norm()) }
+      }
+      // Every choice of a function for each site.
+      let choices = c.iter().map(fn(p: Point) { parent.species[p.site].len() - 1 }).collect()
+      let total = choices.iter().fold(1, fn(n: Int, k: Int) { n * k })
+      for t in 0..<total {
+        let mut rest = t
+        let mut dressed: Array[Point] = []
+        for i in 0..<c.len() {
+          dressed = dressed.push(Point { function: rest % choices[i], ..c[i] })
+          rest = rest / choices[i]
+        }
+        if seen.contains(standard(dressed).0) { continue }
+        let mut members: Array[Array[Point]] = []
+        let mut codes: Array[Array[Int]] = []
+        for o in parent.symmetry {
+          let (id, image) = standard(dressed.iter().map(fn(q: Point) { o.apply(q) }).collect())
+          if !codes.contains(id) {
+            codes = codes.push(id)
+            members = members.push(image)
+          }
+        }
+        seen = seen.concat(codes)
+        found = found.push(Cluster { size: size, diameter: diameter, multiplicity: members.len(), members: members })
+      }
+    }
+    out = out.concat(found.sort_by_key(fn(c: Cluster) { c.diameter }))
+  }
+  Ok(ClusterSpace { parent: parent, clusters: out })
+}
+
+// Lower triangle with the same rows' lattice (Hermite normal form).
+fn triangle(m: Array[Array[Int]]) -> Result[Array[Array[Int]], String] {
+  let mut h = m
+  for step in 0..<3 {
+    let col = 2 - step
+    // Euclid's algorithm on the rows 0 to col.
+    for _ in 0..<200 {
+      let mut pivot = -1
+      for i in 0..=col { if h[i][col] != 0 && (pivot < 0 || h[i][col].abs() < h[pivot][col].abs()) { pivot = i } }
+      if pivot < 0 {
+        return Err("the supercell has no volume")
+      }
+      let p = h[pivot]
+      h[pivot] = h[col]
+      h[col] = p
+      let mut done = true
+      for i in 0..<col {
+        let q = h[i][col] / p[col]
+        h[i] = (0..<3).map(fn(k: Int) { h[i][k] - q * p[k] }).collect()
+        if h[i][col] != 0 { done = false }
+      }
+      if done { break }
+    }
+    if h[col][col] < 0 { h[col] = h[col].iter().map(fn(x: Int) { -x }).collect() }
+  }
+  // Entries to the left of the diagonal from 0 to the one above them.
+  for i in 1..<3 {
+    for step in 0..<i {
+      let k = i - 1 - step
+      let q = down(h[i][k], h[k][k])
+      h[i] = (0..<3).map(fn(c: Int) { h[i][c] - q * h[k][c] }).collect()
+    }
+  }
+  Ok(h)
+}
+
+// Shorter vectors of the same lattice, with the sign of the volume of the
+// parent.
+fn reduced(cell: UnitCell, m: Array[Array[Int]]) -> Array[Array[Int]] {
+  let mut rows = m
+  for _ in 0..<100 {
+    let mut better = false
+    for i in 0..<3 {
+      for x in -1..=1 {
+        for y in -1..=1 {
+          let (p, q) = (rows[(i + 1) % 3], rows[(i + 2) % 3])
+          let next = (0..<3).map(fn(k: Int) { rows[i][k] + x * p[k] + y * q[k] }).collect()
+          if cartesian(cell, next).norm() < cartesian(cell, rows[i]).norm() - 1.0e-6 {
+            rows[i] = next
+            better = true
+          }
+        }
+      }
+    }
+    if !better { break }
+  }
+  if volume(rows) < 0 { rows.iter().map(fn(r: Array[Int]) { r.iter().map(fn(x: Int) { -x }).collect() }).collect() } else { rows }
+}
+fn volume(m: Array[Array[Int]]) -> Int { m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]) }
+
+impl Supercell {
+  pub fn new(parent: Parent, matrix: Array[Array[Int]]) -> Result[Self, String] {
+    if matrix.len() != 3 || matrix.iter().any(fn(r: Array[Int]) { r.len() != 3 || r.iter().any(fn(x: Int) { x.abs() > 1000 }) }) {
+      return Err("expected three rows of three numbers up to 1000")
+    }
+    let s = Supercell { parent: parent, matrix: matrix, hermite: triangle(matrix)? }
+    if s.cells() * parent.sites.len() > 200000 {
+      return Err("the supercell has more than 200000 sites")
+    }
+    Ok(s)
+  }
+  pub fn repeat(parent: Parent, a: Int, b: Int, c: Int) -> Result[Self, String] {
+    if a < 1 || b < 1 || c < 1 {
+      return Err("expected positive repeats")
+    }
+    Supercell.new(parent, [[a, 0, 0], [0, b, 0], [0, 0, c]])
+  }
+  pub fn cells(self: Self) -> Int { self.hermite[0][0] * self.hermite[1][1] * self.hermite[2][2] }
+  pub fn len(self: Self) -> Int { self.cells() * self.parent.sites.len() }
+
+  /// Index of a site in a cell of the parent.
+  pub fn index(self: Self, site: Int, at: (Int, Int, Int)) -> Int {
+    let h = self.hermite
+    let q = down(at.2, h[2][2])
+    let (x, y, z) = (at.0 - q * h[2][0], at.1 - q * h[2][1], at.2 - q * h[2][2])
+    let p = down(y, h[1][1])
+    ((modulo(x - p * h[1][0], h[0][0]) * h[1][1] + y - p * h[1][1]) * h[2][2] + z) * self.parent.sites.len() + site
+  }
+  // The inverse of `index`.
+  fn cell_of(self: Self, i: Int) -> (Int, Int, Int) {
+    let c = i / self.parent.sites.len()
+    let (b, d) = (self.hermite[1][1], self.hermite[2][2])
+    (c / d / b, c / d % b, c % d)
+  }
+
+  /// An arrangement with the first species on every site.
+  pub fn blank(self: Self) -> Array[Int] { Array.filled(self.len(), 0) }
+
+  /// Put given numbers of atoms on the listed sites of all cells at random.
+  pub fn mix(self: Self, arrangement: Array[Int], sites: Array[Int], parts: Array[(String, Int)], seed: Int) -> Result[Array[Int], String] {
+    self.check(arrangement)?
+    let n = self.parent.sites.len()
+    if sites.is_empty() || sites.unique().len() != sites.len() || sites.iter().any(fn(s: Int) { s < 0 || s >= n }) {
+      return Err("expected sites of the parent cell")
+    }
+    let names = self.parent.species[sites[0]]
+    let places = (0..<self.len()).filter(fn(i: Int) { sites.contains(i % n) }).collect()
+    let mut kinds: Array[Int] = []
+    for (name, count) in parts {
+      let k = names.iter().position(fn(x: String) { x == name }).ok_or("species " + name + " is not on these sites")?
+      if count < 0 {
+        return Err("expected numbers of atoms that are not negative")
+      }
+      kinds = kinds.concat(Array.filled(count, k))
+    }
+    if sites.iter().any(fn(s: Int) { self.parent.species[s] != names }) || kinds.len() != places.len() {
+      return Err("expected sites with equal species, and " + places.len().to_string() + " atoms")
+    }
+    let order = random.shuffle(seed, kinds)?
+    let mut out = arrangement
+    for i in 0..<places.len() { out[places[i]] = order[i] }
+    Ok(out)
+  }
+
+  pub fn check(self: Self, arrangement: Array[Int]) -> Result[Unit, String] {
+    let n = self.parent.sites.len()
+    if arrangement.len() != self.len() || (0..<arrangement.len()).any(fn(i: Int) { arrangement[i] < 0 || arrangement[i] >= self.parent.species[i % n].len() }) {
+      return Err("the arrangement does not belong to this supercell")
+    }
+    Ok(())
+  }
+
+  /// Number of atoms of a species.
+  pub fn count(self: Self, arrangement: Array[Int], name: String) -> Int {
+    let n = self.parent.sites.len()
+    (0..<arrangement.len()).filter(fn(i: Int) { self.parent.species[i % n].get(arrangement[i]) == Some(name) }).count()
+  }
+
+  /// Atoms at the ideal places. Vacancies are left out.
+  pub fn system(self: Self, arrangement: Array[Int]) -> Result[AtomicSystem, String] {
+    self.check(arrangement)?
+    let c = self.parent.cell
+    let n = self.parent.sites.len()
+    let mut symbols: Array[String] = []
+    let mut positions: Array[Vec3] = []
+    for i in 0..<arrangement.len() {
+      let name = self.parent.species[i % n][arrangement[i]]
+      if name == "X" { continue }
+      symbols = symbols.push(name)
+      positions = positions.push(c.to_cartesian(self.parent.sites[i % n]).add(c.translation(self.cell_of(i))))
+    }
+    let rows = self.matrix.iter().map(fn(r: Array[Int]) { cartesian(c, r) }).collect()
+    AtomicSystem.periodic(symbols, positions, UnitCell.new(rows[0], rows[1], rows[2])?)?.wrapped()
+  }
+}
+
+/// Find the arrangement of a crystal, which may be strained and relaxed. The
+/// atoms have to be within `tolerance` Å of their ideal places after the
+/// strain of the cell is taken out, without a common displacement. Sites
+/// without an atom need the species "X".
+pub fn assign(parent: Parent, s: AtomicSystem, tolerance: F64) -> Result[(Supercell, Array[Int]), String] {
+  let cell = s.cell.ok_or("an alloy needs a cell")?
+  let mut rows: Array[Array[Int]] = []
+  for v in [cell.a, cell.b, cell.c] {
+    let f = parent.cell.to_fractional(v)
+    let r = [whole(f.x), whole(f.y), whole(f.z)]
+    if cartesian(parent.cell, r).sub(v).norm() > 0.2 * v.norm() {
+      return Err("the cell is not a multiple of the parent cell in the same orientation")
+    }
+    rows = rows.push(r)
+  }
+  let box = Supercell.new(parent, rows)?
+  let axes = rows.iter().map(fn(r: Array[Int]) { Vec3.new(r[0].to_f64(), r[1].to_f64(), r[2].to_f64()) }).collect()
+  let names = s.symbols()?
+  let n = parent.sites.len()
+  let mut out = Array.filled(box.len(), -1)
+  for i in 0..<s.len() {
+    let f = cell.to_fractional(s.position(i)?)
+    let p = axes[0].scale(f.x).add(axes[1].scale(f.y)).add(axes[2].scale(f.z))
+    let mut best = tolerance
+    let mut at = -1
+    for q in 0..<n {
+      let d = p.sub(parent.sites[q])
+      let r = Vec3.new(d.x.round(), d.y.round(), d.z.round())
+      let far = parent.cell.to_cartesian(d.sub(r)).norm()
+      if far <= best {
+        best = far
+        at = box.index(q, (whole(r.x), whole(r.y), whole(r.z)))
+      }
+    }
+    if at < 0 {
+      return Err("atom " + i.to_string() + " is not near a site")
+    }
+    if out[at] >= 0 {
+      return Err("two atoms are near one site")
+    }
+    out[at] = parent.species[at % n].iter().position(fn(x: String) { x == names[i] }).ok_or(names[i] + " is not a species of its site")?
+  }
+  for i in 0..<out.len() {
+    if out[i] < 0 { out[i] = parent.species[i % n].iter().position(fn(x: String) { x == "X" }).ok_or("a site without an atom")? }
+  }
+  Ok((box, out))
+}
+
+/// Value of function `f` for species `k` of `n`: orthogonal over the species with
+/// mean 0. For two species it is -1 and 1.
+pub fn occupation(n: Int, f: Int, k: Int) -> F64 {
+  let turn = math.tau() * ((f / 2 + 1) * k).to_f64() / n.to_f64()
+  if f % 2 == 0 { -turn.cos() } else { -turn.sin() }
+}
+
+/// Clusters around each site of a supercell, for fast changes of single
+/// atoms. The value of a cluster is the product of the functions of its
+/// sites.
+pub struct Table {
+  pub space: ClusterSpace,
+  pub supercell: Supercell,
+  // Functions for each site in the flat list of values.
+  pub stride: Int,
+  // Range of the entries of each site.
+  start: Array[Int],
+  // For each entry its cluster, the product of the functions on the site itself
+  // as a row of `factors`, and the range of the values of the other sites.
+  kind: Array[Int],
+  own: Array[Int],
+  other: Array[Int],
+  others: Array[Int],
+  factors: Array[Array[F64]],
+  // For each cluster all places of the values, one after the other.
+  places: Array[Array[Int]],
+}
+
+impl ClusterSpace {
+  pub fn table(self: Self, supercell: Supercell) -> Result[Table, String] {
+    let parent = self.parent
+    if supercell.parent.sites != parent.sites || supercell.parent.species != parent.species || supercell.parent.cell.to_array() != parent.cell.to_array() {
+      return Err("the supercell belongs to another lattice")
+    }
+    let stride = parent.species.iter().fold(1, fn(m: Int, s: Array[String]) { m.max(s.len() - 1) })
+    let n = parent.sites.len()
+    let mut places: Array[Array[Int]] = []
+    let mut entries: Array[Array[(Int, Int, Array[Int])]] = Array.filled(supercell.len(), [])
+    let mut factors: Array[Array[F64]] = []
+    let mut names: Array[(Int, Array[Int])] = []
+    let cells = supercell.cells()
+    for k in 0..<self.clusters.len() {
+      let mut flat: Array[Int] = []
+      for c in 0..<cells {
+        let at = supercell.cell_of(c * n)
+        for m in self.clusters[k].members {
+          let points = m.iter().map(fn(p: Point) { (supercell.index(p.site, (p.at.0 + at.0, p.at.1 + at.1, p.at.2 + at.2)), p.function) }).collect()
+          flat = flat.concat(points.iter().map(fn(p: (Int, Int)) { p.0 * stride + p.1 }).collect())
+          // In a small supercell a cluster may meet a site more than once.
+          for i in points.iter().map(fn(p: (Int, Int)) { p.0 }).collect().unique() {
+            let mine = points.iter().filter(fn(p: (Int, Int)) { p.0 == i }).map(fn(p: (Int, Int)) { p.1 }).collect().sorted()
+            let count = parent.species[i % n].len()
+            let row = match names.iter().position(fn(e: (Int, Array[Int])) { e.0 == count && e.1 == mine }) {
+              Some(r) => r,
+              None => {
+                names = names.push((count, mine))
+                factors = factors.push((0..<count).map(fn(s: Int) { mine.iter().fold(1.0, fn(v: F64, f: Int) { v * occupation(count, f, s) }) }).collect())
+                names.len() - 1
+              },
+            }
+            entries[i] = entries[i].push((k, row, points.iter().filter(fn(p: (Int, Int)) { p.0 != i }).map(fn(p: (Int, Int)) { p.0 * stride + p.1 }).collect()))
+          }
+        }
+      }
+      places = places.push(flat)
+    }
+    let mut start = [0]
+    let mut kind: Array[Int] = []
+    let mut own: Array[Int] = []
+    let mut other = [0]
+    let mut others: Array[Int] = []
+    for list in entries {
+      for (k, row, rest) in list {
+        kind = kind.push(k)
+        own = own.push(row)
+        for p in rest { others = others.push(p) }
+        other = other.push(others.len())
+      }
+      start = start.push(kind.len())
+    }
+    Ok(Table { space: self, supercell: supercell, stride: stride, start: start, kind: kind, own: own, other: other, others: others, factors: factors, places: places })
+  }
+
+  /// Averages of the clusters over an arrangement, one for each kind.
+  pub fn correlations(self: Self, supercell: Supercell, arrangement: Array[Int]) -> Result[Array[F64], String] { self.table(supercell)?.correlations(arrangement) }
+
+  /// The averages for species placed without any order. `parts` gives the
+  /// fraction of each species on each site of the parent.
+  pub fn disordered(self: Self, parts: Array[Array[F64]]) -> Result[Array[F64], String] {
+    let species = self.parent.species
+    if parts.len() != species.len() || (0..<parts.len()).any(fn(s: Int) { parts[s].len() != species[s].len() || (parts[s].iter().sum() - 1.0).abs() > 1.0e-9 || parts[s].iter().any(fn(x: F64) { !(x >= 0.0) }) }) {
+      return Err("expected fractions of the species of each site that add up to 1")
+    }
+    let mean = fn(p: Point) {
+      let n = species[p.site].len();
+      (0..<n).fold(0.0, fn(v: F64, k: Int) { v + parts[p.site][k] * occupation(n, p.function, k) })
+    }
+    Ok(self.clusters.iter().map(fn(c: Cluster) { c.members.iter().fold(0.0, fn(sum: F64, m: Array[Point]) { sum + m.iter().fold(1.0, fn(v: F64, p: Point) { v * mean(p) }) }) / c.members.len().to_f64() }).collect())
+  }
+
+  /// Arrangements of a supercell with different averages: one of each group
+  /// that these clusters cannot tell apart. For up to 4096 arrangements.
+  pub fn distinct(self: Self, supercell: Supercell) -> Result[Array[Array[Int]], String] {
+    let t = self.table(supercell)?
+    let n = self.parent.sites.len()
+    let bases = (0..<supercell.len()).map(fn(i: Int) { self.parent.species[i % n].len() }).collect()
+    let total = bases.iter().fold(1, fn(m: Int, b: Int) { (m * b).min(100000) })
+    if total > 4096 {
+      return Err("more than 4096 arrangements")
+    }
+    let mut seen: Array[String] = []
+    let mut out: Array[Array[Int]] = []
+    for k in 0..<total {
+      let mut rest = k
+      let mut a: Array[Int] = []
+      for b in bases {
+        a = a.push(rest % b)
+        rest = rest / b
+      }
+      let id = t.correlations(a)?.iter().map(fn(x: F64) { whole(1.0e6 * x).to_string() }).collect().join(" ")
+      if !seen.contains(id) {
+        seen = seen.push(id)
+        out = out.push(a)
+      }
+    }
+    Ok(out)
+  }
+}
+
+impl Table {
+  /// The functions of every site for an arrangement.
+  pub fn values(self: Self, arrangement: Array[Int]) -> Array[F64] {
+    let mut out = Array.filled(arrangement.len() * self.stride, 0.0)
+    for i in 0..<arrangement.len() { out = self.set(out, i, arrangement[i]) }
+    out
+  }
+  /// The functions after site `i` has got species `k`.
+  pub fn set(self: Self, values: Array[F64], i: Int, k: Int) -> Array[F64] {
+    let n = self.supercell.parent.species[i % self.supercell.parent.sites.len()].len()
+    let mut out = values
+    for f in 0..<(n - 1) { out[i * self.stride + f] = occupation(n, f, k) }
+    out
+  }
+
+  // Sums of the clusters of each kind.
+  fn sums(self: Self, values: Array[F64]) -> Array[F64] {
+    (0..<self.places.len()).map(fn(k: Int) {
+      let size = self.space.clusters[k].size
+      if size == 0 {
+        return self.supercell.cells().to_f64()
+      }
+      let list = self.places[k]
+      let mut sum = 0.0
+      let mut at = 0
+      while at < list.len() {
+        let mut v = values[list[at]]
+        for j in 1..<size { v *= values[list[at + j]] }
+        sum += v
+        at += size
+      }
+      sum
+    }).collect()
+  }
+
+  pub fn correlations(self: Self, arrangement: Array[Int]) -> Result[Array[F64], String] {
+    self.supercell.check(arrangement)?
+    let sums = self.sums(self.values(arrangement))
+    Ok((0..<sums.len()).map(fn(k: Int) { sums[k] / (self.space.clusters[k].multiplicity * self.supercell.cells()).to_f64() }).collect())
+  }
+
+  /// Change of the sum of `weights` over all clusters when site `i` goes from
+  /// one species to another. `weights` has a number for each kind.
+  pub fn change(self: Self, weights: Array[F64], values: Array[F64], i: Int, from: Int, to: Int) -> F64 {
+    let mut out = 0.0
+    for e in self.start[i]..<self.start[i + 1] {
+      let f = self.factors[self.own[e]]
+      let mut v = weights[self.kind[e]] * (f[to] - f[from])
+      for p in self.other[e]..<self.other[e + 1] { v *= values[self.others[p]] }
+      out += v
+    }
+    out
+  }
+
+  /// The change of the sum of each kind of cluster, added to `sums`.
+  pub fn shift(self: Self, sums: Array[F64], values: Array[F64], i: Int, from: Int, to: Int) -> Array[F64] {
+    let mut out = sums
+    for e in self.start[i]..<self.start[i + 1] {
+      let f = self.factors[self.own[e]]
+      let mut v = f[to] - f[from]
+      for p in self.other[e]..<self.other[e + 1] { v *= values[self.others[p]] }
+      out[self.kind[e]] = out[self.kind[e]] + v
+    }
+    out
+  }
+}
+
+/// Energies of the clusters in eV: the energy of an arrangement is the sum of
+/// `values` over all its clusters.
+pub struct Interactions {
+  pub space: ClusterSpace,
+  // For one cluster of each kind.
+  pub values: Array[F64],
+  // Root mean square error of the fit in eV for each parent cell.
+  pub residual: F64,
+  // The same when each structure is left out of the fit that predicts it.
+  // None where the others cannot predict one of them.
+  pub cross_validation: Option[F64],
+}
+
+/// A calculated structure with its total energy in eV.
+pub struct Sample {
+  pub supercell: Supercell,
+  pub arrangement: Array[Int],
+  pub energy: F64,
+}
+
+/// Fit the energies of structures. `penalty` in eV² for each squared
+/// interaction of two or more sites keeps them small where the structures
+/// do not determine them; 0 is an ordinary least squares fit. Compare the
+/// cross-validation of different clusters and penalties.
+pub fn fit(space: ClusterSpace, samples: Array[Sample], penalty: F64) -> Result[Interactions, String] {
+  if !(penalty >= 0.0 && penalty.is_finite()) || !samples.iter().all(fn(s: Sample) { s.energy.is_finite() }) {
+    return Err("expected finite energies and a penalty that is not negative")
+  }
+  let m = space.clusters.len()
+  let mut rows: Array[Array[F64]] = []
+  let mut y: Array[F64] = []
+  for s in samples {
+    let c = space.correlations(s.supercell, s.arrangement)?
+    rows = rows.push((0..<m).map(fn(k: Int) { c[k] * space.clusters[k].multiplicity.to_f64() }).collect())
+    y = y.push(s.energy / s.supercell.cells().to_f64())
+  }
+  let n = rows.len()
+  if penalty > 0.0 {
+    for k in 0..<m { if space.clusters[k].size > 1 {
+      rows = rows.push(Array.filled(m, 0.0).set(k, penalty.sqrt()))
+      y = y.push(0.0)
+    }
+    }
+  }
+  if rows.len() < m {
+    return Err("expected at least " + m.to_string() + " structures or a penalty")
+  }
+  let f = la.qr(la.from_rows(rows)?)?
+  let (q, r) = (f.q.to_rows(), f.r.to_rows())
+  let top = (0..<m).fold(0.0, fn(v: F64, k: Int) { v.max(r[k][k].abs()) })
+  if (0..<m).any(fn(k: Int) { r[k][k].abs() < 1.0e-9 * top }) {
+    return Err("these structures do not tell all clusters apart; add structures, use fewer clusters or a penalty")
+  }
+  let right = (0..<m).map(fn(k: Int) { (0..<rows.len()).fold(0.0, fn(v: F64, i: Int) { v + q[i][k] * y[i] }) }).collect()
+  let values = la.solve_upper(f.r, right)?
+  let mut square = 0.0
+  let mut left = 0.0
+  for i in 0..<n {
+    let e = y[i] - rows[i].mul(values).iter().sum()
+    square += e * e
+    // Part of its own energy in the fitted one.
+    let h = q[i].mul(q[i]).iter().sum()
+    // A structure that alone determines a cluster cannot be predicted.
+    left += if h > 1.0 - 1.0e-9 { 1.0e300 } else { (e / (1.0 - h)).powi(2) }
+  }
+  Ok(Interactions { space: space, values: values, residual: (square / n.to_f64()).sqrt(), cross_validation: if left < 1.0e299 { Some((left / n.to_f64()).sqrt()) } else { None } })
+}
+
+impl Interactions {
+  /// Interactions that are already known, one for each kind of cluster.
+  pub fn new(space: ClusterSpace, values: Array[F64]) -> Result[Self, String] {
+    if values.len() != space.clusters.len() || !values.iter().all(fn(v: F64) { v.is_finite() }) {
+      return Err("expected " + space.clusters.len().to_string() + " finite interactions")
+    }
+    Ok(Interactions { space: space, values: values, residual: 0.0, cross_validation: None })
+  }
+  /// Total energy of an arrangement in eV.
+  pub fn energy(self: Self, supercell: Supercell, arrangement: Array[Int]) -> Result[F64, String] {
+    supercell.check(arrangement)?
+    let t = self.space.table(supercell)?
+    Ok(t.sums(t.values(arrangement)).mul(self.values).iter().sum())
+  }
+}

@@ -1,0 +1,229 @@
+import std.random
+import std.random.{Rng}
+import alloy.{Interactions, Supercell, Table}
+import units
+
+/// What a simulation keeps constant beside the temperature: the numbers of
+/// atoms, or the chemical potentials in eV of the listed species relative to
+/// those that are not listed.
+pub enum Ensemble {
+  Canonical,
+  SemiGrand(Array[(String, F64)]),
+}
+
+/// Interactions prepared for one supercell.
+pub struct Model {
+  pub interactions: Interactions,
+  pub supercell: Supercell,
+  table: Table,
+  // Sites with more than one species.
+  mobile: Array[Int],
+}
+
+/// A point of a simulation. `to_json` and `from_json` save and restore it so
+/// that a continued run gives the same numbers.
+pub struct State {
+  pub arrangement: Array[Int],
+  // Total energy in eV.
+  pub energy: F64,
+  // Attempts per site so far.
+  pub sweeps: Int,
+  random: Rng,
+}
+
+struct Saved {
+  format: String,
+  arrangement: Array[Int],
+  energy: F64,
+  sweeps: Int,
+  random: Int,
+}
+
+/// Values after each sweep.
+pub struct History {
+  pub kelvin: F64,
+  // Cells of the parent in the supercell.
+  pub cells: Int,
+  // Total energy in eV.
+  pub energies: Array[F64],
+  // Energy minus the chemical potentials times the numbers of atoms; equal to
+  // the energy in the canonical ensemble.
+  pub potentials: Array[F64],
+  // Numbers of atoms of each species in `species`.
+  pub species: Array[String],
+  pub counts: Array[Array[Int]],
+  pub accepted: Int,
+  pub tried: Int,
+}
+
+/// Averages for each cell of the parent, with standard errors from ten parts
+/// of the run. They are too small if a part is not much longer than the
+/// memory of the simulation.
+pub struct Averages {
+  pub energy: F64,
+  pub energy_error: F64,
+  // At constant numbers of atoms or at constant chemical potentials, in eV/K.
+  pub heat_capacity: F64,
+  pub heat_capacity_error: F64,
+  // Atoms of each species.
+  pub counts: Array[(String, F64)],
+}
+
+impl Model {
+  pub fn new(interactions: Interactions, supercell: Supercell) -> Result[Self, String] {
+    let n = supercell.parent.sites.len()
+    let mobile = (0..<supercell.len()).filter(fn(i: Int) { supercell.parent.species[i % n].len() > 1 }).collect()
+    Ok(Model { interactions: interactions, supercell: supercell, table: interactions.space.table(supercell)?, mobile: mobile })
+  }
+
+  pub fn start(self: Self, arrangement: Array[Int], seed: Int) -> Result[State, String] { Ok(State { arrangement: arrangement, energy: self.interactions.energy(self.supercell, arrangement)?, sweeps: 0, random: random.rng(seed) }) }
+
+  /// Energy of a change of one atom in eV, from the clusters around it.
+  pub fn change(self: Self, arrangement: Array[Int], i: Int, to: Int) -> Result[F64, String] {
+    self.supercell.check(arrangement)?
+    self.supercell.check(arrangement.set(i, to))?
+    Ok(self.table.change(self.interactions.values, self.table.values(arrangement), i, arrangement[i], to))
+  }
+
+  /// Metropolis sampling. Each sweep tries as many changes as there are
+  /// sites with several species: exchanges of two atoms, or other species
+  /// on one site.
+  pub fn run(self: Self, state: State, kelvin: F64, ensemble: Ensemble, sweeps: Int) -> Result[(State, History), String] {
+    if !(kelvin > 0.0 && kelvin.is_finite()) || sweeps < 1 {
+      return Err("expected a positive temperature and at least one sweep")
+    }
+    self.supercell.check(state.arrangement)?
+    let species = self.supercell.parent.species
+    let n = species.len()
+    let names = species.flatten().unique()
+    // Chemical potential of each species on each site of the parent.
+    let given: Array[(String, F64)] = match ensemble {
+      Canonical => [],
+      SemiGrand(list) => list,
+    }
+    for (name, value) in given {
+      if !names.contains(name) || !value.is_finite() {
+        return Err("no finite chemical potential for a species " + name)
+      }
+    }
+    let potential = fn(name: String) { given.iter().find(fn(g: (String, F64)) { g.0 == name }).map(fn(g: (String, F64)) { g.1 }).unwrap_or(0.0) }
+    let levels = species.iter().map(fn(s: Array[String]) { s.iter().map(potential).collect() }).collect()
+    let label = species.iter().map(fn(s: Array[String]) { s.iter().map(fn(x: String) { names.iter().position(fn(y: String) { x == y }).unwrap_or(0) }).collect() }).collect()
+    let open = given.len() > 0 || ensemble != Canonical
+    let beta = 1.0 / (units.BOLTZMANN * kelvin)
+    let weights = self.interactions.values
+    let m = self.mobile.len()
+    let mut a = state.arrangement
+    let mut values = self.table.values(a)
+    let mut energy = state.energy
+    let mut rng = state.random
+    let mut counts = Array.filled(names.len(), 0)
+    for i in 0..<a.len() { counts[label[i % n][a[i]]] = counts[label[i % n][a[i]]] + 1 }
+    let mut energies: Array[F64] = []
+    let mut potentials: Array[F64] = []
+    let mut record: Array[Array[Int]] = []
+    let mut accepted = 0
+    for _ in 0..<sweeps {
+      let (u, next) = rng.fill_uniform(3 * m)?
+      rng = next
+      for t in 0..<m {
+        let i = self.mobile[(u[3 * t] * m.to_f64()).to_int().unwrap_or(0).min(m - 1)]
+        let s = i % n
+        let from = a[i]
+        if open {
+          // Any of the other species.
+          let k = (u[3 * t + 1] * (species[s].len() - 1).to_f64()).to_int().unwrap_or(0).min(species[s].len() - 2)
+          let to = if k >= from { k + 1 } else { k }
+          let e = self.table.change(weights, values, i, from, to)
+          let cost = e - levels[s][to] + levels[s][from]
+          if cost <= 0.0 || u[3 * t + 2] < (-beta * cost).exp() {
+            a[i] = to
+            values = self.table.set(values, i, to)
+            energy += e
+            counts[label[s][from]] = counts[label[s][from]] - 1
+            counts[label[s][to]] = counts[label[s][to]] + 1
+            accepted += 1
+          }
+        } else {
+          let j = self.mobile[(u[3 * t + 1] * m.to_f64()).to_int().unwrap_or(0).min(m - 1)]
+          let to = a[j]
+          // Sites with other species do not exchange atoms.
+          if species[j % n] != species[s] || to == from { continue }
+          let first = self.table.change(weights, values, i, from, to)
+          values = self.table.set(values, i, to)
+          let e = first + self.table.change(weights, values, j, to, from)
+          if e <= 0.0 || u[3 * t + 2] < (-beta * e).exp() {
+            a[i] = to
+            a[j] = from
+            values = self.table.set(values, j, from)
+            energy += e
+            accepted += 1
+          } else { values = self.table.set(values, i, from) }
+        }
+      }
+      energies = energies.push(energy)
+      potentials = potentials.push((0..<names.len()).fold(energy, fn(v: F64, k: Int) { v - potential(names[k]) * counts[k].to_f64() }))
+      record = record.push(counts)
+    }
+    Ok((
+      State { arrangement: a, energy: energy, sweeps: state.sweeps + sweeps, random: rng },
+      History { kelvin: kelvin, cells: self.supercell.cells(), energies: energies, potentials: potentials, species: names, counts: record, accepted: accepted, tried: sweeps * m },
+    ))
+  }
+
+  /// Restore a state for this model.
+  pub fn from_json(self: Self, text: String) -> Result[State, String] {
+    let v: Saved = Json.decode(text)?
+    if v.format != "shiki-atomistic-alloy-1" || v.sweeps < 0 || !v.energy.is_finite() {
+      return Err("this is not a saved state of a simulation of an alloy")
+    }
+    let now = self.interactions.energy(self.supercell, v.arrangement)?
+    if (now - v.energy).abs() > 1.0e-6 * (1.0 + now.abs()) {
+      return Err("the state belongs to other interactions")
+    }
+    Ok(State { arrangement: v.arrangement, energy: v.energy, sweeps: v.sweeps, random: random.rng(v.random) })
+  }
+}
+
+impl State {
+  pub fn to_json(self: Self) -> Result[String, String] { Json.encode(Saved { format: "shiki-atomistic-alloy-1", arrangement: self.arrangement, energy: self.energy, sweeps: self.sweeps, random: self.random.state() }) }
+}
+
+fn mean(x: Array[F64]) -> F64 { x.iter().sum() / x.len().to_f64() }
+// Standard error of the mean of equal parts.
+fn error(parts: Array[F64]) -> F64 {
+  let m = mean(parts)
+  let n = parts.len().to_f64()
+  (parts.iter().map(fn(x: F64) { (x - m) * (x - m) }).sum() / (n * (n - 1.0))).sqrt()
+}
+
+impl History {
+  /// Averages after the first `skip` sweeps.
+  pub fn averages(self: Self, skip: Int) -> Result[Averages, String] {
+    let n = self.energies.len() - skip
+    if skip < 0 || n < 20 {
+      return Err("expected at least 20 sweeps after those to skip")
+    }
+    let e = self.energies.slice(skip, self.energies.len()).unwrap_or([])
+    let h = self.potentials.slice(skip, self.potentials.len()).unwrap_or([])
+    let cells = self.cells.to_f64()
+    let kt2 = units.BOLTZMANN * self.kelvin * self.kelvin * cells
+    // Values relative to the first one, for the digits of the variance.
+    let spread = fn(x: Array[F64]) {
+      let d = x.iter().map(fn(v: F64) { v - x[0] }).collect()
+      let m = mean(d)
+      mean(d.iter().map(fn(v: F64) { (v - m) * (v - m) }).collect())
+    }
+    let parts = 10
+    let cut = fn(x: Array[F64], k: Int) { x.slice(k * n / parts, (k + 1) * n / parts).unwrap_or([]) }
+    // Squares about the common mean, so that the parts average to the whole.
+    let center = mean(h.iter().map(fn(v: F64) { v - h[0] }).collect())
+    Ok(Averages {
+      energy: mean(e) / cells,
+      energy_error: error((0..<parts).map(fn(k: Int) { mean(cut(e, k)) / cells }).collect()),
+      heat_capacity: spread(h) / kt2,
+      heat_capacity_error: error((0..<parts).map(fn(k: Int) { mean(cut(h, k).iter().map(fn(v: F64) { (v - h[0] - center) * (v - h[0] - center) }).collect()) / kt2 }).collect()),
+      counts: (0..<self.species.len()).map(fn(k: Int) { (self.species[k], mean((skip..<self.counts.len()).map(fn(i: Int) { self.counts[i][k].to_f64() }).collect()) / cells) }).collect(),
+    })
+  }
+}

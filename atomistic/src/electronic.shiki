@@ -157,7 +157,7 @@ impl Bands {
         }
       }
       if let (Some(t), Some(b)) = (top, bottom) {
-        if b.energy > t.energy {
+        if b.energy > t.energy + 1.0e-3 {
           return Ok(Some(Gap { valence: t, conduction: b, vertical: vertical }))
         }
       }
