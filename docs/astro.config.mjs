@@ -21,9 +21,9 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/science', 'guide/materials', 'guide/plot', 'guide/compat'] },
+          items: ['guide/start', 'guide/materials', 'guide/atomistic', 'guide/plot', 'guide/science', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
-          items: ['reference/science', 'reference/matlib', 'reference/plot'] },
+          items: ['reference/matlib', 'reference/atomistic', 'reference/plot', 'reference/science'] },
       ],
     }),
   ],

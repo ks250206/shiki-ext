@@ -3,6 +3,10 @@ title: Uncertainty and baselines
 description: Fit a line using known uncertainties and estimate peak width after background correction.
 ---
 
+:::caution[science is deprecated]
+The functions of `science` moved to the Shiki standard library. Import `std` modules directly in new code. `matlib` and `atomistic` do not depend on `science`. The [migration table](https://github.com/ks250206/shiki-ext/blob/main/DESIGN.md#science-からの移行) lists the calls that change.
+:::
+
 ## Known uncertainties
 
 Use `science.fit.new`, re-exported from `std.uncertain`, for a value and its standard uncertainty. The middle observation has twice the standard uncertainty and one quarter the weight.

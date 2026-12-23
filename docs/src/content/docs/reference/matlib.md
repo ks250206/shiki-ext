@@ -1679,7 +1679,7 @@ pub struct CrystalPlotConfig {
   pub show_ellipsoids: Bool, pub ellipsoid_probability: F64,
   pub colors: Array[(String, String)],
   pub polyhedra: Array[PolyhedronSpec],
-  pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: science.vector.Vec3, pub up_along: science.vector.Vec3,
+  pub preset: plot.JournalPreset, pub bounds: FractionalBounds, pub view_along: geometry.Vec3, pub up_along: geometry.Vec3,
   pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
 }
 ```
@@ -1689,7 +1689,7 @@ pub struct CrystalPlotConfig {
 Convert an azimuth/elevation in the laboratory frame to a lattice direction and up vector.
 
 ```shiki
-pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(science.vector.Vec3, science.vector.Vec3), String]
+pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(geometry.Vec3, geometry.Vec3), String]
 ```
 
 ### `render_crystal_structure_svg`
@@ -2356,7 +2356,7 @@ pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
 pub struct Tafel {
   pub slope_mv_dec: F64,
   pub exchange_ma_cm2: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -2725,7 +2725,7 @@ pub struct Tensile {
 pub struct Hollomon {
   pub strength_mpa: F64,
   pub exponent: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -2993,7 +2993,7 @@ pub enum Transition { Direct, Indirect, DirectForbidden, IndirectForbidden }
 pub struct Tauc {
   pub gap_ev: F64,
   pub transition: Transition,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -3005,7 +3005,7 @@ pub struct UrbachResult {
   pub urbach_esd_mev: F64,
   pub alpha0: F64,
   pub r_squared: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -3048,6 +3048,14 @@ pub struct TmmFitResult {
   pub r_squared: Option[F64],
   pub converged: Bool,
 }
+```
+
+### `ev_to_wavelength_nm`
+
+Vacuum wavelength in nm of a photon energy in eV.
+
+```shiki
+pub fn ev_to_wavelength_nm(ev: F64) -> Result[F64, String]
 ```
 
 ### `photon_ev`
@@ -3241,7 +3249,7 @@ pub struct GrapheneDefectMetrics { pub id_ig_ratio: F64, pub crystallite_size_la
 pub struct RamanFitResult {
   pub converged: Bool, pub peaks: Array[RamanPeakSpec], pub peak_areas: Array[F64], pub y_calc: Array[F64],
   pub components: Array[Array[F64]], pub residuals: Array[F64], pub r_squared: F64, pub reduced_chi_sq: F64,
-  pub fit: optimize.LeastSquaresResult,
+  pub fit: numeric.LeastSquaresResult,
 }
 ```
 
@@ -3446,6 +3454,33 @@ pub fn component_panel(slot: plot.plate.Slot, title: String, x: Array[F64], obs:
 
 ```shiki
 pub fn default() -> Self
+```
+
+## `matlib.regression`
+
+### `Line`
+
+Straight line with the fitted coordinates, predictions and residuals
+(observed minus predicted). `rms` is the unweighted RMS residual.
+
+```shiki
+pub struct Line {
+  pub slope: F64,
+  pub intercept: F64,
+  pub x: Array[F64],
+  pub y: Array[F64],
+  pub predicted: Array[F64],
+  pub residuals: Array[F64],
+  pub rms: F64,
+}
+```
+
+### `line`
+
+Fit y = slope × x + intercept by ordinary least squares. Two distinct points suffice.
+
+```shiki
+pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String]
 ```
 
 ## `matlib.sem`
@@ -3718,7 +3753,7 @@ pub struct Bet {
   pub monolayer_mmol_g: F64,
   pub c: F64,
   pub area_m2_g: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -3756,7 +3791,7 @@ pub struct Isotherm {
 ```shiki
 pub struct BetResult {
   pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub c_constant: F64, pub p_min: F64, pub p_max: F64,
-  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: science.Line,
+  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: regression.Line,
 }
 ```
 
@@ -4146,7 +4181,7 @@ pub fn from_vectors(a: science.vector.Vec3, b: science.vector.Vec3, c: science.v
 Basis vectors in columns, so Cartesian positions equal basis * fractional.
 
 ```shiki
-pub fn basis(self: Self) -> matrix.Mat3
+pub fn basis(self: Self) -> science.vector.Mat3
 ```
 
 ### `a_vec`
@@ -4170,7 +4205,7 @@ pub fn c_vec(self: Self) -> science.vector.Vec3
 ### `to_linalg_matrix`
 
 ```shiki
-pub fn to_linalg_matrix(self: Self) -> Result[matrix.Matrix, String]
+pub fn to_linalg_matrix(self: Self) -> Result[linalg.Matrix, String]
 ```
 
 ### `frac_to_cart`
@@ -4465,7 +4500,7 @@ pub const GAS_CONST_J_MOL_K: F64 = 8.31446261815324
 ```shiki
 pub struct Kissinger {
   pub activation_kj_mol: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -6035,7 +6070,7 @@ pub struct Radiation {
 pub struct WilliamsonHall {
   pub size_nm: F64,
   pub microstrain: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 ```
 
@@ -6090,7 +6125,7 @@ pub struct RietveldMetrics {
 pub struct RietveldResult {
   pub phases: Array[PhaseSpec], pub background: BackgroundParams, pub zero_shift: F64,
   pub two_theta: Array[F64], pub observed: Array[F64], pub calculated: Array[F64],
-  pub metrics: RietveldMetrics, pub fit: optimize.LeastSquaresResult,
+  pub metrics: RietveldMetrics, pub fit: numeric.LeastSquaresResult,
 }
 ```
 
@@ -6954,7 +6989,7 @@ pub struct ReflectivityFitResult {
   pub residuals: Array[F64],
   pub rms_log_residual: F64,
   pub variables: Array[Variable],
-  pub fit: optimize.LeastSquaresResult,
+  pub fit: numeric.LeastSquaresResult,
 }
 ```
 
@@ -7167,14 +7202,14 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib.composition` ← `elements` · `ElementProperty`, `lookup_element_property`, `lookup_element_property_by_z`, `shannon_ionic_radius`
 - `matlib.crystal` ← `crystal.reduction` · `niggli_reduce`, `find_lattice_point_group`
 - `matlib.crystal` ← `elements` · `Element`
-- `matlib.crystal` ← `science.vector` · `Vec3`
 - `matlib.crystal` ← `spectroscopy` · `Lattice`, `CrystalSystem`
-- `matlib.optics` ← `science.units` · `ev_to_wavelength_nm`
+- `matlib.crystal` ← `std.geometry` · `Vec3`
 - `matlib.thermo` ← `thermo.aqueous` · `EllinghamLine`, `ellingham_crossover_temp_k`, `water_her_potential_v`, `water_oer_potential_v`, `PourbaixSpecies`, `PourbaixGrid`, `dominant_pourbaix_species`, `compute_pourbaix_diagram`
 - `matlib.thermo` ← `thermo.phase` · `VoltageStep`, `VoltageProfile`, `compute_voltage_profile`, `PhaseEntry`, `PhaseDiagram`, `DecompositionProduct`, `HullStability`, `GrandPotentialEntry`, `GrandPotentialResult`
 - `matlib.thermo` ← `thermo.solution` · `RedlichKisterModel`, `MiscibilityGap`, `regular_solution_critical_temp_k`, `ideal_mixing_gibbs_j_mol`
 - `matlib.xps` ← `xps.orbitals` · `XpsSource`, `OrbitalRef`, `lookup_orbital`, `lookup_orbital_rsf`, `QuantificationInput`, `QuantificationResult`, `quantify_atomic_percent`
 - `matlib.xps` ← `xps.profiles` · `Lineshape`, `PeakSpec`, `add_spin_orbit_doublet`, `eval_lineshape`, `gaussian`, `lorentzian`, `gl_profile`, `sgl_profile`, `asymmetric_gl_profile`, `faddeeva`, `erf`, `erfc`, `erfcx`, `doniach_sunjic_raw`, `doniach_sunjic_voigt`, `voigt_profile`, `voigt_fwhm`
-- `matlib.xps.profiles` ← `science.special` · `erf`, `erfc`, `erfcx`
+- `matlib.xps.profiles` ← `std.math` · `erf`, `erfc`
+- `matlib.xps.profiles` ← `std.special` · `erfcx`
 - `matlib.xrd` ← `crystal` · `FormFactorCoeffs`, `lookup_form_factor`, `structure_factor`, `reflections`, `DiffractionOptions`, `PatternPeak`
 - `matlib.xrr` ← `xrr.scattering` · `lookup_neutron_scattering_length_fm`

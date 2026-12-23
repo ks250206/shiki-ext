@@ -1,6 +1,6 @@
 import matlib.xps
-import science
-import science.fit
+import atomistic
+import atomistic.{AtomicSystem, Calculator, CalculationError, LennardJones}
 import matlib
 import matlib.eis
 import matlib.eis.plot as impedance
@@ -9,10 +9,13 @@ import matlib.crystal
 import matlib.xrd.plot as diffraction
 import plot
 
-@test fn external_fit() -> Result[Unit, String] {
-  let y = [fit.new(1.0, 0.1)?, fit.new(2.0, 0.1)?]
-  let model = science.weighted_line([0.0, 1.0], y)?
-  assert model.fit.slope == 1.0
+const IRON: String = "data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n"
+
+@test fn external_atoms() -> Result[Unit, String] {
+  let s = AtomicSystem.from_structure(crystal.from_cif(IRON)?, atomistic.Occupancy.Ordered)?
+  let model: dyn Calculator = LennardJones.new(4.0, true)?.with_pair("Fe", "Fe", 0.4, 2.2)?
+  let e = model.evaluate(s, true).map_err(fn(e: CalculationError) { e.message() })?
+  assert s.len() == 2 && e.max_force() < 1.0e-12 && e.stress.is_some()
   Ok(())
 }
 
@@ -27,7 +30,7 @@ import plot
 }
 
 @test fn external_crystal() -> Result[Unit, String] {
-  let s = crystal.from_cif("data_Fe\n_cell_length_a 2.866\n_cell_length_b 2.866\n_cell_length_c 2.866\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'I m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe 0 0 0\n")?
+  let s = crystal.from_cif(IRON)?
   assert (matlib.density_g_cm3(s)? - 7.88).abs() < 0.02
   let peaks = crystal.pattern(s, crystal.DiffractionOptions { wavelength: 1.5406, max_two_theta: 90.0 })?
   assert plot.svg("Fe", [diffraction.pattern(peaks)?])?.contains("Reflections")

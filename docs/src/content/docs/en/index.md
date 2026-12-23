@@ -18,8 +18,8 @@ hero:
 
 ## Choose a guide
 
-- [Scientific computing](./guide/science/) covers uncertainties, fitting and baselines.
 - [Materials analysis](./guide/materials/) lists units, assumptions and fit windows.
+- [Atomistic simulation](./guide/atomistic/) builds explicit atoms and relaxes them with energies and forces.
 - [Plotting](./guide/plot/) turns observations, predictions and residuals into SVG.
 
-[Shiki guide](https://ks250206.github.io/shiki-lang/en/) · [science](./reference/science/) · [matlib](./reference/matlib/) · [plot](./reference/plot/)
+[Shiki guide](https://ks250206.github.io/shiki-lang/en/) · [matlib](./reference/matlib/) · [atomistic](./reference/atomistic/) · [plot](./reference/plot/)

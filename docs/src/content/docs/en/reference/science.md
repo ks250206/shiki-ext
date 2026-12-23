@@ -347,7 +347,8 @@ pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String
 
 ### `version`
 
-Version of the Shiki package.
+Version of the Shiki package. `science` is deprecated: its functions moved to
+the Shiki standard library, and new code should import `std` modules.
 
 ```shiki
 pub fn version() -> String

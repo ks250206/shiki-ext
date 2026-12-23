@@ -40,6 +40,6 @@ shiki run
 
 ## 依存を選ぶ
 
-数値計算だけなら `shiki add science --path ../shiki-ext/science`、汎用描画だけなら `shiki add plot --path ../shiki-ext/plot` を使います。`matlib` のマニフェストは両者を相対パスで参照するので、リポジトリの配置を保ってください。描画を使うときだけ [分野別モジュール](../plot/) を読み込みます。
+数値計算だけなら式の標準ライブラリ（`std.stats`、`std.numeric` など）を直接使います。汎用描画だけなら `shiki add plot --path ../shiki-ext/plot` を使います。`matlib` のマニフェストは `plot` を相対パスで参照するので、リポジトリの配置を保ってください。描画を使うときだけ [分野別モジュール](../plot/) を読み込みます。
 
 ファイル名を渡すと単体ファイルの規則になるため、パッケージ内で `shiki run` を実行します。

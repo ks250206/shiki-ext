@@ -5,7 +5,7 @@ description: 互換パッケージの使いどころと、ビルド、計算の�
 
 ## 使い分け
 
-通常は `science`、`matlib`、`plot` を使います。式の実装にない解法や参照版の引数が必要なときに `compat` を追加します。例えば `compat.ode.dop853`、`compat.xrd.refine_lebail`、`compat.linalg.eigh_generalized` があります。[移植一覧](https://github.com/ks250206/shiki-ext/blob/main/PORTING.md) と [互換 API 一覧](https://github.com/ks250206/shiki-ext/blob/main/compat/bindings.tsv) で対応する名前を確認できます。
+通常は `matlib`、`atomistic`、`plot` と式の標準ライブラリを使います。式の実装にない解法や参照版の引数が必要なときに `compat` を追加します。例えば `compat.ode.dop853`、`compat.xrd.refine_lebail`、`compat.linalg.eigh_generalized` があります。[移植一覧](https://github.com/ks250206/shiki-ext/blob/main/PORTING.md) と [互換 API 一覧](https://github.com/ks250206/shiki-ext/blob/main/compat/bindings.tsv) で対応する名前を確認できます。
 
 ## 計算を組み立てる
 

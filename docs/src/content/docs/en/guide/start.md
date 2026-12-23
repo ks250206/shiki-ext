@@ -35,4 +35,4 @@ shiki run
 
 Run from the package directory without a filename. The Scherrer equation D = Kλ / (β cos θ) uses the corrected FWHM β in radians. It estimates coherent domain size. A particle can contain several domains.
 
-For numerical work alone use `shiki add science --path ../shiki-ext/science`. For plotting alone use `shiki add plot --path ../shiki-ext/plot`. Keep the sibling directories together for matlib's relative dependencies.
+For numerical work alone use the standard library directly (`std.stats`, `std.numeric` and others). For plotting alone use `shiki add plot --path ../shiki-ext/plot`. Keep the sibling directories together for matlib's relative dependencies.

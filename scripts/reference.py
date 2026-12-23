@@ -21,7 +21,7 @@ def signature(package, item):
     return re.sub(r"\b(\w+)\.", lambda m: names.get(m[1], m[1]) + ".", item["signature"])
 
 
-for package in ("science", "matlib", "plot"):
+for package in ("science", "matlib", "atomistic", "plot"):
     api = json.loads(subprocess.check_output(
         ["shiki", "doc", package, "--format", "json"], cwd=root
     ))

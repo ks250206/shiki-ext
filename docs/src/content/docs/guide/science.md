@@ -3,6 +3,10 @@ title: 不確かさと背景補正
 description: 重み付き直線回帰と、スペクトルの背景を引いて半値全幅を求める例です。
 ---
 
+:::caution[science は非推奨です]
+`science` の関数は式の標準ライブラリに移りました。新しいコードは `std` を直接 import してください。`matlib` と `atomistic` は `science` に依存しません。[対応表](https://github.com/ks250206/shiki-ext/blob/main/DESIGN.md#science-からの移行)に、呼び出し方が変わる関数をまとめています。
+:::
+
 ## 測定の精度に差があるとき
 
 `science.fit.new` は `std.uncertain.new` の再公開です。第 2 引数に標準不確かさ（1σ）を渡します。中央の測定だけ σ が 2 倍なので、重みは両端の 1/4 です。

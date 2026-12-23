@@ -230,7 +230,7 @@ Use `parse_cif` for data blocks and `parse_cif_structures` for structures. Aniso
 import matlib.crystal as c
 import matlib.crystal.plot as view
 import plot
-import science.vector as vec
+import std.geometry as vec
 
 fn main() -> Result[Unit, String] effects { Console } {
   let cell = c.Lattice.cubic(3.905)?

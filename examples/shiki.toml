@@ -5,6 +5,6 @@ edition = "2026"
 license = "MIT"
 
 [dependencies]
-science = { path = "../science" }
+atomistic = { path = "../atomistic" }
 plot = { path = "../plot" }
 matlib = { path = "../matlib" }
