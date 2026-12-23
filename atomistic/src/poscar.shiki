@@ -110,11 +110,15 @@ pub fn read(text: String) -> Result[Poscar, String] {
   }
   row += 1 + n
   let mut velocities: Option[Array[F64]] = None
-  // The velocity block follows a blank or mode line.
-  if row + n < lines.len() && n > 0 && !lines[row + 1].trim().is_empty() {
-    let head = lines[row].trim()
+  // A velocity block follows a blank or mode line.
+  let given = lines.iter().skip(row).take(2).collect()
+  if given.iter().any(fn(line: String) { !line.trim().is_empty() }) {
+    let head = given[0].trim()
     if !head.is_empty() && !is_cartesian(head) {
-      return Err("only Cartesian POSCAR velocities are supported")
+      return Err("only Cartesian velocities can follow the POSCAR positions")
+    }
+    if lines.len() < row + 1 + n {
+      return Err("missing POSCAR velocities")
     }
     let mut v: Array[F64] = []
     for i in 0..<n { v = v.concat(numbers(lines[row + 1 + i], 3)?) }
@@ -132,7 +136,7 @@ pub fn write(p: Poscar) -> Result[String, String] {
   if s.pbc != (true, true, true) {
     return Err("POSCAR is periodic along all three axes")
   }
-  if n == 0 || p.comment.contains("\n") {
+  if n == 0 || p.comment.contains("\n") || p.comment.contains("\r") {
     return Err("POSCAR needs atoms and a one-line comment")
   }
   if p.free.is_some_and(fn(f: Array[Bool]) { f.len() != 3 * n }) || p.velocities.is_some_and(fn(v: Array[F64]) { v.len() != 3 * n || v.iter().any(fn(x: F64) { !x.is_finite() }) }) {

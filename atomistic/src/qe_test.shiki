@@ -160,6 +160,27 @@ fn problem(o: qe.Output) -> String { o.problem.map(fn(e: CalculationError) { e.m
   Ok(())
 }
 
+@test fn numbers_in_fixed_columns() -> Result[Unit, String] {
+  let whole = first_part() + "   JOB DONE.\n"
+  // A large negative component fills its column, and another one follows.
+  let tight = qe.read_output(whole.replace("0.08833879   -0.00892848   -0.07349869", "0.08833879-1000.12345678-2000.12345678"))
+  assert problem(tight) == ""
+  let f = tight.steps[0].evaluation.forces
+  let unit = 13.605693122994 / 0.529177210903
+  assert (f[1] / unit + 1000.12345678).abs() < 1.0e-9 && (f[2] / unit + 2000.12345678).abs() < 1.0e-9
+  // Exponents of double precision in the coordinates.
+  let forces = "!    total energy              =     -19.9 Ry\n     Forces acting on atoms (cartesian axes, Ry/au):\n\n     atom    1 type  1   force =     0.0  0.0  0.0\n     atom    2 type  2   force =     0.0  0.0  0.0\n\n   JOB DONE.\n"
+  let double = qe.read_output(first_part().replace("0.0477028930       -0.0037456589       -0.0398904854", "0.477028930D-01-0.374565890d-02 -0.398904854E-01") + forces)
+  assert problem(double) == "" && double.steps.len() == 2
+  assert double.steps[1].system.position(0)?.distance(Vec3.new(0.0477028930, -0.0037456589, -0.0398904854)) < 1.0e-12
+  // Another marked line does not start a new step.
+  let marked = qe.read_output(first_part() + "!    a note\n" + "   JOB DONE.\n")
+  assert problem(marked) == "" && marked.steps.len() == 1
+  let inside = qe.read_output(whole.replace("          total   stress", "!    a note\n          total   stress"))
+  assert problem(inside) == "" && inside.steps.len() == 1 && inside.steps[0].evaluation.stress.is_some()
+  Ok(())
+}
+
 @test fn species_labels() -> Result[Unit, String] {
   for (label, symbol) in [("Fe", "Fe"), ("fe2", "Fe"), ("O_h", "O"), ("C-core", "C"), ("Si1", "Si"), ("H", "H"), ("CO", "Co")] {
     assert qe.element_of(label)? == symbol
@@ -187,6 +208,12 @@ fn iron(hand: F64) -> Result[AtomicSystem, String] {
   for line in ["calculation = 'relax'", "title = 'it''s'", "tprnfor = .true.", "tstress = .false.", "ntyp = 2", "nspin = 2", "starting_magnetization(2) = -0.5", "degauss = 0.02", "ecutrho = 480", "&IONS", "Fe2 1.4 1.4 1.5", "4 4 4 1 1 1"] {
     assert text.contains(line)
   }
+  // Names do not depend on case, and only noncollinear magnetism excludes nspin.
+  let spin = fn(extra: Array[(String, String, qe.Value)]) -> Result[String, String] { qe.write_input(iron(1.0)?, qe.Input { extra: extra, ..o }) }
+  assert !spin([("SYSTEM", "NONCOLIN", qe.Flag(true))])?.contains("nspin")
+  assert spin([("SYSTEM", "noncolin", qe.Flag(false))])?.contains("nspin = 2")
+  let own = spin([("SYSTEM", "NSPIN", qe.Whole(2))])?
+  assert own.split("nspin").len() == 2
   // The unused species is left out, and tstress appears once.
   assert !text.contains("O.UPF") && text.split("tstress").len() == 2 && !text.contains("&CELL")
   // The same crystal, although Quantum ESPRESSO wants right-handed axes.
@@ -211,7 +238,12 @@ fn iron(hand: F64) -> Result[AtomicSystem, String] {
     qe.Input { species: [kind("O", None)], labels: ["O", "O"], ..o },
     qe.Input { kpoints: qe.Mesh(((0, 1, 1), (false, false, false))), ..o },
     entry("IONS", "ion_dynamics", qe.Text("bfgs")),
+    qe.Input { species: [kind("Fe", None), kind("O", None), kind("O", None)], ..o },
+    qe.Input { species: [kind("Fe", None), kind("Qq", None)], ..o },
     entry("SYSTEM", "nat", qe.Whole(3)),
+    entry("SYSTEM", "&nosym", qe.Flag(true)),
+    entry("SYSTEM", "no$sym", qe.Flag(true)),
+    entry("SYSTEM", "\"nosym\"", qe.Flag(true)),
     entry("SYSTEM", "celldm(1)", qe.Number(5.0)),
     entry("SYSTEM", "a = 1 /", qe.Number(5.0)),
     entry("SYSTEM", "degauss", qe.Number(1.0 / 0.0)),

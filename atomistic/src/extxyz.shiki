@@ -78,9 +78,12 @@ fn header(line: String) -> Result[Array[(String, String)], String] {
     }
     i += 1
     let mut value = ""
-    if i < chars.len() && chars[i] == '"' {
+    let open = chars.get(i).unwrap_or(' ')
+    if open == '"' {
       i += 1
       while i < chars.len() && chars[i] != '"' {
+        // A backslash protects a quote or another backslash.
+        if chars[i] == '\\' && i + 1 < chars.len() && (chars[i + 1] == '"' || chars[i + 1] == '\\') { i += 1 }
         value += chars[i].to_string()
         i += 1
       }
@@ -88,6 +91,21 @@ fn header(line: String) -> Result[Array[(String, String)], String] {
         return Err("unterminated quote in the XYZ header")
       }
       i += 1
+    } else if open == '{' || open == '[' {
+      // Arrays: {1 2 3} is another way to quote, [[1, 2], [3, 4]] stays text.
+      let close = if open == '{' { '}' } else { ']' }
+      let mut depth = 0
+      while i < chars.len() {
+        if chars[i] == open { depth += 1 }
+        if chars[i] == close { depth -= 1 }
+        value += chars[i].to_string()
+        i += 1
+        if depth == 0 { break }
+      }
+      if depth != 0 {
+        return Err("unterminated bracket in the XYZ header")
+      }
+      if open == '{' { value = value.substring(1, value.len() - 1).unwrap_or("") }
     } else {
       while i < chars.len() && !blank(chars[i]) {
         value += chars[i].to_string()
@@ -120,9 +138,10 @@ fn reals(c: Column) -> Result[Array[F64], String] {
 }
 
 fn read_frame(lines: Array[String], start: Int, n: Int) -> Result[Frame, String] {
-  // Plain XYZ has a free comment here, so only trust extended headers.
+  // Plain XYZ has a free comment here, so only trust extended headers. An
+  // energy alone does not make one: its unit would be a guess.
   let title = lines[start + 1]
-  let extended = title.contains("Properties=") || title.contains("Lattice=")
+  let extended = title.contains("Properties=") || title.contains("Lattice=") || title.starts_with("pbc=") || title.contains(" pbc=")
   let entries = if extended { header(title)? } else { [] }
   let mut layout = "species:S:1:pos:R:3"
   let mut box: Option[UnitCell] = None
@@ -212,7 +231,15 @@ fn read_frame(lines: Array[String], start: Int, n: Int) -> Result[Frame, String]
   let mut weights: Array[F64] = []
   let mut known: Map[String, Element] = Map.new()
   let names = match (symbols, z) {
-    (Some(s), _) => s,
+    (Some(s), Some(list)) => {
+      for i in 0..<n {
+        if Element.from_symbol(s[i])?.z != list[i] {
+          return Err("species and Z of atom " + (i + 1).to_string() + " are different elements")
+        }
+      }
+      s
+    },
+    (Some(s), None) => s,
     (None, Some(list)) => {
       let mut s: Array[String] = []
       for v in list { s = s.push(Element.from_z(v)?.symbol) }
@@ -262,10 +289,18 @@ pub fn read_one(text: String) -> Result[Frame, String] {
 }
 
 fn entry(key: String, value: String) -> Result[String, String] {
-  if key.is_empty() || value.contains("\"") || value.contains("\n") || ["=", " ", "\t", "\n", "\""].iter().any(fn(s: String) { key.contains(s) }) {
+  if key.is_empty() || ["\n", "\r"].iter().any(fn(s: String) { key.contains(s) || value.contains(s) }) || ["=", " ", "\t", "\""].iter().any(fn(s: String) { key.contains(s) }) {
     return Err("cannot write XYZ header entry " + key)
   }
-  Ok(key + "=" + if value.is_empty() || value.contains(" ") || value.contains("\t") || value.contains("=") { "\"" + value + "\"" } else { value })
+  let quoted = value.is_empty() || [" ", "\t", "=", "\"", "\\", "{", "["].iter().any(fn(s: String) { value.contains(s) })
+  Ok(key + "=" + if quoted { "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" } else { value })
+}
+// Properties that `read` puts into fields of the frame.
+fn standard(name: String, width: Int) -> Bool {
+  match (name, width) {
+    ("species", 1) | ("pos", 3) | ("masses", 1) | ("forces", 3) | ("force", 3) | ("Z", 1) | ("id", 1) => true,
+    _ => false,
+  }
 }
 fn joined(v: Array[F64]) -> Result[String, String] {
   if v.iter().any(fn(x: F64) { !x.is_finite() }) {
@@ -284,9 +319,9 @@ pub fn write(frame: Frame) -> Result[String, String] {
   let mut head: Array[String] = []
   if let Some(box) = s.cell { head = head.push("Lattice=\"" + joined(box.to_array())? + "\"") }
   let mut layout = "species:S:1:pos:R:3"
-  let standard = AtomicSystem.build(symbols, s.positions(), s.cell, s.pbc)?
-  let with_ids = s.ids != standard.ids
-  let with_masses = s.masses != standard.masses
+  let plain = AtomicSystem.build(symbols, s.positions(), s.cell, s.pbc)?
+  let with_ids = s.ids != plain.ids
+  let with_masses = s.masses != plain.masses
   if with_ids { layout += ":id:I:1" }
   if with_masses { layout += ":masses:R:1" }
   for (name, block) in [("velocities", frame.velocities), ("forces", frame.forces)] {
@@ -297,7 +332,13 @@ pub fn write(frame: Frame) -> Result[String, String] {
       layout += ":" + name + ":R:3"
     }
   }
+  let mut names = ["species", "pos"]
+  for (name, on) in [("id", with_ids), ("masses", with_masses), ("velocities", frame.velocities.is_some()), ("forces", frame.forces.is_some())] { if on { names = names.push(name) } }
   for c in frame.columns {
+    if standard(c.name, c.width) || names.contains(c.name) || !["S", "R", "I", "L"].contains(c.kind) || c.width < 1 || c.width > 1024 || [" ", "\t", "\n", "\r"].iter().any(fn(t: String) { c.name.contains(t) }) {
+      return Err("invalid, repeated or reserved XYZ property " + c.name)
+    }
+    names = names.push(c.name)
     if c.values.len() != c.width * n || c.values.iter().any(fn(t: String) { t.is_empty() || t.split_whitespace() != [t] }) || c.name.is_empty() || c.name.contains(":") {
       return Err("invalid XYZ property " + c.name)
     }
@@ -310,7 +351,8 @@ pub fn write(frame: Frame) -> Result[String, String] {
     head = head.push("stress=\"" + joined([t.a.x, t.a.y, t.a.z, t.b.x, t.b.y, t.b.z, t.c.x, t.c.y, t.c.z])? + "\"")
   }
   for (key, value) in frame.info {
-    if ["Lattice", "Properties", "pbc", "energy", "stress", VELOCITY_KEY].contains(key) {
+    // Another velocity unit may stand here, with velocities among the columns.
+    if ["Lattice", "Properties", "pbc", "energy", "stress"].contains(key) || (key == VELOCITY_KEY && (frame.velocities.is_some() || value == VELOCITY_UNIT)) {
       return Err("reserved XYZ header entry " + key)
     }
     head = head.push(entry(key, value)?)

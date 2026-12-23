@@ -1,7 +1,8 @@
 import std.geometry.{Vec3, Mat3}
 import cell.{UnitCell}
 import record
-import record.{SystemRecord}
+import record.{SystemRecord, ListRecord}
+import neighbor.{NeighborList}
 import system.{AtomicSystem}
 import calculator
 import calculator.{Calculator, CalculationError, Evaluation}
@@ -73,6 +74,8 @@ pub struct State {
   pub last_force: Array[F64],
   pub moves: Array[Array[F64]],
   pub changes: Array[Array[F64]],
+  // Reused by calculators that have a neighbor list.
+  pub neighbors: Option[NeighborList],
 }
 
 const FORMAT: String = "atomistic.relax.1"
@@ -95,6 +98,7 @@ struct Saved {
   last_force: Array[F64],
   moves: Array[Array[F64]],
   changes: Array[Array[F64]],
+  neighbors: ListRecord,
 }
 
 /// The outcome of one evaluation.
@@ -127,7 +131,7 @@ pub struct Interrupted {
 /// Start with every coordinate free.
 pub fn start(s: AtomicSystem) -> State {
   let zero = s.coords.iter().map(fn(x: F64) { 0.0 }).collect()
-  State { system: s, free: zero.iter().map(fn(x: F64) { true }).collect(), variable_cell: None, steps: 0, velocity: zero, dt: 0.1, mixing: 0.1, downhill: 0, last_coords: [], last_force: [], moves: [], changes: [] }
+  State { system: s, free: zero.iter().map(fn(x: F64) { true }).collect(), variable_cell: None, steps: 0, velocity: zero, dt: 0.1, mixing: 0.1, downhill: 0, last_coords: [], last_force: [], moves: [], changes: [], neighbors: None }
 }
 
 impl State {
@@ -177,7 +181,7 @@ impl State {
         ConstantVolume => (v.reference.to_array(), "constant volume", [], v.pressure),
       },
     }
-    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), reference: reference, mode: mode, vectors: vectors, pressure: pressure, free: self.free, steps: self.steps, velocity: self.velocity, dt: self.dt, mixing: self.mixing, downhill: self.downhill, last_coords: self.last_coords, last_force: self.last_force, moves: self.moves, changes: self.changes })
+    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), reference: reference, mode: mode, vectors: vectors, pressure: pressure, free: self.free, steps: self.steps, velocity: self.velocity, dt: self.dt, mixing: self.mixing, downhill: self.downhill, last_coords: self.last_coords, last_force: self.last_force, moves: self.moves, changes: self.changes, neighbors: record.pack_list(self.neighbors) })
   }
   pub fn from_json(text: String) -> Result[Self, String] {
     let v: Saved = Json.decode(text)?
@@ -204,10 +208,15 @@ impl State {
     let n = s.coords.len() + if variable.is_some() { 9 } else { 0 }
     let fits = fn(a: Array[F64]) { a.len() == n && a.iter().all(fn(x: F64) { x.is_finite() }) }
     let past = (v.last_coords.is_empty() && v.last_force.is_empty() && v.moves.is_empty()) || (fits(v.last_coords) && fits(v.last_force))
-    if v.steps < 0 || v.downhill < 0 || !fits(v.velocity) || !(v.dt > 0.0 && v.mixing >= 0.0 && v.mixing <= 1.0) || !past || v.moves.len() != v.changes.len() || !v.moves.iter().all(fits) || !v.changes.iter().all(fits) {
+    if v.steps < 0 || v.downhill < 0 || !fits(v.velocity) || !(v.dt > 0.0 && v.dt.is_finite() && v.mixing >= 0.0 && v.mixing <= 1.0) || !past || v.moves.len() != v.changes.len() || !v.moves.iter().all(fits) || !v.changes.iter().all(fits) {
       return Err("inconsistent relaxation state")
     }
-    Ok(State { variable_cell: variable, steps: v.steps, velocity: v.velocity, dt: v.dt, mixing: v.mixing, downhill: v.downhill, last_coords: v.last_coords, last_force: v.last_force, moves: v.moves, changes: v.changes, ..base })
+    // Held coordinates never move, and every remembered step went uphill in
+    // the gradient.
+    if (0..<v.free.len()).any(fn(k: Int) { !v.free[k] && v.velocity[k] != 0.0 }) || (0..<v.moves.len()).any(fn(i: Int) { !(dot(v.moves[i], v.changes[i]) > 0.0) }) {
+      return Err("inconsistent relaxation state")
+    }
+    Ok(State { variable_cell: variable, steps: v.steps, velocity: v.velocity, dt: v.dt, mixing: v.mixing, downhill: v.downhill, last_coords: v.last_coords, last_force: v.last_force, moves: v.moves, changes: v.changes, neighbors: record.unpack_list(v.neighbors, s)?, ..base })
   }
 
   /// Largest force in eV/Å on one atom over the free coordinates.
@@ -323,11 +332,14 @@ fn axpy(a: Array[F64], t: F64, b: Array[F64]) -> Array[F64] {
 /// stress if the cell is variable. This function runs no calculator, so
 /// energies and forces may come from any source.
 pub fn advance(state: State, e: Evaluation, o: Options) -> Result[Progress, CalculationError] {
+  let e = calculator.checked(state.system, e, state.variable_cell.is_some())?
+  if settled(state, e, o) { Ok(Converged) } else { Ok(Continue(next_state(state, e, o)?)) }
+}
+
+fn settled(state: State, e: Evaluation, o: Options) -> Bool { state.free_fmax(e) <= o.fmax && state.free_smax(e) <= o.smax }
+
+fn next_state(state: State, e: Evaluation, o: Options) -> Result[State, CalculationError] {
   let s = state.system
-  let e = calculator.checked(s, e, state.variable_cell.is_some())?
-  if state.free_fmax(e) <= o.fmax && state.free_smax(e) <= o.smax {
-    return Ok(Converged)
-  }
   let moved = match (state.variable_cell, s.cell, e.stress) {
     (Some(v), Some(now), Some(stress)) => advance_cell(state, v, now, e.forces, stress, o),
     _ => {
@@ -336,7 +348,7 @@ pub fn advance(state: State, e: Evaluation, o: Options) -> Result[Progress, Calc
     },
   }
   match moved {
-    Ok(next) => Ok(Continue(State { steps: state.steps + 1, ..next })),
+    Ok(next) => Ok(State { steps: state.steps + 1, ..next }),
     Err(message) => Err(calculator.InvalidResult(message)),
   }
 }
@@ -390,7 +402,9 @@ fn fire(state: State, f: Array[F64]) -> (State, Array[F64]) {
   let mut downhill = state.downhill
   let power = dot(f, v)
   if power > 0.0 {
-    let ratio = mixing * (dot(v, v) / dot(f, f)).sqrt()
+    // Forces so small that their squares vanish give no direction.
+    let size = dot(f, f)
+    let ratio = if size > 0.0 { mixing * (dot(v, v) / size).sqrt() } else { 0.0 }
     v = axpy(v.iter().map(fn(x: F64) { (1.0 - mixing) * x }).collect(), ratio, f)
     if downhill > 5 {
       dt = (1.1 * dt).min(1.0)
@@ -398,7 +412,8 @@ fn fire(state: State, f: Array[F64]) -> (State, Array[F64]) {
     }
     downhill += 1
   } else {
-    if state.steps > 0 { dt *= 0.5 }
+    // The limit keeps noise in the forces from stopping the search.
+    if state.steps > 0 { dt = (0.5 * dt).max(1.0e-4) }
     v = v.iter().map(fn(x: F64) { 0.0 }).collect()
     mixing = 0.1
     downhill = 0
@@ -414,7 +429,9 @@ fn lbfgs(state: State, x: Array[F64], f: Array[F64], memory: Int) -> (State, Arr
   if state.last_force.len() == f.len() {
     let s = axpy(x, -1.0, state.last_coords)
     let y = axpy(state.last_force, -1.0, f)
-    if dot(s, y) > 1.0e-10 * dot(y, y).sqrt() * dot(s, s).sqrt() {
+    let (sy, yy) = (dot(s, y), dot(y, y))
+    // Products near the smallest number would divide by zero below.
+    if yy > 1.0e-280 && sy > 1.0e-280 && sy > 1.0e-10 * yy.sqrt() * dot(s, s).sqrt() {
       moves = moves.push(s)
       changes = changes.push(y)
       if moves.len() > memory {
@@ -448,8 +465,8 @@ pub fn minimize(c: dyn Calculator, from: State, o: Options, max_steps: Int) -> R
   let mut left = max_steps
   while true {
     let here = state
-    let e = c.evaluate(here.system, here.variable_cell.is_some()).map_err(fn(error: CalculationError) { Interrupted { error: error, state: here } })?
-    match finish(here, e, o, left)? {
+    let (e, list) = c.evaluate_next(here.system, here.variable_cell.is_some(), here.neighbors).map_err(fn(error: CalculationError) { Interrupted { error: error, state: here } })?
+    match finish(State { neighbors: list, ..here }, e, o, left)? {
       Ok(done) => return Ok(done),
       Err(next) => { state = next },
     }
@@ -478,10 +495,11 @@ pub async fn minimize_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Eva
 
 // Ok ends the loop and Err carries the next state.
 fn finish(state: State, e: Evaluation, o: Options, left: Int) -> Result[Result[Relaxation, State], Interrupted] {
-  let progress = advance(state, e, o).map_err(fn(error: CalculationError) { Interrupted { error: error, state: state } })?
-  let result = Relaxation { system: state.system, evaluation: e, fmax: state.free_fmax(e), smax: state.free_smax(e), converged: false, state: state }
-  Ok(match progress {
-    Converged => Ok(Relaxation { converged: true, ..result }),
-    Continue(next) => if left <= 0 { Ok(result) } else { Err(next) },
-  })
+  let stopped = fn(error: CalculationError) { Interrupted { error: error, state: state } }
+  let e = calculator.checked(state.system, e, state.variable_cell.is_some()).map_err(stopped)?
+  let converged = settled(state, e, o)
+  if !converged && left > 0 {
+    return Ok(Err(next_state(state, e, o).map_err(stopped)?))
+  }
+  Ok(Ok(Relaxation { system: state.system, evaluation: e, fmax: state.free_fmax(e), smax: state.free_smax(e), converged: converged, state: state }))
 }

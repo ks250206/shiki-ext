@@ -39,8 +39,33 @@ impl Output {
   }
 }
 
+// Fixed columns of Fortran may leave no space before a minus sign.
+fn columns(text: String) -> Array[String] {
+  let mut out: Array[String] = []
+  for word in text.split_whitespace() {
+    if !word.substring(1, word.len()).unwrap_or("").contains("-") {
+      out = out.push(word)
+      continue
+    }
+    let mut part = ""
+    let mut before = 'e'
+    for c in word.chars() {
+      // A sign after a digit or a point starts the next number; one after the
+      // letter of an exponent does not.
+      if c == '-' && !part.is_empty() && !['e', 'E', 'd', 'D'].contains(before) {
+        out = out.push(part)
+        part = ""
+      }
+      part += c.to_string()
+      before = c
+    }
+    out = out.push(part)
+  }
+  out
+}
+
 fn numbers(text: String, count: Int) -> Result[Array[F64], String] {
-  let words = text.split_whitespace()
+  let words = columns(text)
   if words.len() < count {
     return Err("expected " + count.to_string() + " numbers in: " + text.trim())
   }
@@ -121,10 +146,12 @@ fn next_positions(lines: Array[String], at: Int, n: Int, alat: F64, box: Option[
   let mut labels: Array[String] = []
   let mut positions: Array[Vec3] = []
   for i in (at + 1)..<lines.len() {
-    let words = lines[i].split_whitespace()
-    if words.len() < 4 || words[1].to_f64().is_none() { break }
-    labels = labels.push(words[0])
-    let p = vector([words[1], words[2], words[3]].join(" "))?
+    let label = lines[i].split_whitespace().get(0).unwrap_or("")
+    let p = match vector(after(lines[i], label)) {
+      Ok(p) if !label.is_empty() => p,
+      _ => break,
+    }
+    labels = labels.push(label)
     positions = positions.push(if crystal { box.ok_or("positions before the cell")?.to_cartesian(p) } else { p.scale(scale) })
   }
   if labels.len() != n {
@@ -216,7 +243,7 @@ pub fn read_output(text: String) -> Output {
       },
     }
     let moved = line.starts_with("ATOMIC_POSITIONS")
-    let again = line.starts_with("!") && known.forces.is_some()
+    let again = line.starts_with("!") && line.contains("total energy") && known.forces.is_some()
     if moved || again {
       match finished(known) {
         Ok(Some(step)) => { steps = steps.push(step) },
@@ -341,7 +368,7 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
   }
   let mut used: Array[(Species, F64)] = []
   for kind in o.species {
-    if !word(kind.label) || !word(kind.file) || used.iter().any(fn(u: (Species, F64)) { u.0.label == kind.label }) {
+    if !word(kind.label) || !word(kind.file) || o.species.iter().filter(fn(k: Species) { k.label == kind.label }).count() != 1 {
       return Err("invalid or repeated species " + kind.label)
     }
     if let Some(m) = kind.magnetization {
@@ -349,9 +376,9 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
         return Err("expected a starting magnetization from -1 to 1")
       }
     }
+    let symbol = element_of(kind.label)?
     let atoms = (0..<s.len()).filter(fn(i: Int) { labels[i] == kind.label }).collect()
     if atoms.is_empty() { continue }
-    let symbol = element_of(kind.label)?
     if atoms.iter().any(fn(i: Int) { symbols[i] != symbol || s.masses[i] != s.masses[atoms[0]] }) {
       return Err("atoms labeled " + kind.label + " differ in element or mass")
     }
@@ -365,7 +392,7 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
   let mut entries: Array[(String, String, Value)] = [("CONTROL", "calculation", Text(o.calculation)), ("SYSTEM", "ibrav", Whole(0)), ("SYSTEM", "nat", Whole(s.len())), ("SYSTEM", "ntyp", Whole(used.len())), ("SYSTEM", "ecutwfc", Number(o.ecutwfc)), ("SYSTEM", "ecutrho", Number(ecutrho))]
   if used.iter().any(fn(u: (Species, F64)) { u.0.magnetization.is_some() }) {
     // Noncollinear magnetism excludes nspin.
-    if !o.extra.iter().any(fn(e: (String, String, Value)) { ["noncolin", "nspin"].contains(e.1) }) { entries = entries.push(("SYSTEM", "nspin", Whole(2))) }
+    if !o.extra.iter().any(fn(e: (String, String, Value)) { e.1.to_lower() == "nspin" || (e.1.to_lower() == "noncolin" && e.2 == Flag(true)) }) { entries = entries.push(("SYSTEM", "nspin", Whole(2))) }
     for k in 0..<used.len() {
       if let Some(m) = used[k].0.magnetization { entries = entries.push(("SYSTEM", "starting_magnetization(" + (k + 1).to_string() + ")", Number(m))) }
     }
@@ -377,7 +404,7 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
     if !lists.contains(list) {
       return Err("no namelist " + list + " in a " + o.calculation + " calculation")
     }
-    if !word(name) || name.contains("=") || name.contains(",") || name.contains("/") || ["a", "b", "c", "cosab", "cosac", "cosbc"].contains(name.to_lower()) || name.to_lower().starts_with("celldm") || entries.iter().any(fn(e: (String, String, Value)) { e.1 == name.to_lower() }) {
+    if !word(name) || ["=", ",", "/", "$", "&", "\""].iter().any(fn(c: String) { name.contains(c) }) || ["a", "b", "c", "cosab", "cosac", "cosbc"].contains(name.to_lower()) || name.to_lower().starts_with("celldm") || entries.iter().any(fn(e: (String, String, Value)) { e.1 == name.to_lower() }) {
       return Err("namelist entry " + name + " is invalid, repeated or set by this function")
     }
     entries = entries.push((list, name.to_lower(), value))

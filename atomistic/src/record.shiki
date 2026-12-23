@@ -1,5 +1,6 @@
 import cell.{UnitCell}
 import system.{AtomicSystem}
+import neighbor.{NeighborList}
 
 /// Plain form of an AtomicSystem for JSON. Types with an invariant cannot be
 /// decoded directly, so saved states hold this and check it when read.
@@ -32,4 +33,37 @@ pub fn unpack(v: SystemRecord) -> Result[AtomicSystem, String] {
     return Err("the next atom ID is already in use")
   }
   Ok(AtomicSystem { next_id: v.next_id, ..s })
+}
+
+/// Where a neighbor list was built. The order of its pairs decides the
+/// rounding of the forces, so a saved state has to build the same list again.
+pub struct ListRecord {
+  pub coords: Array[F64],
+  // Nine components, or empty without a cell.
+  pub lattice: Array[F64],
+  // Zero without a list.
+  pub cutoff: F64,
+  pub skin: F64,
+}
+
+pub fn pack_list(l: Option[NeighborList]) -> ListRecord {
+  match l {
+    Some(list) => {
+      let lattice = match list.built_in() {
+        Some(c) => c.to_array(),
+        None => [],
+      }
+      ListRecord { coords: list.built_at(), lattice: lattice, cutoff: list.cutoff, skin: list.skin }
+    },
+    None => ListRecord { coords: [], lattice: [], cutoff: 0.0, skin: 0.0 },
+  }
+}
+
+/// The list for the atoms of `s`.
+pub fn unpack_list(v: ListRecord, s: AtomicSystem) -> Result[Option[NeighborList], String] {
+  if v.cutoff == 0.0 {
+    return Ok(None)
+  }
+  let box = if v.lattice.is_empty() { None } else { Some(UnitCell.from_array(v.lattice)?) }
+  Ok(Some(NeighborList.build(s.with_cell(box, s.pbc)?.with_coords(v.coords)?, v.cutoff, v.skin)?))
 }

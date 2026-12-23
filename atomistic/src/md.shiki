@@ -6,7 +6,7 @@ import cell.{UnitCell}
 import system.{AtomicSystem}
 import neighbor.{NeighborList}
 import record
-import record.{SystemRecord}
+import record.{SystemRecord, ListRecord}
 import calculator
 import calculator.{Calculator, CalculationError, Evaluation}
 import extxyz.{Frame}
@@ -220,7 +220,7 @@ impl State {
   /// if all steps between them used the same options.
   pub fn conserved_energy(self: Self, o: Options) -> Option[F64] {
     let cell = match (o.ensemble, self.system.cell) {
-      (Npt(b), Some(c)) => b.pressure * c.volume() + 0.5 * inertia(self.system.len(), b) * square(self.strain_rate),
+      (Npt(b), Some(c)) => b.pressure * c.volume() + 0.5 * inertia(self.system.len(), b) * square(allowed(self.strain_rate, b.change)),
       _ => 0.0,
     }
     self.total_energy().map(fn(e: F64) { e + cell - self.heat })
@@ -238,19 +238,11 @@ impl State {
   }
 
   pub fn to_json(self: Self) -> Result[String, String] {
-    let (list_coords, cutoff, skin) = match self.neighbors {
-      Some(list) => (list.built_at(), list.cutoff, list.skin),
-      None => ([], 0.0, 0.0),
-    }
-    let list_cell = match self.neighbors.and_then(fn(list: NeighborList) { list.built_in() }) {
-      Some(c) => c.to_array(),
-      None => [],
-    }
     let (energy, forces, stress) = match self.evaluation {
       Some(e) => (Some(e.energy), e.forces, e.stress.map(flat).unwrap_or([])),
       None => (None, [], []),
     }
-    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), velocities: self.velocities, free: self.free, energy: energy, forces: forces, stress: stress, steps: self.steps, time: self.time, random: self.rng.state(), at_rest: [self.at_rest.0, self.at_rest.1, self.at_rest.2], list_coords: list_coords, list_cell: list_cell, cutoff: cutoff, skin: skin, strain_rate: flat(self.strain_rate), heat: self.heat })
+    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), velocities: self.velocities, free: self.free, energy: energy, forces: forces, stress: stress, steps: self.steps, time: self.time, random: self.rng.state(), at_rest: [self.at_rest.0, self.at_rest.1, self.at_rest.2], neighbors: record.pack_list(self.neighbors), strain_rate: flat(self.strain_rate), heat: self.heat })
   }
   pub fn from_json(text: String) -> Result[Self, String] {
     let v: Saved = Json.decode(text)?
@@ -262,6 +254,10 @@ impl State {
     if v.at_rest.len() != 3 || v.steps < 0 || !v.time.is_finite() || !v.heat.is_finite() {
       return Err("inconsistent dynamics state")
     }
+    // Momentum is conserved only where no coordinate is held.
+    if (0..<3).any(fn(axis: Int) { v.at_rest[axis] && (s.is_empty() || (0..<s.len()).any(fn(i: Int) { !v.free[3 * i + axis] })) }) {
+      return Err("inconsistent dynamics state")
+    }
     let rate = square_matrix(v.strain_rate)?
     if rate != rate.transpose() {
       return Err("inconsistent dynamics state")
@@ -270,13 +266,7 @@ impl State {
       Some(energy) => Some(calculator.checked(s, Evaluation { energy: energy, forces: v.forces, stress: if v.stress.is_empty() { None } else { Some(square_matrix(v.stress)?) } }, false).map_err(fn(e: CalculationError) { e.message() })?),
       None => None,
     }
-    // The order of the pairs decides the rounding of the forces.
-    let list = if v.cutoff > 0.0 { {
-      let box = if v.list_cell.is_empty() { None } else { Some(UnitCell.from_array(v.list_cell)?) }
-      Some(NeighborList.build(s.with_cell(box, s.pbc)?.with_coords(v.list_coords)?, v.cutoff, v.skin)?)
-    }
-    } else { None }
-    Ok(State { evaluation: evaluation, steps: v.steps, time: v.time, at_rest: (v.at_rest[0], v.at_rest[1], v.at_rest[2]), neighbors: list, strain_rate: rate, heat: v.heat, ..base })
+    Ok(State { evaluation: evaluation, steps: v.steps, time: v.time, at_rest: (v.at_rest[0], v.at_rest[1], v.at_rest[2]), neighbors: record.unpack_list(v.neighbors, s)?, strain_rate: rate, heat: v.heat, ..base })
   }
 }
 
@@ -293,10 +283,7 @@ struct Saved {
   time: F64,
   random: Int,
   at_rest: Array[Bool],
-  list_coords: Array[F64],
-  list_cell: Array[F64],
-  cutoff: F64,
-  skin: F64,
+  neighbors: ListRecord,
   strain_rate: Array[F64],
   heat: F64,
 }
@@ -317,6 +304,17 @@ fn inertia(atoms: Int, b: Barostat) -> F64 {
   (atoms.to_f64() + 1.0) * units.BOLTZMANN * b.kelvin * b.period * b.period
 }
 
+// The part of a strain rate that a barostat keeps: one that changes the
+// volume only stops the shear left by another one.
+fn allowed(rate: Mat3, change: CellChange) -> Mat3 {
+  match change {
+    Volume if !is_uniform(rate) => {
+      let mean = rate.trace() / 3.0
+      Mat3.diag(mean, mean, mean)
+    },
+    _ => rate,
+  }
+}
 // A multiple of the identity, as in every step that changes the volume only.
 fn is_uniform(m: Mat3) -> Bool { m == Mat3.diag(m.a.x, m.a.x, m.a.x) }
 
@@ -425,20 +423,27 @@ fn stretch(rate: Mat3, x: Array[F64], v: Array[F64], box: UnitCell, dt: F64) -> 
   Ok((combine(grow, x, gain, v), UnitCell.new(grow.mul_vec3(box.a), grow.mul_vec3(box.b), grow.mul_vec3(box.c))?))
 }
 
-fn predict_npt(state: State, e: Evaluation, b: Barostat, o: Options) -> Result[Moving, String] {
+fn predict_npt(state: State, e: Evaluation, b: Barostat, o: Options) -> Result[Moving, CalculationError] {
+  let s = state.system
+  if s.cell.is_none() || e.stress.is_none() {
+    return Err(calculator.Unsupported("a barostat needs a cell and the stress of the starting structure"))
+  }
+  if s.is_empty() || s.pbc != (true, true, true) || state.free.iter().any(fn(f: Bool) { !f }) {
+    return Err(calculator.Unsupported("a barostat needs three periodic axes and atoms without constraints"))
+  }
+  let resting = if b.friction > 0.0 { State { at_rest: (false, false, false), ..state } } else { state }
+  if resting.degrees_of_freedom() <= 0 {
+    return Err(calculator.Unsupported("a barostat needs moving atoms"))
+  }
+  move_npt(resting, state, e, b, o).map_err(fn(message: String) { calculator.InvalidResult(message) })
+}
+fn move_npt(resting: State, state: State, e: Evaluation, b: Barostat, o: Options) -> Result[Moving, String] {
   let s = state.system
   let dt = o.dt
   let box = s.cell.ok_or("a barostat needs a cell")?
   let stress = e.stress.ok_or("a barostat needs the stress of the starting structure")?
-  if s.is_empty() || s.pbc != (true, true, true) || state.free.iter().any(fn(f: Bool) { !f }) {
-    return Err("a barostat needs three periodic axes and atoms without constraints")
-  }
-  let resting = if b.friction > 0.0 { State { at_rest: (false, false, false), ..state } } else { state }
   let freedom = resting.degrees_of_freedom()
-  if freedom <= 0 {
-    return Err("a barostat needs moving atoms")
-  }
-  let rate = push_cell(state.strain_rate, s, state.velocities, stress, b, freedom, dt)?
+  let rate = push_cell(allowed(state.strain_rate, b.change), s, state.velocities, stress, b, freedom, dt)?
   let v = push_atoms(rate, s, state.velocities, e.forces, freedom, dt)?
   let (x, middle) = stretch(rate, s.coords, v, box, dt)?
   // The heat baths act in the middle of the step.
@@ -488,13 +493,13 @@ fn kick(v: Array[F64], free: Array[Bool], masses: Array[F64], forces: Array[F64]
 /// Fails before the first evaluation of the state.
 pub fn predict(state: State, o: Options) -> Result[Moving, CalculationError] {
   let e = match state.evaluation {
-    Some(e) => e,
+    Some(e) => calculator.checked(state.system, e, false)?,
     None => return Err(calculator.Unsupported("evaluate the starting structure first")),
   }
   let s = state.system
   let dt = o.dt
   match o.ensemble {
-    Npt(b) => return predict_npt(state, e, b, o).map_err(fn(message: String) { calculator.Unsupported(message) }),
+    Npt(b) => return predict_npt(state, e, b, o),
     _ => (),
   }
   let v = kick(state.velocities, state.free, s.masses, e.forces, dt)
@@ -573,7 +578,9 @@ pub fn run(c: dyn Calculator, from: State, o: Options, steps: Int, stress: Bool)
     let stop = fn(error: CalculationError) { Interrupted { error: error, state: here } }
     let moving = predict(here, o).map_err(stop)?
     let (e, list) = c.evaluate_next(moving.system, stress, here.neighbors).map_err(stop)?
-    let e = calculator.checked(moving.system, e, stress).map_err(stop)?
+    if stress {
+      let _ = calculator.checked(moving.system, e, true).map_err(stop)?
+    }
     state = State { neighbors: list, ..correct(moving, e).map_err(stop)? }
   }
   Ok(state)

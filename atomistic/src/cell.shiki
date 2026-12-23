@@ -70,59 +70,114 @@ impl UnitCell {
     r.sub(self.to_cartesian(Vec3.new(whole(pbc.0, f.x), whole(pbc.1, f.y), whole(pbc.2, f.z))))
   }
 
+  // The same cell with the vectors that do not repeat replaced by ones at a
+  // right angle to the others. Fractional coordinates along the periodic axes
+  // and widths then refer to the part of a vector that images can change.
+  fn squared(self: Self, pbc: (Bool, Bool, Bool)) -> Self {
+    let (a, b, c) = (self.a, self.b, self.c)
+    // Two vectors at right angles to v and to each other.
+    let across = fn(v: Vec3) {
+      let e = if v.x.abs() <= v.y.abs().min(v.z.abs()) { Vec3.new(1.0, 0.0, 0.0) } else if v.y.abs() <= v.z.abs() { Vec3.new(0.0, 1.0, 0.0) } else { Vec3.new(0.0, 0.0, 1.0) }
+      let u = v.cross(e)
+      (u.scale(v.norm() / u.norm()), v.cross(u).scale(1.0 / u.norm()))
+    }
+    let normal = fn(u: Vec3, v: Vec3) { u.cross(v).scale(1.0 / u.norm()) }
+    match pbc {
+      (true, true, false) => UnitCell { c: normal(a, b), ..self },
+      (true, false, true) => UnitCell { b: normal(c, a), ..self },
+      (false, true, true) => UnitCell { a: normal(b, c), ..self },
+      (true, false, false) => {
+        let (u, v) = across(a)
+        UnitCell { a: a, b: u, c: v }
+      },
+      (false, true, false) => {
+        let (u, v) = across(b)
+        UnitCell { a: v, b: b, c: u }
+      },
+      (false, false, true) => {
+        let (u, v) = across(c)
+        UnitCell { a: u, b: v, c: c }
+      },
+      _ => self,
+    }
+  }
+
+  // Shifts that reach every image of d whose part along the periodic axes is
+  // no longer than r: each has |fractional component| <= r / width.
+  fn reach(self: Self, d: Vec3, pbc: (Bool, Bool, Bool), r: F64) -> ((Int, Int), (Int, Int), (Int, Int)) {
+    let f = self.to_fractional(d)
+    let (wx, wy, wz) = self.widths()
+    let span = fn(on: Bool, t: F64, w: F64) { if on { ((-t - r / w).ceil().to_int().unwrap_or(0), (-t + r / w).floor().to_int().unwrap_or(0)) } else { (0, 0) } }
+    (span(pbc.0, f.x, wx), span(pbc.1, f.y, wy), span(pbc.2, f.z, wz))
+  }
+  // The part of d along the periodic axes, for a squared cell.
+  fn along(self: Self, d: Vec3, pbc: (Bool, Bool, Bool)) -> Vec3 {
+    if pbc == (true, true, true) {
+      return d
+    }
+    let f = self.to_fractional(d)
+    self.to_cartesian(Vec3.new(if pbc.0 { f.x } else { 0.0 }, if pbc.1 { f.y } else { 0.0 }, if pbc.2 { f.z } else { 0.0 }))
+  }
+
   /// The shortest periodic image of a displacement and its image shift, so
   /// that image = d + translation(shift). Exact for skewed cells: rounding
-  /// gives a first candidate, and every vector no longer than it has
-  /// |fractional component| <= length / width.
+  /// gives a first candidate, and only a bounded number of others can be
+  /// shorter. A displacement of more than 4.5e15 cells comes back unchanged,
+  /// because its numbers do not resolve a cell.
   pub fn minimum_image(self: Self, d: Vec3, pbc: (Bool, Bool, Bool)) -> (Vec3, (Int, Int, Int)) {
-    let f = self.to_fractional(d)
+    if pbc == (false, false, false) {
+      return (d, (0, 0, 0))
+    }
+    let box = self.squared(pbc)
+    let f = box.to_fractional(d)
     let near = fn(on: Bool, t: F64) { if on { -t.round() } else { 0.0 } }
-    let nx = near(pbc.0, f.x)
-    let ny = near(pbc.1, f.y)
-    let nz = near(pbc.2, f.z)
-    let mut best = d.add(self.to_cartesian(Vec3.new(nx, ny, nz)))
-    let mut shift = (nx, ny, nz)
-    let r = best.norm() * (1.0 + 1.0e-12)
-    let (wx, wy, wz) = self.widths()
-    let low = fn(on: Bool, t: F64, w: F64) { if on { (-t - r / w).ceil() } else { 0.0 } }
-    let high = fn(on: Bool, t: F64, w: F64) { if on { (-t + r / w).floor() } else { 0.0 } }
-    let mut i = low(pbc.0, f.x, wx)
-    while i <= high(pbc.0, f.x, wx) {
-      let mut j = low(pbc.1, f.y, wy)
-      while j <= high(pbc.1, f.y, wy) {
-        let mut k = low(pbc.2, f.z, wz)
-        while k <= high(pbc.2, f.z, wz) {
-          let candidate = d.add(self.to_cartesian(Vec3.new(i, j, k)))
-          if candidate.norm_sq() < best.norm_sq() {
-            best = candidate
+    let (nx, ny, nz) = (near(pbc.0, f.x), near(pbc.1, f.y), near(pbc.2, f.z))
+    if !(nx.abs().max(ny.abs()).max(nz.abs()) <= 4503599627370496.0) {
+      return (d, (0, 0, 0))
+    }
+    let first = d.add(self.to_cartesian(Vec3.new(nx, ny, nz)))
+    // Lengths differ only by the part along the periodic axes.
+    let part = box.along(first, pbc)
+    let mut least = part.norm_sq()
+    let mut shift = (0, 0, 0)
+    let ((i0, i1), (j0, j1), (k0, k1)) = box.reach(part, pbc, part.norm() * (1.0 + 1.0e-12))
+    for i in i0..=i1 {
+      for j in j0..=j1 {
+        for k in k0..=k1 {
+          let size = part.add(self.translation((i, j, k))).norm_sq()
+          if size < least {
+            least = size
             shift = (i, j, k)
           }
-          k += 1.0
         }
-        j += 1.0
       }
-      i += 1.0
     }
-    (best, (shift.0.to_int().unwrap_or(0), shift.1.to_int().unwrap_or(0), shift.2.to_int().unwrap_or(0)))
+    if shift == (0, 0, 0) {
+      return (first, (nx.to_int().unwrap_or(0), ny.to_int().unwrap_or(0), nz.to_int().unwrap_or(0)))
+    }
+    let whole = fn(n: F64, i: Int) { n.to_int().unwrap_or(0) + i }
+    let all = (whole(nx, shift.0), whole(ny, shift.1), whole(nz, shift.2))
+    (d.add(self.translation(all)), all)
   }
 
   /// All periodic images of a displacement within `tolerance` Å of the
   /// shortest length. Several are equally short on the boundary of the
-  /// Wigner-Seitz cell.
+  /// Wigner-Seitz cell, up to rounding.
   pub fn shortest_images(self: Self, d: Vec3, pbc: (Bool, Bool, Bool), tolerance: F64) -> Array[Vec3] {
     let start = self.minimum_image(d, pbc).0
-    let limit = start.norm() + tolerance
-    let (wx, wy, wz) = self.widths()
-    let f = self.to_fractional(start)
-    let span = fn(on: Bool, t: F64, w: F64) {
-      if on { ((-t - limit / w).ceil().to_int().unwrap_or(0))..=((-t + limit / w).floor().to_int().unwrap_or(0)) } else { 0..=0 }
-    }
+    let box = self.squared(pbc)
+    // All images share the part across the periodic axes, so |r| <= |start| +
+    // tolerance limits the other part.
+    let part = box.along(start, pbc)
+    let (long, short) = (start.norm(), part.norm())
+    let limit = (short * short + tolerance * (2.0 * long + tolerance)).sqrt() * (1.0 + 1.0e-12) + 1.0e-15 * long
+    let ((i0, i1), (j0, j1), (k0, k1)) = box.reach(part, pbc, limit)
     let mut out: Array[Vec3] = []
-    for i in span(pbc.0, f.x, wx) {
-      for j in span(pbc.1, f.y, wy) {
-        for k in span(pbc.2, f.z, wz) {
-          let r = start.add(self.translation((i, j, k)))
-          if r.norm() <= limit { out = out.push(r) }
+    for i in i0..=i1 {
+      for j in j0..=j1 {
+        for k in k0..=k1 {
+          let t = self.translation((i, j, k))
+          if part.add(t).norm() <= limit { out = out.push(start.add(t)) }
         }
       }
     }

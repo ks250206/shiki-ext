@@ -175,3 +175,16 @@ impl Calculator for Wells {
   assert a.system == b.system && a.velocities == b.velocities && a.evaluation == b.evaluation
   Ok(())
 }
+
+@test fn incomplete_states_are_refused() -> Result[Unit, String] {
+  let o = Options { ensemble: md.Nve, dt: 1.0 }
+  let start = md.start(crystal(1)?, 1).with_temperature(10.0)?
+  let short = State { evaluation: Some(Evaluation { energy: 0.0, forces: [0.0], stress: None }), ..start }
+  assert md.predict(short, o).is_err()
+  // The momentum along an axis with a fixed coordinate is not conserved.
+  let held = start.fix_atoms([0])?
+  let text = held.to_json()?
+  assert State.from_json(text).is_ok()
+  assert State { at_rest: (true, false, false), ..held }.to_json().and_then(fn(t: String) { State.from_json(t) }).is_err()
+  Ok(())
+}

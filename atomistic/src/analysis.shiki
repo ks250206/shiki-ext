@@ -53,8 +53,8 @@ impl Trajectory {
     if systems.is_empty() || systems[0].is_empty() || !(interval > 0.0 && interval.is_finite()) {
       return Err("expected atoms and a positive time interval")
     }
-    if systems.iter().any(fn(s: AtomicSystem) { s.numbers != systems[0].numbers || s.pbc != systems[0].pbc || s.cell.is_some() != systems[0].cell.is_some() }) {
-      return Err("the structures have different atoms or periodic axes")
+    if systems.iter().any(fn(s: AtomicSystem) { s.numbers != systems[0].numbers || s.masses != systems[0].masses || s.pbc != systems[0].pbc || s.cell.is_some() != systems[0].cell.is_some() }) {
+      return Err("the structures have different atoms, masses or periodic axes")
     }
     Ok(Trajectory { systems: systems, interval: interval, velocities: None })
   }

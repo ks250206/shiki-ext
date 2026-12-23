@@ -92,3 +92,54 @@ import poscar
   assert poscar.write(poscar.Poscar { comment: "", system: s, free: None, velocities: None }).is_err()
   Ok(())
 }
+
+@test fn extxyz_keeps_what_it_does_not_interpret() -> Result[Unit, String] {
+  // Velocities in another unit survive reading and writing.
+  let text = "1\nProperties=species:S:1:pos:R:3:velocities:R:3 velocity_unit=nm/ps\nAr 0 0 0 1 2 3\n"
+  let f = extxyz.read_one(text)?
+  assert f.velocities.is_none() && f.info == [("velocity_unit", "nm/ps")]
+  assert extxyz.read_one(extxyz.write(f)?)? == f
+  // The unit of this package would change their meaning.
+  assert extxyz.write(Frame { info: [("velocity_unit", "A/fs")], ..f }).is_err()
+  assert extxyz.write(Frame { velocities: Some([0.0, 0.0, 0.0]), columns: [], ..f }).is_err()
+  // Quotes, backslashes, braces and brackets.
+  let g = extxyz.read_one("1\nProperties=species:S:1:pos:R:3 a=\"say \\\"hi\\\" \\\\ now\" b={1 2 3} c=[[1, 2], [3, 4]] d=\"C:\\temp\" Lattice={4 0 0 0 4 0 0 0 4}\nAr 0 0 0\n")?
+  assert g.info == [("a", "say \"hi\" \\ now"), ("b", "1 2 3"), ("c", "[[1, 2], [3, 4]]"), ("d", "C:\\temp")]
+  assert g.system.cell == Some(UnitCell.cubic(4.0)?)
+  assert extxyz.read_one(extxyz.write(g)?)? == g
+  assert extxyz.read_one("1\nProperties=species:S:1:pos:R:3 b={1 2\nAr 0 0 0\n").is_err()
+  // pbc alone marks an extended header; a plain comment stays a comment.
+  let flags = extxyz.read_one("1\npbc=\"F F F\" energy=-1.5\nAr 0 0 0\n")?
+  assert flags.energy == Some(-1.5) && flags.info.is_empty()
+  let plain = extxyz.read_one("1\nenergy=-1.5\nAr 0 0 0\n")?
+  assert plain.energy.is_none() && plain.info == [("comment", "energy=-1.5")]
+  // Species and atomic numbers have to agree.
+  assert extxyz.read_one("1\nProperties=species:S:1:Z:I:1:pos:R:3\nAr 18 0 0 0\n")?.system.numbers == [18]
+  assert extxyz.read_one("1\nProperties=species:S:1:Z:I:1:pos:R:3\nAr 17 0 0 0\n").is_err()
+  Ok(())
+}
+
+@test fn extxyz_checks_the_columns_it_writes() -> Result[Unit, String] {
+  let s = AtomicSystem.molecule(["H"], [Vec3.zero()])?
+  let with_columns = fn(columns: Array[extxyz.Column]) { extxyz.write(Frame { columns: columns, ..Frame.new(s) }) }
+  let column = fn(name: String, kind: String, width: Int) { extxyz.Column { name: name, kind: kind, width: width, values: (0..<width).map(fn(k: Int) { "1" }).collect() } }
+  assert with_columns([column("site", "I", 2), column("tag", "S", 1)]).is_ok()
+  for bad in [column("x", "Q", 1), column("x", "R", 0), column("pos", "R", 3), column("species", "S", 1), column("forces", "R", 3), column("force", "R", 3), column("masses", "R", 1), column("id", "I", 1), column("Z", "I", 1), column("a b", "R", 1)] {
+    assert with_columns([bad]).is_err()
+  }
+  assert with_columns([column("x", "R", 1), column("x", "R", 1)]).is_err()
+  assert extxyz.write(Frame { info: [("note", "a\rb")], ..Frame.new(s) }).is_err()
+  Ok(())
+}
+
+@test fn poscar_with_a_cut_velocity_block() -> Result[Unit, String] {
+  let text = "t\n1\n4 0 0\n0 4 0\n0 0 4\nAr\n2\nDirect\n0 0 0\n0.5 0.5 0.5\n"
+  assert poscar.read(text)?.velocities.is_none() && poscar.read(text + "\n\n")?.velocities.is_none()
+  assert poscar.read(text + "Cartesian\n1 2 3\n4 5 6\n")?.velocities == Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+  for rest in ["Cartesian\n1 2 3\n", "\n1 2 3\n", "Cartesian\n", "Cartesian\n1 2 3\n4 5\n", "Direct\n1 2 3\n"] {
+    assert poscar.read(text + rest).is_err()
+  }
+  let p = poscar.read(text)?
+  assert poscar.write(poscar.Poscar { comment: "a\rb", ..p }).is_err()
+  Ok(())
+}

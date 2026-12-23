@@ -151,3 +151,34 @@ impl Calculator for Free {
   assert Trajectory.from_frames([at("0"), at("1"), at("3")]).is_err() && Trajectory.from_frames([at("0"), extxyz.Frame.new(s)]).is_err()
   Ok(())
 }
+
+@test fn structures_with_different_masses_are_refused() -> Result[Unit, String] {
+  let s = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.zero(), Vec3.new(2.0, 0.0, 0.0)], tilted()?)?
+  assert Trajectory.new([s, s], 1.0).is_ok()
+  assert Trajectory.new([s, s.with_masses([1.0, 2.0])?], 1.0).is_err()
+  Ok(())
+}
+
+@test fn left_handed_tilted_cells() -> Result[Unit, String] {
+  // The mirror image of a crystal has the same distances and motion.
+  let box = tilted()?
+  let mirror = Mat3.diag(-1.0, 1.0, 1.0)
+  let u = random.uniform(3, 60)?
+  let s = AtomicSystem.periodic((0..<20).map(fn(i: Int) { "Ar" }).collect(), (0..<20).map(fn(i: Int) { box.to_cartesian(Vec3.new(u[3 * i], u[3 * i + 1], u[3 * i + 2])) }).collect(), box)?
+  let frames = fn(first: AtomicSystem, sign: F64) -> Result[Trajectory, String] {
+    let mut out: Array[AtomicSystem] = []
+    for t in 0..<6 { out = out.push(first.with_coords((0..<60).map(fn(k: Int) { first.coords[k] + t.to_f64() * (if k % 3 == 0 { sign } else { 1.0 }) * (u[k] - 0.5) }).collect())?) }
+    Trajectory.new(out, 1.0)
+  }
+  let (right, left) = (frames(s, 1.0)?, frames(s.deform(mirror)?, -1.0)?)
+  assert left.systems[0].cell.unwrap().is_left_handed()
+  let (a, b) = (right.rdf(None, 9.0, 30)?, left.rdf(None, 9.0, 30)?)
+  let (c, d) = (right.msd(None, 4)?, left.msd(None, 4)?)
+  for i in 0..<30 {
+    assert (a.g[i] - b.g[i]).abs() < 1.0e-9
+  }
+  for i in 0..=4 {
+    assert (c.values[i] - d.values[i]).abs() < 1.0e-9
+  }
+  Ok(())
+}

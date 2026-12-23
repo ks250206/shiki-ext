@@ -1,4 +1,4 @@
-import std.geometry.{Vec3}
+import std.geometry.{Mat3, Vec3}
 import cell.{UnitCell}
 import system.{AtomicSystem}
 import calculator
@@ -195,4 +195,57 @@ fn hop() -> Result[(AtomicSystem, AtomicSystem), String] {
       Ok(())
     },
   }
+}
+
+@test fn the_band_shows_when_it_climbs() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  // The band may climb from the start, so the first evaluation decides.
+  let o = Options { climb_below: 1.0e3, ..neb.options() }
+  let p = told(neb.minimize(v, v.band(5)?, o, 0))?
+  assert !p.converged && p.band.climbing && p.band.steps() == 0
+  assert p.band.inner_images()? == v.band(5)?.inner_images()?
+  Ok(())
+}
+
+// A strong force on the second atom, which is fixed.
+struct Loaded { inner: Valley }
+impl Calculator for Loaded {
+  fn evaluate(self: Self, s: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] {
+    let e = self.inner.evaluate(s, stress)?
+    Ok(Evaluation { forces: e.forces.iter().take(3).collect().concat([1.0e5, 0.0, 0.0]), ..e })
+  }
+}
+
+@test fn forces_on_fixed_atoms_do_not_leak() -> Result[Unit, String] {
+  let v = Valley { tilt: 0.4 }
+  let run = fn(shift: F64) -> Result[Path, String] {
+    let (a, b) = (v.stationary(-1.0), v.stationary(1.0))
+    let wall = Vec3.new(9.0, 0.0, 0.0)
+    let images = neb.interpolate(AtomicSystem.molecule(["H", "H"], [a, wall])?, AtomicSystem.molecule(["H", "H"], [b, wall.add(Vec3.new(shift, 0.0, 0.0))])?, 5)?
+    told(neb.minimize(Loaded { inner: v }, neb.start(images, v.energy(a.x), v.energy(b.x))?.fix_atoms([1])?, neb.options(), 300))
+  }
+  let (exact, off) = (run(0.0)?, run(9.0e-7)?)
+  assert exact.converged && off.converged && (exact.barrier() - off.barrier()).abs() < 1.0e-6
+  Ok(())
+}
+
+@test fn orientation_and_handedness_of_the_cell() -> Result[Unit, String] {
+  // The same hop in a mirrored, turned crystal with tilted cell vectors, where
+  // the moving atom leaves through a side of the cell.
+  let (before, after) = hop()?
+  let c = before.cell.unwrap()
+  let box = UnitCell.new(c.a, c.b.add(c.a), c.c.sub(c.b))?
+  let mirror = Mat3.new(-0.6, 0.8, 0.0, 0.8, 0.6, 0.0, 0.0, 0.0, 1.0)
+  let changed = fn(s: AtomicSystem) -> Result[AtomicSystem, String] { s.with_cell(Some(box), s.pbc)?.deform(mirror) }
+  let (first, last) = (changed(before)?, changed(after)?)
+  assert first.cell.unwrap().is_left_handed()
+  let shifted = last.set_position(0, last.position(0)?.add(last.cell.unwrap().translation((1, -1, 0))))?
+  let o = Options { relax: relax.Options { fmax: 1.0e-9, ..relax.options() }, climb_below: 0.01, spring: 0.1 }
+  let path = fn(a: AtomicSystem, b: AtomicSystem) -> Result[Path, String] { told(neb.minimize(argon()?, neb.start(neb.interpolate(a, b, 3)?, 0.0, 0.0)?, o, 15)) }
+  let (p, q) = (path(before, after)?, path(first, shifted)?)
+  for i in 1..=3 {
+    assert (p.energies[i] - q.energies[i]).abs() < 1.0e-9
+  }
+  assert (p.fmax - q.fmax).abs() < 1.0e-8 && p.energies[2] > p.energies[1]
+  Ok(())
 }

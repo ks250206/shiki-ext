@@ -23,6 +23,38 @@ pub struct AtomicSystem {
   invariant numbers.len() == ids.len() && masses.len() == ids.len() && coords.len() == 3 * ids.len() && (cell.is_some() || !(pbc.0 || pbc.1 || pbc.2))
 }
 
+// Expanded atoms grouped by position. A CIF may list the species of a mixed
+// site as components of one site or as separate rows at the same place.
+fn shared_sites(atoms: Array[crystal.Atom], box: UnitCell) -> Array[Array[Int]] {
+  let (wx, wy, wz) = box.widths()
+  let close = fn(a: Vec3, b: Vec3) {
+    let x = a.x - b.x
+    if (x - x.round()).abs() * wx > SAME {
+      return false
+    }
+    let (y, z) = (a.y - b.y, a.z - b.z)
+    (y - y.round()).abs() * wy <= SAME && (z - z.round()).abs() * wz <= SAME && box.minimum_image(box.to_cartesian(a.sub(b)), (true, true, true)).0.norm() <= SAME
+  }
+  let mut sites: Array[Array[Int]] = []
+  let mut group = 0
+  for k in 0..<atoms.len() {
+    // Components of one site follow each other, numbered from 0.
+    if atoms[k].component == 0 {
+      group = sites.len()
+      for g in 0..<sites.len() {
+        if close(atoms[k].position, atoms[sites[g][0]].position) {
+          group = g
+          break
+        }
+      }
+    }
+    if group == sites.len() { sites = sites.push([k]) } else { sites[group] = sites[group].push(k) }
+  }
+  sites
+}
+// Positions closer than this in Å are one site, as in the expansion.
+const SAME: F64 = 0.01
+
 /// How a site shared by several species, or partly vacant, becomes one atom.
 pub enum Occupancy {
   // Reject any site that is not fully occupied by one species.
@@ -93,32 +125,32 @@ impl AtomicSystem {
     let mut symbols: Array[String] = []
     let mut positions: Array[Vec3] = []
     let mut rng = random.rng(match rule { Sample(seed) => seed, _ => 0 })
-    let mut i = 0
-    while i < atoms.len() {
-      // Components of one geometric site are consecutive, numbered from 0.
-      let mut end = i + 1
-      while end < atoms.len() && atoms[end].component > 0 { end += 1 }
-      let total = math.compensated_sum((i..<end).map(fn(k: Int) { atoms[k].occupancy }).collect())?
+    for site in shared_sites(atoms, box) {
+      let i = site[0]
+      let total = math.compensated_sum(site.iter().map(fn(k: Int) { atoms[k].occupancy }).collect())?
+      if total > 1.0 + 1.0e-6 {
+        return Err("site " + atoms[i].label + " holds more than one atom")
+      }
       let mut chosen: Option[Int] = None
       match rule {
         Ordered => {
-          if end - i != 1 || (total - 1.0).abs() > 1.0e-10 {
+          if site.len() != 1 || (total - 1.0).abs() > 1.0e-10 {
             return Err("site " + atoms[i].label + " is disordered; choose Majority or Sample")
           }
           chosen = Some(i)
         },
         Majority => {
           let mut top = i
-          for k in i..<end { if atoms[k].occupancy > atoms[top].occupancy { top = k } }
+          for k in site { if atoms[k].occupancy > atoms[top].occupancy { top = k } }
           if atoms[top].occupancy >= 1.0 - total { chosen = Some(top) }
         },
         Sample(_) => {
           let (u, next) = rng.next_f64()
           rng = next
           let mut sum = 0.0
-          for k in i..<end {
+          for k in site {
             sum += atoms[k].occupancy
-            if chosen.is_none() && (u < sum || (k == end - 1 && total > 1.0 - 1.0e-10)) { chosen = Some(k) }
+            if chosen.is_none() && (u < sum || (k == site[site.len() - 1] && total > 1.0 - 1.0e-10)) { chosen = Some(k) }
           }
         },
       }
@@ -126,7 +158,6 @@ impl AtomicSystem {
         symbols = symbols.push(atoms[k].element)
         positions = positions.push(box.to_cartesian(atoms[k].position))
       }
-      i = end
     }
     AtomicSystem.periodic(symbols, positions, box)
   }

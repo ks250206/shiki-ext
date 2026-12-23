@@ -1,3 +1,4 @@
+import std.geometry
 import std.geometry.{Vec3, Mat3}
 import cell.{UnitCell}
 import system.{AtomicSystem}
@@ -119,5 +120,48 @@ fn energy(s: AtomicSystem, o: Options) -> Result[F64, String] {
   let o = Options { fmax: 1.0e-12, ..relax.options() }
   let moved = s.set_position(0, Vec3.new(0.1, 0.0, 0.0))?
   assert elastic.compute(argon()?, moved, 0.01, Some((o, 1))).is_err()
+  Ok(())
+}
+
+@test fn orientation_and_handedness_of_the_cell() -> Result[Unit, String] {
+  // The primitive cell, left-handed, tilted and turned with the crystal.
+  let turn = geometry.rodrigues_rotation(Vec3.new(1.0, 2.0, -1.0), 0.8)?
+  let h = 0.5 * 5.3
+  let s = AtomicSystem.periodic(["Ar"], [Vec3.zero()], UnitCell.new(Vec3.new(h, 0.0, h), Vec3.new(0.0, h, h), Vec3.new(h, h, 0.0))?)?.deform(turn)?
+  assert s.cell.unwrap().is_left_handed()
+  let cubic = elastic.compute(argon()?, fcc(5.3)?.deform(turn)?, 1.0e-3, None).map_err(why)?
+  let small = elastic.compute(argon()?, s, 1.0e-3, None).map_err(why)?
+  let straight = elastic.compute(argon()?, fcc(5.3)?, 1.0e-3, None).map_err(why)?
+  let top = straight.tensor.get(0, 0).unwrap()
+  for i in 0..<6 {
+    for j in 0..<6 {
+      assert (cubic.tensor.get(i, j).unwrap() - small.tensor.get(i, j).unwrap()).abs() < 1.0e-6 * top
+    }
+  }
+  // The turn mixes the components but not the bulk modulus.
+  let bulk = fn(x: Constants) { (0..<3).flat_map(fn(i: Int) { (0..<3).map(fn(j: Int) { x.tensor.get(i, j).unwrap() }) }).fold(0.0, fn(a: F64, b: F64) { a + b }) / 9.0 }
+  assert (bulk(small) - bulk(straight)).abs() < 1.0e-5 * top && (small.tensor.get(0, 0).unwrap() - top).abs() > 1.0e-2 * top
+  Ok(())
+}
+
+@test fn stress_is_read_from_both_triangles() -> Result[Unit, String] {
+  // Rounded or slightly asymmetric stresses, as from an external program.
+  let s = fcc(5.3)?
+  let model = argon()?
+  let mut exact: Array[Evaluation] = []
+  let mut skew: Array[Evaluation] = []
+  for t in elastic.strained(s, 1.0e-3)? {
+    let e = model.evaluate(t, true).map_err(why)?
+    let m = e.stress.unwrap()
+    let d = 1.0e-5 * t.cell.unwrap().b.z
+    exact = exact.push(e)
+    skew = skew.push(Evaluation { stress: Some(Mat3.new(m.a.x, m.a.y + d, m.a.z, m.b.x - d, m.b.y, m.b.z + d, m.c.x, m.c.y - d, m.c.z)), ..e })
+  }
+  let (a, b) = (elastic.fit(1.0e-3, exact)?, elastic.fit(1.0e-3, skew)?)
+  for i in 0..<6 {
+    for j in 0..<6 {
+      assert (a.tensor.get(i, j).unwrap() - b.tensor.get(i, j).unwrap()).abs() < 1.0e-9
+    }
+  }
   Ok(())
 }

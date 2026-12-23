@@ -241,15 +241,19 @@ fn pull(b: Band, evaluations: Array[Evaluation], spring: F64, climbing: Bool) ->
   let mut top = 0
   for m in 1..<e.len() { if e[m] > e[top] { top = m } }
   let mut out: Array[F64] = []
+  let n = b.first.coords.len()
   for m in 1..<(x.len() - 1) {
-    let up = minus(x[m + 1], x[m])
-    let down = minus(x[m], x[m - 1])
+    // Fixed coordinates, which may differ by rounding between the images, are
+    // no part of the path. A force on them must not act on the others.
+    let moving = fn(v: Array[F64]) { (0..<n).map(fn(k: Int) { if b.inner.free[(m - 1) * n + k] { v[k] } else { 0.0 } }).collect() }
+    let up = moving(minus(x[m + 1], x[m]))
+    let down = moving(minus(x[m], x[m - 1]))
     let t = tangent(down, up, e[m - 1], e[m], e[m + 1])
     let size = dot(t, t).sqrt()
     if !(size > 0.0) {
       return Err(calculator.InvalidResult("two images of the band coincide"))
     }
-    let f = evaluations[m - 1].forces
+    let f = moving(evaluations[m - 1].forces)
     let along = dot(f, t) / size
     let push = if climbing && m == top { -2.0 * along } else { spring * (dot(up, up).sqrt() - dot(down, down).sqrt()) - along }
     out = out.concat(blend(f, 1.0, t, push / size))
@@ -261,12 +265,13 @@ fn pull(b: Band, evaluations: Array[Evaluation], spring: F64, climbing: Bool) ->
 /// This function runs no calculator, so energies and forces may come from any
 /// source.
 pub fn advance(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[Progress, CalculationError] {
-  let (_, progress) = step(band, evaluations, o)?
-  Ok(progress)
+  let (now, force) = prepare(band, evaluations, o)?
+  step(now, force, o)
 }
 
-// Also the largest force on an atom.
-fn step(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[(F64, Progress), CalculationError] {
+// The band as this evaluation finds it, which may start to climb, and the
+// force on all inner images.
+fn prepare(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[(Band, Evaluation), CalculationError] {
   let n = band.first.len()
   if evaluations.len() * n != band.inner.system.len() {
     return Err(calculator.InvalidResult("expected one evaluation per inner image"))
@@ -283,12 +288,13 @@ fn step(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[(F64, 
     now = Band { climbing: true, inner: relax.State { steps: now.inner.steps, ..fresh }, ..now }
     force = Evaluation { forces: pull(now, evaluations, o.spring, now.climbing)?, ..force }
   }
-  let kept = now
-  let fmax = kept.inner.free_fmax(force)
-  Ok((fmax, match relax.advance(kept.inner, force, o.relax)? {
+  Ok((now, force))
+}
+fn step(band: Band, force: Evaluation, o: Options) -> Result[Progress, CalculationError] {
+  Ok(match relax.advance(band.inner, force, o.relax)? {
     relax.Converged => Converged,
-    relax.Continue(next) => Continue(Band { inner: next, ..kept }),
-  }))
+    relax.Continue(next) => Continue(Band { inner: next, ..band }),
+  })
 }
 
 /// Find the path with a calculator in at most `max_steps` further steps.
@@ -332,15 +338,14 @@ fn structures(b: Band) -> Result[Array[AtomicSystem], Interrupted] {
 
 // Ok ends the loop and Err carries the next band.
 fn finish(band: Band, evaluations: Array[Evaluation], o: Options, left: Int) -> Result[Result[Path, Band], Interrupted] {
-  let (fmax, progress) = step(band, evaluations, o).map_err(fn(error: CalculationError) { Interrupted { error: error, band: band } })?
-  let converged = match progress {
-    Converged => true,
-    Continue(next) => {
-      if left > 0 {
-        return Ok(Err(next))
-      }
-      false
-    },
+  let stopped = fn(error: CalculationError) { Interrupted { error: error, band: band } }
+  let (band, force) = prepare(band, evaluations, o).map_err(stopped)?
+  let fmax = band.inner.free_fmax(force)
+  let converged = fmax <= o.relax.fmax
+  if !converged && left > 0 {
+    if let Continue(next) = step(band, force, o).map_err(stopped)? {
+      return Ok(Err(next))
+    }
   }
   let x = band.points()
   let mut distances = [0.0]

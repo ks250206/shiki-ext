@@ -1,5 +1,6 @@
 import std.geometry.{Vec3}
 import std.math
+import std.random
 import cell.{UnitCell}
 import system.{AtomicSystem}
 import calculator.{CalculationError, Evaluation}
@@ -176,5 +177,50 @@ fn salt() -> Result[(LennardJones, AtomicSystem), String] {
   assert box.shortest_images(Vec3.new(3.0, 0.4, 0.0), all, 1.0e-6).len() == 2
   assert box.shortest_images(Vec3.new(1.0, 1.0, 1.0), (false, true, false), 1.0e-6).len() == 2
   assert box.shortest_images(Vec3.new(0.3, 0.0, 0.0), all, 1.0e-6) == [Vec3.new(0.3, 0.0, 0.0)]
+  Ok(())
+}
+
+@test fn odd_meshes_avoid_the_zone_center() -> Result[Unit, String] {
+  let f = phonon.compute(argon()?, primitive(5.25)?, (3, 3, 3), 0.002).map_err(why)?
+  let fine = f.mesh(8, 8, 8)?.thermal(40.0)?
+  for n in [3, 5] {
+    let m = f.mesh(n, n, n)?
+    assert m.frequencies.iter().all(fn(x: F64) { x > 0.05 })
+    let t = m.thermal(40.0)?
+    assert (t.free_energy - fine.free_energy).abs() < 5.0e-4 && (t.entropy - fine.entropy).abs() < 0.05 * fine.entropy
+  }
+  assert f.mesh(1, 1, 1)?.thermal(40.0).is_ok()
+  Ok(())
+}
+
+@test fn noisy_forces_keep_the_translations() -> Result[Unit, String] {
+  let (model, s) = salt()?
+  let mut out: Array[Evaluation] = []
+  let mut seed = 1
+  for t in phonon.displaced(s, (2, 2, 2), 0.01)? {
+    let e = model.evaluate(t, false).map_err(why)?
+    let u = random.uniform(seed, e.forces.len())?
+    out = out.push(Evaluation { forces: (0..<u.len()).map(fn(k: Int) { e.forces[k] + 1.0e-3 * (u[k] - 0.5) }).collect(), ..e })
+    seed += 1
+  }
+  let f = phonon.fit(s, (2, 2, 2), 0.01, out)?
+  let w = f.frequencies(Vec3.zero())?
+  assert f.drift > 1.0e-2 && f.asymmetry > 1.0e-2
+  // Three translations without energy, and no false instability.
+  for k in 0..<3 {
+    assert w[k].abs() < 1.0e-5
+  }
+  assert w[3] > 0.5
+  Ok(())
+}
+
+@test fn entropy_at_low_temperature() -> Result[Unit, String] {
+  let one = Spectrum { frequencies: [10.0], weights: [1.0] }
+  for t in [15.0, 12.0, 5.0] {
+    let x = 0.04135667696923859 / (units.BOLTZMANN * t)
+    // The leading term of the entropy for x >> 1.
+    assert (one.thermal(t)?.entropy / (units.BOLTZMANN * (1.0 + x) * (-x).exp()) - 1.0).abs() < 1.0e-10
+  }
+  assert Spectrum.try_from([1.0, 2.0], [1.0]).is_err()
   Ok(())
 }

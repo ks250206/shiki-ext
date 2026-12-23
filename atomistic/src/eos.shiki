@@ -33,6 +33,22 @@ pub struct Fit {
   pub range: (F64, F64),
 }
 
+// (1 - (1 - u) exp(u)) / u², by its series 1/2 + u/3 + u²/8 + ... where the
+// difference would cancel.
+fn bend(u: F64) -> F64 {
+  if u.abs() > 0.5 {
+    return (1.0 - (1.0 - u) * u.exp()) / (u * u)
+  }
+  let mut power = 0.5
+  let mut sum = 0.0
+  // power = u^(k-2) / k!
+  for k in 2..=18 {
+    sum += (k - 1).to_f64() * power
+    power *= u / (k + 1).to_f64()
+  }
+  sum
+}
+
 impl Equation {
   pub fn energy_at(self: Self, volume: F64) -> F64 {
     match self.form {
@@ -41,9 +57,8 @@ impl Equation {
         self.energy + 9.0 / 16.0 * self.volume * self.bulk * x * x * (2.0 + (self.derivative - 4.0) * x)
       },
       Vinet => {
-        let eta = 1.5 * (self.derivative - 1.0)
-        let u = eta * (1.0 - (volume / self.volume).pow(1.0 / 3.0))
-        self.energy + 9.0 * self.bulk * self.volume / (eta * eta) * (1.0 - (1.0 - u) * u.exp())
+        let shrink = 1.0 - (volume / self.volume).pow(1.0 / 3.0)
+        self.energy + 9.0 * self.bulk * self.volume * shrink * shrink * bend(1.5 * (self.derivative - 1.0) * shrink)
       },
     }
   }
@@ -94,7 +109,17 @@ impl Equation {
     let mut steps = 0
     while sign * (self.pressure_at(far) - pressure) < 0.0 {
       if !(self.bulk_at(far) > 0.0) || steps == 1000 {
-        return Err("the equation of state does not reach this pressure")
+        // The largest pressure or tension may lie within the last step.
+        let mut inside = near
+        for _ in 0..<60 {
+          let mid = 0.5 * (inside + far)
+          if self.bulk_at(mid) > 0.0 { inside = mid } else { far = mid }
+        }
+        if !(sign * (self.pressure_at(inside) - pressure) >= 0.0) {
+          return Err("the equation of state does not reach this pressure")
+        }
+        far = inside
+        break
       }
       near = far
       far = near * factor
@@ -141,10 +166,12 @@ fn birch(volumes: Array[F64], energies: Array[F64], middle: F64) -> Result[Equat
   let c = la.least_squares(design, energies.iter().map(fn(e: F64) { e - zero }).collect())?
   let (c1, c2, c3) = (c[1] / width, c[2] / width.powi(2), c[3] / width.powi(3))
   let root = c2 * c2 - 3.0 * c1 * c3
-  if !(root > 0.0 && c2 + root.sqrt() > 0.0) {
+  if !(root > 0.0) || (c2 < 0.0 && c3 == 0.0) {
     return Err("the energies have no minimum")
   }
-  let at = -c1 / (c2 + root.sqrt())
+  // The stationary point with a positive curvature 2 root^(1/2), without a
+  // difference of close numbers.
+  let at = if c2 >= 0.0 { -c1 / (c2 + root.sqrt()) } else { (root.sqrt() - c2) / (3.0 * c3) }
   if !(at > -1.0) {
     return Err("the energies have no minimum")
   }
@@ -155,37 +182,72 @@ fn birch(volumes: Array[F64], energies: Array[F64], middle: F64) -> Result[Equat
   Equation.try_from(BirchMurnaghan, bottom, v0, 8.0 * second / (9.0 * v0), 4.0 + 2.0 * third / second)
 }
 
-// Gauss-Newton from the Birch-Murnaghan result, which is close.
+// Gauss-Newton from the Birch-Murnaghan result, with shorter steps where a
+// full one does not lower the residual.
 fn vinet(volumes: Array[F64], energies: Array[F64], start: Equation, middle: F64) -> Result[Equation, String] {
   // Dimensionless parameters near one. Energies count from the first fit:
   // large totals would hide small differences in their rounding.
   let unit = start.bulk * middle
   let build = fn(p: Array[F64]) { Equation.try_from(Vinet, p[0] * unit, p[1] * middle, p[2] * start.bulk, p[3]) }
-  let values = fn(p: Array[F64]) -> Result[Array[F64], String] {
+  let misfit = fn(p: Array[F64]) -> Result[Array[F64], String] {
     let q = build(p)?
-    Ok(volumes.iter().map(fn(v: F64) { q.energy_at(v) / unit }).collect())
+    let out = (0..<volumes.len()).map(fn(i: Int) { (energies[i] - start.energy) / unit - q.energy_at(volumes[i]) / unit }).collect()
+    if out.iter().all(fn(v: F64) { v.is_finite() }) { Ok(out) } else { Err("the Vinet equation overflows") }
   }
-  let mut p = [0.0, start.volume / middle, 1.0, start.derivative]
-  for _ in 0..<50 {
-    let here = values(p)?
+  let size = fn(v: Array[F64]) { v.iter().fold(0.0, fn(s: F64, x: F64) { s + x * x }) }
+  let mut p = [0.0, start.volume / middle, 1.0, start.derivative.max(1.5).min(12.0)]
+  let mut here = misfit(p)?
+  for _ in 0..<200 {
     let mut slopes: Array[Array[F64]] = []
     for k in 0..<4 {
       let mut up = p
       let mut down = p
       up[k] += 1.0e-5
-      down[k] -= 1.0e-5
-      let (a, b) = (values(up)?, values(down)?)
-      slopes = slopes.push((0..<volumes.len()).map(fn(i: Int) { (a[i] - b[i]) / 2.0e-5 }).collect())
+      // The derivative stays above one.
+      down[k] -= if k == 3 { (1.0e-5).min(0.5 * (p[3] - 1.0)) } else { 1.0e-5 }
+      let (a, b, width) = (misfit(up)?, misfit(down)?, up[k] - down[k])
+      slopes = slopes.push((0..<volumes.len()).map(fn(i: Int) { (b[i] - a[i]) / width }).collect())
     }
     let design = la.from_rows((0..<volumes.len()).map(fn(i: Int) { slopes.iter().map(fn(c: Array[F64]) { c[i] }).collect() }).collect())?
-    let step = la.least_squares(design, (0..<volumes.len()).map(fn(i: Int) { (energies[i] - start.energy) / unit - here[i] }).collect())?
-    for k in 0..<4 { p[k] += step[k] }
+    let step = la.least_squares(design, here)?
     if step.iter().all(fn(d: F64) { d.abs() < 1.0e-8 }) {
-      let q = build(p)?
+      let last = (0..<4).map(fn(k: Int) { p[k] + step[k] }).collect()
+      let q = build(last).or_else(fn(_e: String) { build(p) })?
       return Ok(Equation { energy: start.energy + q.energy, ..q })
     }
+    let mut t = 1.0
+    let mut moved = false
+    while !moved && t > 1.0e-6 {
+      let trial = (0..<4).map(fn(k: Int) { p[k] + t * step[k] }).collect()
+      // Close to the end the residual only changes by rounding.
+      let limit = size(here) * (1.0 + 1.0e-9) + 1.0e-26
+      if let Ok(next) = misfit(trial) {
+        if size(next) <= limit {
+          p = trial
+          here = next
+          moved = true
+        }
+      }
+      t *= 0.5
+    }
+    if !moved { break }
   }
   Err("the Vinet fit did not converge")
+}
+
+// A start for data far from the third-order form: a parabola through the
+// lowest energy and its neighbors.
+fn parabola(volumes: Array[F64], energies: Array[F64]) -> Result[Equation, String] {
+  let order = (0..<volumes.len()).collect().sort_by(fn(i: Int, j: Int) { if volumes[i] < volumes[j] { -1 } else { 1 } })
+  let mut k = 0
+  for i in 1..<order.len() { if energies[order[i]] < energies[order[k]] { k = i } }
+  if k == 0 || k == order.len() - 1 {
+    return Err("the energies have no minimum")
+  }
+  let (a, b, c) = (order[k - 1], order[k], order[k + 1])
+  let left = (energies[b] - energies[a]) / (volumes[b] - volumes[a])
+  let right = (energies[c] - energies[b]) / (volumes[c] - volumes[b])
+  Equation.try_from(Vinet, energies[b], volumes[b], 2.0 * volumes[b] * (right - left) / (volumes[c] - volumes[a]), 4.0)
 }
 
 /// Fit total energies in eV to volumes in Å³. At least five volumes around
@@ -206,10 +268,10 @@ pub fn fit(form: Form, volumes: Array[F64], energies: Array[F64]) -> Result[Fit,
   }
   let (low, high) = (order[0], order[n - 1])
   let middle = 0.5 * (low + high)
-  let start = birch(volumes, energies, middle)?
+  let start = birch(volumes, energies, middle)
   let equation = match form {
-    BirchMurnaghan => start,
-    Vinet => vinet(volumes, energies, start, middle)?,
+    BirchMurnaghan => start?,
+    Vinet => start.and_then(fn(q: Equation) { vinet(volumes, energies, q, middle) }).or_else(fn(_e: String) { vinet(volumes, energies, parabola(volumes, energies)?, middle) })?,
   }
   if !(equation.volume >= low && equation.volume <= high) {
     return Err("the lowest energy lies outside the given volumes; add volumes on that side")

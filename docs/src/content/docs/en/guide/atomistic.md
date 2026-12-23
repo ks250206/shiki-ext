@@ -385,7 +385,7 @@ Some("0.1")
 ```
 
 - `rdf(Some((center, other)), radius, bins)` is the radial distribution of a pair of elements, and `None` that of all atoms. It uses the volume of each frame.
-- `msd` and `vacf` (velocity autocorrelation) average over all starting times for each element and remove the motion of the center of mass of the whole system. If the cell changes, they also leave out displacements caused by its strain.
+- `msd` and `vacf` (velocity autocorrelation) average over all starting times for each element and remove the motion of the center of mass of the whole system. If the cell changes, `msd` and `diffusion` also leave out displacements caused by its strain; `vacf` uses the velocities as given.
 - `diffusion(element, from, to, blocks)` returns the diffusion coefficient (Å²/fs, 1 Å²/fs = 0.1 cm²/s) from the slope of the mean squared displacement, its standard error and the fitted range. Check with `msd` that the range is linear.
 - A trajectory wrapped into the cell gives wrong displacements and diffusion coefficients.
 

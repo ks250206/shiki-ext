@@ -38,6 +38,7 @@ pub struct Spectrum {
   pub frequencies: Array[F64],
   // Of each frequency. The sum is the number of modes of the cell.
   pub weights: Array[F64],
+  invariant frequencies.len() == weights.len()
 }
 
 /// Harmonic vibrations of one cell at a temperature, with the zero-point
@@ -120,6 +121,9 @@ pub fn fit(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64, evaluations: 
     phi = phi.push(row)
   }
   let mut drift = 0.0
+  // A row sum has a symmetric part, which the force constant of the atom with
+  // itself can take up, and an antisymmetric one, which it cannot.
+  let mut twist: Array[Array[F64]] = []
   for i in 0..<n {
     let mut total = Array.filled(9, 0.0)
     for a in 0..<3 {
@@ -131,6 +135,22 @@ pub fn fit(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64, evaluations: 
         drift = drift.max(total[3 * a + b].abs())
         phi[3 * i + a][3 * i + b] -= 0.5 * (total[3 * a + b] + total[3 * b + a])
       }
+    }
+    twist = twist.push((0..<9).map(fn(k: Int) { 0.5 * (total[k] - total[3 * (k % 3) + k / 3]) }).collect())
+  }
+  // The antisymmetric parts A(i) add up to zero over all atoms. Taking
+  // (A(i) - A(j)) / (number of atoms in the supercell) from every pair removes
+  // them and keeps Φ(i, j) = Φ(j, i). Otherwise a translation of the crystal
+  // would mix with other modes and look unstable. Rounding is left alone.
+  let mut size = 0.0
+  for row in phi {
+    for v in row { size = size.max(v.abs()) }
+  }
+  if twist.iter().any(fn(t: Array[F64]) { t.iter().any(fn(v: F64) { v.abs() > 1.0e-12 * size }) }) {
+    let count = (n * cells).to_f64()
+    for p in 0..<(3 * n) {
+      let (i, a) = (p / 3, p % 3)
+      phi[p] = (0..<(3 * n * cells)).map(fn(q: Int) { phi[p][q] - (twist[i][3 * a + q % 3] - twist[(q / 3) % n][3 * a + q % 3]) / count }).collect()
     }
   }
   let big = supercell(s, repeats)?
@@ -226,19 +246,20 @@ impl ForceConstants {
     }).collect())
   }
 
-  /// Frequencies on a mesh of wave vectors, shifted by half a step so that it
-  /// leaves out the zero frequencies at the zone center. Axes that are not
+  /// Frequencies on a mesh of wave vectors (i + 1/2) / n between 0 and 1. It
+  /// leaves out the zero frequencies at the zone center for every n. Axes that are not
   /// periodic need one division.
   pub fn mesh(self: Self, na: Int, nb: Int, nc: Int) -> Result[Spectrum, String] {
     let pbc = self.system.pbc
     if na < 1 || nb < 1 || nc < 1 || (!pbc.0 && na > 1) || (!pbc.1 && nb > 1) || (!pbc.2 && nc > 1) || pbc == (false, false, false) {
       return Err("expected positive divisions along at least one periodic axis")
     }
-    let at = fn(on: Bool, i: Int, n: Int) { if on { (i.to_f64() + 0.5) / n.to_f64() - 0.5 } else { 0.0 } }
+    let at = fn(on: Bool, i: Int, n: Int) { if on { (i.to_f64() + 0.5) / n.to_f64() } else { 0.0 } }
     let total = na * nb * nc
     let mut frequencies: Array[F64] = []
     let mut weights: Array[F64] = []
-    // Point t and point total - 1 - t are opposite and have equal modes.
+    // Point t and point total - 1 - t add up to a reciprocal lattice vector,
+    // so they are opposite and have equal modes.
     for t in 0..<((total + 1) / 2) {
       let q = Vec3.new(at(pbc.0, t / (nb * nc), na), at(pbc.1, (t / nc) % nb, nb), at(pbc.2, t % nc, nc))
       let weight = (if 2 * t + 1 == total { 1.0 } else { 2.0 }) / total.to_f64()
@@ -277,6 +298,7 @@ impl Spectrum {
     let mut free = 0.0
     let mut energy = 0.0
     let mut heat = 0.0
+    let mut entropy = 0.0
     for k in 0..<self.frequencies.len() {
       let quantum = PLANCK * self.frequencies[k]
       let w = self.weights[k]
@@ -289,11 +311,15 @@ impl Spectrum {
       if quantum < 700.0 * kt {
         let x = quantum / kt
         let occupied = 1.0 / x.exp_m1()
-        free += w * kt * (-(-x).exp_m1()).ln()
+        // ln(1 - exp(-x)), exact for small and for large x.
+        let log = if x < 0.7 { (-(-x).exp_m1()).ln() } else { (-(-x).exp()).ln_1p() }
+        free += w * kt * log
+        // Not from energy - free, which cancels at low temperature.
+        entropy += w * units.BOLTZMANN * (x * occupied - log)
         energy += w * quantum * occupied
         heat += w * units.BOLTZMANN * x * x * occupied * (1.0 + occupied)
       }
     }
-    Ok(Thermal { free_energy: free, energy: energy, entropy: if kelvin > 0.0 { (energy - free) / kelvin } else { 0.0 }, heat_capacity: heat })
+    Ok(Thermal { free_energy: free, energy: energy, entropy: entropy, heat_capacity: heat })
   }
 }

@@ -5,20 +5,34 @@ from pathlib import Path
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-aliases = {"image":"std.image","p":"plot.plate","j":"plot.journal","chart":"std.plot", "journal":"plot.journal", "spl":"science.interpolate", "st":"science.stats", "gp":"std.gp", "raster":"plot.raster", "rngs":"std.random", "np":"std.numpy", "graph":"plot", "spec":"spectroscopy", "vec":"science.vector", "mat":"science.matrix",
-           "la":"std.linalg", "geom":"std.geometry", "chem":"composition", "cx":"science.complex"}
 
 
-package_aliases = {
-    "science": {"graphs": "std.graph", "linalg": "std.linalg", "models": "std.ml",
-                "n": "std.numeric", "sig": "std.signal", "uncertain": "std.uncertain"},
-    "plot": {"plot": "std.plot", "out": "std.plot.export"},
-}
+def imports(package, item):
+    """Map each name that the module of an item can put before a dot to its full path."""
+    parts = item.split(".")[:-1]
+    # A method also has the name of its type before its own.
+    while not (path := root / package / "src" / ("/".join(parts) + ".shiki")).exists():
+        parts.pop()
+    names = {}
+    for line in path.read_text().splitlines():
+        found = re.match(r"(?:pub )?import ([\w.]+)(?: as (\w+))?\s*$", line)
+        if found:
+            full = found[1]
+            if (root / package / "src" / (full.replace(".", "/") + ".shiki")).exists():
+                full = package + "." + full
+            names[found[2] or found[1].split(".")[-1]] = full
+    return names
 
 
 def signature(package, item):
-    names = aliases | package_aliases.get(package, {})
-    return re.sub(r"\b(\w+)\.", lambda m: names.get(m[1], m[1]) + ".", item["signature"])
+    names = imports(package, item["name"])
+    lines = []
+    for line in item["signature"].split("\n"):
+        # Text after // is prose, where a word before a dot ends a sentence.
+        code, mark, comment = line.partition("//")
+        code = re.sub(r"(?<![\w.])(\w+)\.(?=\w)", lambda m: names.get(m[1], m[1]) + ".", code)
+        lines.append(code + mark + comment)
+    return "\n".join(lines)
 
 
 for package in ("science", "matlib", "atomistic", "plot"):

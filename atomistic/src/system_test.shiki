@@ -103,3 +103,52 @@ fn skewed() -> Result[UnitCell, String] {
   assert kept > 264 && kept < 376
   Ok(())
 }
+
+@test fn sites_shared_by_rows_of_a_cif() -> Result[Unit, String] {
+  // Two rows for one position, the second one cell further.
+  let text = NACL.replace("OCC", "0.6") + "K1 K 1 0 0 0.3\n"
+  let mixed = crystal.from_cif(text)?
+  assert AtomicSystem.from_structure(mixed, system.Ordered).is_err()
+  let most = AtomicSystem.from_structure(mixed, system.Majority)?
+  assert most.len() == 8 && most.indices_of("Na")?.len() == 4 && most.indices_of("K")?.is_empty()
+  let (mut na, mut k) = (0, 0)
+  for seed in 0..<200 {
+    let s = AtomicSystem.from_structure(mixed, system.Sample(seed * 7919))?
+    let (a, b) = (s.indices_of("Na")?.len(), s.indices_of("K")?.len())
+    assert a + b <= 4 && s.indices_of("Cl")?.len() == 4
+    na += a
+    k += b
+  }
+  // 800 draws: 480 +- 13.9 and 240 +- 13.0.
+  assert na > 424 && na < 536 && k > 188 && k < 292
+  // More than one atom on a site is not a crystal.
+  assert AtomicSystem.from_structure(crystal.from_cif(NACL.replace("OCC", "1") + "K1 K 0 0 0 1\n")?, system.Majority).is_err()
+  Ok(())
+}
+
+@test fn minimum_image_of_distant_points() -> Result[Unit, String] {
+  let c = skewed()?
+  let d = Vec3.new(0.3, -0.2, 0.4)
+  let all = (true, true, true)
+  // Atoms that crossed many cells.
+  for far in [(40, -7, 3), (1000000000, -999999999, 12345)] {
+    let (r, n) = c.minimum_image(d.add(c.translation(far)), all)
+    assert r.sub(c.minimum_image(d, all).0).norm() < 1.0e-5 && n.0 == c.minimum_image(d, all).1.0 - far.0
+  }
+  // Beyond the resolution of the numbers it returns, with a consistent shift.
+  for x in [1.0e17, 1.0e30, -1.0e300] {
+    let p = Vec3.new(x, 0.0, 0.0)
+    let (r, n) = c.minimum_image(p, all)
+    assert r == p.add(c.translation(n))
+  }
+  // Far apart along an axis that does not repeat, also for a tilted one.
+  let slab = UnitCell.new(Vec3.new(3.0, 0.0, 0.0), Vec3.new(1.0, 2.5, 0.0), Vec3.new(1.3, 0.9, 4.0))?
+  for z in [0.0, 5.0e3, -1.0e7] {
+    let (r, _) = slab.minimum_image(Vec3.new(1.7, 1.1, z), (true, true, false))
+    let flat = slab.minimum_image(Vec3.new(1.7, 1.1, 0.0), (true, true, false)).0
+    assert r.sub(flat).sub(Vec3.new(0.0, 0.0, z)).norm() < 1.0e-9
+    assert slab.shortest_images(Vec3.new(1.5, 0.0, z), (true, false, false), 0.0).len() == 2
+  }
+  assert UnitCell.cubic(3.7)?.shortest_images(Vec3.new(1.85, 0.0, 0.0), all, 0.0).len() == 2
+  Ok(())
+}

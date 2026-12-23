@@ -173,3 +173,28 @@ fn variance(v: Array[F64]) -> F64 {
   assert md.run(model, r, Options { ensemble: md.Nve, dt: 5.0 }, 1, false).map_err(told)?.strain_rate == Mat3.zero()
   Ok(())
 }
+
+@test fn volume_barostat_after_a_shape_barostat() -> Result[Unit, String] {
+  let model = argon()?
+  let shape = Barostat { change: md.Shape, period: 300.0, cell_friction: 0.02, ..md.barostat(40.0, 0.0) }
+  let volume = Barostat { change: md.Volume, friction: 0.0, cell_friction: 0.0, period: 1000.0, ..shape }
+  // A left-handed cell with tilted vectors.
+  let s = crystal(2)?.deform(Mat3.new(-1.0, 0.02, 0.0, 0.0, 1.0, 0.01, 0.0, 0.0, 1.0))?
+  let bent = md.run(model, md.start(s, 5).with_temperature(40.0)?, Options { ensemble: md.Npt(shape), dt: 4.0 }, 100, false).map_err(told)?
+  let o = Options { ensemble: md.Npt(volume), dt: 4.0 }
+  assert (bent.strain_rate.a.x - bent.strain_rate.b.y).abs() > 1.0e-7
+  let end = md.run(model, bent, o, 100, false).map_err(told)?
+  let (a, b) = (bent.system.cell.unwrap(), end.system.cell.unwrap())
+  let k = (b.volume() / a.volume()).pow(1.0 / 3.0)
+  assert (k - 1.0).abs() > 1.0e-4 && a.is_left_handed() && b.is_left_handed()
+  for (u, v) in [(a.a, b.a), (a.b, b.b), (a.c, b.c)] {
+    assert u.scale(k).sub(v).norm() < 1.0e-9
+  }
+  assert (end.conserved_energy(o).unwrap() - bent.conserved_energy(o).unwrap()).abs() < 1.0e-3
+  // A diverging cell is a bad result, not an unsupported request.
+  let wild = State { strain_rate: Mat3.diag(1.0, 1.0, 1.0), ..bent }
+  match md.predict(wild, o) {
+    Err(calculator.InvalidResult(_)) => Ok(()),
+    _ => Err("expected an invalid result"),
+  }
+}

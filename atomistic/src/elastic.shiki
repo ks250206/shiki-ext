@@ -23,8 +23,8 @@ pub struct Constants {
   pub asymmetry: F64,
 }
 
-// Voigt components 11, 22, 33, 23, 13, 12.
-fn voigt(m: Mat3) -> Array[F64] { [m.a.x, m.b.y, m.c.z, m.b.z, m.a.z, m.a.y] }
+// Voigt components 11, 22, 33, 23, 13, 12 of the symmetric part.
+fn voigt(m: Mat3) -> Array[F64] { [m.a.x, m.b.y, m.c.z, 0.5 * (m.b.z + m.c.y), 0.5 * (m.a.z + m.c.x), 0.5 * (m.a.y + m.b.x)] }
 
 fn deformation(component: Int, e: F64) -> Mat3 {
   let on = fn(k: Int, size: F64) { if component == k { size } else { 0.0 } }

@@ -19,7 +19,7 @@ hero:
 ## Choose a guide
 
 - [Materials analysis](./guide/materials/) lists units, assumptions and fit windows.
-- [Atomistic simulation](./guide/atomistic/) builds explicit atoms, relaxes them runs molecular dynamics and analyzes trajectories.
+- [Atomistic simulation](./guide/atomistic/) builds explicit atoms, relaxes them, runs molecular dynamics and analyzes trajectories.
 - [Plotting](./guide/plot/) turns observations, predictions and residuals into SVG.
 
 [Shiki guide](https://ks250206.github.io/shiki-lang/en/) · [matlib](./reference/matlib/) · [atomistic](./reference/atomistic/) · [plot](./reference/plot/)

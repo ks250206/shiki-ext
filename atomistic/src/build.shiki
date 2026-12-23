@@ -78,7 +78,14 @@ fn smallest(s: AtomicSystem) -> Result[Smallest, String] {
   let n = s.len()
   let x = s.positions()
   let same = fn(i: Int, j: Int) { s.numbers[i] == s.numbers[j] && s.masses[i] == s.masses[j] }
-  let meets = fn(i: Int, t: Vec3) { (0..<n).any(fn(j: Int) { same(i, j) && box.minimum_image(x[i].add(t).sub(x[j]), s.pbc).0.norm() < NEAR }) }
+  let f = x.iter().map(fn(r: Vec3) { box.to_fractional(r) }).collect()
+  let (wx, wy, wz) = box.widths()
+  // Most pairs differ along the first axis already.
+  let apart = fn(d: F64, w: F64) { (d - d.round()).abs() * w > NEAR }
+  let meets = fn(i: Int, t: Vec3) {
+    let g = f[i].add(box.to_fractional(t))
+    (0..<n).any(fn(j: Int) { !apart(g.x - f[j].x, wx) && same(i, j) && !apart(g.y - f[j].y, wy) && !apart(g.z - f[j].z, wz) && box.minimum_image(x[i].add(t).sub(x[j]), s.pbc).0.norm() < NEAR })
+  }
   // The rarest kind has the fewest candidates.
   let count = fn(i: Int) { (0..<n).filter(fn(j: Int) { same(i, j) }).count() }
   let mut origin = 0
@@ -96,14 +103,26 @@ fn smallest(s: AtomicSystem) -> Result[Smallest, String] {
   for j in 0..<n {
     if same(origin, j) {
       let t = x[j].sub(x[origin])
-      if (0..<n).all(fn(i: Int) { meets(i, t) }) { shifts = shifts.push(box.to_fractional(t)) }
+      if (0..<n).all(fn(i: Int) { meets(i, t) }) {
+        // Atoms may have left the cell, but only the fraction matters.
+        let g = box.to_fractional(t)
+        shifts = shifts.push(Vec3.new(g.x - g.x.round(), g.y - g.y.round(), g.z - g.z.round()))
+      }
     }
   }
   // In a group of this order every translation is a multiple of 1/order.
+  // Along one axis the steps are often larger, 1/d for a divisor d. The
+  // largest steps that fit are rounded to, because small ones would turn
+  // disorder along a short axis into another translation.
   let order = shifts.len()
-  let whole = fn(t: F64) { (t * order.to_f64()).round().to_int().unwrap_or(0) }
+  let steps = fn(v: Array[F64], w: F64) {
+    let fits = fn(d: Int) { order % d == 0 && v.iter().all(fn(t: F64) { (t - (t * d.to_f64()).round() / d.to_f64()).abs() * w < 2.0 * NEAR }) }
+    (1..=order).find(fits).unwrap_or(order)
+  }
+  let whole = fn(t: F64, d: Int) { (t * d.to_f64()).round().to_int().unwrap_or(0) * (order / d) }
+  let (dx, dy, dz) = (steps(shifts.iter().map(fn(t: Vec3) { t.x }).collect(), wx), steps(shifts.iter().map(fn(t: Vec3) { t.y }).collect(), wy), steps(shifts.iter().map(fn(t: Vec3) { t.z }).collect(), wz))
   let mut rows = [[order, 0, 0], [0, order, 0], [0, 0, order]]
-  for f in shifts { rows = rows.push([whole(f.x), whole(f.y), whole(f.z)]) }
+  for t in shifts { rows = rows.push([whole(t.x, dx), whole(t.y, dy), whole(t.z, dz)]) }
   for k in 0..<3 { rows = eliminate(rows, k, k) }
   let mut basis = [rows[0], rows[1], rows[2]]
   if (basis[0][0] * basis[1][1] * basis[2][2]).abs() != order * order {
@@ -202,11 +221,25 @@ fn cut(s: AtomicSystem, miller: (Int, Int, Int)) -> Result[Cut, String] {
     atoms = atoms.push((i, r.sub(w.scale(((r.dot(n) + NEAR) / spacing).floor()))))
   }
   atoms = atoms.sort_by(fn(a: (Int, Vec3), b: (Int, Vec3)) { if a.1.dot(n) < b.1.dot(n) { -1 } else if a.1.dot(n) > b.1.dot(n) { 1 } else { 0 } })
+  // A gap above NEAR starts the next plane. The end of the period may cut one
+  // plane in two: its upper part then belongs below the first atoms.
+  let mut split = atoms.len()
+  if spacing + atoms[0].1.dot(n) - atoms[atoms.len() - 1].1.dot(n) <= NEAR {
+    split -= 1
+    while split > 0 && atoms[split].1.dot(n) - atoms[split - 1].1.dot(n) <= NEAR { split -= 1 }
+  }
+  if split > 0 && split < atoms.len() {
+    let lowered = atoms.iter().skip(split).map(fn(a: (Int, Vec3)) { (a.0, a.1.sub(w)) }).collect()
+    atoms = lowered.concat(atoms.iter().take(split).collect())
+  }
   let mut heights: Array[F64] = []
   let mut plane: Array[Int] = []
+  let mut below = 0.0
   for a in atoms {
     let z = a.1.dot(n)
-    if heights.is_empty() || z - heights[heights.len() - 1] > NEAR { heights = heights.push(z) }
+    // Disorder around zero height is no height.
+    if heights.is_empty() || z - below > NEAR { heights = heights.push(z.max(0.0)) }
+    below = z
     plane = plane.push(heights.len() - 1)
   }
   Ok(Cut { u: u, v: v, w: w, n: n, spacing: spacing, atoms: atoms, plane: plane, heights: heights })
@@ -214,7 +247,8 @@ fn cut(s: AtomicSystem, miller: (Int, Int, Int)) -> Result[Cut, String] {
 
 /// The atomic planes parallel to a lattice plane. Miller indices refer to the
 /// given cell, for example the cubic one, and the normal points to the side of
-/// positive indices. Atoms within 0.01 Å in height form one plane.
+/// positive indices. Atoms less than 0.01 Å apart in height form one plane, the
+/// height of which is that of its lowest atom.
 pub fn planes(crystal: AtomicSystem, miller: (Int, Int, Int)) -> Result[Planes, String] {
   let c = cut(crystal, miller)?
   let mut out: Array[Plane] = []
@@ -451,6 +485,9 @@ pub fn substitute_random(s: AtomicSystem, symbol: String, parts: Array[(String, 
   let total = parts.iter().map(fn(p: (String, Int)) { p.1 }).fold(0, fn(a: Int, b: Int) { a + b })
   if parts.iter().any(fn(p: (String, Int)) { p.1 < 0 }) || total > sites.len() {
     return Err("expected nonnegative numbers, together at most " + sites.len().to_string())
+  }
+  for part in parts {
+    let _ = Element.from_symbol(part.0)?
   }
   let chosen = random.sample_indices(seed, sites.len(), total)?
   let mut out = s

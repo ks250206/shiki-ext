@@ -232,6 +232,7 @@ fn sheet(symbol: String, a: Vec3, b: Vec3) -> Result[AtomicSystem, String] {
 }
 
 @test fn refused_requests() -> Result[Unit, String] {
+  assert build.substitute_random(salt()?, "Na", [("Qq", 0)], 1).is_err()
   let s = copper()?
   assert build.planes(s, (0, 0, 0)).is_err() && build.slab(s, (1, 0, 0), 0, 0, 5.0).is_err() && build.slab(s, (1, 0, 0), 2, 1, 5.0).is_err() && build.slab(s, (1, 0, 0), 1, 0, 0.0).is_err()
   let slab = build.slab(s, (1, 0, 0), 2, 0, 5.0)?
@@ -254,5 +255,41 @@ fn sheet(symbol: String, a: Vec3, b: Vec3) -> Result[AtomicSystem, String] {
   // 3/4 of -1 and 1/4 of -1.5 eV for the elements.
   assert near(hull.formation_energy(e)?, -2.0 + 1.125) && hull.stable_entries().len() == 3
   assert phase.entry(" ", gold, 0.0).is_err() && phase.entry("Au", gold, F64.NAN).is_err()
+  Ok(())
+}
+
+@test fn small_disorder_and_unwrapped_atoms() -> Result[Unit, String] {
+  // Many copies along a short vector: one atom is off by less than 0.01 Å.
+  let thin = AtomicSystem.periodic(["Cu"], [Vec3.zero()], UnitCell.orthorhombic(3.0, 3.0, 0.5)?)?.repeat(8, 8, 1)?
+  let off = thin.set_position(0, Vec3.new(0.0, 0.0, 0.0046))?
+  let p = build.primitive(off)?
+  assert p.len() == 1 && near(p.cell.unwrap().volume(), 4.5)
+  // Atoms that left the cell long ago.
+  let far = copper()?.repeat(2, 1, 1)?
+  let c = far.cell.unwrap()
+  let mut coords = far.coords
+  for i in 0..<far.len() {
+    let t = c.translation((1000000 * i, -999999 + i, 7 * i))
+    coords[3 * i] += t.x
+    coords[3 * i + 1] += t.y
+    coords[3 * i + 2] += t.z
+  }
+  let q = build.primitive(far.with_coords(coords)?)?
+  assert q.len() == 1 && near(q.cell.unwrap().volume(), 3.6.powi(3) / 4.0)
+  Ok(())
+}
+
+@test fn planes_across_the_end_of_a_period() -> Result[Unit, String] {
+  // The atoms of one plane scatter around the edge of the range [-0.01, d).
+  let s = AtomicSystem.periodic(["Na", "Cl", "Na", "Cl"], [Vec3.new(0.0, 0.0, -0.0098), Vec3.new(2.0, 2.0, -0.0102), Vec3.new(2.0, 0.0, 2.0), Vec3.new(0.0, 2.0, 2.001)], UnitCell.orthorhombic(4.0, 4.0, 4.5)?)?
+  let p = build.planes(s, (0, 0, 1))?
+  assert p.planes.len() == 2 && near(p.spacing, 4.5)
+  for k in p.planes {
+    assert k.symbols.sorted() == ["Cl", "Na"] && k.height >= 0.0
+  }
+  let t = build.slab(s, (0, 0, 1), 2, 0, 10.0)?
+  // The bottom plane is whole: 2.0 + 0.0102 Å below the next one.
+  let z = (0..<8).map(fn(i: Int) { t.coords[3 * i + 2] }).collect()
+  assert (z[1] - z[0]).abs() < 0.001 && (z[2] - z[1] - 2.01).abs() < 0.001 && (z[7] - z[0] - 6.511).abs() < 0.001
   Ok(())
 }

@@ -199,7 +199,8 @@ pub fn primitive(s: AtomicSystem) -> Result[AtomicSystem, String]
 
 The atomic planes parallel to a lattice plane. Miller indices refer to the
 given cell, for example the cubic one, and the normal points to the side of
-positive indices. Atoms within 0.01 Å in height form one plane.
+positive indices. Atoms less than 0.01 Å apart in height form one plane, the
+height of which is that of its lowest atom.
 
 ```shiki
 pub fn planes(crystal: AtomicSystem, miller: (Int, Int, Int)) -> Result[Planes, String]
@@ -473,8 +474,9 @@ pub fn wrap(self: Self, r: Vec3, pbc: (Bool, Bool, Bool)) -> Vec3
 
 The shortest periodic image of a displacement and its image shift, so
 that image = d + translation(shift). Exact for skewed cells: rounding
-gives a first candidate, and every vector no longer than it has
-|fractional component| <= length / width.
+gives a first candidate, and only a bounded number of others can be
+shorter. A displacement of more than 4.5e15 cells comes back unchanged,
+because its numbers do not resolve a cell.
 
 ```shiki
 pub fn minimum_image(self: Self, d: Vec3, pbc: (Bool, Bool, Bool)) -> (Vec3, (Int, Int, Int))
@@ -484,7 +486,7 @@ pub fn minimum_image(self: Self, d: Vec3, pbc: (Bool, Bool, Bool)) -> (Vec3, (In
 
 All periodic images of a displacement within `tolerance` Å of the
 shortest length. Several are equally short on the boundary of the
-Wigner-Seitz cell.
+Wigner-Seitz cell, up to rounding.
 
 ```shiki
 pub fn shortest_images(self: Self, d: Vec3, pbc: (Bool, Bool, Bool), tolerance: F64) -> Array[Vec3]
@@ -1114,7 +1116,7 @@ climbs to the saddle point; 0 turns this off.
 
 ```shiki
 pub struct Options {
-  pub relax: relax.Options,
+  pub relax: atomistic.relax.Options,
   pub spring: F64,
   pub climb_below: F64,
   invariant spring > 0.0 && spring.is_finite() && climb_below >= 0.0 && climb_below.is_finite()
@@ -1158,7 +1160,7 @@ The last evaluated path, converged or not, with both ends. Pass `band` to
 ```shiki
 pub struct Path {
   pub images: Array[AtomicSystem],
-  // In eV for each std.image.
+  // In eV for each image.
   pub energies: Array[F64],
   // Distance in Å along the path in the space of all coordinates.
   pub distances: Array[F64],
@@ -1402,7 +1404,7 @@ temperature the free energy with the vibrations of `phonon`. Without them
 the hull holds for static atoms at zero pressure.
 
 ```shiki
-pub fn entry(name: String, s: AtomicSystem, energy: F64) -> Result[thermo.PhaseEntry, String]
+pub fn entry(name: String, s: AtomicSystem, energy: F64) -> Result[matlib.thermo.PhaseEntry, String]
 ```
 
 ## `atomistic.phonon`
@@ -1431,6 +1433,7 @@ pub struct Spectrum {
   pub frequencies: Array[F64],
   // Of each frequency. The sum is the number of modes of the cell.
   pub weights: Array[F64],
+  invariant frequencies.len() == weights.len()
 }
 ```
 
@@ -1493,8 +1496,8 @@ pub fn frequencies(self: Self, q: Vec3) -> Result[Array[F64], String]
 
 ### `mesh`
 
-Frequencies on a mesh of wave vectors, shifted by half a step so that it
-leaves out the zero frequencies at the zone center. Axes that are not
+Frequencies on a mesh of wave vectors (i + 1/2) / n between 0 and 1. It
+leaves out the zero frequencies at the zone center for every n. Axes that are not
 periodic need one division.
 
 ```shiki
@@ -1716,6 +1719,22 @@ pub struct SystemRecord {
 }
 ```
 
+### `ListRecord`
+
+Where a neighbor list was built. The order of its pairs decides the
+rounding of the forces, so a saved state has to build the same list again.
+
+```shiki
+pub struct ListRecord {
+  pub coords: Array[F64],
+  // Nine components, or empty without a cell.
+  pub lattice: Array[F64],
+  // Zero without a list.
+  pub cutoff: F64,
+  pub skin: F64,
+}
+```
+
 ### `pack`
 
 ```shiki
@@ -1726,6 +1745,20 @@ pub fn pack(s: AtomicSystem) -> SystemRecord
 
 ```shiki
 pub fn unpack(v: SystemRecord) -> Result[AtomicSystem, String]
+```
+
+### `pack_list`
+
+```shiki
+pub fn pack_list(l: Option[NeighborList]) -> ListRecord
+```
+
+### `unpack_list`
+
+The list for the atoms of `s`.
+
+```shiki
+pub fn unpack_list(v: ListRecord, s: AtomicSystem) -> Result[Option[NeighborList], String]
 ```
 
 ## `atomistic.relax`
@@ -1811,6 +1844,8 @@ pub struct State {
   pub last_force: Array[F64],
   pub moves: Array[Array[F64]],
   pub changes: Array[Array[F64]],
+  // Reused by calculators that have a neighbor list.
+  pub neighbors: Option[NeighborList],
 }
 ```
 
@@ -2040,7 +2075,7 @@ Expand a crystal structure by its symmetry. The lattice parameters fix
 the frame: a along x and b in the xy plane.
 
 ```shiki
-pub fn from_structure(s: crystal.Structure, rule: Occupancy) -> Result[Self, String]
+pub fn from_structure(s: matlib.crystal.Structure, rule: Occupancy) -> Result[Self, String]
 ```
 
 ### `len`

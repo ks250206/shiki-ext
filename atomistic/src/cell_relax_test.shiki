@@ -121,3 +121,18 @@ fn full() -> CellMode { relax.Vectors((true, true, true)) }
   assert relax.advance(state, e, relax.options()).is_err()
   Ok(())
 }
+
+@test fn partly_fixed_atoms_follow_the_cell() -> Result[Unit, String] {
+  let s = disturbed()?
+  // One atom keeps x, another one y and z, in the frame of the first cell.
+  let free = (0..<12).map(fn(k: Int) { k != 3 && k != 7 && k != 8 }).collect()
+  let start = relax.start(s).with_free(free)?.with_variable_cell(full(), units.from_gpa(0.2))?
+  let r = relaxed(start, relax.Lbfgs(10))?
+  let (old, new) = (s.cell.unwrap(), r.system.cell.unwrap())
+  // The atoms seen from the undeformed cell.
+  let back = fn(i: Int) -> Result[Vec3, String] { Ok(old.to_cartesian(new.to_fractional(r.system.position(i)?))) }
+  assert (back(1)?.x - s.coords[3]).abs() < 1.0e-9 && (back(2)?.y - s.coords[7]).abs() < 1.0e-9 && (back(2)?.z - s.coords[8]).abs() < 1.0e-9
+  assert (back(1)?.y - s.coords[4]).abs() > 1.0e-4
+  assert (new.volume() / old.volume() - 1.0).abs() > 1.0e-3 && r.fmax <= 1.0e-6
+  Ok(())
+}
