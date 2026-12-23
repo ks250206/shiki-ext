@@ -1,0 +1,337 @@
+import spectroscopy.{Lattice}
+import std.geometry.{Mat3, Quaternion}
+import std.geometry
+import std.math
+import texture.{Laue}
+import texture
+
+pub struct Phase {
+  pub name: String,
+  pub laue: Laue,
+  pub lattice: Lattice,
+}
+
+/// Points in rows, on squares or on hexagons. On hexagons every second row
+/// starts half a step later and may be one point shorter.
+pub struct Grid {
+  pub hexagonal: Bool,
+  // Points in the first and in the second row.
+  pub first: Int,
+  pub second: Int,
+  pub rows: Int,
+  // Distance of the points in a row and of the rows, in µm.
+  pub dx: F64,
+  pub dy: F64,
+  invariant first >= 1 && rows >= 1 && dx > 0.0 && dx.is_finite() && dy > 0.0 && dy.is_finite() && (second == first || hexagonal && second == first - 1 && second >= 1)
+}
+
+/// A map of orientations, row by row.
+pub struct Scan {
+  pub grid: Grid,
+  pub phases: Array[Phase],
+  // For each point, the index in `phases`, or -1 without an orientation.
+  pub phase: Array[Int],
+  pub orientations: Array[Quaternion],
+  // Further columns of the file by name, such as "CI" or "MAD".
+  pub columns: Array[(String, Array[F64])],
+}
+
+impl Grid {
+  pub fn square(columns: Int, rows: Int, step: F64) -> Result[Self, String] { Grid.try_from(false, columns, columns, rows, step, step) }
+  pub fn len(self: Self) -> Int { self.rows / 2 * (self.first + self.second) + self.rows % 2 * self.first }
+
+  /// Column and row of a point.
+  pub fn place(self: Self, i: Int) -> (Int, Int) {
+    let pair = self.first + self.second
+    let k = i % pair
+    if k < self.first { (k, 2 * (i / pair)) } else { (k - self.first, 2 * (i / pair) + 1) }
+  }
+
+  /// Index of the point in a column and a row.
+  pub fn index(self: Self, column: Int, row: Int) -> Option[Int] {
+    if row < 0 || row >= self.rows || column < 0 || column >= (if row % 2 == 0 { self.first } else { self.second }) {
+      return None
+    }
+    Some(row / 2 * (self.first + self.second) + row % 2 * self.first + column)
+  }
+
+  /// Position in µm from the first point.
+  pub fn position(self: Self, i: Int) -> (F64, F64) {
+    let (c, r) = self.place(i)
+    ((c.to_f64() + if self.hexagonal && r % 2 == 1 { 0.5 } else { 0.0 }) * self.dx, r.to_f64() * self.dy)
+  }
+
+  /// Every pair of neighbors once: 4 around a point on squares, 6 on
+  /// hexagons.
+  pub fn pairs(self: Self) -> Array[(Int, Int)] {
+    let mut out: Array[(Int, Int)] = []
+    for i in 0..<self.len() {
+      let (c, r) = self.place(i)
+      if let Some(j) = self.index(c + 1, r) { out = out.push((i, j)) }
+      if self.hexagonal {
+        let left = if r % 2 == 1 { c } else { c - 1 }
+        if let Some(j) = self.index(left, r + 1) { out = out.push((i, j)) }
+        if let Some(j) = self.index(left + 1, r + 1) { out = out.push((i, j)) }
+      } else {
+        if let Some(j) = self.index(c, r + 1) { out = out.push((i, j)) }
+      }
+    }
+    out
+  }
+
+  /// Area of one point in µm².
+  pub fn area(self: Self) -> F64 { self.dx * self.dy }
+}
+
+impl Scan {
+  pub fn new(grid: Grid, phases: Array[Phase], phase: Array[Int], orientations: Array[Quaternion], columns: Array[(String, Array[F64])]) -> Result[Self, String] {
+    let n = grid.len()
+    if phase.len() != n || orientations.len() != n || columns.iter().any(fn(c: (String, Array[F64])) { c.1.len() != n }) {
+      return Err("expected " + n.to_string() + " points for the grid")
+    }
+    if phase.iter().any(fn(k: Int) { k < -1 || k >= phases.len() }) {
+      return Err("a point has an unknown phase")
+    }
+    let mut unit: Array[Quaternion] = []
+    for q in orientations { unit = unit.push(q.normalize()?) }
+    Ok(Scan { grid: grid, phases: phases, phase: phase, orientations: unit, columns: columns })
+  }
+
+  pub fn column(self: Self, name: String) -> Result[Array[F64], String] {
+    for c in self.columns { if c.0 == name {
+      return Ok(c.1)
+    }
+    }
+    Err("the map has no column " + name)
+  }
+
+  /// Fraction of the points with an orientation.
+  pub fn indexed(self: Self) -> F64 { self.phase.iter().filter(fn(k: Int) { k >= 0 }).count().to_f64() / self.phase.len().to_f64() }
+
+  /// Drop the orientations where `keep` is false, such as those with a low
+  /// confidence index.
+  pub fn only(self: Self, keep: Array[Bool]) -> Result[Self, String] {
+    if keep.len() != self.phase.len() {
+      return Err("expected one value for each point")
+    }
+    Ok(Scan { phase: (0..<keep.len()).map(fn(i: Int) { if keep[i] { self.phase[i] } else { -1 } }).collect(), ..self })
+  }
+
+  /// Turn the sample, for angles that refer to other axes than the map. The
+  /// axes of the angles and of the positions depend on the settings of the
+  /// software; check them with a sample of known texture.
+  pub fn turn(self: Self, q: Quaternion) -> Result[Self, String] {
+    let u = q.normalize()?
+    Ok(Scan { orientations: self.orientations.iter().map(fn(o: Quaternion) { u.mul(o) }).collect(), ..self })
+  }
+
+  /// Orientations of one phase.
+  pub fn of_phase(self: Self, phase: Int) -> Result[Array[Quaternion], String] {
+    let out = (0..<self.phase.len()).filter(fn(i: Int) { self.phase[i] == phase }).map(fn(i: Int) { self.orientations[i] }).collect()
+    if phase < 0 || out.is_empty() {
+      return Err("no point has phase " + phase.to_string())
+    }
+    Ok(out)
+  }
+}
+
+// Some software writes a decimal comma.
+fn number(text: String) -> Option[F64] {
+  let t = if text.contains(",") { text.replace(",", ".") } else { text }
+  t.trim().to_f64()
+}
+fn whole(text: String) -> Option[Int] {
+  let v = number(text)?
+  let n = v.to_int()?
+  if n.to_f64() == v { Some(n) } else { None }
+}
+
+fn lines_of(text: String) -> Array[String] { text.split("\n").iter().map(fn(l: String) { if l.ends_with("\r") { l.slice(0, l.len() - 1).unwrap_or("") } else { l } }).collect() }
+
+// Columns from the values row by row.
+fn named(names: Array[String], values: Array[F64]) -> Array[(String, Array[F64])] {
+  let n = names.len()
+  (0..<n).map(fn(k: Int) { (names[k], (0..<values.len() / n).map(fn(i: Int) { values[i * n + k] }).collect()) }).collect()
+}
+
+/// Read an .ang file of EDAX/TSL OIM. Angles are in radians there, and points
+/// with a confidence index of -1 have no orientation. The columns become
+/// "IQ" and "CI", and "SEM" and "fit" where the file has them.
+pub fn read_ang(text: String) -> Result[Scan, String] {
+  let mut phases: Array[(Int, Phase)] = []
+  let mut id: Option[Int] = None
+  let mut name = ""
+  let mut symmetry = ""
+  let mut lattice: Option[Lattice] = None
+  let mut hexagonal = false
+  let mut sizes: Array[(String, F64)] = []
+  let finish = fn(id: Option[Int], name: String, symmetry: String, lattice: Option[Lattice], phases: Array[(Int, Phase)]) -> Result[Array[(Int, Phase)], String] {
+    match id {
+      None => Ok(phases),
+      Some(n) => {
+        let cell = lattice.ok_or("phase " + n.to_string() + " has no lattice constants")?
+        Ok(phases.push((n, Phase { name: name, laue: Laue.from_tsl(symmetry)?, lattice: cell })))
+      },
+    }
+  }
+  let mut phase: Array[Int] = []
+  let mut turns: Array[Quaternion] = []
+  let mut more: Array[F64] = []
+  // Columns to keep.
+  let mut spots = [5, 6]
+  let mut width = 0
+  let mut count = 0
+  for line in lines_of(text) {
+    count += 1
+    if line.starts_with("#") {
+      let words = line.slice(1, line.len()).unwrap_or("").split_whitespace()
+      if words.is_empty() { continue }
+      let value = words.iter().skip(1).collect()
+      let bad = "line " + count.to_string() + ": invalid " + words[0]
+      match words[0] {
+        "Phase" => {
+          phases = finish(id, name, symmetry, lattice, phases)?
+          id = Some(value.get(0).and_then(whole).ok_or(bad)?)
+          name = ""
+          symmetry = ""
+          lattice = None
+        },
+        "MaterialName" => { name = value.join(" ") },
+        "Symmetry" => { symmetry = value.join("") },
+        "LatticeConstants" => {
+          let mut c: Array[F64] = []
+          for w in value.take(6) { c = c.push(number(w).ok_or(bad)?) }
+          if c.len() != 6 {
+            return Err(bad)
+          }
+          lattice = Some(Lattice.from_parameters(c[0], c[1], c[2], c[3], c[4], c[5])?)
+        },
+        "GRID:" => {
+          hexagonal = value.join("").to_lower().starts_with("hex")
+          if !hexagonal && !value.join("").to_lower().starts_with("sqr") {
+            return Err(bad)
+          }
+        },
+        "XSTEP:" => { sizes = sizes.push(("dx", value.get(0).and_then(number).ok_or(bad)?)) },
+        "YSTEP:" => { sizes = sizes.push(("dy", value.get(0).and_then(number).ok_or(bad)?)) },
+        "NCOLS_ODD:" => { sizes = sizes.push(("first", value.get(0).and_then(number).ok_or(bad)?)) },
+        "NCOLS_EVEN:" => { sizes = sizes.push(("second", value.get(0).and_then(number).ok_or(bad)?)) },
+        "NROWS:" => { sizes = sizes.push(("rows", value.get(0).and_then(number).ok_or(bad)?)) },
+        _ => (),
+      }
+      continue
+    }
+    let words = line.split_whitespace()
+    if words.is_empty() { continue }
+    if phase.is_empty() {
+      phases = finish(id, name, symmetry, lattice, phases)?
+      if phases.is_empty() {
+        return Err("the header describes no phase")
+      }
+      width = words.len()
+      if width >= 9 { spots = spots.push(8) }
+      if width >= 10 { spots = spots.push(9) }
+    }
+    if words.len() != width || width < 8 {
+      return Err("line " + count.to_string() + ": expected " + width.max(8).to_string() + " columns")
+    }
+    let mut v: Array[F64] = []
+    for w in words.take(10) { v = v.push(number(w).ok_or("line " + count.to_string() + ": invalid number " + w)?) }
+    // Files with one phase may number it 0.
+    let given = v[7].to_int().unwrap_or(-1)
+    let found = (0..<phases.len()).find(fn(k: Int) { phases[k].0 == given || phases.len() == 1 && given == 0 })
+    let known = v[6] >= 0.0 && v[0] < 12.0
+    if known && found.is_none() {
+      return Err("line " + count.to_string() + ": phase " + given.to_string() + " is not in the header")
+    }
+    phase = phase.push(if known { found.unwrap_or(-1) } else { -1 })
+    turns = turns.push(texture.from_bunge(math.rad_to_deg(v[0]), math.rad_to_deg(v[1]), math.rad_to_deg(v[2])))
+    for k in 0..<spots.len() { more = more.push(v[spots[k]]) }
+  }
+  if phase.is_empty() {
+    return Err("the file has no points")
+  }
+  let size = fn(name: String) { sizes.iter().find(fn(s: (String, F64)) { s.0 == name }).map(fn(s: (String, F64)) { s.1 }).ok_or("the header has no " + name) }
+  let count_of = fn(name: String) -> Result[Int, String] { size(name)?.to_int().ok_or("invalid size of the grid") }
+  let grid = Grid.try_from(hexagonal, count_of("first")?, if hexagonal { count_of("second")? } else { count_of("first")? }, count_of("rows")?, size("dx")?, size("dy")?)?
+  let names = ["IQ", "CI", "SEM", "fit"]
+  Scan.new(grid, phases.iter().map(fn(p: (Int, Phase)) { p.1 }).collect(), phase, turns, named(names.take(spots.len()), more))
+}
+
+// The rotation from axes with x along a* and z along c, which .ctf files use,
+// to those of `Lattice.basis`.
+fn channel_axes(l: Lattice) -> Result[Quaternion, String] {
+  let m = l.basis().transpose()
+  let z = m.c.normalize()?
+  let x = m.b.cross(m.c).normalize()?
+  // The columns are the axes of the file in those of the lattice.
+  geometry.from_rotation_matrix(Mat3 { a: x, b: z.cross(x), c: z }.transpose())
+}
+
+/// Read a .ctf file of HKL/Oxford Channel 5. Points with phase 0 have no
+/// orientation. The remaining columns keep their names, such as "MAD". The
+/// angles of the acquisition (AcqE1 to AcqE3) are not applied.
+pub fn read_ctf(text: String) -> Result[Scan, String] {
+  let lines = lines_of(text)
+  let mut sizes: Array[(String, F64)] = []
+  let mut phases: Array[Phase] = []
+  let mut axes: Array[Quaternion] = []
+  let mut i = 0
+  let mut names: Array[String] = []
+  while i < lines.len() && names.is_empty() {
+    let cells = lines[i].split("\t")
+    let key = cells[0].trim()
+    if ["XCells", "YCells", "XStep", "YStep"].contains(key) {
+      sizes = sizes.push((key, cells.get(1).and_then(number).ok_or("line " + (i + 1).to_string() + ": invalid " + key)?))
+    } else if key == "Phases" {
+      let n = cells.get(1).and_then(whole).ok_or("invalid number of phases")?
+      for k in 1..=n {
+        let row = lines.get(i + k).ok_or("the header ends early")?.split("\t")
+        let numbers = fn(k: Int) -> Result[Array[F64], String] {
+          let mut out: Array[F64] = []
+          for w in row.get(k).unwrap_or("").split(";") { out = out.push(number(w).ok_or("line " + (i + 1).to_string() + ": invalid lattice of a phase")?) }
+          if out.len() == 3 { Ok(out) } else { Err("a phase needs three lengths and three angles") }
+        }
+        let (d, a) = (numbers(0)?, numbers(1)?)
+        let lattice = Lattice.from_parameters(d[0], d[1], d[2], a[0], a[1], a[2])?
+        axes = axes.push(channel_axes(lattice)?)
+        phases = phases.push(Phase { name: row.get(2).unwrap_or("").trim(), laue: Laue.from_hkl(row.get(3).and_then(whole).ok_or("a phase needs a Laue class")?)?, lattice: lattice })
+      }
+      i += n
+    } else if key == "Phase" { names = cells.iter().map(fn(c: String) { c.trim() }).filter(fn(c: String) { !c.is_empty() }).collect() }
+    i += 1
+  }
+  let at = fn(name: String) { names.iter().position(fn(n: String) { n == name }).ok_or("the file has no column " + name) }
+  let (e1, e2, e3, of) = (at("Euler1")?, at("Euler2")?, at("Euler3")?, at("Phase")?)
+  let others = names.iter().filter(fn(n: String) { !["Phase", "X", "Y", "Euler1", "Euler2", "Euler3"].contains(n) }).collect()
+  let mut spots: Array[Int] = []
+  for n in others { spots = spots.push(at(n)?) }
+  let mut phase: Array[Int] = []
+  let mut turns: Array[Quaternion] = []
+  let mut more: Array[F64] = []
+  while i < lines.len() {
+    let words = lines[i].split_whitespace()
+    i += 1
+    if words.is_empty() { continue }
+    let bad = "line " + i.to_string()
+    if words.len() != names.len() {
+      return Err(bad + ": expected " + names.len().to_string() + " columns")
+    }
+    let value = fn(k: Int) { number(words[k]).ok_or(bad + ": invalid number " + words[k]) }
+    let given = whole(words[of]).ok_or(bad + ": invalid phase")?
+    if given < 0 || given > phases.len() {
+      return Err(bad + ": phase " + given.to_string() + " is not in the header")
+    }
+    phase = phase.push(given - 1)
+    let q = texture.from_bunge(value(e1)?, value(e2)?, value(e3)?)
+    turns = turns.push(if given > 0 { q.mul(axes[given - 1].conjugate()) } else { q })
+    for k in spots { more = more.push(value(k)?) }
+  }
+  let size = fn(name: String) { sizes.iter().find(fn(s: (String, F64)) { s.0 == name }).map(fn(s: (String, F64)) { s.1 }).ok_or("the header has no " + name) }
+  let columns = size("XCells")?.to_int().ok_or("invalid XCells")?
+  // A line scan has one row and a step of 0 across it.
+  let dx = size("XStep")?
+  let dy = size("YStep")?
+  let grid = Grid.try_from(false, columns, columns, size("YCells")?.to_int().ok_or("invalid YCells")?, dx, if dy > 0.0 { dy } else { dx })?
+  Scan.new(grid, phases, phase, turns, named(others, more))
+}

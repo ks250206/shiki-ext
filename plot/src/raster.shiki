@@ -243,6 +243,27 @@ pub fn picture(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops:
   }
   Ok("<image x='" + fmt(box.x) + "' y='" + fmt(box.y) + "' width='" + fmt(box.w) + "' height='" + fmt(box.h) + "' preserveAspectRatio='none' href='" + png(nx, ny, pixels)? + "'/>")
 }
+/// An embedded image from the red, green and blue of its points, 0 to 255,
+/// row by row. The first row is at the top.
+pub fn painted(nx: Int, ny: Int, pixels: Array[Int], box: journal.PlotRect) -> Result[String, String] {
+  if nx <= 0 || ny <= 0 || pixels.len() != 3 * nx * ny || pixels.iter().any(fn(v: Int) { v < 0 || v > 255 }) {
+    return Err("expected three values from 0 to 255 for each point")
+  }
+  // Large images are cut into strips, each a little higher so that no gap
+  // shows between them.
+  let most = (65536 / nx).max(1)
+  let step = box.h / ny.to_f64()
+  let mut out = ""
+  let mut row = 0
+  while row < ny {
+    let rows = most.min(ny - row)
+    let under = if row + rows < ny { 1 } else { 0 }
+    let part = pixels.slice(3 * nx * row, 3 * nx * (row + rows)).unwrap_or([])
+    out = out + "<image x='" + fmt(box.x) + "' y='" + fmt(box.y + row.to_f64() * step) + "' width='" + fmt(box.w) + "' height='" + fmt(rows.to_f64() * step + 0.1 * under.to_f64()) + "' preserveAspectRatio='none' href='" + png(nx, rows, part)? + "'/>"
+    row += rows
+  }
+  Ok(out)
+}
 pub fn scale_bar(x: F64, y: F64, h: F64, stops: Array[String], low: String, high: String) -> Result[String, String] {
   let data = (0..<48).map(fn(i: Int) { (47 - i).to_f64() }).collect()
   let bar = cells(1, 48, data, journal.PlotRect { x: x, y: y, w: 6.5, h: h }, stops, 0.0, 47.0)?
