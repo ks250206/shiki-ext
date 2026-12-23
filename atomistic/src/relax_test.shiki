@@ -99,9 +99,9 @@ fn told(r: Result[Relaxation, Interrupted]) -> Result[Relaxation, String] {
 @test async fn asynchronous_evaluation_matches() -> Result[Unit, String] effects { Async, Clock } {
   let model = argon()?
   let start = relax.start(rattled(crystal()?, 0.1)?)
-  let slow = async fn(s: AtomicSystem) -> Result[Evaluation, CalculationError] effects { Async, Clock } {
+  let slow = async fn(s: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, Clock } {
     await Task.sleep(1)
-    model.evaluate(s, false)
+    model.evaluate(s, stress)
   }
   let a = told(await relax.minimize_async(slow, start, relax.options(), 100))?
   let b = told(relax.minimize(model, start, relax.options(), 100))?
