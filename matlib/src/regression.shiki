@@ -1,3 +1,4 @@
+import std.linalg as la
 import std.math
 import std.stats
 
@@ -42,4 +43,32 @@ pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String] {
   }
   let regression = stats.linregress(x, y)?
   report(x, y, regression.slope, stats.mean(x)?, stats.mean(y)?)
+}
+
+/// Coefficients of y = Σ cₖ xₖ by ordinary least squares, with their standard
+/// errors and the standard deviation of the scatter around the fit.
+pub struct Coefficients { pub values: Array[F64], pub errors: Array[F64], pub scatter: F64 }
+
+/// Fit with one row of the terms xₖ for each observation. Needs more
+/// observations than coefficients. Include 1 as a term for a constant.
+pub fn linear(rows: Array[Array[F64]], y: Array[F64]) -> Result[Coefficients, String] {
+  let n = rows.len()
+  let m = if n > 0 { rows[0].len() } else { 0 }
+  if m < 1 || n <= m || y.len() != n || rows.iter().any(fn(r: Array[F64]) { r.len() != m }) || rows.flatten().concat(y).iter().any(fn(v: F64) { !v.is_finite() }) {
+    return Err("expected finite observations, more than the coefficients")
+  }
+  // Terms scaled to the same size keep the normal matrix well conditioned.
+  let size = (0..<m).map(fn(k: Int) { rows.iter().fold(0.0, fn(s: F64, r: Array[F64]) { s.max(r[k].abs()) }) }).collect()
+  if size.iter().any(fn(s: F64) { s == 0.0 }) {
+    return Err("a term is zero for all observations")
+  }
+  let scaled = rows.iter().map(fn(r: Array[F64]) { r.div(size) }).collect()
+  let c = la.least_squares(la.from_flat(n, m, scaled.flatten())?, y)?
+  let miss = (0..<n).map(fn(i: Int) { y[i] - (0..<m).fold(0.0, fn(s: F64, k: Int) { s + scaled[i][k] * c[k] }) }).collect()
+  let variance = miss.iter().fold(0.0, fn(s: F64, v: F64) { s + v * v }) / (n - m).to_f64()
+  let normal = (0..<m * m).map(fn(e: Int) { scaled.iter().fold(0.0, fn(s: F64, r: Array[F64]) { s + r[e / m] * r[e % m] }) }).collect()
+  let inverse = la.inv(la.from_flat(m, m, normal)?)?
+  let mut errors: Array[F64] = []
+  for k in 0..<m { errors = errors.push((variance * inverse.get(k, k).unwrap_or(0.0).max(0.0)).sqrt() / size[k]) }
+  Ok(Coefficients { values: c.div(size), errors: errors, scatter: variance.sqrt() })
 }

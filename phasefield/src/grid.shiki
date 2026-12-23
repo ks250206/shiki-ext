@@ -1,0 +1,115 @@
+import std.fft
+import std.random
+
+/// A periodic square grid. Values are in rows along x, starting at y = 0, and
+/// cell (i, j) is centered on ((i + 0.5) h, (j + 0.5) h) with the spacing h.
+pub struct Grid { pub nx: Int, pub ny: Int, pub spacing: F64 }
+
+/// The structure factor averaged over directions: for each shell of wave
+/// numbers, the mean of |û|² / N of the deviation from the mean.
+pub struct Structure { pub wave_numbers: Array[F64], pub values: Array[F64] }
+impl Structure {
+  /// 2π over the mean wave number, weighted with the structure factor on a
+  /// line. A measure of the size of a pattern.
+  pub fn length(self: Self) -> Result[F64, String] {
+    let total = self.values.iter().sum()
+    if !(total > 0.0) {
+      return Err("a uniform field has no length")
+    }
+    Ok(2.0 * F64.PI * total / self.values.mul(self.wave_numbers).iter().sum())
+  }
+}
+
+impl Grid {
+  /// Sizes with only small prime factors, such as 128, are fast.
+  pub fn new(nx: Int, ny: Int, spacing: F64) -> Result[Self, String] {
+    if nx < 4 || ny < 4 || nx > 4096 || ny > 4096 || nx * ny > 1048576 {
+      return Err("expected 4 to 4096 cells along each axis and at most 1048576 in total")
+    }
+    if !(spacing > 0.0 && spacing.is_finite()) {
+      return Err("expected a positive spacing")
+    }
+    Ok(Grid { nx: nx, ny: ny, spacing: spacing })
+  }
+  pub fn len(self: Self) -> Int { self.nx * self.ny }
+  pub fn area(self: Self) -> F64 { self.len().to_f64() * self.spacing * self.spacing }
+  /// Values of a function of the position of the centers.
+  pub fn sample(self: Self, f: fn(F64, F64) -> F64) -> Array[F64] { (0..<self.len()).map(fn(i: Int) { f(((i % self.nx).to_f64() + 0.5) * self.spacing, ((i / self.nx).to_f64() + 0.5) * self.spacing) }).collect() }
+  /// Independent normal deviates around a mean. The mean of the field is exact.
+  pub fn noise(self: Self, mean: F64, deviation: F64, seed: Int) -> Result[Array[F64], String] {
+    if !(mean.is_finite() && deviation >= 0.0 && deviation.is_finite()) {
+      return Err("expected a finite mean and a nonnegative deviation")
+    }
+    let (v, _) = random.rng(seed).fill_normal(self.len(), 0.0, 1.0)?
+    let off = v.iter().sum() / v.len().to_f64()
+    Ok((v - off) * deviation + mean)
+  }
+  pub fn mean(self: Self, u: Array[F64]) -> F64 { u.iter().sum() / u.len().to_f64() }
+  /// The nine-point Laplacian. Its error is the same in all directions at
+  /// second order, so round shapes stay round.
+  pub fn laplacian(self: Self, u: Array[F64]) -> Array[F64] {
+    let n = self.nx
+    let across = u.roll2d(n, 1, 0).add(u.roll2d(n, -1, 0))
+    let along = u.roll2d(n, 0, 1).add(u.roll2d(n, 0, -1))
+    let corners = across.roll2d(n, 0, 1).add(across.roll2d(n, 0, -1))
+    across.add(along).scale(4.0).add(corners).add_scaled(-20.0, u).scale(1.0 / (6.0 * self.spacing * self.spacing))
+  }
+  /// Central differences along x and y.
+  pub fn gradient(self: Self, u: Array[F64]) -> (Array[F64], Array[F64]) {
+    let k = 0.5 / self.spacing
+    (u.roll2d(self.nx, 1, 0).sub(u.roll2d(self.nx, -1, 0)).scale(k), u.roll2d(self.nx, 0, 1).sub(u.roll2d(self.nx, 0, -1)).scale(k))
+  }
+  pub fn structure(self: Self, u: Array[F64]) -> Result[Structure, String] {
+    self.check(u)?
+    let mean = self.mean(u)
+    let h = fft.rfft2((u - mean).chunks(self.nx))?
+    let k = self.squares()
+    // Shells as wide as the smallest wave number of the longer side.
+    let width = 2.0 * F64.PI / (self.spacing * self.nx.max(self.ny).to_f64())
+    let count = (F64.PI / self.spacing / width).floor().to_int().unwrap_or(1)
+    let mut sum = Array.filled(count + 1, 0.0)
+    let mut waves = Array.filled(count + 1, 0.0)
+    let mut number = Array.filled(count + 1, 0.0)
+    for j in 0..<h.len() {
+      for i in 0..<h[j].len() {
+        let q = k[j][i].sqrt()
+        let at = (q / width).round().to_int().unwrap_or(0)
+        if at < 1 || at > count { continue }
+        // The other half of the plane is the mirror image of this one.
+        let w = if i == 0 || 2 * i == self.nx { 1.0 } else { 2.0 }
+        sum[at] += w * (h[j][i].real() * h[j][i].real() + h[j][i].imag() * h[j][i].imag()) / self.len().to_f64()
+        waves[at] += w * q
+        number[at] += w
+      }
+    }
+    let used = (1..=count).filter(fn(i: Int) { number[i] > 0.0 }).collect()
+    Ok(Structure { wave_numbers: used.iter().map(fn(i: Int) { waves[i] / number[i] }).collect(), values: used.iter().map(fn(i: Int) { sum[i] / number[i] }).collect() })
+  }
+  /// Squared wave numbers in the layout of `fft.rfft2`.
+  pub fn squares(self: Self) -> Array[Array[F64]] {
+    let (kx, ky) = (2.0 * F64.PI / (self.nx.to_f64() * self.spacing), 2.0 * F64.PI / (self.ny.to_f64() * self.spacing))
+    (0..<self.ny).map(fn(j: Int) {
+      let y = ky * j.min(self.ny - j).to_f64()
+      (0..=self.nx / 2).map(fn(i: Int) {
+        let x = kx * i.to_f64()
+        x * x + y * y
+      }).collect()
+    }).collect()
+  }
+  /// An error unless the field has one finite value for each cell.
+  pub fn check(self: Self, u: Array[F64]) -> Result[Unit, String] {
+    if u.len() != self.len() {
+      return Err("expected one value for each cell")
+    }
+    // Any nonfinite value makes this product something other than zero.
+    if u.scale(0.0).iter().sum() != 0.0 {
+      return Err("the field has values that are not finite")
+    }
+    Ok(())
+  }
+  /// The shortest displacement from one position to another.
+  pub fn between(self: Self, a: (F64, F64), b: (F64, F64)) -> (F64, F64) {
+    let wrap = fn(d: F64, l: F64) { d - l * (d / l).round() }
+    (wrap(b.0 - a.0, self.nx.to_f64() * self.spacing), wrap(b.1 - a.1, self.ny.to_f64() * self.spacing))
+  }
+}

@@ -1,3 +1,5 @@
+import journal as j
+import plate
 import raster
 import lib as plot
 
@@ -20,5 +22,70 @@ import lib as plot
   assert chart.contains("data:image/png;base64,") && chart.contains("1.000 mm")
   assert chart.contains("A&amp;B") && chart.contains("&lt;surface&gt;")
   assert raster.svg(2, 2, [0.0], 1.0, 1.0, options).is_err()
+  Ok(())
+}
+
+@test fn rows_share_an_axis() -> Result[Unit, String] {
+  let line = fn(name: String, y: Array[F64]) { plate.Curve { name: name, x: [0.0, 1.0, 2.0], y: y, color: "#123456", dash: "" } }
+  let row = fn(label: String, y: Array[F64], floor: Option[F64]) { plate.Row { label: label, curves: [line("a", y), line("", y)], floor: floor } }
+  let draw = fn(rows: Array[plate.Row]) { plate.single(j.NatureSingle, fn(s: plate.Slot) { plate.stacked(s, "Title", "Time", rows) }) }
+  let svg = draw([row("*{T} (K)", [1.0, 3.0, 2.0], Some(0.0)), row("Constant", [2.0, 2.0, 2.0], None)])?
+  // One label below both, two curves in each, and one name in each legend.
+  assert svg.split(">Time<").len() == 2 && svg.split("stroke='#123456'").len() == 7 && svg.split(">a<").len() == 3
+  assert svg.starts_with("<svg") && svg.ends_with("</svg>")
+  assert draw([]).is_err() && draw([plate.Row { label: "", curves: [], floor: None }]).is_err()
+  assert draw([row("", [1.0, 0.0 / 0.0, 1.0], None)]).is_err()
+  assert draw((0..<20).map(fn(i: Int) { row("", [1.0, 2.0, 3.0], None) }).collect()).is_err()
+  Ok(())
+}
+
+@test fn long_names_stay_inside() -> Result[Unit, String] {
+  let slot = plate.Slot.single(j.PlotStyle.from_preset(j.Custom(60.0, 50.0), None))
+  let m = plate.frame(40.0, 18.0, slot.width - 10.0, slot.height - 28.0, 0.0, 1.0, 0.0, 1.0)
+  let name = "a long name with *{D} = 1.00 ± 0.10 and more words"
+  let entry = plate.Curve { name: name, x: [], y: [], color: "#123456", dash: "" }
+  for right in [true, false] {
+    let svg = plate.legend(slot, m, [entry], right)
+    let start = svg.split("<text x='")[1].split("'")[0].to_f64().ok_or("no text")?
+    assert start >= m.left + 15.0 && start < m.left + 0.3 * m.width
+  }
+  assert plate.legend(slot, m, [plate.Curve { name: "", ..entry }], true) == ""
+  Ok(())
+}
+
+@test fn names_of_axes_fit_on_the_page() -> Result[Unit, String] {
+  for (preset, same) in [(j.Presentation, false), (j.NatureDouble, false), (j.Custom(89.0, 60.0), true)] {
+    let slot = plate.Slot.single(j.PlotStyle.from_preset(preset, None))
+    let (m, svg) = plate.field(slot, "", "x_{1}", "Volume (Å^{3})", [0.0, 1.0], [0.0, 1.0], false, false)?
+    // The turned name rises by its capitals and the raised part to the left.
+    let x = svg.split("translate(")[1].split(" ")[0].split(",")[0].to_f64().ok_or("no name")?
+    assert x >= 0.9 * slot.style.label_font_pt - 0.05
+    assert m.top + m.height + slot.style.tick_font_pt + 1.2 * slot.style.label_font_pt + 7.0 <= slot.height + 0.01
+    assert (m.left == 38.0 && m.height == slot.height - 46.0) == same
+  }
+  Ok(())
+}
+
+@test fn very_long_names_start_inside() -> Result[Unit, String] {
+  let slot = plate.Slot.single(j.PlotStyle.from_preset(j.Custom(60.0, 50.0), None))
+  let m = plate.frame(40.0, 18.0, slot.width - 10.0, slot.height - 28.0, 0.0, 1.0, 0.0, 1.0)
+  let name = (0..<12).map(fn(_: Int) { "many words" }).collect().join(" ")
+  let svg = plate.legend(slot, m, [plate.Curve { name: name, x: [], y: [], color: "#123456", dash: "" }], true)
+  assert svg.split("<text x='")[1].split("'")[0].to_f64().ok_or("no text")? >= m.left + 22.0
+  Ok(())
+}
+
+@test fn pictures_check_their_box() -> Result[Unit, String] {
+  let good = j.PlotRect { x: 1.0, y: 2.0, w: 30.0, h: 40.0 }
+  let bad = [j.PlotRect { w: 0.0, ..good }, j.PlotRect { h: -1.0, ..good }, j.PlotRect { x: 0.0 / 0.0, ..good }, j.PlotRect { y: 1.0 / 0.0, ..good }]
+  let picture = fn(box: j.PlotRect) { raster.picture(2, 1, [0.0, 1.0], box, ["000000", "FFFFFF"], 0.0, 1.0) }
+  let painted = fn(box: j.PlotRect) { raster.painted(1, 1, [1, 2, 3], box) }
+  assert picture(good).is_ok() && painted(good).is_ok()
+  for box in bad {
+    assert picture(box).is_err() && painted(box).is_err()
+  }
+  // More values than one image holds.
+  let large = raster.picture(512, 200, Array.filled(102400, 0.5), good, ["000000", "FFFFFF"], 0.0, 1.0)?
+  assert large.split("<image").len() == 3
   Ok(())
 }

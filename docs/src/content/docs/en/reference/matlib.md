@@ -1703,6 +1703,46 @@ Convert an azimuth/elevation in the laboratory frame to a lattice direction and 
 pub fn camera(s: matlib.crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(std.geometry.Vec3, std.geometry.Vec3), String]
 ```
 
+### `radius`
+
+Radius in Å of an element in structure figures, before scaling.
+
+```shiki
+pub fn radius(symbol: String) -> F64
+```
+
+### `element_color`
+
+Default color of an element in structure figures.
+
+```shiki
+pub fn element_color(symbol: String) -> String
+```
+
+### `tint`
+
+A darker (factor below 1) or lighter (1 to 2) shade of a #RRGGBB color.
+
+```shiki
+pub fn tint(color: String, factor: F64) -> String
+```
+
+### `pigment`
+
+The gradient that `ball` fills with. Put it into `<defs>` once.
+
+```shiki
+pub fn pigment(id: String, color: String) -> String
+```
+
+### `ball`
+
+A shaded sphere of radius r at a point of the page.
+
+```shiki
+pub fn ball(x: F64, y: F64, r: F64, color: String, paint: String, occ: F64) -> String
+```
+
 ### `render_crystal_structure_svg`
 
 Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.
@@ -2709,6 +2749,482 @@ pub fn from_z(z: Int) -> Result[Self, String]
 pub fn from_symbol(symbol: String) -> Result[Self, String]
 ```
 
+## `matlib.kinetics`
+
+### `Arrhenius`
+
+A rate or diffusivity that follows an Arrhenius law. The energy is in
+J/mol, and the prefactor has the unit of the rate.
+
+```shiki
+pub struct Arrhenius { pub prefactor: F64, pub energy: F64 }
+```
+
+### `ArrheniusFit`
+
+A fitted law with standard errors of ln(prefactor) and of the energy.
+
+```shiki
+pub struct ArrheniusFit { pub law: Arrhenius, pub log_error: F64, pub energy_error: F64, pub r_squared: F64 }
+```
+
+## `matlib.kinetics.Arrhenius`
+
+### `new`
+
+```shiki
+pub fn new(prefactor: F64, energy: F64) -> Result[Self, String]
+```
+
+### `fit`
+
+Three or more values at temperatures in K. With two, use `new`.
+
+```shiki
+pub fn fit(temperatures: Array[F64], values: Array[F64]) -> Result[ArrheniusFit, String]
+```
+
+### `at`
+
+The value at a temperature in K.
+
+```shiki
+pub fn at(self: Self, t: F64) -> F64
+```
+
+### `exposure`
+
+The integral of the value over a temperature history that is linear
+between the points. Times in s, temperatures in K. For a diffusivity this
+is the Dt of the solutions in `kinetics.diffusion`.
+
+```shiki
+pub fn exposure(self: Self, times: Array[F64], temperatures: Array[F64]) -> Result[F64, String]
+```
+
+## `matlib.kinetics.diffusion`
+
+### `Shape`
+
+The shape of a body. The size of a plate is half its thickness; that of a
+cylinder or sphere is its radius.
+
+```shiki
+pub enum Shape { Plate, Cylinder, Sphere }
+```
+
+### `End`
+
+What happens at an end: nothing passes, the concentration is held, or a
+flux enters, in concentration times length per time.
+
+```shiki
+pub enum End { Closed, Held(F64), Flux(F64) }
+```
+
+### `Profile`
+
+Concentrations in the cells between the edges, at a time. In a cylinder or
+a sphere the edges are radii.
+
+```shiki
+pub struct Profile { pub shape: Shape, pub edges: Array[F64], pub values: Array[F64], pub time: F64 }
+```
+
+### `Matano`
+
+A diffusivity that depends on concentration, from the profile of a couple
+after a time.
+
+```shiki
+pub struct Matano { pub plane: F64, pub concentrations: Array[F64], pub diffusivities: Array[F64] }
+```
+
+### `half_space`
+
+Concentration at a depth below a surface that is held at a concentration.
+`dt` is the product of the diffusivity and the time, or its integral. Any
+consistent units.
+
+```shiki
+pub fn half_space(depth: F64, dt: F64, surface: F64, initial: F64) -> F64
+```
+
+### `couple`
+
+Concentration near the joint of two thick bodies, at x = 0.
+
+```shiki
+pub fn couple(x: F64, dt: F64, left: F64, right: F64) -> F64
+```
+
+### `thin_layer`
+
+Concentration around a thin layer inside a thick body. `amount` is the
+layer's amount per area. On a surface, where it spreads to one side, the
+concentration is twice this.
+
+```shiki
+pub fn thin_layer(x: F64, dt: F64, amount: F64) -> F64
+```
+
+### `uptake`
+
+How far a body with a fixed surface concentration has filled or emptied,
+from 0 to 1.
+
+```shiki
+pub fn uptake(shape: Shape, size: F64, dt: F64) -> Result[F64, String]
+```
+
+### `body`
+
+Concentration inside a body with a fixed surface concentration. The
+position is measured from the center.
+
+```shiki
+pub fn body(shape: Shape, position: F64, size: F64, dt: F64, surface: F64, initial: F64) -> Result[F64, String]
+```
+
+### `matano`
+
+Boltzmann-Matano analysis. The concentration must rise or fall all the way
+and be flat at both ends. Smooth measured data first: the result depends on
+the slope. Points where less than `margin` of the change is left on either
+side are left out, because both the slope and the area vanish there.
+
+```shiki
+pub fn matano(x: Array[F64], c: Array[F64], time: F64, margin: F64) -> Result[Matano, String]
+```
+
+## `matlib.kinetics.diffusion.Profile`
+
+### `new`
+
+```shiki
+pub fn new(shape: Shape, edges: Array[F64], values: Array[F64]) -> Result[Self, String]
+```
+
+### `uniform`
+
+Cells of equal width with concentrations from a function of the center.
+
+```shiki
+pub fn uniform(shape: Shape, from: F64, to: F64, cells: Int, value: fn(F64) -> F64) -> Result[Self, String]
+```
+
+### `centers`
+
+```shiki
+pub fn centers(self: Self) -> Array[F64]
+```
+
+### `amount`
+
+The total amount: per area of a plate, per length of a cylinder, or of
+the whole sphere.
+
+```shiki
+pub fn amount(self: Self) -> F64
+```
+
+### `advance`
+
+Advances by a time in equal steps. The diffusivity is a function of the
+concentration and the time. What leaves one cell enters the next, so the
+amount changes only through the ends. The error falls with the square of
+the step and of the cell width.
+
+```shiki
+pub fn advance(self: Self, diffusivity: fn(F64, F64) -> F64, inner: End, outer: End, duration: F64, steps: Int) -> Result[Self, String]
+```
+
+## `matlib.kinetics.plot`
+
+### `profile_panel`
+
+Concentrations over the position, one curve for each named profile.
+`length` is the unit of the axis in units of the profile, such as 1e-6 and
+"µm" for positions in m.
+
+```shiki
+pub fn profile_panel(slot: plot.plate.Slot, title: String, profiles: Array[(String, Profile)], length: F64, unit: String, y_label: String) -> Result[String, String]
+```
+
+### `transformation_panel`
+
+Times at which fractions have transformed at constant temperature, over
+the temperatures in K, with cooling curves and what they reach. `rates` are
+in K/s from the highest temperature.
+
+```shiki
+pub fn transformation_panel(slot: plot.plate.Slot, title: String, kinetics: Transformation, temperatures: (F64, F64), fractions: Array[F64], rates: Array[F64]) -> Result[String, String]
+```
+
+### `aging_panel`
+
+Mean radius, number and volume fraction of precipitates over the logarithm
+(base 10) of the time. States without precipitates are left out.
+
+```shiki
+pub fn aging_panel(slot: plot.plate.Slot, title: String, states: Array[State]) -> Result[String, String]
+```
+
+## `matlib.kinetics.precipitation`
+
+### `Alloy`
+
+A dilute solid solution that forms spherical precipitates. SI units, and
+mole fractions of the solute. The atoms of both phases have the same volume.
+
+```shiki
+pub struct Alloy {
+  pub solute: F64,
+  // In the precipitate, which has a fixed composition.
+  pub precipitate: F64,
+  // Volume of one atom in m³, and energy of the interface in J/m².
+  pub atom_volume: F64,
+  pub interface: F64,
+  // Sites for nuclei per m³, and the lattice parameter of the matrix in m.
+  pub sites: F64,
+  pub lattice: F64,
+  // Barrier relative to a sphere in the bulk: 1 without help from defects.
+  pub shape_factor: F64,
+  // Solubility at a flat interface and diffusivity in m²/s, over temperature.
+  pub solubility: fn(F64) -> F64,
+  pub diffusivity: fn(F64) -> F64,
+}
+```
+
+### `Nucleation`
+
+Classical nucleation at one moment.
+
+```shiki
+pub struct Nucleation {
+  // In J/m³ of precipitate, and in J.
+  pub driving_force: F64,
+  pub barrier: F64,
+  // In m.
+  pub radius: F64,
+  // Nuclei per m³ and s once steady, and the time to get there in s.
+  pub rate: F64,
+  pub incubation: F64,
+}
+```
+
+### `State`
+
+The precipitates at a time: classes of radius in m and number per m³, the
+largest first, and the solute fraction left in the matrix.
+
+```shiki
+pub struct State {
+  pub time: F64,
+  pub temperature: F64,
+  pub radii: Array[F64],
+  pub numbers: Array[F64],
+  pub matrix: F64,
+  // Exposure to nucleation in units of the incubation time.
+  pub warm: F64,
+}
+```
+
+### `lsw_distribution`
+
+The distribution of radii in steady coarsening, over the ratio of radius
+and mean radius. Its area is one, and it ends at 3/2.
+
+```shiki
+pub fn lsw_distribution(ratio: F64) -> F64
+```
+
+### `precipitate`
+
+Follows nucleation, growth and coarsening together through a temperature
+history, a function of the time in s that returns K, and returns the state
+at each time (numerical model of Kampmann and Wagner). Particles that
+nucleate in one step form a class, and growth is limited by diffusion.
+
+```shiki
+pub fn precipitate(alloy: Alloy, temperature: fn(F64) -> F64, times: Array[F64]) -> Result[Array[State], String]
+```
+
+### `precipitate_from`
+
+The same from a state with precipitates, such as the last one of another
+treatment.
+
+```shiki
+pub fn precipitate_from(alloy: Alloy, temperature: fn(F64) -> F64, start: State, times: Array[F64]) -> Result[Array[State], String]
+```
+
+## `matlib.kinetics.precipitation.Alloy`
+
+### `capillary`
+
+The capillary length in m: x(r) = x_e exp(length / r) in contact with a
+precipitate of radius r.
+
+```shiki
+pub fn capillary(self: Self, t: F64) -> F64
+```
+
+### `nucleation`
+
+Nucleation from a matrix with a solute fraction at a temperature. `None`
+if the matrix is not supersaturated.
+
+```shiki
+pub fn nucleation(self: Self, t: F64, matrix: F64) -> Result[Option[Nucleation], String]
+```
+
+### `coarsening`
+
+The rate of coarsening d(r³)/dt in m³/s after Lifshitz, Slyozov and
+Wagner, for the mean radius and a small volume of precipitate.
+
+```shiki
+pub fn coarsening(self: Self, t: F64) -> Result[F64, String]
+```
+
+## `matlib.kinetics.precipitation.State`
+
+### `of`
+
+A state with known classes of precipitates, for an alloy whose solute is
+the total of both phases.
+
+```shiki
+pub fn of(time: F64, temperature: F64, radii: Array[F64], numbers: Array[F64], alloy: Alloy) -> Result[Self, String]
+```
+
+### `number`
+
+```shiki
+pub fn number(self: Self) -> F64
+```
+
+### `fraction`
+
+Volume fraction of precipitate.
+
+```shiki
+pub fn fraction(self: Self) -> F64
+```
+
+### `mean_radius`
+
+```shiki
+pub fn mean_radius(self: Self) -> F64
+```
+
+### `solute`
+
+The solute in both phases, which does not change.
+
+```shiki
+pub fn solute(self: Self, precipitate: F64) -> F64
+```
+
+## `matlib.kinetics.transformation`
+
+### `Avrami`
+
+Johnson-Mehl-Avrami-Kolmogorov kinetics: X = 1 - exp(-(k t)^n), with k in
+1/s.
+
+```shiki
+pub struct Avrami { pub exponent: F64, pub rate: F64 }
+```
+
+### `AvramiFit`
+
+A fitted law with standard errors of the exponent and of ln k.
+
+```shiki
+pub struct AvramiFit { pub law: Avrami, pub exponent_error: F64, pub log_rate_error: F64, pub r_squared: F64 }
+```
+
+### `Transformation`
+
+A transformation whose rate depends on temperature and whose exponent does
+not, so that it is additive. The rate is a function of the temperature in K
+and returns 1/s, zero where nothing happens.
+
+```shiki
+pub struct Transformation { pub exponent: F64, pub rate: fn(F64) -> F64 }
+```
+
+## `matlib.kinetics.transformation.Avrami`
+
+### `new`
+
+```shiki
+pub fn new(exponent: F64, rate: F64) -> Result[Self, String]
+```
+
+### `fit`
+
+Fits the straight line of ln(-ln(1 - X)) over ln t to the points with a
+fraction between `low` and `high`. The ends of a measured curve have
+large errors on these axes.
+
+```shiki
+pub fn fit(times: Array[F64], fractions: Array[F64], low: F64, high: F64) -> Result[AvramiFit, String]
+```
+
+### `fraction`
+
+```shiki
+pub fn fraction(self: Self, time: F64) -> F64
+```
+
+### `time`
+
+The time at which a fraction between 0 and 1 has transformed.
+
+```shiki
+pub fn time(self: Self, fraction: F64) -> Result[F64, String]
+```
+
+## `matlib.kinetics.transformation.Transformation`
+
+### `new`
+
+```shiki
+pub fn new(exponent: F64, rate: fn(F64) -> F64) -> Result[Self, String]
+```
+
+### `follow`
+
+The fraction after each time of a temperature history that is linear
+between the points. By Scheil's rule of additivity the fraction depends
+only on the integral of the rate.
+
+```shiki
+pub fn follow(self: Self, times: Array[F64], temperatures: Array[F64]) -> Result[Array[F64], String]
+```
+
+### `isothermal`
+
+The time at which a fraction has transformed at each temperature. `None`
+where the rate is zero.
+
+```shiki
+pub fn isothermal(self: Self, temperatures: Array[F64], fraction: F64) -> Result[Array[Option[F64]], String]
+```
+
+### `cooling`
+
+The time and temperature at which a fraction has transformed when cooling
+from a temperature to another at a rate in K/s. `None` where the fraction
+is not reached.
+
+```shiki
+pub fn cooling(self: Self, from: F64, to: F64, rate: F64, fraction: F64) -> Result[Option[(F64, F64)], String]
+```
+
 ## `matlib`
 
 ### `version`
@@ -3216,6 +3732,579 @@ Plot the fitted data and signed residuals in the regression coordinates.
 pub fn tauc(result: matlib.optics.Tauc) -> Result[Array[plot.Panel], String]
 ```
 
+## `matlib.optimade`
+
+### `Filter`
+
+A search in the OPTIMADE filter language (www.optimade.org). Values are
+quoted here, so text from a user cannot change the search.
+
+```shiki
+pub struct Filter {
+  /* private fields */
+}
+```
+
+### `Comparison`
+
+```shiki
+pub enum Comparison {
+  Less,
+  AtMost,
+  Equal,
+  AtLeast,
+  Greater,
+}
+```
+
+### `Occupant`
+
+Atoms that share a site at random. `parts` are symbols and fractions
+without the vacancies, whose fraction is `empty`.
+
+```shiki
+pub struct Occupant {
+  pub name: String,
+  pub parts: Array[(String, F64)],
+  pub empty: F64,
+  // Symbols of atoms bound to the site, whose positions are not known.
+  pub attached: Array[String],
+}
+```
+
+### `Entry`
+
+One structure as the database gives it. A database may leave out anything
+but the ID. Lengths in Å; the axes are those of the database, so that
+`cell` and `positions` also fit `atomistic.UnitCell`.
+
+```shiki
+pub struct Entry {
+  pub id: String,
+  // The provider of the database and, if it says so, the license of its data.
+  pub provider: String,
+  pub license: Option[String],
+  pub modified: Option[String],
+  pub formula: Option[String],
+  // Cell vectors as rows. A direction without a period has a zero vector.
+  pub cell: Option[Mat3],
+  pub periodic: (Bool, Bool, Bool),
+  pub positions: Array[Vec3],
+  pub species: Array[Occupant],
+  // For each position, the name in `species`.
+  pub at_sites: Array[String],
+  // What the positions do not say by themselves, such as "disorder".
+  pub features: Array[String],
+}
+```
+
+### `Page`
+
+```shiki
+pub struct Page {
+  pub entries: Array[Entry],
+  // Structures in the search, if the database counts them.
+  pub found: Option[Int],
+  // Path of the next page and, if the link is a full address, its host.
+  pub next: Option[String],
+  pub host: Option[String],
+}
+```
+
+### `Database`
+
+A database: the name of its host, the address "IP:port" to connect to and
+the path of its version 1, such as "/v1".
+
+```shiki
+pub struct Database {
+  pub host: String,
+  pub address: String,
+  pub base: String,
+}
+```
+
+### `Search`
+
+Structures collected from the pages of a search.
+
+```shiki
+pub struct Search {
+  pub entries: Array[Entry],
+  pub found: Option[Int],
+  pub next: Option[String],
+  pub host: Option[String],
+  /* private fields */
+}
+```
+
+### `read_page`
+
+Read a response of the "structures" endpoint. Values that contradict the
+specification and the errors that a database reports are `Err`. Missing
+values stay empty in the entries.
+
+```shiki
+pub fn read_page(text: String) -> Result[Page, String]
+```
+
+### `first_path`
+
+Path and query of the first page. `page` is the number of structures to
+ask for at once; databases may give fewer.
+
+```shiki
+pub fn first_path(base: String, filter: Filter, page: Int) -> Result[String, String]
+```
+
+### `search`
+
+Search a database over HTTPS for at most `most` structures. The policy of
+the program must allow the address and the name, and its `receive_limit`,
+64 KiB unless set, must hold a page: about 1 KiB and 100 bytes for each
+atom of a structure, and more from databases that add their own fields.
+
+```shiki
+pub async fn search(database: Database, filter: Filter, page: Int, most: Int) -> Result[Search, String] effects { Async, Network }
+```
+
+## `matlib.optimade.Entry`
+
+### `structure`
+
+The structure with every atom in its own site, turned so that a lies
+along x. Entries that lack positions or say that some atoms are missing
+or correlated are `Err`; see `features`.
+
+```shiki
+pub fn structure(self: Self) -> Result[Structure, String]
+```
+
+## `matlib.optimade.Filter`
+
+### `all`
+
+Every structure of the database.
+
+```shiki
+pub fn all() -> Self
+```
+
+### `text_is`
+
+```shiki
+pub fn text_is(property: String, value: String) -> Result[Self, String]
+```
+
+### `number`
+
+```shiki
+pub fn number(property: String, comparison: Comparison, value: F64) -> Result[Self, String]
+```
+
+### `has_all`
+
+The list holds all of the values, and perhaps others.
+
+```shiki
+pub fn has_all(property: String, values: Array[String]) -> Result[Self, String]
+```
+
+### `has_any`
+
+```shiki
+pub fn has_any(property: String, values: Array[String]) -> Result[Self, String]
+```
+
+### `elements`
+
+Structures of exactly these elements.
+
+```shiki
+pub fn elements(symbols: Array[String]) -> Result[Self, String]
+```
+
+### `and`
+
+```shiki
+pub fn and(self: Self, other: Self) -> Self
+```
+
+### `or`
+
+```shiki
+pub fn or(self: Self, other: Self) -> Self
+```
+
+### `to_string`
+
+```shiki
+pub fn to_string(self: Self) -> String
+```
+
+## `matlib.optimade.Search`
+
+### `new`
+
+Collect at most `most` structures, from the page at `first` on.
+
+```shiki
+pub fn new(first: String, most: Int) -> Result[Self, String]
+```
+
+### `add`
+
+Add the response to a request for `next`.
+
+```shiki
+pub fn add(self: Self, response: String) -> Result[Self, String]
+```
+
+## `matlib.pressure`
+
+### `Ruby`
+
+Pressure from the ruby R1 line at a fixed temperature. Pressures in GPa,
+wavelengths in nm.
+
+```shiki
+pub enum Ruby {
+  // Shen et al., High Press. Res. 40, 299 (2020), recommended by AIRAPT:
+  // 1870 d (1 + 5.63 d) with d = Δλ/λ₀. To 150 GPa.
+  Ruby2020,
+  // Dewaele et al., Phys. Rev. B 78, 104102 (2008):
+  // 1920/9.61 ((λ/λ₀)^9.61 - 1). To 200 GPa.
+  Dewaele2008,
+  // Mao et al., J. Geophys. Res. 91, 4673 (1986), quasi-hydrostatic:
+  // 1904/7.665 ((λ/λ₀)^7.665 - 1). To 80 GPa. Low above about 40 GPa.
+  Mao1986,
+  // Mao et al., J. Appl. Phys. 49, 3276 (1978), without a pressure medium:
+  // 1904/5 ((λ/λ₀)^5 - 1). To 100 GPa.
+  Mao1978,
+}
+```
+
+### `DiamondEdge`
+
+Pressure from the high-frequency edge of the Raman band of the diamond
+anvil at the culet, as the stress normal to it. Wavenumbers in cm⁻¹.
+
+```shiki
+pub enum DiamondEdge {
+  // Akahama and Kawamura, J. Appl. Phys. 100, 043516 (2006):
+  // 547 d (1 + (3.75 - 1)/2 d) with d = Δν/ν₀. To 310 GPa.
+  Akahama2006,
+  // Eremets et al., Nat. Commun. 14, 907 (2023): 517 d + 764 d². To 477 GPa.
+  Eremets2023,
+}
+```
+
+### `Form`
+
+```shiki
+pub enum Form {
+  // Third order in the Eulerian strain (Birch, Phys. Rev. 71, 809, 1947).
+  BirchMurnaghan,
+  // Vinet et al., J. Phys. Condens. Matter 1, 1941 (1989).
+  Vinet,
+}
+```
+
+### `DebyeRule`
+
+How the Debye temperature follows γ = γ₀ (V/V₀)^q.
+
+```shiki
+pub enum DebyeRule {
+  // θ₀ (V/V₀)^(-γ), as in Fei et al.
+  Power,
+  // θ₀ exp((γ₀ - γ)/q), which integrates γ = -d ln θ / d ln V.
+  Integrated,
+}
+```
+
+### `Standard`
+
+Mie–Grüneisen–Debye equation of state of a pressure standard. The
+constants hold together: take all of them from the same publication.
+
+```shiki
+pub struct Standard {
+  pub name: String,
+  pub form: Form,
+  // Isotherm at `reference` kelvin: volume in Å³ of the cell with `atoms`
+  // atoms, bulk modulus in GPa and its pressure derivative.
+  pub atoms: F64,
+  pub volume: F64,
+  pub bulk: F64,
+  pub derivative: F64,
+  pub reference: F64,
+  pub debye: F64,
+  pub gamma: F64,
+  pub q: F64,
+  pub rule: DebyeRule,
+  // Pressures in GPa and temperatures in K that the constants cover.
+  pub pressures: (F64, F64),
+  pub temperatures: (F64, F64),
+  invariant atoms > 0.0 && volume > 0.0 && bulk > 0.0 && derivative > 1.0 && reference > 0.0 && debye > 0.0 && gamma >= 0.0 && q > 0.0 && pressures.0 < pressures.1 && temperatures.0 > 0.0 && temperatures.0 <= reference && reference <= temperatures.1
+}
+```
+
+### `ruby_at`
+
+The ruby R1 line at zero pressure and `kelvin`, from its value `zero_nm`
+measured at `reference_kelvin`. Both between 15 K and 600 K (Ragan et al.,
+J. Appl. Phys. 72, 5539, 1992). With it, a gauge neglects that the shift
+with pressure itself changes with temperature.
+
+```shiki
+pub fn ruby_at(kelvin: F64, zero_nm: F64, reference_kelvin: F64) -> Result[F64, String]
+```
+
+### `gold`
+
+Constants from Fei et al., Proc. Natl. Acad. Sci. 104, 9182 (2007), with
+the Vinet isotherm. The ranges are those of the data they fitted.
+
+```shiki
+pub fn gold() -> Standard
+```
+
+### `platinum`
+
+```shiki
+pub fn platinum() -> Standard
+```
+
+### `sodium_chloride_b2`
+
+The CsCl structure, which NaCl takes above about 30 GPa.
+
+```shiki
+pub fn sodium_chloride_b2() -> Standard
+```
+
+### `neon`
+
+Neon freezes at 4.8 GPa at 300 K.
+
+```shiki
+pub fn neon() -> Standard
+```
+
+## `matlib.pressure.DiamondEdge`
+
+### `limit`
+
+Highest pressure of the calibration in GPa.
+
+```shiki
+pub fn limit(self: Self) -> F64
+```
+
+### `pressure`
+
+`zero` is the edge of the same anvil without load, near 1333 cm⁻¹.
+
+```shiki
+pub fn pressure(self: Self, edge: F64, zero: F64) -> Result[F64, String]
+```
+
+### `edge`
+
+The edge at a pressure in GPa.
+
+```shiki
+pub fn edge(self: Self, pressure: F64, zero: F64) -> Result[F64, String]
+```
+
+## `matlib.pressure.Ruby`
+
+### `limit`
+
+Highest pressure of the calibration in GPa.
+
+```shiki
+pub fn limit(self: Self) -> F64
+```
+
+### `pressure`
+
+`zero_nm` is the line of the same ruby at zero pressure and at the
+temperature of the measurement; see `ruby_at`.
+
+```shiki
+pub fn pressure(self: Self, line_nm: F64, zero_nm: F64) -> Result[F64, String]
+```
+
+### `line`
+
+The line at a pressure in GPa.
+
+```shiki
+pub fn line(self: Self, pressure: F64, zero_nm: F64) -> Result[F64, String]
+```
+
+## `matlib.pressure.Standard`
+
+### `pressure`
+
+Pressure in GPa from the volume of the cell in Å³ and the temperature.
+
+```shiki
+pub fn pressure(self: Self, volume: F64, kelvin: F64) -> Result[F64, String]
+```
+
+### `pressure_of_cubic`
+
+Pressure from the lattice parameter in Å of a cubic cell.
+
+```shiki
+pub fn pressure_of_cubic(self: Self, a: F64, kelvin: F64) -> Result[F64, String]
+```
+
+### `volume_at`
+
+Volume of the cell in Å³ at a pressure in GPa.
+
+```shiki
+pub fn volume_at(self: Self, pressure: F64, kelvin: F64) -> Result[F64, String]
+```
+
+## `matlib.pressure.plot`
+
+### `isotherm_panel`
+
+Isotherms of a standard over its calibrated pressures: the volume of the
+cell over the pressure.
+
+```shiki
+pub fn isotherm_panel(slot: plot.plate.Slot, title: String, standard: Standard, kelvins: Array[F64]) -> Result[String, String]
+```
+
+### `hugoniot_panel`
+
+Measured shock and particle velocities with the fitted line.
+
+```shiki
+pub fn hugoniot_panel(slot: plot.plate.Slot, title: String, particle: Array[F64], shock: Array[F64], fit: HugoniotFit) -> Result[String, String]
+```
+
+## `matlib.pressure.shock`
+
+### `Hugoniot`
+
+Shock velocity in km/s as c₀ + s u + q u² of the velocity u in km/s that
+the shock gives to the material. The pressure ahead of it is neglected.
+
+```shiki
+pub struct Hugoniot {
+  // In g/cm³, ahead of the shock.
+  pub density: F64,
+  pub sound: F64,
+  pub slope: F64,
+  pub curvature: F64,
+  // Particle velocities that the constants cover.
+  pub range: (F64, F64),
+  invariant density > 0.0 && density.is_finite() && sound > 0.0 && sound.is_finite() && slope > 0.0 && slope.is_finite() && curvature.is_finite() && range.0 >= 0.0 && range.0 < range.1 && range.1.is_finite()
+}
+```
+
+### `Shocked`
+
+State behind a shock.
+
+```shiki
+pub struct Shocked {
+  // In km/s.
+  pub particle: F64,
+  pub shock: F64,
+  // In GPa.
+  pub pressure: F64,
+  // In g/cm³.
+  pub density: F64,
+  // Gain in internal energy in kJ/g.
+  pub energy: F64,
+}
+```
+
+### `HugoniotFit`
+
+```shiki
+pub struct HugoniotFit {
+  pub law: Hugoniot,
+  pub sound_error: F64,
+  pub slope_error: F64,
+  // Of the shock velocities about the line, in km/s.
+  pub scatter: F64,
+}
+```
+
+### `state`
+
+The state from the two velocities: conservation of mass, momentum and
+energy across a steady shock into material at rest.
+
+```shiki
+pub fn state(density: F64, particle: F64, shock: F64) -> Result[Shocked, String]
+```
+
+### `fit`
+
+A straight line through measured velocities in km/s. Points across a phase
+transition or below the elastic limit do not belong to one line.
+
+```shiki
+pub fn fit(density: F64, particle: Array[F64], shock: Array[F64]) -> Result[HugoniotFit, String]
+```
+
+### `impact`
+
+A flyer at `velocity` km/s hits a target at rest. Returns the states of
+the flyer and of the target, at the same pressure. The particle velocity
+of the flyer is its loss of velocity.
+
+```shiki
+pub fn impact(flyer: Hugoniot, target: Hugoniot, velocity: F64) -> Result[(Shocked, Shocked), String]
+```
+
+### `match_impedance`
+
+The state of a sample behind a standard, from the particle velocity in the
+standard, the density of the sample and the shock velocity measured in it.
+The standard is unloaded or shocked again along the mirror image of its
+Hugoniot, which is good while the two pressures are close.
+
+```shiki
+pub fn match_impedance(standard: Hugoniot, particle: F64, density: F64, shock: F64) -> Result[Shocked, String]
+```
+
+## `matlib.pressure.shock.Hugoniot`
+
+### `at`
+
+The state at a particle velocity in km/s.
+
+```shiki
+pub fn at(self: Self, particle: F64) -> Result[Shocked, String]
+```
+
+### `at_pressure`
+
+The state at a pressure in GPa.
+
+```shiki
+pub fn at_pressure(self: Self, pressure: F64) -> Result[Shocked, String]
+```
+
+### `at_density`
+
+The state at a density in g/cm³.
+
+```shiki
+pub fn at_density(self: Self, density: F64) -> Result[Shocked, String]
+```
+
 ## `matlib.raman`
 
 ### `Detector`
@@ -3486,12 +4575,534 @@ pub struct Line {
 }
 ```
 
+### `Coefficients`
+
+Coefficients of y = Σ cₖ xₖ by ordinary least squares, with their standard
+errors and the standard deviation of the scatter around the fit.
+
+```shiki
+pub struct Coefficients { pub values: Array[F64], pub errors: Array[F64], pub scatter: F64 }
+```
+
 ### `line`
 
 Fit y = slope × x + intercept by ordinary least squares. Two distinct points suffice.
 
 ```shiki
 pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String]
+```
+
+### `linear`
+
+Fit with one row of the terms xₖ for each observation. Needs more
+observations than coefficients. Include 1 as a term for a constant.
+
+```shiki
+pub fn linear(rows: Array[Array[F64]], y: Array[F64]) -> Result[Coefficients, String]
+```
+
+## `matlib.reliability`
+
+### `Weibull`
+
+The Weibull distribution of a strength or a life:
+F(x) = 1 − exp(−((x − threshold) / scale)^shape) above the threshold.
+
+```shiki
+pub struct Weibull { pub shape: F64, pub scale: F64, pub threshold: F64 }
+```
+
+### `WeibullFit`
+
+```shiki
+pub struct WeibullFit {
+  pub law: Weibull,
+  pub shape_error: F64,
+  pub scale_error: F64,
+  pub log_likelihood: F64,
+  /* private fields */
+}
+```
+
+### `RankFit`
+
+Points and line of a probability plot. `x` are the failures in order and
+`probability` their ranks, with specimens that did not fail counted in the
+ranks after them.
+
+```shiki
+pub struct RankFit { pub law: Weibull, pub x: Array[F64], pub probability: Array[F64], pub r_squared: F64 }
+```
+
+### `ThresholdFit`
+
+```shiki
+pub struct ThresholdFit {
+  pub fit: WeibullFit,
+  /// The likelihood ratio against a threshold of zero, and the probability of
+  /// a ratio as large as this if the threshold is zero.
+  pub ratio: F64, pub p_value: F64,
+}
+```
+
+### `fit`
+
+Fit two parameters by maximum likelihood. `failed` is false for specimens
+that were still intact at their value, such as run-outs. The shape of small
+samples comes out too high on average, by a factor of about 1 + 1.4 / failures.
+
+```shiki
+pub fn fit(values: Array[F64], failed: Array[Bool]) -> Result[WeibullFit, String]
+```
+
+### `fit_ranks`
+
+Fit two parameters to a probability plot with the ranks (i − 0.3)/(n + 0.4).
+Maximum likelihood uses the data better; this shows whether they lie on a
+line.
+
+```shiki
+pub fn fit_ranks(values: Array[F64], failed: Array[Bool]) -> Result[RankFit, String]
+```
+
+### `fit_threshold`
+
+Fit three parameters by maximum likelihood with a threshold between zero
+and the lowest failure. An error if the likelihood only rises toward the
+lowest failure, where it has no bound, as it can for small samples.
+Specimens that stayed intact below the threshold do not count, and the fit
+lists the values without them and less the threshold.
+
+```shiki
+pub fn fit_threshold(values: Array[F64], failed: Array[Bool]) -> Result[ThresholdFit, String]
+```
+
+## `matlib.reliability.Weibull`
+
+### `new`
+
+```shiki
+pub fn new(shape: F64, scale: F64) -> Result[Self, String]
+```
+
+### `failed`
+
+The fraction that fails below x.
+
+```shiki
+pub fn failed(self: Self, x: F64) -> F64
+```
+
+### `quantile`
+
+The value below which a fraction fails.
+
+```shiki
+pub fn quantile(self: Self, fraction: F64) -> Result[F64, String]
+```
+
+### `mean`
+
+```shiki
+pub fn mean(self: Self) -> Result[F64, String]
+```
+
+### `resized`
+
+The distribution of specimens with `ratio` times the stressed volume (or
+surface, where flaws lie on it). Larger specimens are weaker.
+
+```shiki
+pub fn resized(self: Self, ratio: F64) -> Result[Self, String]
+```
+
+## `matlib.reliability.WeibullFit`
+
+### `shape_interval`
+
+The shapes that the data allow, from the likelihood ratio.
+
+```shiki
+pub fn shape_interval(self: Self, confidence: F64) -> Result[(F64, F64), String]
+```
+
+### `quantile_interval`
+
+The values that the data allow for the quantile of a fraction, from the
+likelihood ratio. The threshold counts as known.
+
+```shiki
+pub fn quantile_interval(self: Self, fraction: F64, confidence: F64) -> Result[(F64, F64), String]
+```
+
+## `matlib.reliability.creep`
+
+### `Norton`
+
+The steady creep rate A σⁿ exp(−Q / R T) in the unit of the rates that were
+fitted, with the stress in the unit used there and Q in J/mol.
+
+```shiki
+pub struct Norton { pub coefficient: F64, pub exponent: F64, pub energy: F64 }
+```
+
+### `NortonFit`
+
+```shiki
+pub struct NortonFit {
+  pub law: Norton,
+  pub exponent_error: F64, pub energy_error: F64,
+  /// Standard deviation of ln(rate) around the fit.
+  pub scatter: F64,
+}
+```
+
+### `LarsonMiller`
+
+Rupture lives from the Larson–Miller parameter P = T (C + log₁₀ t), which
+is a polynomial of log₁₀ σ.
+
+```shiki
+pub struct LarsonMiller {
+  pub constant: F64,
+  /// Coefficients of P in rising powers of log₁₀ σ.
+  pub coefficients: Array[F64],
+  /// The stresses of the tests, lowest and highest.
+  pub stresses: (F64, F64),
+  /// Standard deviation of log₁₀ t around the fit.
+  pub scatter: F64,
+}
+```
+
+### `MonkmanGrant`
+
+Monkman and Grant: life × rateᵐ = constant.
+
+```shiki
+pub struct MonkmanGrant { pub exponent: F64, pub constant: F64 }
+```
+
+### `norton`
+
+Fit rates at stresses and temperatures in K. Needs at least two of both,
+from the same mechanism.
+
+```shiki
+pub fn norton(stresses: Array[F64], temperatures: Array[F64], rates: Array[F64]) -> Result[NortonFit, String]
+```
+
+### `larson_miller`
+
+Fit rupture lives, with C from the data. The degree is 1 to 3. The unit of
+the time sets C; 20 is usual for hours.
+
+```shiki
+pub fn larson_miller(stresses: Array[F64], temperatures: Array[F64], lives: Array[F64], degree: Int) -> Result[LarsonMiller, String]
+```
+
+## `matlib.reliability.creep.LarsonMiller`
+
+### `of_life`
+
+```shiki
+pub fn of_life(self: Self, temperature: F64, life: F64) -> F64
+```
+
+### `parameter`
+
+The parameter at a stress within the tests.
+
+```shiki
+pub fn parameter(self: Self, stress: F64) -> Result[F64, String]
+```
+
+### `life`
+
+```shiki
+pub fn life(self: Self, stress: F64, temperature: F64) -> Result[F64, String]
+```
+
+### `stress`
+
+The stress that leads to a life at a temperature. An error if it lies
+outside the tests.
+
+```shiki
+pub fn stress(self: Self, life: F64, temperature: F64) -> Result[F64, String]
+```
+
+## `matlib.reliability.creep.MonkmanGrant`
+
+### `fit`
+
+```shiki
+pub fn fit(rates: Array[F64], lives: Array[F64]) -> Result[Self, String]
+```
+
+### `life`
+
+```shiki
+pub fn life(self: Self, rate: F64) -> F64
+```
+
+## `matlib.reliability.creep.Norton`
+
+### `rate`
+
+```shiki
+pub fn rate(self: Self, stress: F64, temperature: F64) -> F64
+```
+
+## `matlib.reliability.fatigue`
+
+### `PowerLaw`
+
+Lives of a stress or strain amplitude: amplitude = coefficient × N^exponent,
+with the number of cycles N. The coefficient belongs to one cycle; that
+for reversals 2N is larger by 2^−exponent.
+
+```shiki
+pub struct PowerLaw { pub coefficient: F64, pub exponent: F64 }
+```
+
+### `Basquin`
+
+Basquin's law with a log-normal scatter of the lives.
+
+```shiki
+pub struct Basquin {
+  pub law: PowerLaw,
+  /// Standard deviation of log₁₀ N at an amplitude.
+  pub scatter: F64,
+  /// Standard error of the exponent.
+  pub exponent_error: F64,
+}
+```
+
+### `StrainLife`
+
+The strain life: elastic (Basquin) and plastic (Coffin–Manson) amplitudes.
+
+```shiki
+pub struct StrainLife { pub elastic: PowerLaw, pub plastic: PowerLaw }
+```
+
+### `MeanStress`
+
+Ways to count a mean stress. The strengths are in the unit of the stress.
+
+```shiki
+pub enum MeanStress {
+  /// Linear in the mean, with the tensile strength.
+  Goodman(F64),
+  /// Quadratic in the mean, with the tensile strength.
+  Gerber(F64),
+  /// Linear, with the fatigue strength coefficient or true fracture strength.
+  Morrow(F64),
+  /// Smith, Watson and Topper: √(σ_max σ_a).
+  Swt,
+  /// Walker: σ_max^(1−γ) σ_a^γ. With γ = 1/2 it is the same as Swt.
+  Walker(F64),
+}
+```
+
+### `Cycle`
+
+A cycle of a load history. `count` is 1, or 0.5 for a half cycle.
+
+```shiki
+pub struct Cycle { pub range: F64, pub mean: F64, pub count: F64 }
+```
+
+### `Paris`
+
+Growth of a crack: da/dN = C ΔK^m between a threshold and the toughness.
+Any units serve that agree, such as m, MPa and MPa √m.
+
+```shiki
+pub struct Paris {
+  pub coefficient: F64, pub exponent: F64,
+  /// The range of the stress intensity below which a crack rests.
+  pub threshold: F64,
+  /// The largest stress intensity before fracture.
+  pub toughness: F64,
+}
+```
+
+### `Loading`
+
+Load on a crack: the range of the stress, its ratio of lowest to highest
+value and the factor Y of ΔK = Y(a) Δσ √(π a).
+
+```shiki
+pub struct Loading { pub range: F64, pub ratio: F64, pub shape: fn(F64) -> F64 }
+```
+
+### `basquin`
+
+Fit lives over amplitudes by maximum likelihood. `failed` is false for
+run-outs, which count as lives longer than theirs. Keep to amplitudes
+clearly above an endurance limit.
+
+```shiki
+pub fn basquin(amplitudes: Array[F64], cycles: Array[F64], failed: Array[Bool]) -> Result[Basquin, String]
+```
+
+### `reversed`
+
+The amplitude around zero with the same life as an amplitude around a mean.
+
+```shiki
+pub fn reversed(amplitude: F64, mean: F64, rule: MeanStress) -> Result[F64, String]
+```
+
+### `rainflow`
+
+Count the cycles of a history by the rainflow method of ASTM E1049.
+
+```shiki
+pub fn rainflow(history: Array[F64]) -> Result[Array[Cycle], String]
+```
+
+### `miner`
+
+The damage of counted cycles by Miner's rule: 1 means failure. The order of
+the loads does not count.
+
+```shiki
+pub fn miner(cycles: Array[Cycle], life: PowerLaw, rule: MeanStress) -> Result[F64, String]
+```
+
+## `matlib.reliability.fatigue.Basquin`
+
+### `cycles`
+
+The life that a fraction of the specimens does not reach.
+
+```shiki
+pub fn cycles(self: Self, amplitude: F64, fraction: F64) -> Result[F64, String]
+```
+
+## `matlib.reliability.fatigue.Paris`
+
+### `new`
+
+```shiki
+pub fn new(coefficient: F64, exponent: F64, threshold: F64, toughness: F64) -> Result[Self, String]
+```
+
+### `fit`
+
+Fit to growth rates per cycle over ranges of the stress intensity. The
+threshold and toughness are given.
+
+```shiki
+pub fn fit(ranges: Array[F64], rates: Array[F64], threshold: F64, toughness: F64) -> Result[Self, String]
+```
+
+### `intensity`
+
+The range of the stress intensity at a crack length.
+
+```shiki
+pub fn intensity(self: Self, load: Loading, length: F64) -> F64
+```
+
+### `critical`
+
+The length above `start` at which the highest load breaks the part, up
+to a limit such as the width.
+
+```shiki
+pub fn critical(self: Self, load: Loading, start: F64, limit: F64) -> Result[F64, String]
+```
+
+### `cycles`
+
+The cycles for a crack to grow from one length to another. None if it
+rests at the start because it is below the threshold.
+
+```shiki
+pub fn cycles(self: Self, load: Loading, start: F64, end: F64) -> Result[Option[F64], String]
+```
+
+## `matlib.reliability.fatigue.PowerLaw`
+
+### `new`
+
+```shiki
+pub fn new(coefficient: F64, exponent: F64) -> Result[Self, String]
+```
+
+### `amplitude`
+
+```shiki
+pub fn amplitude(self: Self, cycles: F64) -> F64
+```
+
+### `cycles`
+
+```shiki
+pub fn cycles(self: Self, amplitude: F64) -> F64
+```
+
+## `matlib.reliability.fatigue.StrainLife`
+
+### `fit`
+
+Fit to the elastic and plastic parts of strain amplitudes at measured
+lives.
+
+```shiki
+pub fn fit(cycles: Array[F64], elastic: Array[F64], plastic: Array[F64]) -> Result[Self, String]
+```
+
+### `amplitude`
+
+```shiki
+pub fn amplitude(self: Self, cycles: F64) -> F64
+```
+
+### `transition`
+
+The life at which both parts are equal.
+
+```shiki
+pub fn transition(self: Self) -> F64
+```
+
+### `cycles`
+
+```shiki
+pub fn cycles(self: Self, amplitude: F64) -> Result[F64, String]
+```
+
+## `matlib.reliability.plot`
+
+### `weibull_panel`
+
+Weibull plot: the ranks of the failures, the fitted law and the range of
+its quantiles at a confidence. A Weibull law is a straight line.
+
+```shiki
+pub fn weibull_panel(slot: plot.plate.Slot, title: String, ranks: RankFit, fit: WeibullFit, confidence: F64, x_label: String) -> Result[String, String]
+```
+
+### `life_panel`
+
+Lives over the stress amplitude, with the median and the band from `low`
+to `1 − low` of the lives. Run-outs carry an arrow.
+
+```shiki
+pub fn life_panel(slot: plot.plate.Slot, title: String, amplitudes: Array[F64], cycles: Array[F64], failed: Array[Bool], fit: Basquin, low: F64, y_label: String) -> Result[String, String]
+```
+
+### `master_panel`
+
+The master curve of rupture: stress over the Larson–Miller parameter.
+
+```shiki
+pub fn master_panel(slot: plot.plate.Slot, title: String, stresses: Array[F64], temperatures: Array[F64], lives: Array[F64], fit: LarsonMiller, y_label: String) -> Result[String, String]
 ```
 
 ## `matlib.sem`
@@ -4498,6 +6109,671 @@ pub fn default() -> Self
 
 ```shiki
 pub fn default() -> Self
+```
+
+## `matlib.texture`
+
+### `Laue`
+
+Orientations are rotations q that turn directions of the crystal into
+directions of the sample: d(sample) = q d(crystal). The crystal has a along
+x and b in the xy plane, as `Lattice.basis`. Angles are in degrees.
+
+Laue class, as the rotations that it contains. With the inversion, which
+diffraction adds, they are the whole class.
+
+```shiki
+pub enum Laue {
+  // -1
+  Triclinic,
+  // 2/m with the axis along b
+  Monoclinic,
+  // mmm
+  Orthorhombic,
+  // 4/m
+  TetragonalLow,
+  // 4/mmm
+  TetragonalHigh,
+  // -3
+  TrigonalLow,
+  // -3m1, with twofold axes along a and b
+  TrigonalHigh,
+  // 6/m
+  HexagonalLow,
+  // 6/mmm
+  HexagonalHigh,
+  // m-3
+  CubicLow,
+  // m-3m
+  CubicHigh,
+}
+```
+
+### `Symmetry`
+
+The rotations of a Laue class, for repeated use.
+
+```shiki
+pub struct Symmetry {
+  pub laue: Laue,
+  pub rotations: Array[Quaternion],
+  /* private fields */
+}
+```
+
+### `Disorientation`
+
+The smallest rotation between two crystals of the same phase.
+
+```shiki
+pub struct Disorientation {
+  pub degrees: F64,
+  // Unit vector in the axes of the crystal, one of the equivalent ones.
+  pub axis: Vec3,
+}
+```
+
+### `turned`
+
+```shiki
+pub fn turned(q: Quaternion, v: Vec3) -> Vec3
+```
+
+### `from_bunge`
+
+Bunge's angles φ₁, Φ and φ₂ about z, x and z.
+
+```shiki
+pub fn from_bunge(phi1: F64, phi: F64, phi2: F64) -> Quaternion
+```
+
+### `to_bunge`
+
+φ₁ and φ₂ from 0 to 360 and Φ from 0 to 180. Where Φ is 0 or 180 only the
+sum or the difference of the others is fixed, and φ₂ is 0.
+
+```shiki
+pub fn to_bunge(q: Quaternion) -> (F64, F64, F64)
+```
+
+### `from_plane`
+
+The ideal orientation {hkl}<uvw> of a rolled sheet: the plane normal along
+z and the direction along x of the sample. Both in the axes of the crystal.
+
+```shiki
+pub fn from_plane(normal: Vec3, direction: Vec3) -> Result[Quaternion, String]
+```
+
+### `degrees`
+
+Angle of a rotation, 0 to 180.
+
+```shiki
+pub fn degrees(q: Quaternion) -> F64
+```
+
+### `coincidences`
+
+The coincidence site lattice Σ (odd, at least 3) of cubic crystals: one
+rotation for each kind, such as Σ13a and Σ13b.
+
+```shiki
+pub fn coincidences(sigma: Int) -> Result[Array[Quaternion], String]
+```
+
+### `random_cubic`
+
+How often random crystals of m-3m differ by an angle in degrees, per
+degree (Mackenzie, Biometrika 45, 229, 1958). The mean is 40.74°, and the
+largest angle 62.80°.
+
+```shiki
+pub fn random_cubic(degrees: F64) -> F64
+```
+
+## `matlib.texture.Laue`
+
+### `from_hkl`
+
+From the number of the Laue class in a .ctf file, 1 to 11.
+
+```shiki
+pub fn from_hkl(number: Int) -> Result[Self, String]
+```
+
+### `from_tsl`
+
+From the symmetry in an .ang file, such as "43" or "62".
+
+```shiki
+pub fn from_tsl(name: String) -> Result[Self, String]
+```
+
+### `symmetry`
+
+```shiki
+pub fn symmetry(self: Self) -> Symmetry
+```
+
+## `matlib.texture.Symmetry`
+
+### `smallest`
+
+The equivalent orientation with the smallest rotation, and w >= 0.
+
+```shiki
+pub fn smallest(self: Self, q: Quaternion) -> Quaternion
+```
+
+### `between`
+
+The rotation from crystal a to crystal b, in the axes of a.
+
+```shiki
+pub fn between(self: Self, a: Quaternion, b: Quaternion) -> Quaternion
+```
+
+### `disorientation`
+
+```shiki
+pub fn disorientation(self: Self, a: Quaternion, b: Quaternion) -> Disorientation
+```
+
+### `angle`
+
+The angle between two crystals in degrees.
+
+```shiki
+pub fn angle(self: Self, a: Quaternion, b: Quaternion) -> F64
+```
+
+### `beside`
+
+The equivalent of b, from the symmetry of its crystal, that is closest
+to a. Use it before orientations are averaged.
+
+```shiki
+pub fn beside(self: Self, a: Quaternion, b: Quaternion) -> Quaternion
+```
+
+### `directions`
+
+All directions equivalent to v, with the inversion.
+
+```shiki
+pub fn directions(self: Self, v: Vec3) -> Array[Vec3]
+```
+
+### `mean`
+
+Mean of orientations that lie close together, such as those of a grain.
+
+```shiki
+pub fn mean(self: Self, orientations: Array[Quaternion]) -> Result[Quaternion, String]
+```
+
+## `matlib.texture.grains`
+
+### `Grain`
+
+```shiki
+pub struct Grain {
+  pub phase: Int,
+  pub points: Int,
+  // In µm².
+  pub area: F64,
+  pub mean: Quaternion,
+  // Mean angle between the points and the mean orientation in degrees.
+  pub spread: F64,
+  // Touches the edge of the map, so that a part may be missing.
+  pub cut: Bool,
+}
+```
+
+### `Grains`
+
+```shiki
+pub struct Grains {
+  // For each point, the index in `grains`, or -1.
+  pub labels: Array[Int],
+  pub grains: Array[Grain],
+}
+```
+
+### `Boundary`
+
+Where two neighboring points of the same phase differ.
+
+```shiki
+pub struct Boundary {
+  pub first: Int,
+  pub second: Int,
+  pub phase: Int,
+  // Smallest rotation from the first to the second crystal.
+  pub rotation: Quaternion,
+  pub degrees: F64,
+}
+```
+
+### `BoundaryKind`
+
+```shiki
+pub enum BoundaryKind {
+  // Below 15°.
+  LowAngle,
+  HighAngle,
+  // Within Brandon's angle, 15°/√Σ, of a coincidence site lattice.
+  Coincidence(Int),
+}
+```
+
+### `boundaries`
+
+Pairs of neighbors of the same phase that differ by at least `from`
+degrees.
+
+```shiki
+pub fn boundaries(s: Scan, from: F64) -> Result[Array[Boundary], String]
+```
+
+### `kinds`
+
+Kinds of boundaries of a cubic phase. `sigmas` are the lattices to look
+for, such as [3, 9, 27]; the closest one within its limit counts.
+
+```shiki
+pub fn kinds(found: Array[Boundary], laue: Laue, sigmas: Array[Int]) -> Result[Array[BoundaryKind], String]
+```
+
+### `find`
+
+Join neighbors that differ by less than `threshold` degrees to grains.
+Grains of fewer than `smallest` points are not counted.
+
+```shiki
+pub fn find(s: Scan, threshold: F64, smallest: Int) -> Result[Grains, String]
+```
+
+### `local_bending`
+
+Kernel average misorientation in degrees: the mean angle of each point to
+its neighbors, without those at `below` or more. It shows bent lattices.
+None without such neighbors.
+
+```shiki
+pub fn local_bending(s: Scan, below: F64) -> Result[Array[Option[F64]], String]
+```
+
+## `matlib.texture.grains.Grains`
+
+### `diameters`
+
+Diameters in µm of circles with the areas of the grains, leaving out
+those that the edge of the map cuts if `whole` is true.
+
+```shiki
+pub fn diameters(self: Self, whole: Bool) -> Array[F64]
+```
+
+## `matlib.texture.plot`
+
+### `map_panel`
+
+A map in the colors of `sector`, for the direction of the crystals along
+`sample`. Boundaries of `lines` are drawn in black, and points without an
+orientation of that Laue class are gray.
+
+```shiki
+pub fn map_panel(slot: plot.plate.Slot, title: String, s: Scan, sample: Vec3, colors: Sector, lines: Array[Boundary]) -> Result[String, String]
+```
+
+### `pole_panel`
+
+A pole figure in equal-area projection with x to the right and y up, in
+multiples of a random distribution. White is 0.
+
+```shiki
+pub fn pole_panel(slot: plot.plate.Slot, title: String, figure: Density) -> Result[String, String]
+```
+
+### `key_panel`
+
+The colors of `map_panel` over the directions of the crystal.
+
+```shiki
+pub fn key_panel(slot: plot.plate.Slot, title: String, colors: Sector) -> Result[String, String]
+```
+
+### `inverse_panel`
+
+An inverse pole figure in the sector of the Laue class, in multiples of a
+random distribution.
+
+```shiki
+pub fn inverse_panel(slot: plot.plate.Slot, title: String, figure: Inverse) -> Result[String, String]
+```
+
+### `angle_panel`
+
+How often the angles of boundaries occur, with the law for random cubic
+crystals (Mackenzie, 1958) if `random` is true. The bars are `width`
+degrees wide, and their area is 1.
+
+```shiki
+pub fn angle_panel(slot: plot.plate.Slot, title: String, degrees: Array[F64], width: F64, random: Bool) -> Result[String, String]
+```
+
+## `matlib.texture.pole`
+
+### `Density`
+
+Density of directions on the sphere in multiples of a random distribution.
+A direction and its opposite count the same.
+
+```shiki
+pub struct Density {
+  /* private fields */
+}
+```
+
+### `Inverse`
+
+Inverse pole figure: the density over the directions of the crystal of a
+direction of the sample.
+
+```shiki
+pub struct Inverse {
+  pub symmetry: Symmetry,
+  /* private fields */
+}
+```
+
+### `Sector`
+
+The part of the sphere that holds each direction once, as the corners of a
+triangle: red, green and blue in a color map of orientations. Where the
+class has no mirror plane at an edge of the sector, equivalent directions
+lie on two edges or on two parts of one. They have one color, that of the
+green side, and the color jumps there: between green and blue in 4/m, 6/m
+and -3, and across the equator in -3m and -3.
+
+```shiki
+pub struct Sector {
+  pub red: Vec3,
+  pub green: Vec3,
+  pub blue: Vec3,
+  pub names: (String, String, String),
+  pub laue: Laue,
+  /* private fields */
+}
+```
+
+### `from_disc`
+
+The direction of the upper hemisphere at a point of the equal-area disc
+with radius 1.
+
+```shiki
+pub fn from_disc(x: F64, y: F64) -> Option[Vec3]
+```
+
+### `density`
+
+Smooth directions of any length with a kernel that falls to one half at
+`halfwidth` degrees.
+
+```shiki
+pub fn density(directions: Array[Vec3], halfwidth: F64) -> Result[Density, String]
+```
+
+### `normal`
+
+Unit normal of the plane (hkl) in the axes of the crystal.
+
+```shiki
+pub fn normal(l: Lattice, h: Int, k: Int, m: Int) -> Result[Vec3, String]
+```
+
+### `direction`
+
+Unit vector along the direction [uvw] in the axes of the crystal.
+
+```shiki
+pub fn direction(l: Lattice, u: Int, v: Int, w: Int) -> Result[Vec3, String]
+```
+
+### `figure`
+
+Pole figure: the density over the directions of the sample of a crystal
+direction, such as `normal`, and those equivalent to it.
+
+```shiki
+pub fn figure(orientations: Array[Quaternion], symmetry: Symmetry, pole: Vec3, halfwidth: F64) -> Result[Density, String]
+```
+
+### `inverse`
+
+```shiki
+pub fn inverse(orientations: Array[Quaternion], symmetry: Symmetry, sample: Vec3, halfwidth: F64) -> Result[Inverse, String]
+```
+
+### `sector`
+
+For Laue classes whose sector is a triangle; not -1, 2/m and m-3.
+
+```shiki
+pub fn sector(laue: Laue) -> Result[Sector, String]
+```
+
+## `matlib.texture.pole.Density`
+
+### `at`
+
+The density in a direction, 1 for a random distribution.
+
+```shiki
+pub fn at(self: Self, direction: Vec3) -> Result[F64, String]
+```
+
+## `matlib.texture.pole.Inverse`
+
+### `at`
+
+The density in a direction of the crystal.
+
+```shiki
+pub fn at(self: Self, direction: Vec3) -> Result[F64, String]
+```
+
+## `matlib.texture.pole.Sector`
+
+### `inside`
+
+The equivalent direction in the sector.
+
+```shiki
+pub fn inside(self: Self, v: Vec3) -> Result[Vec3, String]
+```
+
+### `color`
+
+Red, green and blue from 0 to 1 for a direction of the crystal. Each
+corner has its pure color and the middle is bright.
+
+```shiki
+pub fn color(self: Self, v: Vec3) -> Result[(F64, F64, F64), String]
+```
+
+## `matlib.texture.scan`
+
+### `Phase`
+
+```shiki
+pub struct Phase {
+  pub name: String,
+  pub laue: Laue,
+  pub lattice: Lattice,
+}
+```
+
+### `Grid`
+
+Points in rows, on squares or on hexagons. On hexagons every second row
+starts half a step later and may be one point shorter.
+
+```shiki
+pub struct Grid {
+  pub hexagonal: Bool,
+  // Points in the first and in the second row.
+  pub first: Int,
+  pub second: Int,
+  pub rows: Int,
+  // Distance of the points in a row and of the rows, in µm.
+  pub dx: F64,
+  pub dy: F64,
+  invariant first >= 1 && rows >= 1 && dx > 0.0 && dx.is_finite() && dy > 0.0 && dy.is_finite() && (second == first || hexagonal && second == first - 1 && second >= 1)
+}
+```
+
+### `Scan`
+
+A map of orientations, row by row.
+
+```shiki
+pub struct Scan {
+  pub grid: Grid,
+  pub phases: Array[Phase],
+  // For each point, the index in `phases`, or -1 without an orientation.
+  pub phase: Array[Int],
+  pub orientations: Array[Quaternion],
+  // Further columns of the file by name, such as "CI" or "MAD".
+  pub columns: Array[(String, Array[F64])],
+}
+```
+
+### `read_ang`
+
+Read an .ang file of EDAX/TSL OIM. Angles are in radians there, and points
+with a confidence index of -1 have no orientation. The columns become
+"IQ" and "CI", and "SEM" and "fit" where the file has them.
+
+```shiki
+pub fn read_ang(text: String) -> Result[Scan, String]
+```
+
+### `read_ctf`
+
+Read a .ctf file of HKL/Oxford Channel 5. Points with phase 0 have no
+orientation. The remaining columns keep their names, such as "MAD". The
+angles of the acquisition (AcqE1 to AcqE3) are not applied.
+
+```shiki
+pub fn read_ctf(text: String) -> Result[Scan, String]
+```
+
+## `matlib.texture.scan.Grid`
+
+### `square`
+
+```shiki
+pub fn square(columns: Int, rows: Int, step: F64) -> Result[Self, String]
+```
+
+### `len`
+
+```shiki
+pub fn len(self: Self) -> Int
+```
+
+### `place`
+
+Column and row of a point.
+
+```shiki
+pub fn place(self: Self, i: Int) -> (Int, Int)
+```
+
+### `index`
+
+Index of the point in a column and a row.
+
+```shiki
+pub fn index(self: Self, column: Int, row: Int) -> Option[Int]
+```
+
+### `position`
+
+Position in µm from the first point.
+
+```shiki
+pub fn position(self: Self, i: Int) -> (F64, F64)
+```
+
+### `pairs`
+
+Every pair of neighbors once: 4 around a point on squares, 6 on
+hexagons.
+
+```shiki
+pub fn pairs(self: Self) -> Array[(Int, Int)]
+```
+
+### `area`
+
+Area of one point in µm².
+
+```shiki
+pub fn area(self: Self) -> F64
+```
+
+## `matlib.texture.scan.Scan`
+
+### `new`
+
+```shiki
+pub fn new(grid: Grid, phases: Array[Phase], phase: Array[Int], orientations: Array[Quaternion], columns: Array[(String, Array[F64])]) -> Result[Self, String]
+```
+
+### `column`
+
+```shiki
+pub fn column(self: Self, name: String) -> Result[Array[F64], String]
+```
+
+### `indexed`
+
+Fraction of the points with an orientation.
+
+```shiki
+pub fn indexed(self: Self) -> F64
+```
+
+### `only`
+
+Drop the orientations where `keep` is false, such as those with a low
+confidence index.
+
+```shiki
+pub fn only(self: Self, keep: Array[Bool]) -> Result[Self, String]
+```
+
+### `turn`
+
+Turn the sample, for angles that refer to other axes than the map. The
+axes of the angles and of the positions depend on the settings of the
+software; check them with a sample of known texture.
+
+```shiki
+pub fn turn(self: Self, q: Quaternion) -> Result[Self, String]
+```
+
+### `of_phase`
+
+Orientations of one phase.
+
+```shiki
+pub fn of_phase(self: Self, phase: Int) -> Result[Array[Quaternion], String]
 ```
 
 ## `matlib.thermal`
@@ -7201,12 +9477,16 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib` ← `discovery` · `pareto`
 - `matlib` ← `eis` · `simulate`
 - `matlib` ← `electrochem` · `Tafel`, `tafel`
+- `matlib` ← `kinetics` · `Arrhenius`
 - `matlib` ← `mechanics` · `Tensile`, `Hollomon`, `engineering_to_true`, `hollomon`
 - `matlib` ← `optics` · `Transition`, `Tauc`, `tauc`, `photon_ev`, `kubelka_munk`
+- `matlib` ← `pressure` · `Ruby`
 - `matlib` ← `raman` · `Detector`, `temperature`
+- `matlib` ← `reliability` · `Weibull`
 - `matlib` ← `sem` · `otsu`
 - `matlib` ← `sorption` · `Bet`, `bet`
 - `matlib` ← `tem` · `electron_wavelength`
+- `matlib` ← `texture` · `Laue`
 - `matlib` ← `thermal` · `Kissinger`, `kissinger`
 - `matlib` ← `thermo` · `mixing_gibbs`
 - `matlib` ← `xafs` · `Edge`, `edge`

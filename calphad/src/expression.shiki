@@ -1,0 +1,310 @@
+/// A function of temperature with its first and second derivatives.
+pub struct Jet { pub value: F64, pub slope: F64, pub curvature: F64 }
+impl Jet {
+  pub fn constant(x: F64) -> Self { Jet { value: x, slope: 0.0, curvature: 0.0 } }
+  pub fn add(self: Self, o: Self) -> Self { Jet { value: self.value + o.value, slope: self.slope + o.slope, curvature: self.curvature + o.curvature } }
+  pub fn mul(self: Self, o: Self) -> Self {
+    Jet { value: self.value * o.value, slope: self.slope * o.value + self.value * o.slope, curvature: self.curvature * o.value + 2.0 * self.slope * o.slope + self.value * o.curvature }
+  }
+  // A function with these derivatives at the value.
+  fn chain(self: Self, f: F64, d: F64, dd: F64) -> Self {
+    Jet { value: f, slope: d * self.slope, curvature: dd * self.slope * self.slope + d * self.curvature }
+  }
+  fn is_finite(self: Self) -> Bool { self.value.is_finite() && self.slope.is_finite() && self.curvature.is_finite() }
+}
+
+pub enum Expression {
+  Number(F64),
+  Temperature,
+  Reference(String),
+  Sum(Expression, Expression),
+  Product(Expression, Expression),
+  Power(Expression, F64),
+  Logarithm(Expression),
+  Exponential(Expression),
+}
+
+/// Expressions for consecutive ranges of temperature, each up to its limit.
+pub struct Piecewise { pub low: F64, pub pieces: Array[(F64, Expression)] }
+
+enum Token { Value(F64), Name(String), Sign(Char) }
+
+fn digit(c: Char) -> Bool { c >= '0' && c <= '9' }
+fn letter(c: Char) -> Bool { (c >= 'A' && c <= 'Z') || c == '_' }
+
+fn tokens(text: String) -> Result[Array[Token], String] {
+  let c = text.to_upper().chars().collect()
+  let mut out: Array[Token] = []
+  let mut i = 0
+  while i < c.len() {
+    if c[i] == ' ' || c[i] == '\n' || c[i] == '\t' || c[i] == '\r' {
+      i += 1
+      continue
+    }
+    if digit(c[i]) || (c[i] == '.' && i + 1 < c.len() && digit(c[i + 1])) {
+      let mut number = if c[i] == '.' { "0" } else { "" }
+      while i < c.len() && digit(c[i]) {
+        number += c[i].to_string()
+        i += 1
+      }
+      if i < c.len() && c[i] == '.' {
+        i += 1
+        number += "."
+        if i == c.len() || !digit(c[i]) { number += "0" }
+        while i < c.len() && digit(c[i]) {
+          number += c[i].to_string()
+          i += 1
+        }
+      }
+      if i < c.len() && (c[i] == 'E' || c[i] == 'D') {
+        let sign = i + 1 < c.len() && (c[i + 1] == '+' || c[i + 1] == '-')
+        let first = if sign { i + 2 } else { i + 1 }
+        if first < c.len() && digit(c[first]) {
+          number += "e"
+          if sign && c[i + 1] == '-' { number += "-" }
+          i = first
+          while i < c.len() && digit(c[i]) {
+            number += c[i].to_string()
+            i += 1
+          }
+        }
+      }
+      out = out.push(Value(number.to_f64().ok_or("invalid number '" + number + "'")?))
+      continue
+    }
+    if letter(c[i]) {
+      let mut name = ""
+      while i < c.len() && (letter(c[i]) || digit(c[i])) {
+        name += c[i].to_string()
+        i += 1
+      }
+      // The mark after a reference to a function.
+      if i < c.len() && c[i] == '#' { i += 1 }
+      out = out.push(Name(name))
+      continue
+    }
+    if c[i] == '*' && i + 1 < c.len() && c[i + 1] == '*' {
+      out = out.push(Sign('^'))
+      i += 2
+      continue
+    }
+    if !"+-*/()".contains(c[i].to_string()) {
+      return Err("unexpected character '" + c[i].to_string() + "' in an expression")
+    }
+    out = out.push(Sign(c[i]))
+    i += 1
+  }
+  Ok(out)
+}
+
+fn sign_at(t: Array[Token], i: Int) -> Char {
+  if i >= t.len() {
+    return ' '
+  }
+  match t[i] { Sign(c) => c, _ => ' ' }
+}
+fn negative(e: Expression) -> Expression {
+  match e { Number(x) => Number(-x), _ => Product(Number(-1.0), e) }
+}
+
+// Recursive descent. Each function returns what follows as well.
+fn sum(t: Array[Token], start: Int, depth: Int) -> Result[(Expression, Int), String] {
+  if depth > 64 {
+    return Err("an expression is nested too deeply")
+  }
+  let (first, after) = product(t, start, depth)?
+  let mut out = first
+  let mut i = after
+  while sign_at(t, i) == '+' || sign_at(t, i) == '-' {
+    let (next, end) = product(t, i + 1, depth)?
+    out = Sum(out, if sign_at(t, i) == '-' { negative(next) } else { next })
+    i = end
+  }
+  Ok((out, i))
+}
+fn product(t: Array[Token], start: Int, depth: Int) -> Result[(Expression, Int), String] {
+  if sign_at(t, start) == '-' {
+    let (e, end) = product(t, start + 1, depth + 1)?
+    return Ok((negative(e), end))
+  }
+  if sign_at(t, start) == '+' {
+    return product(t, start + 1, depth)
+  }
+  let (first, after) = power(t, start, depth)?
+  let mut out = first
+  let mut i = after
+  while sign_at(t, i) == '*' || sign_at(t, i) == '/' {
+    // A sign may follow an operator directly.
+    let minus = sign_at(t, i + 1) == '-'
+    let from = if minus || sign_at(t, i + 1) == '+' { i + 2 } else { i + 1 }
+    let (next, end) = power(t, from, depth)?
+    let factor = if sign_at(t, i) == '/' { Power(next, -1.0) } else { next }
+    out = Product(out, if minus { negative(factor) } else { factor })
+    i = end
+  }
+  Ok((out, i))
+}
+fn power(t: Array[Token], start: Int, depth: Int) -> Result[(Expression, Int), String] {
+  let (base, after) = atom(t, start, depth)?
+  if sign_at(t, after) != '^' {
+    return Ok((base, after))
+  }
+  let minus = sign_at(t, after + 1) == '-'
+  let (raised, end) = atom(t, if minus || sign_at(t, after + 1) == '+' { after + 2 } else { after + 1 }, depth)?
+  match raised {
+    Number(x) => Ok((Power(base, if minus { -x } else { x }), end)),
+    _ => Err("expected a number as an exponent"),
+  }
+}
+fn atom(t: Array[Token], i: Int, depth: Int) -> Result[(Expression, Int), String] {
+  if i >= t.len() {
+    return Err("an expression ends too early")
+  }
+  match t[i] {
+    Value(x) => Ok((Number(x), i + 1)),
+    Sign('(') => {
+      let (inner, end) = sum(t, i + 1, depth + 1)?
+      if sign_at(t, end) != ')' {
+        return Err("expected ')' in an expression")
+      }
+      Ok((inner, end + 1))
+    },
+    Sign(c) => Err("unexpected '" + c.to_string() + "' in an expression"),
+    Name(name) => {
+      if name == "T" {
+        return Ok((Temperature, i + 1))
+      }
+      if name == "LN" || name == "LOG" || name == "EXP" {
+        if sign_at(t, i + 1) != '(' {
+          return Err("expected '(' after " + name)
+        }
+        let (inner, end) = atom(t, i + 1, depth + 1)?
+        return Ok((if name == "EXP" { Exponential(inner) } else { Logarithm(inner) }, end))
+      }
+      Ok((Reference(name), i + 1))
+    },
+  }
+}
+
+/// Reads an expression of the thermodynamic database format: numbers, `T`,
+/// `+ - * / **`, `LN`, `LOG` (also natural), `EXP`, and names of functions.
+pub fn parse(text: String) -> Result[Expression, String] {
+  let t = tokens(text)?
+  let (e, end) = sum(t, 0, 0)?
+  if end != t.len() {
+    return Err("unexpected text after an expression: '" + text.trim() + "'")
+  }
+  Ok(e)
+}
+
+impl Expression {
+  /// The value and derivatives at a temperature in K. `lookup` returns the
+  /// functions that the expression refers to.
+  pub fn at(self: Self, t: F64, lookup: fn(String) -> Result[Jet, String]) -> Result[Jet, String] {
+    let out = match self {
+      Number(x) => Jet.constant(x),
+      Temperature => Jet { value: t, slope: 1.0, curvature: 0.0 },
+      Reference(name) => lookup(name)?,
+      Sum(a, b) => a.at(t, lookup)?.add(b.at(t, lookup)?),
+      Product(a, b) => a.at(t, lookup)?.mul(b.at(t, lookup)?),
+      Power(a, n) => {
+        let x = a.at(t, lookup)?
+        let raised = fn(m: F64) { if m == 0.0 { 1.0 } else { x.value.pow(m) } }
+        x.chain(raised(n), if n == 0.0 { 0.0 } else { n * raised(n - 1.0) }, if n == 0.0 || n == 1.0 { 0.0 } else { n * (n - 1.0) * raised(n - 2.0) })
+      },
+      Logarithm(a) => {
+        let x = a.at(t, lookup)?
+        x.chain(x.value.ln(), 1.0 / x.value, -1.0 / (x.value * x.value))
+      },
+      Exponential(a) => {
+        let x = a.at(t, lookup)?
+        x.chain(x.value.exp(), x.value.exp(), x.value.exp())
+      },
+    }
+    if !out.is_finite() {
+      return Err("an expression is not finite at " + t.to_string() + " K")
+    }
+    Ok(out)
+  }
+  pub fn references(self: Self) -> Array[String] {
+    match self {
+      Reference(name) => [name],
+      Sum(a, b) => a.references().concat(b.references()),
+      Product(a, b) => a.references().concat(b.references()),
+      Power(a, _) => a.references(),
+      Logarithm(a) => a.references(),
+      Exponential(a) => a.references(),
+      _ => [],
+    }
+  }
+}
+
+impl Piecewise {
+  /// Reads `low expression; limit Y expression; ... limit N`. The first and
+  /// the last limit may be left out, and are those of `range` then.
+  pub fn parse(text: String, range: (F64, F64)) -> Result[Self, String] {
+    // Some databases separate the limit and the mark with commas, and leave
+    // only the commas where a limit has its usual value.
+    let head = text.replace(",", " ").trim()
+    let cut = head.split(";")[0].split_whitespace()
+    if cut.is_empty() {
+      return Err("expected a range of temperature")
+    }
+    // A negative number belongs to the expression: temperatures are positive.
+    let given = !text.trim().starts_with(",") && cut.len() > 1 && !cut[0].starts_with("-") && number(cut[0]).is_ok()
+    let low = if given { number(cut[0])? } else { range.0 }
+    let parts = head.split(";")
+    if parts.len() < 2 {
+      return Err("expected ';' after an expression")
+    }
+    let mut pieces: Array[(F64, Expression)] = []
+    let mut source = if given { parts[0].trim().strip_prefix(cut[0]).unwrap_or("") } else { parts[0] }
+    let mut last = low
+    for i in 1..<parts.len() {
+      let words = parts[i].split_whitespace()
+      let bare = i + 1 == parts.len() && (words.is_empty() || words[0].to_upper() == "N")
+      if words.is_empty() && !bare {
+        return Err("expected a limit of temperature between ';' and ';'")
+      }
+      let high = if bare { range.1 } else { number(words[0])? }
+      if !(high > last) {
+        return Err("limits of temperature must increase")
+      }
+      pieces = pieces.push((high, parse(source)?))
+      last = high
+      let more = if !bare && words.len() > 1 { words[1].to_upper() } else { "N" }
+      if more == "Y" && i + 1 == parts.len() {
+        return Err("expected another range of temperature")
+      }
+      // The expression may follow the Y without a blank.
+      if more.starts_with("Y") && i + 1 < parts.len() {
+        let rest = parts[i].trim().strip_prefix(words[0]).unwrap_or("").trim()
+        source = rest.slice(1, rest.len()).unwrap_or("")
+      } else if i + 1 == parts.len() {
+        // N, and a reference that some files write in its place.
+        return Ok(Piecewise { low: low, pieces: pieces })
+      } else {
+        return Err("expected Y after a limit of temperature, found '" + more + "'")
+      }
+    }
+    Err("the last range of temperature has no end")
+  }
+  pub fn at(self: Self, t: F64, lookup: fn(String) -> Result[Jet, String]) -> Result[Jet, String] {
+    if !(t >= self.low && t <= self.pieces[self.pieces.len() - 1].0) {
+      return Err(t.to_string() + " K is outside the range " + self.low.to_string() + " to " + self.pieces[self.pieces.len() - 1].0.to_string() + " K")
+    }
+    for p in self.pieces {
+      // A limit belongs to the range above it, except the last one.
+      if t < p.0 {
+        return p.1.at(t, lookup)
+      }
+    }
+    self.pieces[self.pieces.len() - 1].1.at(t, lookup)
+  }
+}
+fn number(word: String) -> Result[F64, String] {
+  match parse(word) {
+    Ok(Number(x)) => Ok(x),
+    _ => Err("expected a temperature, found '" + word + "'"),
+  }
+}

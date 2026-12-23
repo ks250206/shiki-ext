@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" science/src matlib/src plot/src examples/src atomistic/src; then
+if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" science/src matlib/src plot/src examples/src atomistic/src calphad/src phasefield/src; then
   echo "Material models must be implemented by matlib" >&2
   exit 1
 fi
-if grep -nRE --include="*.shiki" "^(pub )?import science\b" matlib/src plot/src atomistic/src examples/src manual/src paper/src; then
+if grep -nRE --include="*.shiki" "^(pub )?import science\b" matlib/src plot/src atomistic/src calphad/src phasefield/src examples/src manual/src paper/src; then
   echo "science is deprecated; import std modules" >&2
   exit 1
 fi
-for package in science plot matlib atomistic examples paper manual render compat; do
+for package in science plot matlib atomistic calphad phasefield examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
@@ -18,7 +18,7 @@ done
 python3 scripts/check_guides.py
 shiki run examples | diff -u docs/public/wh.svg -
 shiki run paper | diff -u docs/public/raman.svg -
-for name in rietveld_xps crystal_tem_pdf characterization_suite; do
+for name in rietveld_xps crystal_tem_pdf characterization_suite atomistic_suite alloy_suite properties_suite; do
   shiki run manual -- "$name" | diff -q "docs/public/$name.svg" -
 done
 python3 scripts/reference.py

@@ -1,0 +1,638 @@
+import std.geometry
+import std.linalg as la
+import tdb.{Database, GAS, Phase}
+import model.{Model}
+
+/// A phase in equilibrium. A phase that separates appears once for each of
+/// its compositions.
+pub struct PhaseState {
+  pub name: String,
+  // Moles of its atoms for one mole of atoms in the system.
+  pub amount: F64,
+  // Mole fractions in the order of the components.
+  pub composition: Array[F64],
+  // Site fractions in the order of the constituents of the model.
+  pub fractions: Array[F64],
+  // Gibbs energy and entropy in J and J/K per mole of atoms.
+  pub gibbs: F64,
+  pub entropy: F64,
+}
+pub struct Equilibrium {
+  pub temperature: F64,
+  pub components: Array[String],
+  pub composition: Array[F64],
+  // Gibbs energy in J per mole of atoms, and chemical potentials in J/mol.
+  pub gibbs: F64,
+  // Not unique where fewer phases with a free composition are stable than
+  // there are components, such as exactly at a compound.
+  pub potentials: Array[F64],
+  // The largest amount first.
+  pub phases: Array[PhaseState],
+  // How far each phase is above the plane of equilibrium at its lowest point,
+  // in J per mole of atoms. Zero for the stable ones.
+  pub distances: Array[(String, F64)],
+}
+impl Equilibrium {
+  pub fn enthalpy(self: Self) -> F64 { self.gibbs + self.temperature * self.phases.iter().fold(0.0, fn(s: F64, p: PhaseState) { s + p.amount * p.entropy }) }
+  /// The amount of a phase, summed over its compositions.
+  pub fn amount(self: Self, phase: String) -> F64 { self.phases.iter().filter(fn(p: PhaseState) { p.name == phase }).fold(0.0, fn(s: F64, p: PhaseState) { s + p.amount }) }
+}
+
+/// Two phases in equilibrium in a binary system, with the mole fraction of the
+/// second component in each. The first phase has the smaller one.
+pub struct TieLine { pub temperature: F64, pub phases: (String, String), pub fractions: (F64, F64) }
+
+// One phase at some site fractions: moles per atom and energy over RT.
+struct Point { model: Int, y: Array[F64], x: Array[F64], g: F64 }
+struct Pool { owner: Array[Int], fractions: Array[Array[F64]], columns: Array[Array[F64]], energy: Array[F64] }
+
+/// The phases of some elements at one temperature, ready for any composition.
+pub struct Isotherm { pub temperature: F64, pub components: Array[String], pub models: Array[Model], pool: Pool }
+
+struct Search { found: Array[Point], distances: Array[(String, F64)] }
+
+const SAMPLES: Int = 500
+
+// All fractions of k constituents in steps of 1/m.
+fn lattice(k: Int, m: Int) -> Array[Array[F64]] {
+  let mut rows: Array[Array[Int]] = [[]]
+  for _ in 0..<(k - 1) {
+    rows = rows.iter().flat_map(fn(r: Array[Int]) {
+      let left = m - r.iter().fold(0, fn(a: Int, b: Int) { a + b })
+      (0..=left).map(fn(v: Int) { r.push(v) }).collect()
+    }).collect()
+  }
+  rows.iter().map(fn(r: Array[Int]) { r.push(m - r.iter().fold(0, fn(a: Int, b: Int) { a + b })).iter().map(fn(v: Int) { v.to_f64() / m.to_f64() }).collect() }).collect()
+}
+fn choices(k: Int, m: Int) -> F64 {
+  let mut out = 1.0
+  for i in 1..<k { out = out * (m + i).to_f64() / i.to_f64() }
+  out
+}
+fn samples(m: Model) -> Array[Array[F64]] {
+  let mut steps = 100
+  while steps > 1 && m.constituents.iter().fold(1.0, fn(p: F64, c: Array[String]) { p * choices(c.len(), steps) }) > SAMPLES.to_f64() { steps -= 1 }
+  let mut out: Array[Array[F64]] = [[]]
+  for c in m.constituents {
+    let own = lattice(c.len(), steps)
+    out = out.iter().flat_map(fn(y: Array[F64]) { own.iter().map(fn(z: Array[F64]) { y.concat(z) }).collect() }).collect()
+  }
+  out
+}
+
+fn dot(a: Array[F64], b: Array[F64]) -> F64 {
+  let mut out = 0.0
+  for i in 0..<a.len() { out += a[i] * b[i] }
+  out
+}
+fn point(models: Array[Model], k: Int, y: Array[F64]) -> Option[Point] {
+  let m = models[k]
+  let amounts = m.amounts(y)
+  let total = amounts.iter().sum()
+  if total < 1.0e-9 {
+    return None
+  }
+  Some(Point { model: k, y: y, x: amounts.iter().map(fn(v: F64) { v / total }).collect(), g: m.local(y, 0).value / (total * GAS * m.temperature) })
+}
+fn extended(p: Pool, more: Array[Point]) -> Pool {
+  let mut columns = p.columns
+  for c in 0..<columns.len() { columns[c] = columns[c].concat(more.iter().map(fn(q: Point) { q.x[c] }).collect()) }
+  Pool { owner: p.owner.concat(more.iter().map(fn(q: Point) { q.model }).collect()), fractions: p.fractions.concat(more.iter().map(fn(q: Point) { q.y }).collect()), columns: columns, energy: p.energy.concat(more.iter().map(fn(q: Point) { q.g }).collect()) }
+}
+
+// The least energy of mixtures of the points at a composition: a linear
+// program with one constraint for each component, from an artificial basis.
+struct Mixture { basis: Array[Int], weights: Array[F64], potentials: Array[F64] }
+fn mixture(p: Pool, x: Array[F64]) -> Result[Mixture, String] {
+  let c = x.len()
+  let n = p.energy.len()
+  let high = 1.0e4 * (1.0 + p.energy.iter().fold(0.0, fn(a: F64, b: F64) { a.max(b.abs()) }))
+  let mut basis = (0..<c).map(fn(i: Int) { -1 - i }).collect()
+  let mut cost = Array.filled(c, high)
+  let mut weights = x
+  let mut inverse = Array.filled(c * c, 0.0)
+  for i in 0..<c { inverse[i * c + i] = 1.0 }
+  for _ in 0..<(200 + 20 * c) {
+    let mut mu = Array.filled(c, 0.0)
+    for i in 0..<c {
+      for k in 0..<c { mu[k] += cost[i] * inverse[i * c + k] }
+    }
+    let mut reduced = p.energy
+    for k in 0..<c { reduced = reduced.add_scaled(-mu[k], p.columns[k]) }
+    let mut best = -1
+    let mut low = -1.0e-10 * (1.0 + mu.iter().fold(0.0, fn(a: F64, b: F64) { a.max(b.abs()) }))
+    for i in 0..<n {
+      if reduced[i] < low {
+        low = reduced[i]
+        best = i
+      }
+    }
+    if best < 0 {
+      if (0..<c).any(fn(i: Int) { basis[i] < 0 && weights[i] > 1.0e-9 }) {
+        return Err("no combination of the phases has this composition")
+      }
+      // Nothing fixes the potential of a component whose artificial point is
+      // left without weight. Its cost is that potential: take the energy of the
+      // mixture, or more where a point would be below the plane.
+      let level = (0..<c).fold(0.0, fn(a: F64, i: Int) { if basis[i] < 0 { a } else { a + weights[i] * cost[i] } })
+      for i in 0..<c {
+        if basis[i] >= 0 { continue }
+        // The reduced energies change by this much for each unit of the cost.
+        let mut rate = Array.filled(n, 0.0)
+        for k in 0..<c { rate = rate.add_scaled(inverse[i * c + k], p.columns[k]) }
+        let mut down = cost[i] - level
+        for q in 0..<n { if rate[q] < -1.0e-11 { down = down.min(reduced[q].max(0.0) / -rate[q]) } }
+        if down > 0.0 {
+          reduced = reduced.add_scaled(down, rate)
+          for k in 0..<c { mu[k] -= down * inverse[i * c + k] }
+        }
+      }
+      return Ok(Mixture { basis: basis, weights: weights, potentials: mu })
+    }
+    let mut u = Array.filled(c, 0.0)
+    for i in 0..<c {
+      for k in 0..<c { u[i] += inverse[i * c + k] * p.columns[k][best] }
+    }
+    let mut out = -1
+    let mut ratio = 1.0e300
+    for i in 0..<c {
+      // Of equal ratios the largest pivot keeps the inverse accurate.
+      if u[i] > 1.0e-11 {
+        let r = weights[i].max(0.0) / u[i]
+        if r < ratio - 1.0e-14 || (r <= ratio + 1.0e-14 && (out < 0 || u[i] > u[out])) {
+          ratio = r
+          out = i
+        }
+      }
+    }
+    if out < 0 {
+      return Err("the energy has no lower limit")
+    }
+    for i in 0..<c { if i != out { weights[i] = (weights[i] - ratio * u[i]).max(0.0) } }
+    weights[out] = ratio
+    for k in 0..<c { inverse[out * c + k] = inverse[out * c + k] / u[out] }
+    for i in 0..<c { if i != out {
+      for k in 0..<c { inverse[i * c + k] -= u[i] * inverse[out * c + k] }
+    }
+    }
+    basis[out] = best
+    cost[out] = p.energy[best]
+  }
+  // Equal energies can cycle; the last basis is still a valid start.
+  Err("the search over the samples did not end")
+}
+
+// The response of the site fractions to forces, with the sum on each
+// sublattice fixed: the block E of the inverse of [[H, C'], [C, 0]] in units of
+// 1/RT. An energy that is not convex gets more curvature.
+fn response(m: Model, y: Array[F64], second: Array[F64]) -> Result[Array[F64], String] {
+  let n = y.len()
+  let s = m.sites.len()
+  let rt = GAS * m.temperature
+  // Scaled by the root of the fractions, the ideal part is a constant.
+  let root = y.iter().map(fn(v: F64) { v.sqrt() }).collect()
+  let mut shift = 0.0
+  for _ in 0..<40 {
+    let size = n + s
+    let mut a = Array.filled(size * size, 0.0)
+    for i in 0..<n {
+      for k in 0..<n { a[i * size + k] = root[i] * second[i * n + k] * root[k] / rt }
+    }
+    for i in 0..<n { a[i * size + i] += shift }
+    for q in 0..<s {
+      for i in m.starts[q]..<(m.starts[q] + m.constituents[q].len()) {
+        a[i * size + n + q] = root[i]
+        a[(n + q) * size + i] = root[i]
+      }
+    }
+    if let Ok(inverse) = la.inv(la.from_flat(size, size, a)?) {
+      let e = inverse.to_flat()
+      let mut out = Array.filled(n * n, 0.0)
+      let mut good = true
+      let mut top = 1.0
+      for i in 0..<n {
+        if e[i * size + i] < -1.0e-9 { good = false }
+        top = top.max(e[i * size + i])
+        for k in 0..<n { out[i * n + k] = root[i] * e[i * size + k] * root[k] }
+      }
+      // With two or more free fractions a saddle can hide from the diagonal.
+      if good && n - s > 1 {
+        let mut block = Array.filled(n * n, 0.0)
+        for i in 0..<n {
+          for k in 0..<n { block[i * n + k] = 0.5 * (e[i * size + k] + e[k * size + i]) }
+          block[i * n + i] += 1.0e-9 * top
+        }
+        good = la.cholesky(la.from_flat(n, n, block)?).is_ok()
+      }
+      if good {
+        return Ok(out)
+      }
+    }
+    shift = if shift == 0.0 { 0.5 } else { 2.0 * shift }
+  }
+  Err("cannot follow the energy of " + m.name)
+}
+// Take a step but keep every fraction positive and each sum at one.
+fn moved(m: Model, y: Array[F64], step: Array[F64], scale: F64) -> Array[F64] {
+  let mut out = y
+  for i in 0..<y.len() { out[i] = (y[i] + scale * step[i]).max(0.1 * y[i]).max(1.0e-14) }
+  for s in 0..<m.sites.len() {
+    let own = m.starts[s]..<(m.starts[s] + m.constituents[s].len())
+    let mut total = 0.0
+    for i in own { total += out[i] }
+    for i in own { out[i] = out[i] / total }
+  }
+  out
+}
+fn interior(m: Model, y: Array[F64]) -> Array[F64] { moved(m, y, y.iter().map(fn(v: F64) { (1.0e-5 - v).max(0.0) }).collect(), 1.0) }
+
+// The lowest point of a phase above the plane of the potentials, per atom.
+// With vacancies or molecules the number of atoms in a formula changes. Then
+// the least energy per atom is where the least energy per formula above a
+// plane that is higher by that energy is zero.
+fn descend(m: Model, start: Array[F64], mu: Array[F64]) -> Result[Array[F64], String] {
+  let count = fn(y: Array[F64]) { m.amounts(y).iter().sum() }
+  let mut y = descended(m, start, mu)?
+  let whole = (0..<m.sites.len()).all(fn(s: Int) {
+    let own = (m.starts[s]..<(m.starts[s] + m.constituents[s].len())).map(fn(i: Int) { m.moles.iter().fold(0.0, fn(a: F64, row: Array[F64]) { a + row[i] }) }).collect()
+    own.iter().all(fn(v: F64) { v == own[0] })
+  })
+  if whole {
+    return Ok(y)
+  }
+  let rt = GAS * m.temperature
+  let above = fn(y: Array[F64]) { (m.local(y, 0).value / rt - dot(m.amounts(y), mu)) / count(y) }
+  if count(y) < 1.0e-9 || above(start) < above(y) { y = interior(m, start) }
+  let mut now = above(y)
+  for _ in 0..<20 {
+    let next = descended(m, y, mu + now)?
+    if count(next) < 1.0e-9 { break }
+    let value = above(next)
+    if value >= now - 1.0e-12 * (1.0 + now.abs()) { break }
+    y = next
+    now = value
+  }
+  Ok(y)
+}
+fn descended(m: Model, start: Array[F64], mu: Array[F64]) -> Result[Array[F64], String] {
+  let rt = GAS * m.temperature
+  let n = start.len()
+  let mut plane = Array.filled(n, 0.0)
+  for c in 0..<mu.len() { plane = plane.add_scaled(mu[c], m.moles[c]) }
+  let height = fn(y: Array[F64]) { m.local(y, 0).value / rt - dot(plane, y) }
+  let mut y = interior(m, start)
+  let mut now = height(y)
+  for _ in 0..<40 {
+    let l = m.local(y, 2)
+    let e = response(m, y, l.second)?
+    let force = plane.add_scaled(-1.0 / rt, l.first)
+    let step = (0..<n).map(fn(i: Int) { dot(e.slice(i * n, i * n + n).unwrap_or([]), force) }).collect()
+    let mut scale = 1.0
+    let mut next = moved(m, y, step, scale)
+    let mut value = height(next)
+    while value > now + 1.0e-13 * (1.0 + now.abs()) && scale > 1.0e-4 {
+      scale *= 0.5
+      next = moved(m, y, step, scale)
+      value = height(next)
+    }
+    if value > now { break }
+    let change = (0..<n).fold(0.0, fn(a: F64, i: Int) { a.max((next[i] - y[i]).abs()) })
+    y = next
+    now = value
+    if change < 1.0e-9 { break }
+  }
+  Ok(y)
+}
+
+struct Active { model: Int, y: Array[F64], amount: F64 }
+struct Solved { active: Array[Active], potentials: Array[F64], converged: Bool }
+
+// Newton steps on the site fractions, amounts and potentials together. Phases
+// that vanish or become equal are dropped on the way.
+fn polish(models: Array[Model], start: Array[Active], potentials: Array[F64], x: Array[F64]) -> Result[Solved, String] {
+  let c = x.len()
+  let mut active = start
+  let mut mu = potentials
+  let mut calm = 0
+  let mut last = 1.0
+  for _ in 0..<80 {
+    let p = active.len()
+    let size = c + p
+    let mut a = Array.filled(size * size, 0.0)
+    let mut b = x.concat(Array.filled(p, 0.0))
+    let mut responses: Array[Array[F64]] = []
+    let mut firsts: Array[Array[F64]] = []
+    let mut short = 0.0
+    let mut have = Array.filled(c, 0.0)
+    for q in 0..<p {
+      let m = models[active[q].model]
+      let y = active[q].y
+      let n = y.len()
+      let rt = GAS * m.temperature
+      let l = m.local(y, 2)
+      let e = response(m, y, l.second)?
+      let g = l.first.scale(1.0 / rt)
+      let amounts = m.amounts(y)
+      responses = responses.push(e)
+      firsts = firsts.push(g)
+      b[c + q] = l.value / rt
+      for i in 0..<c {
+        a[i * size + c + q] = amounts[i]
+        a[(c + q) * size + i] = amounts[i]
+        b[i] -= active[q].amount * amounts[i]
+        have[i] += active[q].amount * amounts[i]
+        // How the moles of i follow the forces.
+        let row = m.moles[i]
+        let mut follow = Array.filled(n, 0.0)
+        for k in 0..<n { if row[k] != 0.0 { follow = follow.add_scaled(row[k], e.slice(k * n, k * n + n).unwrap_or([])) } }
+        for k in 0..<c { a[i * size + k] += active[q].amount * dot(follow, m.moles[k]) }
+        b[i] += active[q].amount * dot(follow, g)
+      }
+    }
+    for i in 0..<c { short = short.max((have[i] - x[i]).abs()) }
+    // Potentials that nothing determines keep their values.
+    for i in 0..<c {
+      a[i * size + i] += 1.0e-10
+      b[i] += 1.0e-10 * mu[i]
+    }
+    let solution = match la.solve(la.from_flat(size, size, a)?, b) {
+      Ok(v) => v,
+      Err(_) => return Ok(Solved { active: active, potentials: mu, converged: false }),
+    }
+    mu = solution.slice(0, c).unwrap_or([])
+    let mut change = short
+    let mut next: Array[Active] = []
+    let mut gone = false
+    for q in 0..<p {
+      let m = models[active[q].model]
+      let y = active[q].y
+      let n = y.len()
+      let mut force = firsts[q].scale(-1.0)
+      for k in 0..<c { force = force.add_scaled(mu[k], m.moles[k]) }
+      let step = (0..<n).map(fn(i: Int) { dot(responses[q].slice(i * n, i * n + n).unwrap_or([]), force) }).collect()
+      let z = moved(m, y, step, 1.0)
+      for i in 0..<n { change = change.max((z[i] - y[i]).abs()) }
+      let amount = active[q].amount + solution[c + q]
+      change = change.max((amount - active[q].amount).abs())
+      if amount <= 0.0 && active[q].amount <= 1.0e-9 && p > 1 {
+        gone = true
+      } else {
+        next = next.push(Active { model: active[q].model, y: z, amount: if amount > 0.0 { amount } else { 0.1 * active[q].amount } })
+      }
+    }
+    // Two parts of one phase at nearly the same composition are one part. Only
+    // within about 0.001 K of a critical point are they really two.
+    let mut merged: Array[Active] = []
+    for q in next {
+      match merged.iter().position(fn(o: Active) { o.model == q.model && (0..<q.y.len()).all(fn(i: Int) { (o.y[i] - q.y[i]).abs() < 1.0e-3 }) }) {
+        Some(i) => {
+          merged[i] = Active { amount: merged[i].amount + q.amount, ..merged[i] }
+          gone = true
+        },
+        None => { merged = merged.push(q) },
+      }
+    }
+    active = merged
+    calm = if gone || change > 1.0e-10 { 0 } else { calm + 1 }
+    last = if gone { 1.0 } else { change }
+    if calm == 2 {
+      return Ok(Solved { active: active, potentials: mu, converged: true })
+    }
+  }
+  // Close to a critical point rounding keeps the steps from getting smaller.
+  Ok(Solved { active: active, potentials: mu, converged: last < 1.0e-6 })
+}
+
+impl Isotherm {
+  /// Phases without a place for the elements are left out. An empty list of
+  /// names takes all phases of the database.
+  pub fn new(db: Database, components: Array[String], phases: Array[String], t: F64) -> Result[Self, String] {
+    let names = if phases.is_empty() { db.phases.iter().map(fn(p: Phase) { p.name }).collect() } else { phases.unique() }
+    let mut models: Array[Model] = []
+    for n in names { if let Some(m) = Model.new(db, n, components, t)? { models = models.push(m) } }
+    Self.of(models)
+  }
+  /// The same from models, all with the same elements and temperature.
+  pub fn of(models: Array[Model]) -> Result[Self, String] {
+    if models.is_empty() {
+      return Err("no phase can hold these elements")
+    }
+    let (t, components) = (models[0].temperature, models[0].components)
+    if models.iter().any(fn(m: Model) { m.temperature != t || m.components != components }) {
+      return Err("the models have different elements or temperatures")
+    }
+    let empty = Pool { owner: [], fractions: [], columns: components.iter().map(fn(c: String) { [] }).collect(), energy: [] }
+    let mut points: Array[Point] = []
+    for k in 0..<models.len() { points = points.concat(samples(models[k]).iter().filter_map(fn(y: Array[F64]) { point(models, k, y) }).collect()) }
+    if points.iter().any(fn(p: Point) { !p.g.is_finite() }) {
+      return Err("an energy is not finite")
+    }
+    Ok(Isotherm { temperature: t, components: components, models: models, pool: extended(empty, points) })
+  }
+  /// Fix the chemical potential of a component in J/mol. The composition then
+  /// counts only the others.
+  pub fn open(self: Self, component: String, potential: F64) -> Result[Self, String] {
+    let mut models: Array[Model] = []
+    for m in self.models { models = models.push(m.open(component, potential)?) }
+    let out = Self.of(models)?
+    for m in models {
+      // A phase of the open component alone would grow without limit.
+      for y in samples(m) {
+        if m.amounts(y).iter().sum() < 1.0e-9 && m.local(y, 0).value < -1.0e-6 * GAS * self.temperature && self.models.iter().any(fn(o: Model) { o.name == m.name && o.amounts(y).iter().sum() > 0.0 }) {
+          return Err("the potential of " + component + " is above that of " + m.name)
+        }
+      }
+    }
+    Ok(out)
+  }
+
+  /// The stable phases at an overall composition, in mole fractions of the
+  /// components. The result is the global minimum as far as the samples and
+  /// the descents from them can tell.
+  pub fn equilibrium(self: Self, composition: Array[F64]) -> Result[Equilibrium, String] {
+    let c = self.components.len()
+    let total = composition.iter().sum()
+    if composition.len() != c || composition.iter().any(fn(v: F64) { !(v > 0.0) }) || (total - 1.0).abs() > 1.0e-9 {
+      return Err("expected a positive mole fraction for each component, one in total")
+    }
+    let x = composition.iter().map(fn(v: F64) { v / total }).collect()
+    let mut pool = self.pool
+    let rt = GAS * self.temperature
+    // A state that a new phase makes unstable, with that phase added to it.
+    let mut held: Array[Active] = []
+    for _ in 0..<40 {
+      let mix = mixture(pool, x)?
+      let mut active: Array[Active] = []
+      for i in 0..<c {
+        if mix.basis[i] < 0 || mix.weights[i] <= 1.0e-12 { continue }
+        let k = pool.owner[mix.basis[i]]
+        let y = interior(self.models[k], pool.fractions[mix.basis[i]])
+        let atoms = self.models[k].amounts(y).iter().sum()
+        active = active.push(Active { model: k, y: y, amount: mix.weights[i] / atoms })
+      }
+      // Neighboring samples on one side of a gap are one phase.
+      let mut joined: Array[Active] = []
+      for q in active {
+        match joined.iter().position(fn(o: Active) { o.model == q.model && self.connected(o, q) }) {
+          Some(i) => {
+            let (o, w) = (joined[i], joined[i].amount + q.amount)
+            joined[i] = Active { model: q.model, y: (0..<q.y.len()).map(fn(k: Int) { (o.amount * o.y[k] + q.amount * q.y[k]) / w }).collect(), amount: w }
+          },
+          None => { joined = joined.push(q) },
+        }
+      }
+      let solved = polish(self.models, if held.is_empty() { joined } else { held }, mix.potentials, x)?
+      let mu = if solved.converged { solved.potentials } else { mix.potentials }
+      let search = self.below(pool, mu)?
+      let mut more = search.found
+      if solved.converged && more.is_empty() {
+        // A phase that only touches the plane has no amount.
+        let states = solved.active.iter().filter(fn(q: Active) { q.amount > 1.0e-10 }).map(fn(q: Active) {
+          let m = self.models[q.model]
+          let atoms = m.amounts(q.y).iter().sum()
+          PhaseState { name: m.name, amount: q.amount * atoms, composition: m.composition(q.y), fractions: q.y, gibbs: m.local(q.y, 0).value / atoms, entropy: m.entropy(q.y) / atoms }
+        }).collect().sort_by_key(fn(p: PhaseState) { -p.amount })
+        return Ok(Equilibrium { temperature: self.temperature, components: self.components, composition: x, gibbs: states.iter().fold(0.0, fn(s: F64, p: PhaseState) { s + p.amount * p.gibbs }), potentials: mu.iter().map(fn(v: F64) { rt * v }).collect(), phases: states, distances: search.distances })
+      }
+      held = []
+      if solved.converged {
+        more = more.concat(solved.active.iter().filter_map(fn(q: Active) { point(self.models, q.model, q.y) }).collect())
+        if solved.active.len() < c {
+          let q = search.found.iter().min_by_key(fn(q: Point) { q.g - dot(q.x, mu) }).unwrap()
+          held = solved.active.push(Active { model: q.model, y: interior(self.models[q.model], q.y), amount: 1.0e-6 })
+        }
+        // The mixture of the samples also needs points below its own plane.
+        more = more.concat(self.below(pool, mix.potentials)?.found)
+      }
+      if more.is_empty() {
+        return Err("the equilibrium did not converge")
+      }
+      pool = extended(pool, more)
+    }
+    Err("the equilibrium did not converge")
+  }
+  /// The lowest sampled energy of a phase over the fraction of the second of
+  /// two components, in J per mole of atoms.
+  pub fn curve(self: Self, phase: String) -> Result[Array[(F64, F64)], String] {
+    self.binary()?
+    let k = self.models.iter().position(fn(m: Model) { m.name == phase }).ok_or("unknown phase " + phase)?
+    let own = (0..<self.pool.energy.len()).filter(fn(i: Int) { self.pool.owner[i] == k }).collect().sort_by_key(fn(i: Int) { self.pool.columns[1][i] })
+    let mut out: Array[(F64, F64)] = []
+    for i in own {
+      let (x, g) = (self.pool.columns[1][i], GAS * self.temperature * self.pool.energy[i])
+      // Site fractions of several sublattices give many energies at nearly
+      // the same composition.
+      if !out.is_empty() && (100.0 * x).round() == (100.0 * out[out.len() - 1].0).round() {
+        if g < out[out.len() - 1].1 { out[out.len() - 1] = (x, g) }
+      } else {
+        out = out.push((x, g))
+      }
+    }
+    Ok(out)
+  }
+  fn binary(self: Self) -> Result[Unit, String] {
+    if self.components.len() != 2 {
+      return Err("expected two components")
+    }
+    Ok(())
+  }
+  /// All two-phase regions of a binary system from the first component to the
+  /// second.
+  pub fn tie_lines(self: Self) -> Result[Array[TieLine], String] {
+    self.binary()?
+    let x = self.pool.columns[1]
+    let g = self.pool.energy
+    // The hull needs increasing abscissas: keep the lowest of equal ones.
+    let mut order: Array[Int] = []
+    for i in (0..<x.len()).collect().sort_by_key(fn(i: Int) { x[i] }) {
+      let last = order.len() - 1
+      if last >= 0 && x[i] - x[order[last]] < 1.0e-9 {
+        if g[i] < g[order[last]] { order[last] = i }
+      } else {
+        order = order.push(i)
+      }
+    }
+    let hull = geometry.lower_hull(order.iter().map(fn(i: Int) { x[i] }).collect(), order.iter().map(fn(i: Int) { g[i] }).collect())?.iter().map(fn(i: Int) { order[i] }).collect()
+    let mut out: Array[TieLine] = []
+    for i in 1..<hull.len() {
+      let (a, b) = (hull[i - 1], hull[i])
+      let one = fn(k: Int) { Active { model: self.pool.owner[k], y: self.pool.fractions[k], amount: 1.0 } }
+      if self.pool.owner[a] == self.pool.owner[b] && self.connected(one(a), one(b)) { continue }
+      let middle = 0.5 * (x[a] + x[b])
+      if out.iter().any(fn(t: TieLine) { t.fractions.0 < middle && middle < t.fractions.1 }) { continue }
+      let mut e = self.equilibrium([1.0 - middle, middle])?
+      if self.pool.owner[a] != self.pool.owner[b] {
+        // The region can be narrower than the distance of the samples.
+        let (mut low, mut high) = (x[a], x[b])
+        let first = self.models[self.pool.owner[a]].name
+        while e.phases.len() == 1 && high - low > 1.0e-7 {
+          let m = 0.5 * (low + high)
+          e = self.equilibrium([1.0 - m, m])?
+          if e.phases[0].name == first { low = m } else { high = m }
+        }
+      }
+      if e.phases.len() == 2 {
+        let (p, q) = if e.phases[0].composition[1] < e.phases[1].composition[1] { (e.phases[0], e.phases[1]) } else { (e.phases[1], e.phases[0]) }
+        let tie = TieLine { temperature: self.temperature, phases: (p.name, q.name), fractions: (p.composition[1], q.composition[1]) }
+        if !out.iter().any(fn(t: TieLine) { (t.fractions.0 - tie.fractions.0).abs() < 1.0e-6 && (t.fractions.1 - tie.fractions.1).abs() < 1.0e-6 }) { out = out.push(tie) }
+      }
+    }
+    Ok(out.sort_by_key(fn(t: TieLine) { t.fractions.0 }))
+  }
+  // Points below a plane, and the least distance of each phase from it.
+  fn below(self: Self, pool: Pool, mu: Array[F64]) -> Result[Search, String] {
+    let mut reduced = pool.energy
+    for k in 0..<mu.len() { reduced = reduced.add_scaled(-mu[k], pool.columns[k]) }
+    let mut found: Array[Point] = []
+    let mut distances: Array[(String, F64)] = []
+    for k in 0..<self.models.len() {
+      let mut lowest = 1.0e300
+      for start in starts(pool, reduced, k) {
+        if let Some(q) = point(self.models, k, descend(self.models[k], pool.fractions[start], mu)?) {
+          let d = q.g - dot(q.x, mu)
+          if d < lowest { lowest = d }
+          if d < -1.0e-8 { found = found.push(q) }
+        }
+      }
+      if lowest < 1.0e299 { distances = distances.push((self.models[k].name, GAS * self.temperature * lowest)) }
+    }
+    Ok(Search { found: found, distances: distances })
+  }
+  // Whether the energy between two points of a phase stays below their chord.
+  fn connected(self: Self, a: Active, b: Active) -> Bool {
+    let m = self.models[a.model]
+    if (0..<a.y.len()).all(fn(i: Int) { (a.y[i] - b.y[i]).abs() < 1.0e-9 }) {
+      return true
+    }
+    let (ga, gb) = (m.local(a.y, 0).value, m.local(b.y, 0).value)
+    (1..<8).all(fn(i: Int) {
+      let u = i.to_f64() / 8.0
+      let y = (0..<a.y.len()).map(fn(k: Int) { (1.0 - u) * a.y[k] + u * b.y[k] }).collect()
+      m.local(y, 0).value <= (1.0 - u) * ga + u * gb
+    })
+  }
+}
+// The lowest sample of a phase and up to two more, away from each other.
+fn starts(p: Pool, reduced: Array[F64], model: Int) -> Array[Int] {
+  let mut out: Array[Int] = []
+  for _ in 0..<3 {
+    let mut best = -1
+    for i in 0..<reduced.len() {
+      if p.owner[i] != model || (best >= 0 && reduced[i] >= reduced[best]) { continue }
+      let y = p.fractions[i]
+      if out.iter().all(fn(o: Int) { (0..<y.len()).any(fn(k: Int) { (y[k] - p.fractions[o][k]).abs() > 0.2 }) }) { best = i }
+    }
+    if best >= 0 { out = out.push(best) }
+  }
+  out
+}
+
+/// The equilibrium of a database at a temperature in K. Components with a
+/// fraction of zero are left out. An empty list of phases takes all.
+pub fn equilibrium(db: Database, composition: Array[(String, F64)], t: F64, phases: Array[String]) -> Result[Equilibrium, String] {
+  if composition.iter().any(fn(c: (String, F64)) { !(c.1 >= 0.0) }) {
+    return Err("mole fractions must not be negative")
+  }
+  let present = composition.iter().filter(fn(c: (String, F64)) { c.1 > 0.0 }).collect()
+  Isotherm.new(db, present.iter().map(fn(c: (String, F64)) { c.0 }).collect(), phases, t)?.equilibrium(present.iter().map(fn(c: (String, F64)) { c.1 }).collect())
+}

@@ -160,6 +160,14 @@ pub fn coord(x: F64, y: F64) -> String
 pub fn draw_frame_and_ticks(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool) -> String
 ```
 
+### `framed`
+
+The same with the names of the axes in bold where asked for.
+
+```shiki
+pub fn framed(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool, bold: Bool) -> String
+```
+
 ### `build_polyline_path`
 
 ```shiki
@@ -343,6 +351,22 @@ pub struct Slot {
 pub struct Profile { pub x: Array[F64], pub observed: Array[F64], pub model: Array[F64], pub background: Array[F64] }
 ```
 
+### `Curve`
+
+A named line. An empty name keeps it out of the legend.
+
+```shiki
+pub struct Curve { pub name: String, pub x: Array[F64], pub y: Array[F64], pub color: String, pub dash: String }
+```
+
+### `Row`
+
+Curves that share a vertical axis. `floor` includes a value in the range.
+
+```shiki
+pub struct Row { pub label: String, pub curves: Array[Curve], pub floor: Option[F64] }
+```
+
 ### `num`
 
 ```shiki
@@ -367,6 +391,14 @@ Lay out heterogeneous panels at final size. No rescaling of strokes or text.
 
 ```shiki
 pub fn compose(preset: plot.journal.JournalPreset, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String]
+```
+
+### `single`
+
+One panel as a complete figure, without a panel letter.
+
+```shiki
+pub fn single(preset: plot.journal.JournalPreset, draw: fn(Slot) -> Result[String, String]) -> Result[String, String]
 ```
 
 ### `frame`
@@ -430,6 +462,40 @@ Try side placements before raising the label. Use a leader for offsets.
 
 ```shiki
 pub fn peak_label(m: plot.journal.AxisMap, x: Array[F64], fit: Array[F64], center: F64, height: F64, label: String, width: F64, ink: String) -> Result[String, String]
+```
+
+### `legend`
+
+Line samples and names inside the frame, one below the other from a top
+corner. The widths of the names are estimated.
+
+```shiki
+pub fn legend(slot: Slot, m: plot.journal.AxisMap, entries: Array[Curve], right: Bool) -> String
+```
+
+### `stacked`
+
+Rows of curves one below the other on the same horizontal axis.
+
+```shiki
+pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> Result[String, String]
+```
+
+### `field`
+
+Title and axes around some values, with a logarithmic scale where asked
+for. The map places curves with `trace` and names with `legend`.
+
+```shiki
+pub fn field(slot: Slot, name: String, x_label: String, y_label: String, x: Array[F64], y: Array[F64], log_x: Bool, log_y: Bool) -> Result[(plot.journal.AxisMap, String), String]
+```
+
+### `marks`
+
+Open circles at measured values.
+
+```shiki
+pub fn marks(m: plot.journal.AxisMap, x: Array[F64], y: Array[F64], color: String) -> Result[String, String]
 ```
 
 ## `plot.plate.Profile`
@@ -515,6 +581,24 @@ row is at the top. A vertical scale uses exactly the same lookup table.
 
 ```shiki
 pub fn cells(nx: Int, ny: Int, data: Array[F64], box: plot.journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String]
+```
+
+### `picture`
+
+The same as one embedded image, for fields with many values. The first row
+is at the bottom, and `stops` are colors such as "0D0602".
+
+```shiki
+pub fn picture(nx: Int, ny: Int, data: Array[F64], box: plot.journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String]
+```
+
+### `painted`
+
+An embedded image from the red, green and blue of its points, 0 to 255,
+row by row. The first row is at the top.
+
+```shiki
+pub fn painted(nx: Int, ny: Int, pixels: Array[Int], box: plot.journal.PlotRect) -> Result[String, String]
 ```
 
 ### `scale_bar`

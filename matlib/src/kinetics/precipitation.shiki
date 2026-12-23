@@ -1,0 +1,265 @@
+import std.constants
+
+/// A dilute solid solution that forms spherical precipitates. SI units, and
+/// mole fractions of the solute. The atoms of both phases have the same volume.
+pub struct Alloy {
+  pub solute: F64,
+  // In the precipitate, which has a fixed composition.
+  pub precipitate: F64,
+  // Volume of one atom in m³, and energy of the interface in J/m².
+  pub atom_volume: F64,
+  pub interface: F64,
+  // Sites for nuclei per m³, and the lattice parameter of the matrix in m.
+  pub sites: F64,
+  pub lattice: F64,
+  // Barrier relative to a sphere in the bulk: 1 without help from defects.
+  pub shape_factor: F64,
+  // Solubility at a flat interface and diffusivity in m²/s, over temperature.
+  pub solubility: fn(F64) -> F64,
+  pub diffusivity: fn(F64) -> F64,
+}
+
+/// Classical nucleation at one moment.
+pub struct Nucleation {
+  // In J/m³ of precipitate, and in J.
+  pub driving_force: F64,
+  pub barrier: F64,
+  // In m.
+  pub radius: F64,
+  // Nuclei per m³ and s once steady, and the time to get there in s.
+  pub rate: F64,
+  pub incubation: F64,
+}
+
+impl Alloy {
+  fn checked(self: Self, t: F64) -> Result[(F64, F64), String] {
+    let (solubility, diffusivity) = (self.solubility, self.diffusivity)
+    let (xe, d) = (solubility(t), diffusivity(t))
+    let positive = [t, self.solute, self.atom_volume, self.interface, self.sites, self.lattice, self.shape_factor, xe, d]
+    if positive.iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) || !(self.precipitate <= 1.0 && self.precipitate > self.solute && xe < self.precipitate) {
+      return Err("expected positive values and a precipitate richer than the matrix")
+    }
+    Ok((xe, d))
+  }
+  /// The capillary length in m: x(r) = x_e exp(length / r) in contact with a
+  /// precipitate of radius r.
+  pub fn capillary(self: Self, t: F64) -> F64 { 2.0 * self.interface * self.atom_volume / (self.precipitate * constants.k_B().value() * t) }
+  /// Nucleation from a matrix with a solute fraction at a temperature. `None`
+  /// if the matrix is not supersaturated.
+  pub fn nucleation(self: Self, t: F64, matrix: F64) -> Result[Option[Nucleation], String] {
+    let (xe, d) = self.checked(t)?
+    if !(matrix > xe) {
+      return Ok(None)
+    }
+    let kt = constants.k_B().value() * t
+    let force = self.precipitate * kt * (matrix / xe).ln() / self.atom_volume
+    let radius = 2.0 * self.interface / force
+    let barrier = self.shape_factor * 16.0 * F64.PI * self.interface.pow(3.0) / (3.0 * force * force)
+    let zeldovich = self.atom_volume * (self.interface / kt).sqrt() / (2.0 * F64.PI * radius * radius)
+    let attach = 4.0 * F64.PI * radius * radius * d * matrix / self.lattice.pow(4.0)
+    Ok(Some(Nucleation { driving_force: force, barrier: barrier, radius: radius, rate: self.sites * zeldovich * attach * (-barrier / kt).exp(), incubation: 1.0 / (2.0 * attach * zeldovich * zeldovich) }))
+  }
+  /// The rate of coarsening d(r³)/dt in m³/s after Lifshitz, Slyozov and
+  /// Wagner, for the mean radius and a small volume of precipitate.
+  pub fn coarsening(self: Self, t: F64) -> Result[F64, String] {
+    let (xe, d) = self.checked(t)?
+    Ok(4.0 / 9.0 * self.capillary(t) * d * xe / (self.precipitate - xe))
+  }
+}
+
+/// The distribution of radii in steady coarsening, over the ratio of radius
+/// and mean radius. Its area is one, and it ends at 3/2.
+pub fn lsw_distribution(ratio: F64) -> F64 {
+  if ratio <= 0.0 || ratio >= 1.5 {
+    return 0.0
+  }
+  let u = ratio
+  4.0 / 9.0 * u * u * (3.0 / (3.0 + u)).pow(7.0 / 3.0) * (1.5 / (1.5 - u)).pow(11.0 / 3.0) * (-u / (1.5 - u)).exp()
+}
+
+/// The precipitates at a time: classes of radius in m and number per m³, the
+/// largest first, and the solute fraction left in the matrix.
+pub struct State {
+  pub time: F64,
+  pub temperature: F64,
+  pub radii: Array[F64],
+  pub numbers: Array[F64],
+  pub matrix: F64,
+  // Exposure to nucleation in units of the incubation time.
+  pub warm: F64,
+}
+impl State {
+  /// A state with known classes of precipitates, for an alloy whose solute is
+  /// the total of both phases.
+  pub fn of(time: F64, temperature: F64, radii: Array[F64], numbers: Array[F64], alloy: Alloy) -> Result[Self, String] {
+    if radii.len() != numbers.len() || radii.concat(numbers).iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+      return Err("expected positive radii and as many numbers")
+    }
+    let s = State { time: time, temperature: temperature, radii: radii, numbers: numbers, matrix: 0.0, warm: 0.0 }
+    let f = s.fraction()
+    let matrix = (alloy.solute - f * alloy.precipitate) / (1.0 - f)
+    if !(f < 1.0 && matrix > 0.0) {
+      return Err("the precipitates hold more solute than the alloy")
+    }
+    Ok(State { matrix: matrix, ..s })
+  }
+  pub fn number(self: Self) -> F64 { self.numbers.iter().sum() }
+  /// Volume fraction of precipitate.
+  pub fn fraction(self: Self) -> F64 { (0..<self.radii.len()).fold(0.0, fn(s: F64, i: Int) { s + 4.0 / 3.0 * F64.PI * self.radii[i].pow(3.0) * self.numbers[i] }) }
+  pub fn mean_radius(self: Self) -> F64 {
+    let n = self.number()
+    if n > 0.0 { (0..<self.radii.len()).fold(0.0, fn(s: F64, i: Int) { s + self.radii[i] * self.numbers[i] }) / n } else { 0.0 }
+  }
+  /// The solute in both phases, which does not change.
+  pub fn solute(self: Self, precipitate: F64) -> F64 {
+    let f = self.fraction()
+    (1.0 - f) * self.matrix + f * precipitate
+  }
+}
+
+const VOLUME: F64 = 4.18879020478639
+
+/// Follows nucleation, growth and coarsening together through a temperature
+/// history, a function of the time in s that returns K, and returns the state
+/// at each time (numerical model of Kampmann and Wagner). Particles that
+/// nucleate in one step form a class, and growth is limited by diffusion.
+pub fn precipitate(alloy: Alloy, temperature: fn(F64) -> F64, times: Array[F64]) -> Result[Array[State], String] {
+  precipitate_from(alloy, temperature, State { time: 0.0, temperature: temperature(0.0), radii: [], numbers: [], matrix: alloy.solute, warm: 0.0 }, times)
+}
+/// The same from a state with precipitates, such as the last one of another
+/// treatment.
+pub fn precipitate_from(alloy: Alloy, temperature: fn(F64) -> F64, start: State, times: Array[F64]) -> Result[Array[State], String] {
+  if times.is_empty() || !(times[0] > start.time) || (1..<times.len()).any(fn(i: Int) { !(times[i] > times[i - 1]) }) || start.radii.len() != start.numbers.len() {
+    return Err("expected increasing times after the start")
+  }
+  if (start.solute(alloy.precipitate) - alloy.solute).abs() > 1.0e-6 * alloy.solute {
+    return Err("the start does not hold the solute of the alloy")
+  }
+  let mut out: Array[State] = []
+  let mut now = start
+  let mut dt = 1.0e-6 * (times[0] - start.time)
+  let mut left = 200000
+  for end in times {
+    // Below this a step is rounding, of the interval or of the clock.
+    let least = (1.0e-12 * (end - now.time)).max(4.0e-16 * end.abs())
+    while now.time < end {
+      left -= 1
+      if left < 0 {
+        return Err("too many steps before " + end.to_string() + " s")
+      }
+      let span = dt.min(end - now.time)
+      let (next, change) = stepped(alloy, temperature, now, span)?
+      // Shorter steps where the matrix or the size changes much.
+      if change > 1.0 && span > least {
+        dt = 0.5 * span
+        continue
+      }
+      now = if end - now.time - span <= least { State { time: end, ..next } } else { next }
+      if span == dt || change > 0.5 { dt = span * (0.7 / change.max(0.2)).min(1.5) }
+    }
+    out = out.push(now)
+  }
+  Ok(out)
+}
+// One step, and how large it was compared with what is allowed.
+fn stepped(alloy: Alloy, temperature: fn(F64) -> F64, s: State, dt: F64) -> Result[(State, F64), String] {
+  let t = temperature(s.time + dt)
+  let (xe, d) = alloy.checked(t)?
+  let length = alloy.capillary(t)
+  let mut radii = s.radii
+  let mut numbers = s.numbers
+  let mut warm = s.warm
+  let mut change = 0.0
+  if let Some(n) = alloy.nucleation(t, s.matrix)? {
+    warm += dt / n.incubation
+    let born = n.rate * (-1.0 / warm).exp() * dt
+    // Just above the critical size, so that they grow.
+    let r = 1.05 * n.radius
+    if born * VOLUME * r.pow(3.0) > 1.0e-14 * alloy.solute {
+      radii = radii.push(r)
+      numbers = numbers.push(born)
+      change = born / (0.05 * (s.number() + born)) * (born * VOLUME * r.pow(3.0) / (1.0e-4 * alloy.solute)).min(1.0)
+    }
+  }
+  let n = radii.len()
+  let w = 3.0 * d * dt / (alloy.precipitate - s.matrix)
+  let cube = radii.iter().map(fn(r: F64) { r * r * r }).collect()
+  let mut cubes = cube
+  let mut x = s.matrix
+  if n > 0 {
+    // The second time with the sizes in the middle of the step.
+    for _ in 0..<2 {
+      let middle = (0..<n).map(fn(i: Int) { (0.5 * (cube[i] + cubes[i])).cbrt() }).collect()
+      x = balanced(alloy, cube, numbers, middle.scale(w), middle.iter().map(fn(r: F64) { xe * (length / r).min(50.0).exp() }).collect(), x)
+      cubes = grown(cube, middle.scale(w), middle.iter().map(fn(r: F64) { xe * (length / r).min(50.0).exp() }).collect(), x)
+    }
+  }
+  // Not more than a few percent of the volume may change places.
+  let volume = (0..<n).fold(1.0e-300, fn(a: F64, i: Int) { a + numbers[i] * cube[i] })
+  let traded = (0..<n).fold(0.0, fn(a: F64, i: Int) { a + numbers[i] * (cubes[i] - cube[i]).abs() })
+  change = change.max((x - s.matrix).abs() / (0.03 * s.matrix)).max(if volume * VOLUME > 1.0e-6 * alloy.solute { traded / (0.05 * volume) } else { 0.0 })
+  // Remove what has dissolved, and join classes of nearly equal size if there
+  // are many.
+  let floor = (length / 40.0).pow(3.0)
+  let mut kept: Array[F64] = []
+  let mut count: Array[F64] = []
+  for i in (0..<n).filter(fn(i: Int) { cubes[i] > floor }).collect().sort_by_key(fn(i: Int) { -cubes[i] }) {
+    let k = kept.len() - 1
+    if n > 400 && k >= 0 && cubes[i] > 0.98 * kept[k] {
+      let total = count[k] + numbers[i]
+      kept[k] = (kept[k] * count[k] + cubes[i] * numbers[i]) / total
+      count[k] = total
+    } else {
+      kept = kept.push(cubes[i])
+      count = count.push(numbers[i])
+    }
+  }
+  if kept.len() > 3 && kept.len() < 150 {
+    let (c, m) = divided(kept, count)
+    kept = c
+    count = m
+  }
+  // What dissolved in full returns to the matrix.
+  let f = VOLUME * (0..<kept.len()).fold(0.0, fn(a: F64, i: Int) { a + kept[i] * count[i] })
+  Ok((State { time: s.time + dt, temperature: t, radii: kept.iter().map(fn(v: F64) { v.cbrt() }).collect(), numbers: count, matrix: (alloy.solute - f * alloy.precipitate) / (1.0 - f), warm: warm }, change))
+}
+// Each r³ grows by a rate times the difference of the matrix and the wall.
+fn grown(cube: Array[F64], rate: Array[F64], wall: Array[F64], x: F64) -> Array[F64] { (0..<cube.len()).map(fn(i: Int) { (cube[i] + rate[i] * (x - wall[i])).max(0.0) }).collect() }
+// The matrix at the end of a step: the balance of the solute is one equation.
+fn balanced(alloy: Alloy, cube: Array[F64], numbers: Array[F64], rate: Array[F64], wall: Array[F64], start: F64) -> F64 {
+  let n = cube.len()
+  let rest = fn(x: F64) {
+    let f = VOLUME * (0..<n).fold(0.0, fn(a: F64, i: Int) { a + numbers[i] * (cube[i] + rate[i] * (x - wall[i])).max(0.0) })
+    x * (1.0 - f) + f * alloy.precipitate - alloy.solute
+  }
+  let slope = 1.0 + VOLUME * alloy.precipitate * (0..<n).fold(0.0, fn(a: F64, i: Int) { a + numbers[i] * rate[i] })
+  let (mut low, mut high) = (0.0, if rest(alloy.solute) < 0.0 { alloy.precipitate } else { alloy.solute })
+  let mut x = start
+  for _ in 0..<60 {
+    let r = rest(x)
+    if r > 0.0 { high = x } else { low = x }
+    let trial = x - r / slope
+    let next = if trial > low && trial < high { trial } else { 0.5 * (low + high) }
+    let moved = (next - x).abs()
+    x = next
+    if moved < 1.0e-14 * alloy.solute { break }
+  }
+  x
+}
+// Coarsening leaves few classes. Each becomes two within its share of the
+// distance to its neighbors, with the same number and volume together.
+fn divided(cubes: Array[F64], numbers: Array[F64]) -> (Array[F64], Array[F64]) {
+  let n = cubes.len()
+  let mut c: Array[F64] = []
+  let mut m: Array[F64] = []
+  for i in 0..<n {
+    let above = if i > 0 { cubes[i - 1] - cubes[i] } else { cubes[0] - cubes[1] }
+    let below = if i + 1 < n { cubes[i] - cubes[i + 1] } else { cubes[i] }
+    let w = 0.25 * above.min(below)
+    c = c.push(cubes[i] + w)
+    c = c.push(cubes[i] - w)
+    m = m.push(0.5 * numbers[i])
+    m = m.push(0.5 * numbers[i])
+  }
+  (c, m)
+}

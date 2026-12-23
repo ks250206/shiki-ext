@@ -1,0 +1,117 @@
+import std.constants
+import regression
+
+/// The steady creep rate A σⁿ exp(−Q / R T) in the unit of the rates that were
+/// fitted, with the stress in the unit used there and Q in J/mol.
+pub struct Norton { pub coefficient: F64, pub exponent: F64, pub energy: F64 }
+pub struct NortonFit {
+  pub law: Norton,
+  pub exponent_error: F64, pub energy_error: F64,
+  /// Standard deviation of ln(rate) around the fit.
+  pub scatter: F64,
+}
+impl Norton {
+  pub fn rate(self: Self, stress: F64, temperature: F64) -> F64 { self.coefficient * stress.pow(self.exponent) * (-self.energy / (constants.R().value() * temperature)).exp() }
+}
+
+fn positive(groups: Array[Array[F64]]) -> Result[Int, String] {
+  let n = groups[0].len()
+  if groups.iter().any(fn(g: Array[F64]) { g.len() != n || g.iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) }) {
+    return Err("expected positive stresses, temperatures in K and results, one of each for each test")
+  }
+  Ok(n)
+}
+
+/// Fit rates at stresses and temperatures in K. Needs at least two of both,
+/// from the same mechanism.
+pub fn norton(stresses: Array[F64], temperatures: Array[F64], rates: Array[F64]) -> Result[NortonFit, String] {
+  let n = positive([stresses, temperatures, rates])?
+  let r = constants.R().value()
+  // Around the middle of the tests, where the terms are nearly independent.
+  let s0 = stresses.iter().fold(0.0, fn(a: F64, v: F64) { a + v.ln() }) / n.to_f64()
+  let t0 = temperatures.iter().fold(0.0, fn(a: F64, v: F64) { a + 1.0 / v }) / n.to_f64()
+  let f = regression.linear((0..<n).map(fn(i: Int) { [1.0, stresses[i].ln() - s0, (t0 - 1.0 / temperatures[i]) / r] }).collect(), rates.iter().map(fn(v: F64) { v.ln() }).collect()).map_err(fn(e: String) { "the tests do not determine the law: " + e })?
+  let (m, q) = (f.values[1], f.values[2])
+  Ok(NortonFit { law: Norton { coefficient: (f.values[0] - m * s0 + q * t0 / r).exp(), exponent: m, energy: q }, exponent_error: f.errors[1], energy_error: f.errors[2], scatter: f.scatter })
+}
+
+/// Rupture lives from the Larson–Miller parameter P = T (C + log₁₀ t), which
+/// is a polynomial of log₁₀ σ.
+pub struct LarsonMiller {
+  pub constant: F64,
+  /// Coefficients of P in rising powers of log₁₀ σ.
+  pub coefficients: Array[F64],
+  /// The stresses of the tests, lowest and highest.
+  pub stresses: (F64, F64),
+  /// Standard deviation of log₁₀ t around the fit.
+  pub scatter: F64,
+}
+
+/// Fit rupture lives, with C from the data. The degree is 1 to 3. The unit of
+/// the time sets C; 20 is usual for hours.
+pub fn larson_miller(stresses: Array[F64], temperatures: Array[F64], lives: Array[F64], degree: Int) -> Result[LarsonMiller, String] {
+  let n = positive([stresses, temperatures, lives])?
+  if degree < 1 || degree > 3 {
+    return Err("expected a degree from 1 to 3")
+  }
+  // log t = −C + Σ aₖ (log σ)ᵏ / T, with log σ from its middle.
+  let s = stresses.iter().map(fn(v: F64) { v.log10() }).collect()
+  let middle = s.iter().sum() / n.to_f64()
+  let rows = (0..<n).map(fn(i: Int) { [-1.0].concat((0..=degree).map(fn(k: Int) { (s[i] - middle).pow(k.to_f64()) / temperatures[i] }).collect()) }).collect()
+  let f = regression.linear(rows, lives.iter().map(fn(v: F64) { v.log10() }).collect()).map_err(fn(e: String) { "the tests do not determine the parameter: " + e })?
+  // Expand the powers of the difference.
+  let mut c = Array.filled(degree + 1, 0.0)
+  let mut power = [1.0]
+  for k in 0..=degree {
+    for i in 0..<power.len() { c[i] += f.values[k + 1] * power[i] }
+    power = [0.0].concat(power).add_scaled(-middle, power.push(0.0))
+  }
+  Ok(LarsonMiller { constant: f.values[0], coefficients: c, stresses: (stresses.iter().fold(stresses[0], fn(a: F64, b: F64) { a.min(b) }), stresses.iter().fold(stresses[0], fn(a: F64, b: F64) { a.max(b) })), scatter: f.scatter })
+}
+
+impl LarsonMiller {
+  pub fn of_life(self: Self, temperature: F64, life: F64) -> F64 { temperature * (self.constant + life.log10()) }
+  /// The parameter at a stress within the tests.
+  pub fn parameter(self: Self, stress: F64) -> Result[F64, String] {
+    if !(stress >= self.stresses.0 * (1.0 - 1.0e-9) && stress <= self.stresses.1 * (1.0 + 1.0e-9)) {
+      return Err("the stress lies outside the tests")
+    }
+    let x = stress.log10()
+    Ok(self.coefficients.reverse().iter().fold(0.0, fn(s: F64, c: F64) { s * x + c }))
+  }
+  pub fn life(self: Self, stress: F64, temperature: F64) -> Result[F64, String] {
+    if !(temperature > 0.0 && temperature.is_finite()) {
+      return Err("expected a positive temperature in K")
+    }
+    Ok(10.0.pow(self.parameter(stress)? / temperature - self.constant))
+  }
+  /// The stress that leads to a life at a temperature. An error if it lies
+  /// outside the tests.
+  pub fn stress(self: Self, life: F64, temperature: F64) -> Result[F64, String] {
+    if !(life > 0.0 && temperature > 0.0) {
+      return Err("expected a positive life and temperature")
+    }
+    let p = self.of_life(temperature, life)
+    let (mut low, mut high) = self.stresses
+    let (a, b) = (self.parameter(low)?, self.parameter(high)?)
+    if !(p <= a && p >= b) {
+      return Err("the stress would lie outside the tests")
+    }
+    for _ in 0..<100 {
+      let m = (low * high).sqrt()
+      if self.parameter(m)? > p { low = m } else { high = m }
+    }
+    Ok((low * high).sqrt())
+  }
+}
+
+/// Monkman and Grant: life × rateᵐ = constant.
+pub struct MonkmanGrant { pub exponent: F64, pub constant: F64 }
+impl MonkmanGrant {
+  pub fn fit(rates: Array[F64], lives: Array[F64]) -> Result[Self, String] {
+    positive([rates, lives])?
+    let f = regression.line(rates.iter().map(fn(v: F64) { v.ln() }).collect(), lives.iter().map(fn(v: F64) { v.ln() }).collect())?
+    Ok(MonkmanGrant { exponent: -f.slope, constant: f.intercept.exp() })
+  }
+  pub fn life(self: Self, rate: F64) -> F64 { self.constant * rate.pow(-self.exponent) }
+}

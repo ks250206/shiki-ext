@@ -1,0 +1,184 @@
+import plot.journal as j
+import plot.plate as p
+import electronic.{Bands, Dos, Route}
+import phonon.plot.{point_name}
+
+fn window(low: F64, high: F64) -> Result[Unit, String] {
+  if low < high && (high - low).is_finite() { Ok(()) } else { Err("expected an energy range") }
+}
+
+// Points of a curve within the range of energies, with the ends of the range.
+fn cut(d: Dos, spin: Int, zero: F64, low: F64, high: F64) -> (Array[F64], Array[F64]) {
+  let mut e: Array[F64] = []
+  let mut g: Array[F64] = []
+  for i in 0..<d.energies.len() {
+    let x = d.energies[i] - zero
+    if x >= low && x <= high {
+      e = e.push(x)
+      g = g.push(d.states[spin][i])
+    }
+  }
+  (e, g)
+}
+
+// A dashed line at zero, if the range has it.
+fn level(m: j.AxisMap, color: String) -> String {
+  if m.y.low <= 0.0 && m.y.high >= 0.0 { p.line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), color, 0.45, "3 3") } else { "" }
+}
+
+// Curves against a vertical axis of energy. Spin down goes to the left.
+fn side(slot: p.Slot, left: F64, right: F64, top: F64, foot: F64, curves: Array[(String, Dos)], zero: F64, low: F64, high: F64) -> Result[(j.AxisMap, String), String] {
+  let mut most = 0.0
+  let mut both = false
+  for (_, d) in curves {
+    if d.states.is_empty() || d.states.len() > 2 || d.states.iter().any(fn(g: Array[F64]) { g.len() != d.energies.len() }) {
+      return Err("inconsistent density of states")
+    }
+    both = both || d.states.len() == 2
+    for s in 0..<d.states.len() {
+      for g in cut(d, s, zero, low, high).1 { most = most.max(g) }
+    }
+  }
+  if !(most > 0.0) {
+    return Err("the density of states vanishes in this range")
+  }
+  let pal = slot.style.palette
+  let m = p.frame(left, top, right, foot, if both { -1.08 * most } else { 0.0 }, 1.08 * most, low, high)
+  let mut out = ""
+  for c in 0..<curves.len() {
+    let d = curves[c].1
+    let color = if c == 0 { pal.text } else { pal.series_color(c - 1) }
+    for s in 0..<d.states.len() {
+      let (e, g) = cut(d, s, zero, low, high)
+      if e.len() < 2 {
+        return Err("too few energies in this range")
+      }
+      let x = if s == 0 { g } else { g.scale(-1.0) }
+      if c == 0 {
+        out = out + "<path d='M" + j.coord(m.sx(0.0), m.sy(e[0])) + "L" + (0..<e.len()).map(fn(i: Int) { j.coord(m.sx(x[i]), m.sy(e[i])) }).collect().join("L") + "L" + j.coord(m.sx(0.0), m.sy(e[e.len() - 1])) + "Z' fill='" + j.xml_escape(color) + "' fill-opacity='0.12'/>"
+      }
+      out = out + p.trace(m, x, e, color, 0.9, "")?
+    }
+  }
+  if both { out = out + p.line(m.sx(0.0), top, m.sx(0.0), foot, pal.muted, 0.45, "") }
+  Ok((m, out + level(m, pal.muted)))
+}
+
+/// Bands along a route in eV from `zero`, such as the Fermi level or the top
+/// of the valence band. Spin down is dashed. `range` gives the lowest and
+/// highest energy, and `density` adds densities of states beside the bands,
+/// the total first.
+pub fn bands_panel(slot: p.Slot, title: String, bands: Bands, route: Route, zero: F64, range: (F64, F64), density: Array[(String, Dos)]) -> Result[String, String] {
+  let (low, high) = range
+  window(low, high)?
+  let n = bands.points.len()
+  if route.distances.len() != n || route.starts.is_empty() || route.marks.is_empty() {
+    return Err("the route belongs to other bands")
+  }
+  let right = slot.width - 10.0
+  let split = if density.is_empty() { right } else { right - 0.26 * (right - 36.0) }
+  let foot = slot.height - 26.0
+  let m = p.frame(36.0, 18.0, split, foot, route.distances[0], route.distances[n - 1], low, high)
+  let pal = slot.style.palette
+  let mut out = p.title(slot, title) + p.axes(slot, m, 0.0, j.compute_nice_ticks(low, high, 5, 4).step, "", "Energy (eV)")
+  for i in 0..<route.marks.len() {
+    let (at, name) = route.marks[i]
+    let x = m.sx(at)
+    if x > m.left + 0.5 && x < split - 0.5 { out = out + p.line(x, m.top, x, foot, pal.muted, 0.45, "") }
+    out = out + point_name(x, foot + 9.6, slot.style.tick_font_pt, name, pal.text)
+  }
+  out = out + level(m, pal.muted)
+  for s in 0..<bands.energies.len() {
+    let (color, dash) = if s == 0 { (pal.residual, "") } else { (pal.series_color(0), "2.5 1.5") }
+    for r in 0..<route.starts.len() {
+      let to = if r + 1 < route.starts.len() { route.starts[r + 1] } else { n }
+      for b in 0..<bands.energies[s][0].len() {
+        out = out + clipped(m, (route.starts[r]..<to).map(fn(i: Int) { (route.distances[i], bands.energies[s][i][b] - zero) }).collect(), low, high, color, dash)?
+      }
+    }
+  }
+  if !density.is_empty() {
+    let (d, curves) = side(slot, split + 5.0, right, m.top, foot, density, zero, low, high)?
+    out = out + p.path("M" + j.coord(d.left, d.top) + "h" + p.num(d.width) + "v" + p.num(d.height) + "h-" + p.num(d.width) + "Z", pal.frame, slot.style.frame_stroke_pt, "") + curves
+    out = out + p.text(d.left + 0.5 * d.width, foot + 9.6, slot.style.tick_font_pt, "middle", "DOS", pal.text, false)
+    out = out + names(slot, d, density)
+  }
+  Ok(out)
+}
+
+// Parts of a curve inside a range, cut where it crosses the limits.
+fn clipped(m: j.AxisMap, points: Array[(F64, F64)], low: F64, high: F64, color: String, dash: String) -> Result[String, String] {
+  let mut out = ""
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  for i in 0..<points.len() {
+    let (b, v) = points[i]
+    let inside = v >= low && v <= high
+    if i > 0 {
+      let (a, u) = points[i - 1]
+      let before = u >= low && u <= high
+      if inside != before {
+        let edge = if (if inside { u } else { v }) > high { high } else { low }
+        x = x.push(a + (b - a) * (edge - u) / (v - u))
+        y = y.push(edge)
+      } else if (u < low && v > high) || (u > high && v < low) {
+        // A steep band crosses the whole range between two points.
+        let at = fn(edge: F64) { a + (b - a) * (edge - u) / (v - u) }
+        let (first, last) = if u < v { (low, high) } else { (high, low) }
+        out = out + p.trace(m, [at(first), at(last)], [first, last], color, 0.9, dash)?
+      }
+    }
+    if inside {
+      x = x.push(b)
+      y = y.push(v)
+    } else {
+      if x.len() > 1 { out = out + p.trace(m, x, y, color, 0.9, dash)? }
+      x = []
+      y = []
+    }
+  }
+  if x.len() > 1 { out = out + p.trace(m, x, y, color, 0.9, dash)? }
+  Ok(out)
+}
+
+fn names(slot: p.Slot, m: j.AxisMap, curves: Array[(String, Dos)]) -> String {
+  let pal = slot.style.palette
+  let size = slot.style.legend_font_pt
+  let mut out = ""
+  let mut row = 0
+  for c in 0..<curves.len() {
+    if curves[c].0.is_empty() { continue }
+    let y = m.top + 3.0 + (row.to_f64() + 0.8) * (size + 1.6)
+    out = out + p.text(m.left + m.width - 3.0, y, size, "end", curves[c].0, if c == 0 { pal.text } else { pal.series_color(c - 1) }, false)
+    row += 1
+  }
+  out
+}
+
+/// Densities of states against the energy in eV from `zero`, the total first
+/// and then parts such as those of orbitals. Spin down points downwards.
+pub fn dos_panel(slot: p.Slot, title: String, curves: Array[(String, Dos)], zero: F64, range: (F64, F64)) -> Result[String, String] {
+  let (low, high) = range
+  window(low, high)?
+  let pal = slot.style.palette
+  let mut all = [0.0]
+  for (_, d) in curves {
+    for s in 0..<d.states.len() { all = all.concat(cut(d, s, zero, low, high).1.scale(if s == 0 { 1.0 } else { -1.0 })) }
+  }
+  let (m, mut out) = p.field(slot, title, "Energy (eV)", "States (1/eV)", [low, high], all, false, false)?
+  let mut keys: Array[p.Curve] = []
+  for c in 0..<curves.len() {
+    let color = if c == 0 { pal.text } else { pal.series_color(c - 1) }
+    let d = curves[c].1
+    for s in 0..<d.states.len() {
+      let (e, g) = cut(d, s, zero, low, high)
+      if e.len() < 2 {
+        return Err("too few energies in this range")
+      }
+      out = out + p.trace(m, e, g.scale(if s == 0 { 1.0 } else { -1.0 }), color, 1.0, "")?
+    }
+    if !curves[c].0.is_empty() { keys = keys.push(p.Curve { name: curves[c].0, x: [], y: [], color: color, dash: "" }) }
+  }
+  if low < 0.0 && high > 0.0 { out = out + p.line(m.sx(0.0), m.top, m.sx(0.0), m.top + m.height, pal.muted, 0.45, "3 3") }
+  Ok(out + p.legend(slot, m, keys, false))
+}

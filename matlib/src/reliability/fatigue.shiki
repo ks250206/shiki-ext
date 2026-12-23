@@ -1,0 +1,315 @@
+import std.numeric
+import std.stats
+import regression
+
+/// Lives of a stress or strain amplitude: amplitude = coefficient × N^exponent,
+/// with the number of cycles N. The coefficient belongs to one cycle; that
+/// for reversals 2N is larger by 2^−exponent.
+pub struct PowerLaw { pub coefficient: F64, pub exponent: F64 }
+impl PowerLaw {
+  pub fn new(coefficient: F64, exponent: F64) -> Result[Self, String] {
+    if !(coefficient > 0.0 && coefficient.is_finite() && exponent < 0.0 && exponent.is_finite()) {
+      return Err("expected a positive coefficient and a negative exponent")
+    }
+    Ok(PowerLaw { coefficient: coefficient, exponent: exponent })
+  }
+  pub fn amplitude(self: Self, cycles: F64) -> F64 { self.coefficient * cycles.pow(self.exponent) }
+  pub fn cycles(self: Self, amplitude: F64) -> F64 { if amplitude <= 0.0 { F64.INFINITY } else { (amplitude / self.coefficient).pow(1.0 / self.exponent) } }
+}
+
+/// Basquin's law with a log-normal scatter of the lives.
+pub struct Basquin {
+  pub law: PowerLaw,
+  /// Standard deviation of log₁₀ N at an amplitude.
+  pub scatter: F64,
+  /// Standard error of the exponent.
+  pub exponent_error: F64,
+}
+impl Basquin {
+  /// The life that a fraction of the specimens does not reach.
+  pub fn cycles(self: Self, amplitude: F64, fraction: F64) -> Result[F64, String] {
+    if !(fraction > 0.0 && fraction < 1.0) {
+      return Err("expected a fraction between 0 and 1")
+    }
+    Ok(self.law.cycles(amplitude) * 10.0.pow(self.scatter * stats.standard_normal().ppf(fraction)?))
+  }
+}
+
+/// Fit lives over amplitudes by maximum likelihood. `failed` is false for
+/// run-outs, which count as lives longer than theirs. Keep to amplitudes
+/// clearly above an endurance limit.
+pub fn basquin(amplitudes: Array[F64], cycles: Array[F64], failed: Array[Bool]) -> Result[Basquin, String] {
+  let n = amplitudes.len()
+  if cycles.len() != n || failed.len() != n || amplitudes.concat(cycles).iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+    return Err("expected positive amplitudes and lives, and whether each specimen failed")
+  }
+  let known = (0..<n).filter(fn(i: Int) { failed[i] }).collect()
+  if known.len() < 3 {
+    return Err("expected at least three failures")
+  }
+  let x = amplitudes.iter().map(fn(v: F64) { v.log10() }).collect()
+  let y = cycles.iter().map(fn(v: F64) { v.log10() }).collect()
+  let start = regression.linear(known.iter().map(fn(i: Int) { [1.0, x[i]] }).collect(), known.iter().map(fn(i: Int) { y[i] }).collect())?
+  let mut a = start.values[0]
+  let mut b = start.values[1]
+  let mut s = start.scatter
+  let mut error = start.errors[1]
+  if known.len() < n {
+    if !(s > 0.0) {
+      return Err("the failures have no scatter to weigh the run-outs with")
+    }
+    // Each round puts the expected life of the survivors in place of the end
+    // of their test.
+    let mut done = false
+    for _ in 0..<10000 {
+      let mut full = y
+      let mut extra = 0.0
+      for i in 0..<n {
+        if failed[i] { continue }
+        let m = a + b * x[i]
+        let z = (y[i] - m) / s
+        // Density over survival, from its series where both underflow.
+        let h = if z > 30.0 { z + 1.0 / z } else { (-0.5 * z * z).exp() / (2.0 * F64.PI).sqrt() / stats.normal_cdf(-z)? }
+        full[i] = m + s * h
+        extra += s * s * (1.0 - h * (h - z)).max(0.0)
+      }
+      let f = regression.linear(x.iter().map(fn(v: F64) { [1.0, v] }).collect(), full)?
+      let next = ((f.scatter * f.scatter * (n - 2).to_f64() + extra) / n.to_f64()).sqrt()
+      let moved = (f.values[0] - a).abs() + (f.values[1] - b).abs() + (next - s).abs()
+      a = f.values[0]
+      b = f.values[1]
+      s = next
+      if moved < 1.0e-9 * (1.0 + a.abs()) {
+        done = true
+        break
+      }
+    }
+    if !done {
+      return Err("the fit with run-outs did not converge")
+    }
+    // The information about the slope, with less weight for survivors.
+    let (mut w, mut wx, mut wxx) = (0.0, 0.0, 0.0)
+    for i in 0..<n {
+      let z = (y[i] - a - b * x[i]) / s
+      let k = if failed[i] { 1.0 } else {
+        let h = if z > 30.0 { z + 1.0 / z } else { (-0.5 * z * z).exp() / (2.0 * F64.PI).sqrt() / stats.normal_cdf(-z)? }
+        h * (h - z)
+      }
+      w += k
+      wx += k * x[i]
+      wxx += k * x[i] * x[i]
+    }
+    error = s / (wxx - wx * wx / w).sqrt()
+  }
+  if !(b < 0.0) {
+    return Err("the lives do not fall with the amplitude")
+  }
+  Ok(Basquin { law: PowerLaw.new(10.0.pow(-a / b), 1.0 / b)?, scatter: s, exponent_error: error / (b * b) })
+}
+
+/// The strain life: elastic (Basquin) and plastic (Coffin–Manson) amplitudes.
+pub struct StrainLife { pub elastic: PowerLaw, pub plastic: PowerLaw }
+impl StrainLife {
+  /// Fit to the elastic and plastic parts of strain amplitudes at measured
+  /// lives.
+  pub fn fit(cycles: Array[F64], elastic: Array[F64], plastic: Array[F64]) -> Result[Self, String] {
+    if cycles.concat(elastic).concat(plastic).iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+      return Err("expected positive lives and strains")
+    }
+    let logs = fn(v: Array[F64]) { v.iter().map(fn(u: F64) { u.ln() }).collect() }
+    let law = fn(v: Array[F64]) -> Result[PowerLaw, String] {
+      let f = regression.line(logs(cycles), logs(v))?
+      PowerLaw.new(f.intercept.exp(), f.slope)
+    }
+    Ok(StrainLife { elastic: law(elastic)?, plastic: law(plastic)? })
+  }
+  pub fn amplitude(self: Self, cycles: F64) -> F64 { self.elastic.amplitude(cycles) + self.plastic.amplitude(cycles) }
+  /// The life at which both parts are equal.
+  pub fn transition(self: Self) -> F64 { (self.plastic.coefficient / self.elastic.coefficient).pow(1.0 / (self.elastic.exponent - self.plastic.exponent)) }
+  pub fn cycles(self: Self, amplitude: F64) -> Result[F64, String] {
+    if !(amplitude > 0.0 && amplitude.is_finite()) {
+      return Err("expected a positive amplitude")
+    }
+    // Each part alone gives a life that is too short.
+    let mut low = self.elastic.cycles(amplitude).max(self.plastic.cycles(amplitude)).ln()
+    let mut high = self.elastic.cycles(0.5 * amplitude).max(self.plastic.cycles(0.5 * amplitude)).ln()
+    if !(low.is_finite() && high.is_finite()) {
+      return Err("the life is out of range")
+    }
+    while high - low > 1.0e-13 * (1.0 + high.abs()) {
+      let m = 0.5 * (low + high)
+      if m <= low || m >= high { break }
+      if self.amplitude(m.exp()) > amplitude { low = m } else { high = m }
+    }
+    Ok((0.5 * (low + high)).exp())
+  }
+}
+
+/// Ways to count a mean stress. The strengths are in the unit of the stress.
+pub enum MeanStress {
+  /// Linear in the mean, with the tensile strength.
+  Goodman(F64),
+  /// Quadratic in the mean, with the tensile strength.
+  Gerber(F64),
+  /// Linear, with the fatigue strength coefficient or true fracture strength.
+  Morrow(F64),
+  /// Smith, Watson and Topper: √(σ_max σ_a).
+  Swt,
+  /// Walker: σ_max^(1−γ) σ_a^γ. With γ = 1/2 it is the same as Swt.
+  Walker(F64),
+}
+
+/// The amplitude around zero with the same life as an amplitude around a mean.
+pub fn reversed(amplitude: F64, mean: F64, rule: MeanStress) -> Result[F64, String] {
+  if !(amplitude >= 0.0 && amplitude.is_finite() && mean.is_finite()) {
+    return Err("expected a finite stress and an amplitude of at least zero")
+  }
+  let linear = fn(strength: F64) -> Result[F64, String] { if strength > 0.0 && mean < strength { Ok(amplitude / (1.0 - mean / strength)) } else { Err("the mean stress reaches the strength") } }
+  let top = amplitude + mean
+  match rule {
+    Goodman(s) => linear(s),
+    Morrow(s) => linear(s),
+    // Compression helps in the linear rules. Gerber's is not meant for it.
+    Gerber(s) => if mean < 0.0 { Err("Gerber's rule is for tensile mean stresses") } else if s > 0.0 && mean < s { Ok(amplitude / (1.0 - (mean / s) * (mean / s))) } else { Err("the mean stress reaches the strength") },
+    // Without tension there is no growth.
+    Swt => Ok(if top <= 0.0 { 0.0 } else { (top * amplitude).sqrt() }),
+    Walker(g) => if g > 0.0 && g <= 1.0 { Ok(if top <= 0.0 { 0.0 } else { top.pow(1.0 - g) * amplitude.pow(g) }) } else { Err("expected an exponent between 0 and 1") },
+  }
+}
+
+/// A cycle of a load history. `count` is 1, or 0.5 for a half cycle.
+pub struct Cycle { pub range: F64, pub mean: F64, pub count: F64 }
+
+/// Count the cycles of a history by the rainflow method of ASTM E1049.
+pub fn rainflow(history: Array[F64]) -> Result[Array[Cycle], String] {
+  if history.len() < 2 || history.iter().any(fn(v: F64) { !v.is_finite() }) {
+    return Err("expected at least two finite loads")
+  }
+  // The turning points.
+  let mut turns = [history[0]]
+  for v in history.iter().skip(1) {
+    let n = turns.len()
+    if v == turns[n - 1] { continue }
+    if n > 1 && (v > turns[n - 1]) == (turns[n - 1] > turns[n - 2]) { turns[n - 1] = v } else { turns = turns.push(v) }
+  }
+  let mut cycles: Array[Cycle] = []
+  let mut open: Array[F64] = []
+  let cycle = fn(a: F64, b: F64, count: F64) { Cycle { range: (a - b).abs(), mean: 0.5 * (a + b), count: count } }
+  for v in turns {
+    open = open.push(v)
+    while open.len() >= 3 {
+      let n = open.len()
+      if (open[n - 1] - open[n - 2]).abs() < (open[n - 2] - open[n - 3]).abs() { break }
+      if n == 3 {
+        // The range holds the start of the history.
+        cycles = cycles.push(cycle(open[0], open[1], 0.5))
+        open = [open[1], open[2]]
+      } else {
+        cycles = cycles.push(cycle(open[n - 3], open[n - 2], 1.0))
+        open = open.take(n - 3).push(v)
+      }
+    }
+  }
+  for i in 1..<open.len() { cycles = cycles.push(cycle(open[i - 1], open[i], 0.5)) }
+  Ok(cycles)
+}
+
+/// The damage of counted cycles by Miner's rule: 1 means failure. The order of
+/// the loads does not count.
+pub fn miner(cycles: Array[Cycle], life: PowerLaw, rule: MeanStress) -> Result[F64, String] {
+  let mut damage = 0.0
+  for c in cycles { damage += c.count / life.cycles(reversed(0.5 * c.range, c.mean, rule)?) }
+  Ok(damage)
+}
+
+/// Growth of a crack: da/dN = C ΔK^m between a threshold and the toughness.
+/// Any units serve that agree, such as m, MPa and MPa √m.
+pub struct Paris {
+  pub coefficient: F64, pub exponent: F64,
+  /// The range of the stress intensity below which a crack rests.
+  pub threshold: F64,
+  /// The largest stress intensity before fracture.
+  pub toughness: F64,
+}
+/// Load on a crack: the range of the stress, its ratio of lowest to highest
+/// value and the factor Y of ΔK = Y(a) Δσ √(π a).
+pub struct Loading { pub range: F64, pub ratio: F64, pub shape: fn(F64) -> F64 }
+
+impl Paris {
+  pub fn new(coefficient: F64, exponent: F64, threshold: F64, toughness: F64) -> Result[Self, String] {
+    if [coefficient, exponent, toughness].iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) || !(threshold >= 0.0 && threshold < toughness) {
+      return Err("expected a positive coefficient, exponent and toughness, and a threshold below the toughness")
+    }
+    Ok(Paris { coefficient: coefficient, exponent: exponent, threshold: threshold, toughness: toughness })
+  }
+  /// Fit to growth rates per cycle over ranges of the stress intensity. The
+  /// threshold and toughness are given.
+  pub fn fit(ranges: Array[F64], rates: Array[F64], threshold: F64, toughness: F64) -> Result[Self, String] {
+    if ranges.concat(rates).iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+      return Err("expected positive ranges and rates")
+    }
+    let f = regression.line(ranges.iter().map(fn(v: F64) { v.ln() }).collect(), rates.iter().map(fn(v: F64) { v.ln() }).collect())?
+    Paris.new(f.intercept.exp(), f.slope, threshold, toughness)
+  }
+  /// The range of the stress intensity at a crack length.
+  pub fn intensity(self: Self, load: Loading, length: F64) -> F64 { (load.shape)(length) * load.range * (F64.PI * length).sqrt() }
+  fn checked(self: Self, load: Loading, length: F64) -> Result[F64, String] {
+    if !(load.range > 0.0 && load.range.is_finite() && load.ratio >= 0.0 && load.ratio < 1.0 && length > 0.0 && length.is_finite()) {
+      return Err("expected a positive stress range and length, and a stress ratio of at least 0 and below 1")
+    }
+    let k = self.intensity(load, length)
+    if !(k > 0.0 && k.is_finite()) {
+      return Err("the shape factor is not positive")
+    }
+    Ok(k)
+  }
+  /// The length above `start` at which the highest load breaks the part, up
+  /// to a limit such as the width.
+  pub fn critical(self: Self, load: Loading, start: F64, limit: F64) -> Result[F64, String] {
+    let over = fn(a: F64) -> Result[Bool, String] { Ok(self.checked(load, a)? / (1.0 - load.ratio) >= self.toughness) }
+    if !(limit > start) || over(start)? {
+      return Err("expected a limit above the start, and a part that holds at the start")
+    }
+    let mut low = start
+    for i in 1..=200 {
+      let mut high = start * (limit / start).pow(i.to_f64() / 200.0)
+      if over(high)? {
+        for _ in 0..<60 {
+          let m = 0.5 * (low + high)
+          if over(m)? { high = m } else { low = m }
+        }
+        // The side that still holds.
+        return Ok(low)
+      }
+      low = high
+    }
+    Err("the part holds up to the limit")
+  }
+  /// The cycles for a crack to grow from one length to another. None if it
+  /// rests at the start because it is below the threshold.
+  pub fn cycles(self: Self, load: Loading, start: F64, end: F64) -> Result[Option[F64], String] {
+    let first = self.checked(load, start)?
+    if !(end > start) {
+      return Err("expected an end above the start")
+    }
+    if first <= self.threshold {
+      return Ok(None)
+    }
+    for i in 1..=200 {
+      let k = self.checked(load, if i == 200 { end } else { start * (end / start).pow(i.to_f64() / 200.0) })?
+      if k <= self.threshold {
+        return Ok(None)
+      }
+      if k / (1.0 - load.ratio) > self.toughness {
+        return Err("the part breaks before the crack reaches the end")
+      }
+    }
+    // Over ln a, relative to the rate at the start.
+    let f = fn(x: F64) {
+      let a = x.exp()
+      a / start * (self.intensity(load, a) / first).pow(-self.exponent)
+    }
+    let total = numeric.quad(f, start.ln(), end.ln(), 1.0e-10)?
+    Ok(Some(total * start / (self.coefficient * first.pow(self.exponent))))
+  }
+}

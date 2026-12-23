@@ -1,0 +1,217 @@
+import spectroscopy.{Lattice}
+import std.geometry.{Mat3, Quaternion, Vec3}
+import std.math
+import texture
+import texture.{Laue, Symmetry}
+
+/// Density of directions on the sphere in multiples of a random distribution.
+/// A direction and its opposite count the same.
+pub struct Density {
+  // Bins with directions: the mean direction and the weight, which add to 1.
+  x: Array[F64],
+  y: Array[F64],
+  z: Array[F64],
+  weight: Array[F64],
+  // The kernel is (p + 1) ((1 + cos θ)/2)^p.
+  power: Int,
+}
+
+const CELLS: Int = 96
+
+// Equal-area projection of the upper hemisphere on the unit disc.
+fn disc(v: Vec3) -> (F64, F64) {
+  let f = 1.0 / (1.0 + v.z.abs()).sqrt()
+  let s = if v.z < 0.0 { -f } else { f }
+  (s * v.x, s * v.y)
+}
+/// The direction of the upper hemisphere at a point of the equal-area disc
+/// with radius 1.
+pub fn from_disc(x: F64, y: F64) -> Option[Vec3] {
+  let r = x * x + y * y
+  if r > 1.0 {
+    return None
+  }
+  let f = (2.0 - r).sqrt()
+  Some(Vec3 { x: x * f, y: y * f, z: 1.0 - r })
+}
+
+/// Smooth directions of any length with a kernel that falls to one half at
+/// `halfwidth` degrees.
+pub fn density(directions: Array[Vec3], halfwidth: F64) -> Result[Density, String] { gather(directions, Array.filled(directions.len(), 1.0), halfwidth) }
+
+fn gather(directions: Array[Vec3], weights: Array[F64], halfwidth: F64) -> Result[Density, String] {
+  if directions.is_empty() || !(halfwidth >= 2.0 && halfwidth <= 60.0) {
+    return Err("expected directions and a half width from 2° to 60°")
+  }
+  let n = CELLS * CELLS
+  let mut sx = Array.filled(n, 0.0)
+  let mut sy = Array.filled(n, 0.0)
+  let mut sz = Array.filled(n, 0.0)
+  let mut count = Array.filled(n, 0.0)
+  let half = 0.5 * CELLS.to_f64()
+  for m in 0..<directions.len() {
+    let v = directions[m].normalize()?
+    let w = weights[m]
+    let u = if v.z < 0.0 { v.scale(-1.0) } else { v }
+    let (a, b) = disc(u)
+    let i = ((a + 1.0) * half).floor().to_int().ok_or("invalid direction")?.min(CELLS - 1).max(0)
+    let j = ((b + 1.0) * half).floor().to_int().ok_or("invalid direction")?.min(CELLS - 1).max(0)
+    let k = j * CELLS + i
+    sx = sx.set(k, sx[k] + w * u.x)
+    sy = sy.set(k, sy[k] + w * u.y)
+    sz = sz.set(k, sz[k] + w * u.z)
+    count = count.set(k, count[k] + w)
+  }
+  let total = weights.iter().sum()
+  let used = (0..<n).filter(fn(k: Int) { count[k] > 0.0 }).collect()
+  let norm = used.iter().map(fn(k: Int) { (sx[k] * sx[k] + sy[k] * sy[k] + sz[k] * sz[k]).sqrt() }).collect()
+  let unit = fn(s: Array[F64]) { (0..<used.len()).map(fn(i: Int) { s[used[i]] / norm[i] }).collect() }
+  let power = (0.5.ln() / (2.0 * math.deg_to_rad(0.5 * halfwidth).cos().ln())).round().to_int().unwrap_or(1).max(1)
+  Ok(Density { x: unit(sx), y: unit(sy), z: unit(sz), weight: used.iter().map(fn(k: Int) { count[k] / total }).collect(), power: power })
+}
+
+fn raised(base: Array[F64], power: Int) -> Array[F64] {
+  let mut out: Option[Array[F64]] = None
+  let mut b = base
+  let mut p = power
+  loop {
+    if p % 2 == 1 { out = Some(match out { Some(o) => o.mul(b), None => b }) }
+    p = p / 2
+    if p == 0 {
+      return out.unwrap_or(b)
+    }
+    b = b.mul(b)
+  }
+}
+
+impl Density {
+  /// The density in a direction, 1 for a random distribution.
+  pub fn at(self: Self, direction: Vec3) -> Result[F64, String] {
+    let u = direction.normalize()?
+    let half = (self.x * (0.5 * u.x)).add_scaled(0.5 * u.y, self.y).add_scaled(0.5 * u.z, self.z)
+    Ok(0.5 * (self.power + 1).to_f64() * raised(half + 0.5, self.power).add(raised(half * -1.0 + 0.5, self.power)).mul(self.weight).iter().sum())
+  }
+}
+
+/// Unit normal of the plane (hkl) in the axes of the crystal.
+pub fn normal(l: Lattice, h: Int, k: Int, m: Int) -> Result[Vec3, String] {
+  if h == 0 && k == 0 && m == 0 {
+    return Err("(000) is no plane")
+  }
+  let b = l.basis().transpose()
+  b.b.cross(b.c).scale(h.to_f64()).add(b.c.cross(b.a).scale(k.to_f64())).add(b.a.cross(b.b).scale(m.to_f64())).normalize()
+}
+
+/// Unit vector along the direction [uvw] in the axes of the crystal.
+pub fn direction(l: Lattice, u: Int, v: Int, w: Int) -> Result[Vec3, String] { l.basis().mul_vec3(Vec3 { x: u.to_f64(), y: v.to_f64(), z: w.to_f64() }).normalize() }
+
+/// Pole figure: the density over the directions of the sample of a crystal
+/// direction, such as `normal`, and those equivalent to it.
+pub fn figure(orientations: Array[Quaternion], symmetry: Symmetry, pole: Vec3, halfwidth: F64) -> Result[Density, String] {
+  // One of each pair of opposite directions.
+  let mut poles: Array[Vec3] = []
+  for d in symmetry.directions(pole.normalize()?) { if !poles.iter().any(fn(o: Vec3) { o.add(d).norm() < 1.0e-9 }) { poles = poles.push(d) } }
+  let mut all: Array[Vec3] = []
+  for q in orientations {
+    for d in poles { all = all.push(texture.turned(q, d)) }
+  }
+  density(all, halfwidth)
+}
+
+/// Inverse pole figure: the density over the directions of the crystal of a
+/// direction of the sample.
+pub struct Inverse {
+  pub symmetry: Symmetry,
+  density: Density,
+}
+
+pub fn inverse(orientations: Array[Quaternion], symmetry: Symmetry, sample: Vec3, halfwidth: F64) -> Result[Inverse, String] {
+  let s = sample.normalize()?
+  let once = density(orientations.iter().map(fn(q: Quaternion) { texture.turned(q.conjugate(), s) }).collect(), halfwidth)?
+  // Spread the bins over the equivalent directions.
+  let mut all: Array[Vec3] = []
+  let mut weights: Array[F64] = []
+  for r in symmetry.rotations {
+    for i in 0..<once.x.len() { all = all.push(texture.turned(r, Vec3 { x: once.x[i], y: once.y[i], z: once.z[i] })) }
+    weights = weights.concat(once.weight)
+  }
+  Ok(Inverse { symmetry: symmetry, density: gather(all, weights, halfwidth)? })
+}
+
+impl Inverse {
+  /// The density in a direction of the crystal.
+  pub fn at(self: Self, direction: Vec3) -> Result[F64, String] { self.density.at(direction) }
+}
+
+/// The part of the sphere that holds each direction once, as the corners of a
+/// triangle: red, green and blue in a color map of orientations. Where the
+/// class has no mirror plane at an edge of the sector, equivalent directions
+/// lie on two edges or on two parts of one. They have one color, that of the
+/// green side, and the color jumps there: between green and blue in 4/m, 6/m
+/// and -3, and across the equator in -3m and -3.
+pub struct Sector {
+  pub red: Vec3,
+  pub green: Vec3,
+  pub blue: Vec3,
+  pub names: (String, String, String),
+  pub laue: Laue,
+  fold: (F64, F64, Bool),
+  // Rows give the parts of the three corners.
+  parts: Mat3,
+}
+
+/// For Laue classes whose sector is a triangle; not -1, 2/m and m-3.
+pub fn sector(laue: Laue) -> Result[Sector, String] {
+  let top = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+  let ring = fn(degrees: F64) { Vec3 { x: math.deg_to_rad(degrees).cos(), y: math.deg_to_rad(degrees).sin(), z: 0.0 } }
+  // Corners, and how other directions fold into the sector: its first
+  // azimuth, the period and whether the second half mirrors the first.
+  let (green, blue, names, fold) = match laue {
+    Laue.CubicHigh => (Vec3 { x: 0.0, y: 0.5.sqrt(), z: 0.5.sqrt() }, Vec3 { x: 1.0, y: 1.0, z: 1.0 }.scale(1.0 / 3.0.sqrt()), ("001", "101", "111"), (0.0, 0.0, true)),
+    Laue.HexagonalHigh => (ring(0.0), ring(30.0), ("0001", "2-1-10", "10-10"), (0.0, 60.0, true)),
+    Laue.HexagonalLow => (ring(0.0), ring(60.0), ("0001", "2-1-10", "11-20"), (0.0, 60.0, false)),
+    Laue.TrigonalHigh => (ring(-30.0), ring(30.0), ("0001", "1-100", "10-10"), (-30.0, 120.0, true)),
+    Laue.TrigonalLow => (ring(0.0), ring(120.0), ("0001", "2-1-10", "-12-10"), (0.0, 120.0, false)),
+    Laue.TetragonalHigh => (ring(0.0), ring(45.0), ("001", "100", "110"), (0.0, 90.0, true)),
+    Laue.TetragonalLow => (ring(0.0), ring(90.0), ("001", "100", "010"), (0.0, 90.0, false)),
+    Laue.Orthorhombic => (ring(0.0), ring(90.0), ("001", "100", "010"), (0.0, 180.0, true)),
+    _ => return Err("this Laue class has no triangular sector"),
+  }
+  Ok(Sector { red: top, green: green, blue: blue, names: names, laue: laue, fold: fold, parts: Mat3 { a: top, b: green, c: blue }.transpose().inv()? })
+}
+
+impl Sector {
+  /// The equivalent direction in the sector.
+  pub fn inside(self: Self, v: Vec3) -> Result[Vec3, String] {
+    let u = v.normalize()?
+    if self.laue == Laue.CubicHigh {
+      let (x, y, z) = (u.x.abs(), u.y.abs(), u.z.abs())
+      let (low, high) = (x.min(y).min(z), x.max(y).max(z))
+      return Ok(Vec3 { x: low, y: x.max(y).min(x.min(y).max(z)), z: high })
+    }
+    // Trigonal classes have the inversion but no mirror across z.
+    let odd = self.laue == Laue.TrigonalHigh || self.laue == Laue.TrigonalLow
+    let up = if u.z >= 0.0 { u } else if odd { u.scale(-1.0) } else { Vec3 { z: -u.z, ..u } }
+    let (start, period, mirror) = self.fold
+    let folded = fn(x: F64, y: F64) {
+      let turn = (math.rad_to_deg(y.atan2(x)) - start) / period
+      let part = turn - turn.floor()
+      // Rounding must not take the first edge to the last.
+      if mirror { period * part.min(1.0 - part) } else if part > 1.0 - 1.0e-9 { 0.0 } else { period * part }
+    }
+    // In the equator the inversion leaves a choice.
+    let least = if odd && up.z < 1.0e-9 { folded(up.x, up.y).min(folded(-up.x, -up.y)) } else { folded(up.x, up.y) }
+    let azimuth = math.deg_to_rad(start + least)
+    let r = up.x.hypot(up.y)
+    Ok(Vec3 { x: r * azimuth.cos(), y: r * azimuth.sin(), z: up.z })
+  }
+
+  /// Red, green and blue from 0 to 1 for a direction of the crystal. Each
+  /// corner has its pure color and the middle is bright.
+  pub fn color(self: Self, v: Vec3) -> Result[(F64, F64, F64), String] {
+    let p = self.parts.mul_vec3(self.inside(v)?)
+    let (r, g, b) = (p.x.max(0.0), p.y.max(0.0), p.z.max(0.0))
+    let most = r.max(g).max(b)
+    Ok(((r / most).sqrt(), (g / most).sqrt(), (b / most).sqrt()))
+  }
+}

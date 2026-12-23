@@ -8,13 +8,15 @@
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
-| [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図など | 分野別の図に plot |
-| [atomistic](https://ks250206.github.io/shiki-ext/guide/atomistic/) | 原子の並びの編集、表面・界面・固溶体の構築、extxyz・POSCAR、Quantum ESPRESSO の入出力、近接リスト、Lennard-Jones、構造とセルの緩和、状態方程式、弾性定数、フォノン、NEB による障壁、分子動力学（NVE・NVT・NPT）、軌跡の解析 | matlib |
+| [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、顕微鏡、弾性、引張試験、多層膜、相図、[拡散と析出](https://ks250206.github.io/shiki-ext/guide/kinetics/)、[強度と寿命](https://ks250206.github.io/shiki-ext/guide/reliability/)、[EBSD](https://ks250206.github.io/shiki-ext/guide/texture/)、[高圧](https://ks250206.github.io/shiki-ext/guide/pressure/)、OPTIMADE の検索など | 分野別の図に plot |
+| [atomistic](https://ks250206.github.io/shiki-ext/guide/atomistic/) | 原子の並びの編集、表面・界面・固溶体の構築、extxyz・POSCAR、Quantum ESPRESSO の入出力、近接リスト、Lennard-Jones、構造とセルの緩和、状態方程式、弾性定数、フォノン、NEB による障壁、分子動力学（NVE・NVT・NPT）、軌跡の解析、バンドと状態密度、クラスター展開とモンテカルロ、SQS、結果の作図 | matlib、plot |
+| [calphad](https://ks250206.github.io/shiki-ext/guide/calphad/) | TDB の読み込み、多成分の平衡、2 元と 3 元の状態図、Scheil 凝固 | 図に plot |
+| [phasefield](https://ks250206.github.io/shiki-ext/guide/phasefield/) | スピノーダル分解、粒成長、樹枝状凝固の 2 次元計算 | 図に plot |
 | [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線、残差図、画像とカラーバー、Nature・ACS の実寸 SVG、対話表示 | 式標準のみ |
 
 [science](https://ks250206.github.io/shiki-ext/guide/science/) は**非推奨**です。関数は式の標準ライブラリに移りました。既存のコードは [移行表](DESIGN.md#science-からの移行) に従って `std` を直接 import してください。
 
-[参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 3 パッケージは MoonBit なしで動きます。
+[参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 5 パッケージは MoonBit なしで動きます。
 
 ## 試す
 
@@ -50,6 +52,12 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 
 <img src="docs/public/characterization_suite.svg" alt="EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン" width="930" />
 
+<img src="docs/public/atomistic_suite.svg" alt="Ar(111) 上の Kr、フォノン、状態方程式、空孔の移動の障壁、動径分布関数、分子動力学" width="930" />
+
+<img src="docs/public/alloy_suite.svg" alt="架空の合金の状態図、Scheil 凝固、クラスター展開、スピノーダル分解、TTT 線図、析出" width="930" />
+
+<img src="docs/public/properties_suite.svg" alt="結晶方位マップ、逆極点図、ワイブルプロット、S–N 曲線、金の等温線、モデルのバンド" width="930" />
+
 [熱振動楕円体の作例](https://ks250206.github.io/shiki-ext/guide/materials/#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
 
 <img src="docs/public/ellipsoid.svg" alt="ペロブスカイト型 SrTiO₃ の TiO₆ 八面体。酸素の楕円体は対称操作で回転する" width="540" />
@@ -61,6 +69,8 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 ```sh
 shiki add matlib --path ../shiki-ext/matlib
 shiki add atomistic --path ../shiki-ext/atomistic
+shiki add calphad --path ../shiki-ext/calphad
+shiki add phasefield --path ../shiki-ext/phasefield
 shiki add plot --path ../shiki-ext/plot
 ```
 
@@ -84,7 +94,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 開発と検証
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
-- API 一覧　[matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [atomistic](https://ks250206.github.io/shiki-ext/reference/atomistic/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
+- API 一覧　[matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [atomistic](https://ks250206.github.io/shiki-ext/reference/atomistic/) · [calphad](https://ks250206.github.io/shiki-ext/reference/calphad/) · [phasefield](https://ks250206.github.io/shiki-ext/reference/phasefield/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
 - 式 CLI 0.9.0 の組み込み Stage 2 と Stage 0 で、全パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
 
 ```sh

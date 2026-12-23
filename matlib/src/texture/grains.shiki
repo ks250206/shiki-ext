@@ -1,0 +1,216 @@
+import std.geometry.{Quaternion}
+import std.math
+import texture
+import texture.{Laue, Symmetry}
+import texture.scan.{Phase, Scan}
+
+pub struct Grain {
+  pub phase: Int,
+  pub points: Int,
+  // In µm².
+  pub area: F64,
+  pub mean: Quaternion,
+  // Mean angle between the points and the mean orientation in degrees.
+  pub spread: F64,
+  // Touches the edge of the map, so that a part may be missing.
+  pub cut: Bool,
+}
+
+pub struct Grains {
+  // For each point, the index in `grains`, or -1.
+  pub labels: Array[Int],
+  pub grains: Array[Grain],
+}
+
+/// Where two neighboring points of the same phase differ.
+pub struct Boundary {
+  pub first: Int,
+  pub second: Int,
+  pub phase: Int,
+  // Smallest rotation from the first to the second crystal.
+  pub rotation: Quaternion,
+  pub degrees: F64,
+}
+
+pub enum BoundaryKind {
+  // Below 15°.
+  LowAngle,
+  HighAngle,
+  // Within Brandon's angle, 15°/√Σ, of a coincidence site lattice.
+  Coincidence(Int),
+}
+
+fn symmetries(s: Scan) -> Array[Symmetry] { s.phases.iter().map(fn(p: Phase) { p.laue.symmetry() }).collect() }
+
+/// Pairs of neighbors of the same phase that differ by at least `from`
+/// degrees.
+pub fn boundaries(s: Scan, from: F64) -> Result[Array[Boundary], String] {
+  if !(from >= 0.0 && from.is_finite()) {
+    return Err("expected an angle of at least 0")
+  }
+  let symmetry = symmetries(s)
+  let mut out: Array[Boundary] = []
+  for (i, j) in s.grid.pairs() {
+    let k = s.phase[i]
+    if k < 0 || s.phase[j] != k { continue }
+    let q = symmetry[k].between(s.orientations[i], s.orientations[j])
+    let angle = texture.degrees(q)
+    if angle >= from { out = out.push(Boundary { first: i, second: j, phase: k, rotation: q, degrees: angle }) }
+  }
+  Ok(out)
+}
+
+/// Kinds of boundaries of a cubic phase. `sigmas` are the lattices to look
+/// for, such as [3, 9, 27]; the closest one within its limit counts.
+pub fn kinds(found: Array[Boundary], laue: Laue, sigmas: Array[Int]) -> Result[Array[BoundaryKind], String] {
+  if !sigmas.is_empty() && laue != Laue.CubicHigh {
+    return Err("coincidence site lattices are known here for m-3m only")
+  }
+  let symmetry = laue.symmetry()
+  let one = Quaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }
+  let mut ideal: Array[(Int, F64, Array[Quaternion])] = []
+  for n in sigmas {
+    for q in texture.coincidences(n)? { ideal = ideal.push((n, symmetry.angle(one, q), forms(symmetry, q))) }
+  }
+  let mut out: Array[BoundaryKind] = []
+  for b in found {
+    let mut kind = if b.degrees < 15.0 { LowAngle } else { HighAngle }
+    let mut best = 1.0
+    for (n, degrees, all) in ideal {
+      let limit = 15.0 / n.to_f64().sqrt()
+      // The angles differ by no more than the rotations do.
+      if (b.degrees - degrees).abs() > limit { continue }
+      let q = b.rotation
+      let mut most = 0.0
+      for f in all { most = most.max((q.w * f.w + q.x * f.x + q.y * f.y + q.z * f.z).abs()) }
+      let part = math.rad_to_deg(2.0 * most.min(1.0).acos()) / limit
+      if part <= best {
+        best = part
+        kind = Coincidence(n)
+      }
+    }
+    out = out.push(kind)
+  }
+  Ok(out)
+}
+
+// All forms of a misorientation. The symmetry of both crystals acts, and
+// their order does not matter.
+fn forms(s: Symmetry, b: Quaternion) -> Array[Quaternion] {
+  let mut out: Array[Quaternion] = []
+  for start in [b, b.conjugate()] {
+    for r in s.rotations {
+      for t in s.rotations {
+        let q = r.mul(start).mul(t)
+        if !out.iter().any(fn(o: Quaternion) { (o.w * q.w + o.x * q.x + o.y * q.y + o.z * q.z).abs() > 1.0 - 1.0e-9 }) { out = out.push(q) }
+      }
+    }
+  }
+  out
+}
+
+/// Join neighbors that differ by less than `threshold` degrees to grains.
+/// Grains of fewer than `smallest` points are not counted.
+pub fn find(s: Scan, threshold: F64, smallest: Int) -> Result[Grains, String] {
+  if !(threshold > 0.0) || smallest < 1 {
+    return Err("expected a positive angle and at least one point")
+  }
+  let symmetry = symmetries(s)
+  let n = s.phase.len()
+  // Up to six neighbors of each point.
+  let mut ends = Array.filled(n + 1, 0)
+  let pairs = s.grid.pairs()
+  for (i, j) in pairs {
+    ends = ends.set(i, ends[i] + 1)
+    ends = ends.set(j, ends[j] + 1)
+  }
+  for i in 1..=n { ends = ends.set(i, ends[i] + ends[i - 1]) }
+  let mut near = Array.filled(2 * pairs.len(), 0)
+  for (i, j) in pairs {
+    ends = ends.set(i, ends[i] - 1)
+    near = near.set(ends[i], j)
+    ends = ends.set(j, ends[j] - 1)
+    near = near.set(ends[j], i)
+  }
+  let full = if s.grid.hexagonal { 6 } else { 4 }
+  let mut labels = Array.filled(n, -1)
+  // The orientation of each point next to that of the point it was reached
+  // from, so that a grain has no jumps by a symmetry.
+  let mut smooth = s.orientations
+  let mut grains: Array[Grain] = []
+  let mut queue: Array[Int] = []
+  for start in 0..<n {
+    if s.phase[start] < 0 || labels[start] != -1 { continue }
+    let phase = s.phase[start]
+    let label = grains.len()
+    let from = queue.len()
+    let mut next = from
+    queue = queue.push(start)
+    labels = labels.set(start, label)
+    let mut cut = false
+    while next < queue.len() {
+      let i = queue[next]
+      next += 1
+      if ends[i + 1] - ends[i] < full { cut = true }
+      for k in ends[i]..<ends[i + 1] {
+        let j = near[k]
+        if labels[j] != -1 || s.phase[j] != phase { continue }
+        let q = symmetry[phase].beside(smooth[i], s.orientations[j])
+        if texture.degrees(smooth[i].conjugate().mul(q)) < threshold {
+          smooth = smooth.set(j, q)
+          labels = labels.set(j, label)
+          queue = queue.push(j)
+        }
+      }
+    }
+    let points = queue.len() - from
+    if points < smallest {
+      // -2 marks points that are done, so that they do not start again.
+      for k in from..<queue.len() { labels = labels.set(queue[k], -2) }
+      continue
+    }
+    let (mut w, mut x, mut y, mut z) = (0.0, 0.0, 0.0, 0.0)
+    for k in from..<queue.len() {
+      let q = smooth[queue[k]]
+      w += q.w
+      x += q.x
+      y += q.y
+      z += q.z
+    }
+    let mean = Quaternion { w: w, x: x, y: y, z: z }.normalize()?
+    let mut spread = 0.0
+    for k in from..<queue.len() {
+      let turn = texture.degrees(mean.conjugate().mul(smooth[queue[k]]))
+      // No rotation of a crystal onto itself is below 60°, so that an
+      // equivalent is closer only beyond half of that.
+      spread += if turn < 29.9 { turn } else { symmetry[phase].angle(mean, smooth[queue[k]]) }
+    }
+    grains = grains.push(Grain { phase: phase, points: points, area: points.to_f64() * s.grid.area(), mean: mean, spread: spread / points.to_f64(), cut: cut })
+  }
+  Ok(Grains { labels: labels.iter().map(fn(k: Int) { k.max(-1) }).collect(), grains: grains })
+}
+
+impl Grains {
+  /// Diameters in µm of circles with the areas of the grains, leaving out
+  /// those that the edge of the map cuts if `whole` is true.
+  pub fn diameters(self: Self, whole: Bool) -> Array[F64] { self.grains.iter().filter(fn(g: Grain) { !(whole && g.cut) }).map(fn(g: Grain) { (4.0 * g.area / math.pi()).sqrt() }).collect() }
+}
+
+/// Kernel average misorientation in degrees: the mean angle of each point to
+/// its neighbors, without those at `below` or more. It shows bent lattices.
+/// None without such neighbors.
+pub fn local_bending(s: Scan, below: F64) -> Result[Array[Option[F64]], String] {
+  if !(below > 0.0) {
+    return Err("expected a positive angle")
+  }
+  let mut sums = Array.filled(s.phase.len(), 0.0)
+  let mut counts = Array.filled(s.phase.len(), 0)
+  for b in boundaries(s, 0.0)? {
+    if b.degrees >= below { continue }
+    for i in [b.first, b.second] {
+      sums = sums.set(i, sums[i] + b.degrees)
+      counts = counts.set(i, counts[i] + 1)
+    }
+  }
+  Ok((0..<sums.len()).map(fn(i: Int) { if counts[i] == 0 { None } else { Some(sums[i] / counts[i].to_f64()) } }).collect())
+}

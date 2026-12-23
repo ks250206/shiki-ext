@@ -1,0 +1,275 @@
+import std.numeric
+import std.optimize
+import std.stats
+import regression
+
+/// The Weibull distribution of a strength or a life:
+/// F(x) = 1 − exp(−((x − threshold) / scale)^shape) above the threshold.
+pub struct Weibull { pub shape: F64, pub scale: F64, pub threshold: F64 }
+
+pub struct WeibullFit {
+  pub law: Weibull,
+  /// Standard errors from the observed information.
+  pub shape_error: F64, pub scale_error: F64,
+  pub log_likelihood: F64,
+  // The data less the threshold.
+  values: Array[F64], failed: Array[Bool],
+}
+
+/// Points and line of a probability plot. `x` are the failures in order and
+/// `probability` their ranks, with specimens that did not fail counted in the
+/// ranks after them.
+pub struct RankFit { pub law: Weibull, pub x: Array[F64], pub probability: Array[F64], pub r_squared: F64 }
+
+pub struct ThresholdFit {
+  pub fit: WeibullFit,
+  /// The likelihood ratio against a threshold of zero, and the probability of
+  /// a ratio as large as this if the threshold is zero.
+  pub ratio: F64, pub p_value: F64,
+}
+
+impl Weibull {
+  pub fn new(shape: F64, scale: F64) -> Result[Self, String] {
+    if [shape, scale].iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+      return Err("expected a positive shape and scale")
+    }
+    Ok(Weibull { shape: shape, scale: scale, threshold: 0.0 })
+  }
+  /// The fraction that fails below x.
+  pub fn failed(self: Self, x: F64) -> F64 { if x <= self.threshold { 0.0 } else { -(-((x - self.threshold) / self.scale).pow(self.shape)).exp_m1() } }
+  /// The value below which a fraction fails.
+  pub fn quantile(self: Self, fraction: F64) -> Result[F64, String] {
+    if !(fraction > 0.0 && fraction < 1.0) {
+      return Err("expected a fraction between 0 and 1")
+    }
+    Ok(self.threshold + self.scale * (-(-fraction).ln_1p()).pow(1.0 / self.shape))
+  }
+  pub fn mean(self: Self) -> Result[F64, String] { Ok(self.threshold + self.scale * stats.ln_gamma(1.0 + 1.0 / self.shape)?.exp()) }
+  /// The distribution of specimens with `ratio` times the stressed volume (or
+  /// surface, where flaws lie on it). Larger specimens are weaker.
+  pub fn resized(self: Self, ratio: F64) -> Result[Self, String] {
+    if !(ratio > 0.0 && ratio.is_finite()) {
+      return Err("expected a positive ratio")
+    }
+    Ok(Weibull { scale: self.scale * ratio.pow(-1.0 / self.shape), ..self })
+  }
+}
+
+fn data(values: Array[F64], failed: Array[Bool]) -> Result[Int, String] {
+  if values.len() != failed.len() || values.len() > 100000 || values.iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+    return Err("expected positive values and whether each specimen failed")
+  }
+  let count = failed.iter().filter(fn(f: Bool) { f }).count()
+  let known = (0..<values.len()).filter(fn(i: Int) { failed[i] }).map(fn(i: Int) { values[i] }).collect()
+  if known.unique().len() < 2 {
+    return Err("expected failures at two or more different values")
+  }
+  Ok(count)
+}
+
+// The logarithms of the values, and sums over them.
+struct Logs { all: Array[F64], count: F64, sum: F64 }
+impl Logs {
+  fn of(values: Array[F64], failed: Array[Bool]) -> Self {
+    let all = values.iter().map(fn(v: F64) { v.ln() }).collect()
+    let known = (0..<all.len()).filter(fn(i: Int) { failed[i] }).map(fn(i: Int) { all[i] }).collect()
+    Logs { all: all, count: known.len().to_f64(), sum: known.iter().sum() }
+  }
+  // ln Σ xᵐ, and the mean and the variance of ln x with the weights xᵐ.
+  fn power(self: Self, m: F64) -> (F64, F64, F64) {
+    let top = self.all.iter().fold(self.all[0], fn(a: F64, b: F64) { a.max(b) })
+    let (mut s, mut s1, mut s2) = (0.0, 0.0, 0.0)
+    for l in self.all {
+      let d = l - top
+      let w = (m * d).exp()
+      s += w
+      s1 += w * d
+      s2 += w * d * d
+    }
+    (m * top + s.ln(), top + s1 / s, s2 / s - (s1 / s).pow(2.0))
+  }
+  // The log likelihood with the best scale for a shape.
+  fn profile(self: Self, m: F64) -> F64 { self.count * (m.ln() - self.power(m).0 + self.count.ln() - 1.0) + (m - 1.0) * self.sum }
+  fn at(self: Self, m: F64, log_scale: F64) -> F64 { self.count * (m.ln() - m * log_scale) + (m - 1.0) * self.sum - (self.power(m).0 - m * log_scale).exp() }
+  // The shape of the largest likelihood: 1/m = E_m[ln x] − mean of ln x.
+  fn shape(self: Self) -> Result[F64, String] {
+    let mean = self.sum / self.count
+    let g = fn(m: F64) { self.power(m).1 - mean - 1.0 / m }
+    let mut low = 1.0
+    while g(low) > 0.0 && low > 1.0e-6 { low *= 0.5 }
+    let mut high = 1.0
+    while g(high) < 0.0 && high < 1.0e6 { high *= 2.0 }
+    if high >= 1.0e6 || low <= 1.0e-6 {
+      return Err("the likelihood has no maximum")
+    }
+    // Newton's method, kept between the ends.
+    let mut m = (low * high).sqrt()
+    for _ in 0..<100 {
+      let v = g(m)
+      if v > 0.0 { high = m } else { low = m }
+      let trial = m - v / (self.power(m).2 + 1.0 / (m * m))
+      let next = if trial > low && trial < high { trial } else { 0.5 * (low + high) }
+      let moved = (next - m).abs()
+      m = next
+      if moved < 1.0e-13 * m { break }
+    }
+    Ok(m)
+  }
+}
+
+fn fitted(values: Array[F64], failed: Array[Bool], threshold: F64) -> Result[WeibullFit, String] {
+  let l = Logs.of(values, failed)
+  let m = l.shape()?
+  let (top, mean, variance) = l.power(m)
+  let log_scale = (top - l.count.ln()) / m
+  // Second derivatives in m and b = ln scale.
+  let d = mean - log_scale
+  let mm = l.count * (1.0 / (m * m) + variance + d * d)
+  let mb = -l.count * m * d
+  let bb = l.count * m * m
+  let det = mm * bb - mb * mb
+  let scale = log_scale.exp()
+  Ok(WeibullFit { law: Weibull { shape: m, scale: scale, threshold: threshold }, shape_error: (bb / det).sqrt(), scale_error: scale * (mm / det).sqrt(), log_likelihood: l.profile(m), values: values, failed: failed })
+}
+
+/// Fit two parameters by maximum likelihood. `failed` is false for specimens
+/// that were still intact at their value, such as run-outs. The shape of small
+/// samples comes out too high on average, by a factor of about 1 + 1.4 / failures.
+pub fn fit(values: Array[F64], failed: Array[Bool]) -> Result[WeibullFit, String] {
+  data(values, failed)?
+  fitted(values, failed, 0.0)
+}
+
+impl WeibullFit {
+  fn drop(self: Self, confidence: F64) -> Result[F64, String] {
+    if !(confidence > 0.0 && confidence < 1.0) {
+      return Err("expected a confidence between 0 and 1")
+    }
+    Ok(0.5 * stats.chi2(1.0)?.ppf(confidence)?)
+  }
+  /// The shapes that the data allow, from the likelihood ratio.
+  pub fn shape_interval(self: Self, confidence: F64) -> Result[(F64, F64), String] {
+    let least = self.log_likelihood - self.drop(confidence)?
+    let l = Logs.of(self.values, self.failed)
+    let e = edges(fn(x: F64) { l.profile(x.exp()) - least }, self.law.shape.ln(), self.shape_error / self.law.shape)?
+    Ok((e.0.exp(), e.1.exp()))
+  }
+  /// The values that the data allow for the quantile of a fraction, from the
+  /// likelihood ratio. The threshold counts as known.
+  pub fn quantile_interval(self: Self, fraction: F64, confidence: F64) -> Result[(F64, F64), String] {
+    let least = self.log_likelihood - self.drop(confidence)?
+    let best = (self.law.quantile(fraction)? - self.law.threshold).ln()
+    let l = Logs.of(self.values, self.failed)
+    let k = (-(-fraction).ln_1p()).ln()
+    let center = self.law.shape.ln()
+    // For a value of the quantile, the best shape with the scale it implies.
+    let profile = fn(x: F64) {
+      let mut m = center
+      let f = fn(v: F64) { l.at(v.exp(), x - k / v.exp()) }
+      let mut step = 0.2
+      let mut top = f(m)
+      while step > 1.0e-7 {
+        let (up, down) = (f(m + step), f(m - step))
+        if up > top {
+          m += step
+          top = up
+        } else if down > top {
+          m -= step
+          top = down
+        } else {
+          // Closer with the vertex of the parabola through the three.
+          let bend = up + down - 2.0 * top
+          let shift = if bend < 0.0 { -0.5 * step * (up - down) / bend } else { 0.0 }
+          let peak = f(m + shift)
+          if peak > top {
+            m += shift
+            top = peak
+          }
+          step *= 0.1
+        }
+      }
+      top
+    }
+    let e = edges(fn(x: F64) { profile(x) - least }, best, (self.scale_error / self.law.scale).max(0.01 / self.law.shape))?
+    Ok((self.law.threshold + e.0.exp(), self.law.threshold + e.1.exp()))
+  }
+}
+
+// Where a function with a positive peak crosses zero on both sides of it.
+fn edges(f: fn(F64) -> F64, peak: F64, step: F64) -> Result[(F64, F64), String] {
+  let find = fn(sign: F64) -> Result[F64, String] {
+    let mut inside = peak
+    let mut width = step
+    for _ in 0..<60 {
+      let x = inside + sign * width
+      if f(x) < 0.0 {
+        let options = optimize.RootOptions { tol: 1.0e-10, max_iter: 200 }
+        return Ok(optimize.brent(f, inside.min(x), inside.max(x), options).map_err(fn(e: String) { "found no end of the interval: " + e })?.root)
+      }
+      inside = x
+      width *= 1.6
+    }
+    Err("the interval has no end")
+  }
+  Ok((find(-1.0)?, find(1.0)?))
+}
+
+/// Fit two parameters to a probability plot with the ranks (i − 0.3)/(n + 0.4).
+/// Maximum likelihood uses the data better; this shows whether they lie on a
+/// line.
+pub fn fit_ranks(values: Array[F64], failed: Array[Bool]) -> Result[RankFit, String] {
+  data(values, failed)?
+  let n = values.len()
+  // At the same value, failures come before specimens that stayed intact.
+  let order = (0..<n).collect().sort_by_key(fn(i: Int) { (values[i], !failed[i]) })
+  let mut x: Array[F64] = []
+  let mut p: Array[F64] = []
+  let mut rank = 0.0
+  for k in 0..<n {
+    if !failed[order[k]] { continue }
+    rank += (n.to_f64() + 1.0 - rank) / (n - k + 1).to_f64()
+    x = x.push(values[order[k]])
+    p = p.push((rank - 0.3) / (n.to_f64() + 0.4))
+  }
+  let line = regression.line(x.iter().map(fn(v: F64) { v.ln() }).collect(), p.iter().map(fn(v: F64) { (-(-v).ln_1p()).ln() }).collect())?
+  let mean = line.y.iter().sum() / line.y.len().to_f64()
+  let all = line.y.iter().fold(0.0, fn(s: F64, v: F64) { s + (v - mean) * (v - mean) })
+  Ok(RankFit { law: Weibull.new(line.slope, (-line.intercept / line.slope).exp())?, x: x, probability: p, r_squared: 1.0 - line.residuals.iter().fold(0.0, fn(s: F64, v: F64) { s + v * v }) / all })
+}
+
+/// Fit three parameters by maximum likelihood with a threshold between zero
+/// and the lowest failure. An error if the likelihood only rises toward the
+/// lowest failure, where it has no bound, as it can for small samples.
+/// Specimens that stayed intact below the threshold do not count, and the fit
+/// lists the values without them and less the threshold.
+pub fn fit_threshold(values: Array[F64], failed: Array[Bool]) -> Result[ThresholdFit, String] {
+  data(values, failed)?
+  let all = (0..<values.len()).collect()
+  let lowest = all.iter().filter(fn(i: Int) { failed[i] }).fold(1.0e300, fn(a: F64, i: Int) { a.min(values[i]) })
+  let zero = fitted(values, failed, 0.0)?
+  let shifted = fn(u: F64) {
+    let left = all.iter().filter(fn(i: Int) { values[i] > u }).collect()
+    fitted(left.iter().map(fn(i: Int) { values[i] - u }).collect(), left.iter().map(fn(i: Int) { failed[i] }).collect(), u)
+  }
+  let height = fn(u: F64) {
+    match shifted(u) {
+      Ok(f) => f.log_likelihood,
+      Err(_) => -1.0e300,
+    }
+  }
+  // Thresholds that come close to the lowest value in equal ratios.
+  let grid = (0..=80).map(fn(i: Int) { lowest * (1.0 - 10.0.pow(-i.to_f64() / 20.0)) }).collect()
+  let heights = grid.iter().map(height).collect()
+  // The highest of the maxima. The rise toward the lowest failure is none:
+  // there the shape is below 1, and the likelihood has no bound.
+  let mut best: Option[WeibullFit] = if heights[0] >= heights[1] { Some(zero) } else { None }
+  for i in 0..<(grid.len() - 1) {
+    if heights[i] < heights[i + 1] || (i > 0 && heights[i] < heights[i - 1]) { continue }
+    let f = shifted(numeric.minimize(fn(u: F64) { -height(u) }, grid[(i - 1).max(0)], grid[i + 1], 1.0e-9 * lowest)?)?
+    if f.law.shape > 1.0 && best.map(fn(b: WeibullFit) { f.log_likelihood > b.log_likelihood }).unwrap_or(true) { best = Some(f) }
+  }
+  let f = best.ok_or("the likelihood rises toward a threshold at the lowest value; use two parameters")?
+  let ratio = (2.0 * (f.log_likelihood - zero.log_likelihood)).max(0.0)
+  // The threshold cannot be negative, so half of the samples give zero.
+  Ok(ThresholdFit { fit: f, ratio: ratio, p_value: if ratio == 0.0 { 1.0 } else { 0.5 * (1.0 - stats.chi2(1.0)?.cdf(ratio)?) } })
+}

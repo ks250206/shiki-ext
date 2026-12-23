@@ -203,6 +203,48 @@ impl Path {
   pub fn barrier(self: Self) -> F64 { self.energies[self.highest()] - self.energies[0] }
   /// The same from the last structure.
   pub fn reverse_barrier(self: Self) -> F64 { self.energies[self.highest()] - self.energies[self.energies.len() - 1] }
+  /// A smooth curve through the images: `count` distances in Å between each
+  /// two images, and energies in eV. It has the energies of the images and the
+  /// slopes of their forces along the path. The slope at both ends is zero,
+  /// because they must be relaxed.
+  pub fn profile(self: Self, count: Int) -> Result[(Array[F64], Array[F64]), String] {
+    let n = self.images.len()
+    if count < 1 || n < 2 || self.energies.len() != n || self.distances.len() != n || self.evaluations.len() != n - 2 {
+      return Err("expected a path and at least one point between images")
+    }
+    let mut slopes = Array.filled(n, 0.0)
+    let free = self.band.inner.free
+    let size = self.images[0].coords.len()
+    if free.len() != (n - 2) * size {
+      return Err("the band has other images")
+    }
+    for i in 1..<(n - 1) {
+      // The same tangent as in the forces of the band, without fixed atoms.
+      let step = fn(a: Int, b: Int) {
+        let d = minus(self.images[b].coords, self.images[a].coords);
+        (0..<size).map(fn(k: Int) { if free[(i - 1) * size + k] { d[k] } else { 0.0 } }).collect()
+      }
+      let along = tangent(step(i - 1, i), step(i, i + 1), self.energies[i - 1], self.energies[i], self.energies[i + 1])
+      let length = dot(along, along).sqrt()
+      if !(length > 0.0) {
+        return Err("images coincide")
+      }
+      slopes[i] = -dot(self.evaluations[i - 1].forces, along) / length
+    }
+    let mut x = [self.distances[0]]
+    let mut y = [self.energies[0]]
+    for i in 1..<n {
+      let h = self.distances[i] - self.distances[i - 1]
+      let (a, b) = (self.energies[i - 1], self.energies[i])
+      for k in 1..=(count + 1) {
+        let t = k.to_f64() / (count + 1).to_f64()
+        let r = 1.0 - t
+        x = x.push(self.distances[i - 1] + t * h)
+        y = y.push(r * r * (1.0 + 2.0 * t) * a + t * t * (3.0 - 2.0 * t) * b + h * t * r * (r * slopes[i - 1] - t * slopes[i]))
+      }
+    }
+    Ok((x, y))
+  }
 }
 
 fn minus(a: Array[F64], b: Array[F64]) -> Array[F64] {

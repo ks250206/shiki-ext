@@ -65,7 +65,7 @@ fn ellipsoid(axes: Array[(F64, geometry.Vec3)], right: geometry.Vec3, up: geomet
   let rx = (0.5 * (xx + yy + d)).sqrt()
   let ry = (0.5 * (xx + yy - d)).max(0.0).sqrt()
   let outline = tint(color, 0.46)
-  "<g class='adp' opacity='" + plate.num(occ) + "' stroke='" + outline + "'><ellipse transform='translate(" + j.coord(x, y) + ") rotate(" + j.fmt_fixed(angle, 4) + ")' rx='" + j.fmt_fixed(rx, 4) + "' ry='" + j.fmt_fixed(ry, 4) + "' fill='url(#" + paint + ")' stroke-width='0.46'/><path d='" + rings + "' fill='none' stroke-width='0.32' stroke-opacity='0.68'/></g>"
+  "<g class='adp' opacity='" + plate.num(occ) + "' stroke='" + outline + "'><ellipse transform='translate(" + j.coord(x, y) + ") rotate(" + j.fmt_fixed(angle, 4) + ")' rx='" + j.fmt_fixed(rx, 4) + "' ry='" + j.fmt_fixed(ry, 4) + "' fill='url(#" + j.xml_escape(paint) + ")' stroke-width='0.46'/><path d='" + rings + "' fill='none' stroke-width='0.32' stroke-opacity='0.68'/></g>"
 }
 
 pub enum UnitCellBox { SingleUnitCell, SupercellBox, Both, Hidden }
@@ -125,7 +125,8 @@ fn faces(points: Array[geometry.Vec3], spec: PolyhedronSpec) -> Result[Array[Fac
 }
 struct Projected { index: Int, axes: Array[(F64, geometry.Vec3)], position: geometry.Vec3, element: String, occupancy: F64 }
 fn valid(a: F64, b: F64) -> Bool { a >= -20.0 && b <= 20.0 && a < b && b - a <= 12.0 }
-fn radius(symbol: String) -> F64 {
+/// Radius in Å of an element in structure figures, before scaling.
+pub fn radius(symbol: String) -> F64 {
   match symbol {
     "H" => 0.46,
     "Li" => 1.15,
@@ -153,11 +154,23 @@ fn radius(symbol: String) -> F64 {
     "Zr" => 1.38,
     "Ba" => 1.65,
     "La" => 1.58,
+    "He" => 0.60,
+    "Ne" => 0.75,
+    "Ar" => 1.10,
+    "Kr" => 1.20,
+    "Xe" => 1.40,
+    "Mo" => 1.40,
+    "Pd" => 1.37,
+    "Ag" => 1.44,
+    "W" => 1.41,
+    "Pt" => 1.38,
+    "Au" => 1.44,
     "Pb" => 1.45,
     _ => 1.15,
   }
 }
-fn element_color(symbol: String) -> String {
+/// Default color of an element in structure figures.
+pub fn element_color(symbol: String) -> String {
   match symbol {
     "H" => "#F0F0F0",
     "Li" => "#7CC750",
@@ -194,12 +207,24 @@ fn element_color(symbol: String) -> String {
     "Ba" => "#1B9E4B",
     "La" => "#45B8D8",
     "Ce" => "#E6C77A",
+    "He" => "#A5E3EC",
+    "Ne" => "#8FB8E8",
+    "Ar" => "#5FB3C4",
+    "Kr" => "#4C93B0",
+    "Xe" => "#3F7391",
+    "Mo" => "#54B5B5",
+    "Pd" => "#3E7F92",
+    "Ag" => "#B4BAC2",
+    "W" => "#3F8FC4",
+    "Pt" => "#A3A8BC",
+    "Au" => "#E3B23C",
     "Pb" => "#575961",
     "Bi" => "#9E4FB5",
     _ => "#6C7A89",
   }
 }
-fn tint(color: String, factor: F64) -> String {
+/// A darker (factor below 1) or lighter (1 to 2) shade of a #RRGGBB color.
+pub fn tint(color: String, factor: F64) -> String {
   if !color.starts_with("#") || color.len() != 7 {
     return j.xml_escape(color)
   }
@@ -214,16 +239,18 @@ fn tint(color: String, factor: F64) -> String {
   }).collect()
   "#" + bytes.hex(values).unwrap_or("000000")
 }
-fn pigment(id: String, color: String) -> String {
-  let mut svg = "<radialGradient id='" + id + "' cx='33%' cy='29%' r='74%'>"
+/// The gradient that `ball` fills with. Put it into `<defs>` once.
+pub fn pigment(id: String, color: String) -> String {
+  let mut svg = "<radialGradient id='" + j.xml_escape(id) + "' cx='33%' cy='29%' r='74%'>"
   for stop in [(0, 1.81), (17, 1.39), (52, 1.0), (87, 0.80), (100, 0.64)] {
     let ink = if stop.1 == 1.0 { j.xml_escape(color) } else { tint(color, stop.1) }
     svg = svg + "<stop offset='" + stop.0.to_string() + "%' stop-color='" + ink + "'/>"
   }
   svg + "</radialGradient>"
 }
-fn ball(x: F64, y: F64, r: F64, color: String, paint: String, occ: F64) -> String {
-  "<circle cx='" + plate.num(x) + "' cy='" + plate.num(y) + "' r='" + plate.num(r) + "' fill='url(#" + paint + ")' opacity='" + plate.num(occ) + "' stroke='" + tint(color, 0.42) + "' stroke-width='0.48'/>"
+/// A shaded sphere of radius r at a point of the page.
+pub fn ball(x: F64, y: F64, r: F64, color: String, paint: String, occ: F64) -> String {
+  "<circle cx='" + plate.num(x) + "' cy='" + plate.num(y) + "' r='" + plate.num(r) + "' fill='url(#" + j.xml_escape(paint) + ")' opacity='" + plate.num(occ) + "' stroke='" + tint(color, 0.42) + "' stroke-width='0.48'/>"
 }
 /// Orthographic projection along a direct-lattice direction. Bonds use a geometric cutoff in Å.
 pub fn render_crystal_structure_svg(s: crystal.Structure, cfg: CrystalPlotConfig) -> Result[String, String] {

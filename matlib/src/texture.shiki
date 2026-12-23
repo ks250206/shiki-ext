@@ -1,0 +1,317 @@
+import std.geometry.{Mat3, Quaternion, Vec3}
+import std.geometry
+import std.math
+
+/// Orientations are rotations q that turn directions of the crystal into
+/// directions of the sample: d(sample) = q d(crystal). The crystal has a along
+/// x and b in the xy plane, as `Lattice.basis`. Angles are in degrees.
+///
+/// Laue class, as the rotations that it contains. With the inversion, which
+/// diffraction adds, they are the whole class.
+pub enum Laue {
+  // -1
+  Triclinic,
+  // 2/m with the axis along b
+  Monoclinic,
+  // mmm
+  Orthorhombic,
+  // 4/m
+  TetragonalLow,
+  // 4/mmm
+  TetragonalHigh,
+  // -3
+  TrigonalLow,
+  // -3m1, with twofold axes along a and b
+  TrigonalHigh,
+  // 6/m
+  HexagonalLow,
+  // 6/mmm
+  HexagonalHigh,
+  // m-3
+  CubicLow,
+  // m-3m
+  CubicHigh,
+}
+
+/// The rotations of a Laue class, for repeated use.
+pub struct Symmetry {
+  pub laue: Laue,
+  pub rotations: Array[Quaternion],
+  // Cosine of a quarter of the smallest rotation. A rotation by less than
+  // half of that rotation is the smallest among its equivalents.
+  sure: F64,
+}
+
+/// The smallest rotation between two crystals of the same phase.
+pub struct Disorientation {
+  pub degrees: F64,
+  // Unit vector in the axes of the crystal, one of the equivalent ones.
+  pub axis: Vec3,
+}
+
+pub fn turned(q: Quaternion, v: Vec3) -> Vec3 {
+  // v + 2 u × (u × v + w v) for a unit quaternion.
+  let u = Vec3 { x: q.x, y: q.y, z: q.z }
+  v.add(u.cross(u.cross(v).add(v.scale(q.w))).scale(2.0))
+}
+
+/// Bunge's angles φ₁, Φ and φ₂ about z, x and z.
+pub fn from_bunge(phi1: F64, phi: F64, phi2: F64) -> Quaternion {
+  let (s, d, h) = (math.deg_to_rad(0.5 * (phi1 + phi2)), math.deg_to_rad(0.5 * (phi1 - phi2)), math.deg_to_rad(0.5 * phi))
+  Quaternion { w: h.cos() * s.cos(), x: h.sin() * d.cos(), y: h.sin() * d.sin(), z: h.cos() * s.sin() }
+}
+
+/// φ₁ and φ₂ from 0 to 360 and Φ from 0 to 180. Where Φ is 0 or 180 only the
+/// sum or the difference of the others is fixed, and φ₂ is 0.
+pub fn to_bunge(q: Quaternion) -> (F64, F64, F64) {
+  let (a, b) = ((q.w * q.w + q.z * q.z).sqrt(), (q.x * q.x + q.y * q.y).sqrt())
+  let around = fn(radians: F64) {
+    let x = math.rad_to_deg(radians) % 360.0
+    let y = if x < 0.0 { x + 360.0 } else { x }
+    if y >= 360.0 { 0.0 } else { y }
+  }
+  let phi = math.rad_to_deg(2.0 * b.atan2(a))
+  if b < 1.0e-9 * a {
+    return (around(2.0 * q.z.atan2(q.w)), phi, 0.0)
+  }
+  if a < 1.0e-9 * b {
+    return (around(2.0 * q.y.atan2(q.x)), phi, 0.0)
+  }
+  let (s, d) = (q.z.atan2(q.w), q.y.atan2(q.x))
+  (around(s + d), phi, around(s - d))
+}
+
+/// The ideal orientation {hkl}<uvw> of a rolled sheet: the plane normal along
+/// z and the direction along x of the sample. Both in the axes of the crystal.
+pub fn from_plane(normal: Vec3, direction: Vec3) -> Result[Quaternion, String] {
+  let n = normal.normalize()?
+  let d = direction.normalize()?
+  if n.dot(d).abs() > 1.0e-9 {
+    return Err("the direction does not lie in the plane")
+  }
+  // The rows turn the crystal into the sample.
+  geometry.from_rotation_matrix(Mat3 { a: d, b: n.cross(d), c: n })
+}
+
+fn about(axis: Vec3, order: Int) -> Quaternion {
+  let h = math.pi() / order.to_f64()
+  let u = axis.scale(h.sin() / axis.norm())
+  Quaternion { w: h.cos(), x: u.x, y: u.y, z: u.z }
+}
+
+fn same(a: Quaternion, b: Quaternion) -> F64 { (a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z).abs() }
+
+impl Laue {
+  pub fn symmetry(self: Self) -> Symmetry {
+    let x = Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let y = Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    let z = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let body = Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    let generators = match self {
+      Triclinic => [],
+      Monoclinic => [about(y, 2)],
+      Orthorhombic => [about(z, 2), about(x, 2)],
+      TetragonalLow => [about(z, 4)],
+      TetragonalHigh => [about(z, 4), about(x, 2)],
+      TrigonalLow => [about(z, 3)],
+      TrigonalHigh => [about(z, 3), about(x, 2)],
+      HexagonalLow => [about(z, 6)],
+      HexagonalHigh => [about(z, 6), about(x, 2)],
+      CubicLow => [about(z, 2), about(body, 3)],
+      CubicHigh => [about(z, 4), about(body, 3)],
+    }
+    let mut out = [Quaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }]
+    let mut i = 0
+    while i < out.len() {
+      for g in generators {
+        let next = out[i].mul(g)
+        if !out.iter().any(fn(q: Quaternion) { same(q, next) > 1.0 - 1.0e-9 }) { out = out.push(next) }
+      }
+      i += 1
+    }
+    let mut largest = 0.0
+    for q in out.slice(1, out.len()).unwrap_or([]) { largest = largest.max(q.w.abs()) }
+    Symmetry { laue: self, rotations: out, sure: if out.len() == 1 { 0.0 } else { (0.5 * largest.min(1.0).acos()).cos() } }
+  }
+
+  /// From the number of the Laue class in a .ctf file, 1 to 11.
+  pub fn from_hkl(number: Int) -> Result[Self, String] {
+    match number {
+      1 => Ok(Triclinic),
+      2 => Ok(Monoclinic),
+      3 => Ok(Orthorhombic),
+      4 => Ok(TetragonalLow),
+      5 => Ok(TetragonalHigh),
+      6 => Ok(TrigonalLow),
+      7 => Ok(TrigonalHigh),
+      8 => Ok(HexagonalLow),
+      9 => Ok(HexagonalHigh),
+      10 => Ok(CubicLow),
+      11 => Ok(CubicHigh),
+      _ => Err("unknown Laue class " + number.to_string()),
+    }
+  }
+
+  /// From the symmetry in an .ang file, such as "43" or "62".
+  pub fn from_tsl(name: String) -> Result[Self, String] {
+    match name {
+      "1" => Ok(Triclinic),
+      "2" => Ok(Monoclinic),
+      "20" => Ok(Monoclinic),
+      "22" => Ok(Orthorhombic),
+      "4" => Ok(TetragonalLow),
+      "42" => Ok(TetragonalHigh),
+      "3" => Ok(TrigonalLow),
+      "32" => Ok(TrigonalHigh),
+      "6" => Ok(HexagonalLow),
+      "62" => Ok(HexagonalHigh),
+      "23" => Ok(CubicLow),
+      "43" => Ok(CubicHigh),
+      _ => Err("unknown symmetry " + name),
+    }
+  }
+}
+
+impl Symmetry {
+  /// The equivalent orientation with the smallest rotation, and w >= 0.
+  pub fn smallest(self: Self, q: Quaternion) -> Quaternion {
+    let mut best = q
+    if q.w.abs() < self.sure {
+      for s in self.rotations {
+        let next = q.mul(s)
+        if next.w.abs() > best.w.abs() + 1.0e-12 { best = next }
+      }
+    }
+    if best.w < 0.0 { Quaternion { w: -best.w, x: -best.x, y: -best.y, z: -best.z } } else { best }
+  }
+
+  /// The rotation from crystal a to crystal b, in the axes of a.
+  pub fn between(self: Self, a: Quaternion, b: Quaternion) -> Quaternion { self.smallest(a.conjugate().mul(b)) }
+
+  pub fn disorientation(self: Self, a: Quaternion, b: Quaternion) -> Disorientation {
+    let q = self.between(a, b)
+    Disorientation { degrees: degrees(q), axis: self.lead(Vec3 { x: q.x, y: q.y, z: q.z }) }
+  }
+
+  /// The angle between two crystals in degrees.
+  pub fn angle(self: Self, a: Quaternion, b: Quaternion) -> F64 { degrees(self.between(a, b)) }
+
+  /// The equivalent of b, from the symmetry of its crystal, that is closest
+  /// to a. Use it before orientations are averaged.
+  pub fn beside(self: Self, a: Quaternion, b: Quaternion) -> Quaternion {
+    // From b alone, so that the length does not drift along a chain.
+    let back = a.conjugate()
+    let first = back.mul(b).w
+    let mut most = first.abs()
+    let mut best = b
+    let mut sign = first
+    if most < self.sure {
+      for r in self.rotations {
+        let next = b.mul(r)
+        let w = back.mul(next).w
+        if w.abs() > most + 1.0e-12 {
+          most = w.abs()
+          best = next
+          sign = w
+        }
+      }
+    }
+    if sign < 0.0 { Quaternion { w: -best.w, x: -best.x, y: -best.y, z: -best.z } } else { best }
+  }
+
+  /// All directions equivalent to v, with the inversion.
+  pub fn directions(self: Self, v: Vec3) -> Array[Vec3] {
+    let mut out: Array[Vec3] = []
+    for s in self.rotations {
+      let d = turned(s, v)
+      for e in [d, d.scale(-1.0)] {
+        if !out.iter().any(fn(o: Vec3) { o.sub(e).norm() <= 1.0e-9 * v.norm() }) { out = out.push(e) }
+      }
+    }
+    out
+  }
+
+  // The unit vector equivalent to v with the largest z, then y, then x: for
+  // cubic crystals z >= y >= x >= 0.
+  fn lead(self: Self, v: Vec3) -> Vec3 {
+    let n = v.norm()
+    if !(n > 0.0) {
+      return Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    }
+    let mut best = v.scale(1.0 / n)
+    for d in self.directions(best) {
+      let e = 1.0e-7
+      if d.z > best.z + e || (d.z > best.z - e && (d.y > best.y + e || (d.y > best.y - e && d.x > best.x + e))) { best = d }
+    }
+    best
+  }
+
+  /// Mean of orientations that lie close together, such as those of a grain.
+  pub fn mean(self: Self, orientations: Array[Quaternion]) -> Result[Quaternion, String] {
+    if orientations.is_empty() {
+      return Err("expected at least one orientation")
+    }
+    let first = orientations[0]
+    let mut sum = Quaternion { w: 0.0, x: 0.0, y: 0.0, z: 0.0 }
+    for q in orientations {
+      let b = self.beside(first, q)
+      sum = Quaternion { w: sum.w + b.w, x: sum.x + b.x, y: sum.y + b.y, z: sum.z + b.z }
+    }
+    sum.normalize()
+  }
+}
+
+/// Angle of a rotation, 0 to 180.
+pub fn degrees(q: Quaternion) -> F64 { math.rad_to_deg(2.0 * (q.x * q.x + q.y * q.y + q.z * q.z).sqrt().atan2(q.w.abs())) }
+
+/// The coincidence site lattice Σ (odd, at least 3) of cubic crystals: one
+/// rotation for each kind, such as Σ13a and Σ13b.
+pub fn coincidences(sigma: Int) -> Result[Array[Quaternion], String] {
+  if sigma < 3 || sigma % 2 == 0 || sigma > 199 {
+    return Err("expected an odd Σ from 3 to 199")
+  }
+  // Integer quaternions without a common divisor whose squares add up to Σ.
+  let mut out: Array[Quaternion] = []
+  let f = 1.0 / sigma.to_f64().sqrt()
+  let most = sigma.to_f64().sqrt().floor().to_int().unwrap_or(0)
+  for a in 1..=most {
+    for b in 0..=a {
+      for c in 0..=b {
+        let rest = sigma - a * a - b * b - c * c
+        if rest < 0 || rest > c * c { continue }
+        let d = rest.to_f64().sqrt().round().to_int().unwrap_or(0)
+        if d * d != rest || (2..=a).any(fn(k: Int) { a % k == 0 && b % k == 0 && c % k == 0 && d % k == 0 }) { continue }
+        out = out.push(Quaternion { w: a.to_f64() * f, x: b.to_f64() * f, y: c.to_f64() * f, z: d.to_f64() * f })
+      }
+    }
+  }
+  Ok(out)
+}
+
+/// How often random crystals of m-3m differ by an angle in degrees, per
+/// degree (Mackenzie, Biometrika 45, 229, 1958). The mean is 40.74°, and the
+/// largest angle 62.80°.
+pub fn random_cubic(degrees: F64) -> F64 {
+  let d = math.deg_to_rad(degrees)
+  let k = 2.0.sqrt() - 1.0
+  let (s, c) = (d.sin(), 1.0 - d.cos())
+  if !(degrees > 0.0 && degrees < 62.8) {
+    return 0.0
+  }
+  if degrees <= 45.0 {
+    return 2.0 / 15.0 * c
+  }
+  if degrees <= 60.0 {
+    return 2.0 / 15.0 * (3.0 * k * s - 2.0 * c)
+  }
+  let edge = 2.0 / 15.0 * ((3.0 * k + 4.0 / 3.0.sqrt()) * s - 6.0 * c)
+  let t = 1.0 / (0.5 * d).tan()
+  let (p, q) = (1.0 - k * k * t * t, 3.0 - t * t)
+  let (x, y) = (k / p.sqrt(), k * k / q.max(1.0e-300).sqrt())
+  if q <= 0.0 || x * t >= 1.0 {
+    return edge.max(0.0)
+  }
+  let arc = fn(v: F64) { v.min(1.0).acos() }
+  let f = 8.0 / (5.0 * math.pi())
+  (edge - f * (2.0 * k * arc(x * t) + arc(y * t) / 3.0.sqrt()) * s + f * (2.0 * arc((k + 2.0) * x / 2.0.sqrt()) + arc((k + 2.0) * y / 2.0.sqrt())) * c).max(0.0)
+}

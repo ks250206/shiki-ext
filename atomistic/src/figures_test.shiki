@@ -1,0 +1,273 @@
+import std.geometry.{Vec3}
+import std.math
+import std.plot as chart
+import plot.plate as p
+import plot.journal as j
+import plot.export
+import analysis.{Diffusion, TimeSeries, Trajectory}
+import analysis.plot as motion
+import calculator.{CalculationError}
+import cell.{UnitCell}
+import eos
+import eos.plot as curve
+import lj.{LennardJones}
+import md
+import md.plot as run
+import neb
+import neb.plot as path
+import phonon
+import phonon.{Bands, Spectrum}
+import phonon.plot as modes
+import system.{AtomicSystem}
+import units
+import system.plot as view
+import system.plot.{Arrows, Values, View}
+
+fn why(e: CalculationError) -> String { e.message() }
+fn argon() -> Result[LennardJones, String] { LennardJones.new(5.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40) }
+fn fcc(a: F64) -> Result[AtomicSystem, String] {
+  let h = 0.5 * a
+  AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(a)?)
+}
+fn slot() -> p.Slot { p.Slot.single(j.PlotStyle.from_preset(j.NatureSingle, None)) }
+fn bare() -> View { View { legend: false, axes: false, show_cell: false, edges: false, ..view.view() } }
+// The numbers of an attribute in all elements that begin with `tag`.
+fn numbers(svg: String, tag: String, name: String) -> Array[F64] {
+  svg.split(tag).iter().skip(1).filter_map(fn(part: String) {
+    let inside = part.split(">")[0].split(name + "='")
+    if inside.len() < 2 { None } else { inside[1].split("'")[0].to_f64() }
+  }).collect()
+}
+fn count(svg: String, text: String) -> Int { svg.split(text).len() - 1 }
+
+@test fn atoms_keep_their_places_on_the_page() -> Result[Unit, String] {
+  // A tilted left-handed cell with an atom outside of it.
+  let box = UnitCell.new(Vec3.new(-6.0, 0.5, 0.0), Vec3.new(1.0, 5.0, 0.3), Vec3.new(0.2, -0.4, 7.0))?
+  let x = [Vec3.new(0.3, 0.2, 0.1), Vec3.new(-3.0, 2.0, 1.5), Vec3.new(9.0, -4.0, 3.0), Vec3.new(1.0, 6.0, -5.0)]
+  let s = AtomicSystem.periodic(["Ar", "Kr", "Ar", "O"], x, box)?
+  let from = Vec3.new(1.0, -2.0, 0.7)
+  let svg = view.structure_panel(slot(), "", s, View { from: from, ..bare() })?
+  let normal = from.normalize()?
+  let right = Vec3.unit_z().cross(normal).normalize()?
+  let up = normal.cross(right)
+  // Painted from the back to the front.
+  let order = (0..<4).collect().sort_by_key(fn(i: Int) { x[i].dot(normal) })
+  let (u, v) = (numbers(svg, "<circle", "cx"), numbers(svg, "<circle", "cy"))
+  assert u.len() == 4
+  let scale = (u[1] - u[0]) / x[order[1]].sub(x[order[0]]).dot(right)
+  assert scale > 0.0
+  for k in 0..<4 {
+    let d = x[order[k]].sub(x[order[0]])
+    assert (u[k] - u[0] - scale * d.dot(right)).abs() < 0.01 && (v[k] - v[0] + scale * d.dot(up)).abs() < 0.01
+  }
+  Ok(())
+}
+
+@test fn edges_bonds_and_arrows() -> Result[Unit, String] {
+  let s = fcc(5.3)?
+  let draw = fn(s: AtomicSystem, v: View) { view.structure_panel(slot(), "", s, v) }
+  assert count(draw(s, bare())?, "<circle") == 4
+  // Eight corners and six faces.
+  let full = View { edges: true, bonds: view.Within(3.8), ..bare() }
+  let svg = draw(s, full)?
+  assert count(svg, "<circle") == 14
+  // Each face center has four corners and four other face centers next to it,
+  // and each bond has two halves.
+  assert count(svg, "<path") == 2 * (6 * 4 + 6 * 4 / 2)
+  let flat = s.with_cell(s.cell, (true, true, false))?
+  assert count(draw(flat, full)?, "<circle") == 9
+  let pairs = View { bonds: view.Pairs([("Ar", "Kr", 3.8)]), ..full }
+  assert count(draw(s, pairs)?, "<path") == 0 && count(draw(s.substitute(0, "Kr")?, pairs)?, "<path") == 2 * 24
+  // Forces below the size of an atom are not drawn.
+  let force = [4.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let arrows = draw(s, View { from: Vec3.unit_z(), up: Vec3.unit_y(), arrows: Some(Arrows { vectors: force, scale: 0.5, color: "#FF0000" }), ..bare() })?
+  assert count(arrows, "fill='#FF0000'") == 1
+  assert draw(s, View { arrows: Some(Arrows { vectors: [1.0], scale: 1.0, color: "#FF0000" }), ..bare() }).is_err()
+  assert draw(s, View { from: Vec3.unit_z(), ..bare() }).is_err()
+  Ok(())
+}
+
+@test fn values_have_the_colors_of_the_scale() -> Result[Unit, String] {
+  let s = fcc(5.3)?
+  let draw = fn(values: Array[F64], range: Option[(F64, F64)]) { view.structure_panel(slot(), "", s, View { values: Some(Values { values: values, label: "v", range: range }), ..bare() }) }
+  let ends = chart.viridis()
+  let all = draw([1.0, 1.5, 2.0, 3.0], None)?
+  for color in [ends[0], ends[ends.len() - 1]] {
+    assert count(all, "stop-color='" + color.to_upper() + "'") + count(all, "stop-color='" + color.to_lower() + "'") >= 1
+  }
+  // Four colors, and three where two values lie beyond the range.
+  assert count(all, "<radialGradient") == 4 && count(draw([1.0, 1.5, 2.0, 3.0], Some((1.5, 4.0)))?, "<radialGradient") == 3
+  assert count(draw([2.0, 2.0, 2.0, 2.0], None)?, "<radialGradient") == 1
+  assert draw([1.0], None).is_err() && draw([1.0, 1.0, 1.0, 1.0 / 0.0], None).is_err()
+  Ok(())
+}
+
+@test fn bands_follow_their_routes() -> Result[Unit, String] {
+  let h = 2.65
+  let one = AtomicSystem.periodic(["Ar"], [Vec3.zero()], UnitCell.new(Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0))?)?
+  let f = phonon.compute(argon()?, one, (2, 2, 2), 0.01).map_err(why)?
+  let x = Vec3.new(0.5, 0.0, 0.5)
+  let k = Vec3.new(0.375, 0.375, 0.75)
+  let b = f.bands([[("G", Vec3.zero()), ("X", x)], [("K", k), ("G", Vec3.zero())]], 0.1)?
+  // X is 2π/a and K 3π/(2^(1/2) a) from the zone center.
+  let a = 2.0 * h
+  let first = math.tau() / a
+  assert (b.marks[1].0 - first).abs() < 1.0e-12 && (b.marks[2].0 - first - 1.5 * math.pi() * 2.0.sqrt() / a).abs() < 1.0e-12
+  assert b.marks.iter().map(fn(m: (F64, String)) { m.1 }).collect() == ["G", "X|K", "G"]
+  let second = b.starts[1]
+  assert b.starts[0] == 0 && b.distances[second] == b.distances[second - 1]
+  for i in 1..<b.distances.len() {
+    assert i == second || (b.distances[i] > b.distances[i - 1] && b.distances[i] - b.distances[i - 1] < 0.1 + 1.0e-12)
+  }
+  assert b.frequencies[second - 1] == f.frequencies(x)? && b.frequencies[second] == f.frequencies(k)?
+  assert f.bands([[("G", x), ("G", x)]], 0.1).is_err() && f.bands([[("G", x)]], 0.1).is_err() && f.bands([], 0.1).is_err()
+  let svg = modes.dispersion_panel(slot(), "", b, Some((f.mesh(4, 4, 4)?, 0.05)))?
+  // Three modes on two routes, one of them not joined to the other.
+  assert count(svg, "stroke='" + slot().style.palette.residual + "'") == 7 && count(svg, ">X<") == 1 && count(svg, ">K<") == 1
+  Ok(())
+}
+
+@test fn imaginary_modes_are_below_zero() -> Result[Unit, String] {
+  let bands = fn(low: F64) { Bands { distances: [0.0, 1.0], frequencies: [[0.0, 2.0], [low, 2.0]], starts: [0], marks: [(0.0, "A"), (1.0, "B")] } }
+  // A dashed line marks zero only where the axis goes below it.
+  let dashes = fn(low: F64) -> Result[Int, String] { Ok(count(modes.dispersion_panel(slot(), "", bands(low), None)?, "stroke-dasharray")) }
+  assert dashes(-1.0e-6)? == 0 && dashes(-0.02)? == 1 && dashes(-1.0)? == 1
+  assert modes.dispersion_panel(slot(), "", Bands { starts: [0, 5], ..bands(0.0) }, None).is_err()
+  Ok(())
+}
+
+@test fn path_profile_has_the_slopes_of_the_forces() -> Result[Unit, String] {
+  let full = fcc(5.3)?.repeat(2, 2, 2)?
+  let (a, b) = (full.remove([1])?, full.set_position(0, full.position(1)?)?.remove([1])?)
+  let e = argon()?.evaluate(a, false).map_err(why)?.energy
+  let r = neb.minimize(argon()?, neb.start(neb.interpolate(a, b, 3)?, e, e)?, neb.options(), 4).map_err(fn(i: neb.Interrupted) { i.error.message() })?
+  let steps = 99
+  let (x, y) = r.profile(steps)?
+  assert x.len() == 4 * (steps + 1) + 1
+  for i in 0..<5 {
+    let at = i * (steps + 1)
+    assert (x[at] - r.distances[i]).abs() < 1.0e-12 && (y[at] - r.energies[i]).abs() < 1.0e-12
+    if i > 0 && i < 4 {
+      let d = (0..<r.images[i].coords.len()).map(fn(k: Int) { r.images[i + 1].coords[k] - r.images[i - 1].coords[k] }).collect()
+      let size = d.iter().fold(0.0, fn(s: F64, t: F64) { s + t * t }).sqrt()
+      let slope = -(0..<d.len()).map(fn(k: Int) { d[k] * r.evaluations[i - 1].forces[k] }).fold(0.0, fn(s: F64, t: F64) { s + t }) / size
+      for side in [-1, 1] {
+        assert ((y[at + side] - y[at]) / (x[at + side] - x[at]) - slope).abs() < 0.01
+      }
+    }
+  }
+  assert (y[1] - y[0]).abs() < 1.0e-4 && r.profile(0).is_err()
+  let svg = path.barrier_panel(slot(), "", r)?
+  assert count(svg, "<circle") == 5
+  Ok(())
+}
+
+@test fn energies_have_their_heights() -> Result[Unit, String] {
+  let q = eos.Equation.try_from(eos.Vinet, -3.0, 80.0, 0.5, 5.0)?
+  let volumes = [84.0, 70.0, 74.0, 88.0, 78.0, 81.0]
+  let noise = [0.002, -0.001, 0.0, 0.001, -0.002, 0.0]
+  let energies = (0..<6).map(fn(i: Int) { q.energy_at(volumes[i]) + noise[i] }).collect()
+  let fit = eos.fit(eos.Vinet, volumes, energies)?
+  let svg = curve.energy_panel(slot(), "", volumes, fit)?
+  let (u, v) = (numbers(svg, "<circle", "cx"), numbers(svg, "<circle", "cy"))
+  let (sx, sy) = ((u[1] - u[0]) / (volumes[1] - volumes[0]), (v[1] - v[0]) / (energies[1] - energies[0]))
+  assert sx > 0.0 && sy < 0.0
+  for i in 0..<6 {
+    assert (u[i] - u[0] - sx * (volumes[i] - volumes[0])).abs() < 0.02 && (v[i] - v[0] - sy * (energies[i] - energies[0])).abs() < 0.02
+  }
+  assert curve.energy_panel(slot(), "", volumes.slice(0, 5).unwrap_or([]), fit).is_err()
+  let phase = curve.Phase { name: "A", equation: q, atoms: 4 }
+  let dense = curve.Phase { name: "B", equation: eos.Equation.try_from(eos.Vinet, -2.8, 70.0, 0.6, 5.0)?, atoms: 4 }
+  assert count(curve.enthalpy_panel(slot(), "", [phase, dense], 0.0, 5.0)?, ">B<") == 1
+  let points = fn(svg: String) {
+    svg.split("<path d='M").iter().filter_map(fn(t: String) {
+      let at = t.split("'")[0].split("L")
+      if at.len() == 97 { Some(at.iter().map(fn(q: String) { (q.trim().split(" ")[0].to_f64().unwrap_or(0.0), q.trim().split(" ")[1].to_f64().unwrap_or(0.0)) }).collect()) } else { None }
+    }).collect()
+  }
+  let volumes_of = points(curve.volume_panel(slot(), "", [phase, dense], 0.0, 5.0)?)
+  let size = fn(e: eos.Equation, k: Int) -> Result[F64, String] { e.volume_at(units.from_gpa(5.0 * k.to_f64() / 96.0)) }
+  let slope = (volumes_of[1][0].1 - volumes_of[0][0].1) / (dense.equation.volume - q.volume)
+  for k in [40, 96] {
+    assert (volumes_of[0][k].1 - volumes_of[0][0].1 - slope * (size(q, k)? - q.volume)).abs() < 0.02
+  }
+  assert curve.volume_panel(slot(), "", [curve.Phase { atoms: 0, ..phase }], 0.0, 5.0).is_err()
+  assert curve.enthalpy_panel(slot(), "", [phase], 0.0, 5.0).is_err() && curve.enthalpy_panel(slot(), "", [phase, dense], 5.0, 0.0).is_err()
+  Ok(())
+}
+
+@test fn diffusion_line_has_its_slope() -> Result[Unit, String] {
+  let time = (0..=100).map(fn(i: Int) { 10.0 * i.to_f64() }).collect()
+  let s = TimeSeries { time: time, values: time.iter().map(fn(t: F64) { 0.5 + 6.0e-3 * t }).collect() }
+  let d = Diffusion { coefficient: 1.0e-3, error: 1.0e-4, from: 200.0, to: 800.0, blocks: [1.0e-3] }
+  let svg = motion.msd_panel(slot(), "", [("Ar", s, Some(d))])?
+  assert count(svg, " = 10.00 ± 1.00 ×10") == 1
+  // The dashed line lies on the curve: its two ends are points of it.
+  let line = svg.split("<path d='M").iter().find(fn(t: String) { t.contains("stroke-dasharray='3 2'") && t.contains("L") && !t.starts_with("4") }).unwrap_or("")
+  let ends = line.split("'")[0].split("L")
+  let whole = svg.split("<path d='M").iter().find(fn(t: String) { t.split("'")[0].split("L").len() == 101 }).ok_or("no curve")?.split("'")[0].split("L")
+  assert ends == [whole[20], whole[80]]
+  assert motion.msd_panel(slot(), "", [("Ar", s, Some(Diffusion { from: 2000.0, to: 3000.0, ..d }))]).is_err()
+  assert motion.vacf_panel(slot(), "", [("Ar", TimeSeries { time: [0.0, 1.0], values: [0.0, 0.0] })]).is_err()
+  Ok(())
+}
+
+fn histories(o: md.Options) -> Result[Array[md.State], String] {
+  let model = argon()?
+  let told = fn(i: md.Interrupted) { i.error.message() }
+  let mut states = [md.run(model, md.start(fcc(5.3)?.repeat(2, 2, 2)?, 3).with_temperature(40.0)?, o, 2, true).map_err(told)?]
+  for k in 0..<5 { states = states.push(md.run(model, states[k], o, 2, true).map_err(told)?) }
+  Ok(states)
+}
+// The converters accept only part of SVG.
+fn converts(draw: fn(p.Slot) -> Result[String, String]) -> Result[Bool, String] { Ok(export.export_pdf(p.single(j.NatureSingle, draw)?)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]) }
+
+@test fn history_and_motion_become_pdf() -> Result[Unit, String] {
+  let nvt = md.Options { ensemble: md.Langevin((40.0, 0.01)), dt: 4.0 }
+  let npt = md.Options { ensemble: md.Npt(md.barostat(40.0, 0.0)), dt: 4.0 }
+  let (fixed, moving) = (histories(nvt)?, histories(npt)?)
+  // The volume has a row only where it changes.
+  let volume = "(Å<tspan"
+  assert count(run.history_panel(slot(), "", fixed, nvt)?, volume) == 0 && count(run.history_panel(slot(), "", moving, npt)?, volume) == 1
+  assert run.history_panel(slot(), "", [fixed[1], fixed[0]], nvt).is_err()
+  let t = Trajectory.new(fixed.iter().map(fn(s: md.State) { s.system }).collect(), 8.0)?.with_velocities(fixed.iter().map(fn(s: md.State) { s.velocities }).collect())?
+  assert converts(fn(at: p.Slot) { run.history_panel(at, "History", moving, npt) })?
+  assert converts(fn(at: p.Slot) { motion.rdf_panel(at, "Pairs", [("Ar–Ar", t.rdf(None, 5.0, 40)?)]) })?
+  assert converts(fn(at: p.Slot) { motion.vacf_panel(at, "Velocities", [("Ar", t.vacf(None, 3)?)]) })?
+  Ok(())
+}
+
+@test fn structures_and_bands_become_pdf() -> Result[Unit, String] {
+  let s = fcc(5.3)?
+  let push = [0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]
+  assert converts(fn(at: p.Slot) { view.structure_panel(at, "Forces", s, View { bonds: view.Within(3.9), arrows: Some(Arrows { vectors: push, scale: 2.0, color: "#DC2626" }), ..view.view() }) })?
+  assert converts(fn(at: p.Slot) { view.structure_panel(at, "Values", s, View { values: Some(Values { values: push.slice(0, 4).unwrap_or([]), label: "*{F}_{x} (eV/Å)", range: Some((-1.0, 1.0)) }), ..view.view() }) })?
+  let bands = Bands { distances: [0.0, 1.0, 1.0, 2.0], frequencies: [[0.0, 2.0], [-1.0, 2.0], [0.5, 2.0], [0.0, 1.0]], starts: [0, 2], marks: [(0.0, "Γ"), (1.0, "X|K"), (2.0, "Γ")] }
+  assert converts(fn(at: p.Slot) { modes.dispersion_panel(at, "Bands", bands, Some((Spectrum.try_from([-0.5, 1.0, 2.0], [1.0, 1.0, 1.0])?, 0.1))) })?
+  Ok(())
+}
+
+@test fn a_structure_becomes_an_image() -> Result[Unit, String] {
+  let s = fcc(5.3)?
+  let page = p.single(j.Custom(40.0, 40.0), fn(at: p.Slot) { view.structure_panel(at, "", s, view.view()) })?
+  assert export.export_png(page, 72)?.slice(1, 4).unwrap_or([]) == [80, 78, 71]
+  Ok(())
+}
+
+@test fn dispersions_need_increasing_distances() -> Result[Unit, String] {
+  let draw = fn(x: Array[F64]) { modes.dispersion_panel(slot(), "", Bands { distances: x, frequencies: x.iter().map(fn(_: F64) { [1.0, 2.0] }).collect(), starts: [0], marks: [(0.0, "A")] }, None) }
+  assert draw([0.0, 1.0, 1.0, 2.0]).is_ok() && draw([0.0, 0.0]).is_err() && draw([0.0, 1.0 / 0.0]).is_err() && draw([0.0, 0.0 / 0.0, 1.0]).is_err() && draw([0.0, 2.0, 1.0]).is_err()
+  Ok(())
+}
+
+@test fn axes_and_bonds_of_structures() -> Result[Unit, String] {
+  let s = fcc(5.3)?
+  for from in [Vec3.new(0.0, 1.0, 0.0), Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.3, 1.0, -0.2)] {
+    let svg = view.structure_panel(slot(), "", s, View { from: from, axes: true, ..bare() })?
+    let labels = numbers(svg, "<text", "x")
+    assert labels.len() >= 2 && labels.iter().all(fn(x: F64) { x >= 3.0 })
+  }
+  let bonded = fn(d: F64) { view.structure_panel(slot(), "", s, View { bonds: view.Pairs([("Ar", "Ar", 3.9), ("Ar", "Kr", d)]), ..bare() }) }
+  assert bonded(0.0).is_ok() && bonded(2.0).is_ok() && bonded(-1.0).is_err() && bonded(0.0 / 0.0).is_err()
+  Ok(())
+}

@@ -1,0 +1,35 @@
+import plot.plate as p
+import plot.plate.{Curve, Row}
+import md.{Options, State}
+import cell.{UnitCell}
+import units
+
+/// The temperature, the change of the conserved energy per atom, and, where
+/// every state has them, the pressure and the changing volume over time. Give
+/// states in the order of a run with the same options, at least two after its
+/// first step.
+pub fn history_panel(slot: p.Slot, title: String, states: Array[State], o: Options) -> Result[String, String] {
+  let n = states.len()
+  if n < 2 || (1..<n).any(fn(i: Int) { !(states[i].time > states[i - 1].time) || states[i].system.len() != states[0].system.len() }) {
+    return Err("expected states of one run in the order of time")
+  }
+  let (unit, name) = if states[n - 1].time >= 2000.0 { (0.001, "ps") } else { (1.0, "fs") }
+  let time = states.iter().map(fn(s: State) { unit * s.time }).collect()
+  // None unless every state has the value.
+  let all = fn(read: fn(State) -> Option[F64]) {
+    let v = states.iter().filter_map(read).collect()
+    if v.len() == n { Some(v) } else { None }
+  }
+  let row = fn(label: String, y: Array[F64], color: Int) { Row { label: label, curves: [Curve { name: "", x: time, y: y, color: slot.style.palette.series_color(color), dash: "" }], floor: None } }
+  let atoms = states[0].system.len().to_f64()
+  let energy = all(fn(s: State) { s.conserved_energy(o) }).ok_or("expected states after the first step")?
+  let mut rows = [
+    row("*{T} (K)", all(fn(s: State) { s.temperature() }).ok_or("expected moving atoms")?, 0),
+    row("Δ*{E} (meV/atom)", energy.iter().map(fn(e: F64) { 1000.0 * (e - energy[0]) / atoms }).collect(), 1),
+  ]
+  if let Some(v) = all(fn(s: State) { s.pressure() }) { rows = rows.push(row("*{P} (GPa)", v.iter().map(units.to_gpa).collect(), 2)) }
+  if let Some(v) = all(fn(s: State) { s.system.cell.map(fn(c: UnitCell) { c.volume() }) }) {
+    if v.iter().any(fn(x: F64) { x != v[0] }) { rows = rows.push(row("*{V} (Å^{3})", v, 3)) }
+  }
+  p.stacked(slot, title, "Time (" + name + ")", rows)
+}

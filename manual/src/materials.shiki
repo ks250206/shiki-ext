@@ -1,0 +1,170 @@
+import std.geometry.{Quaternion, Vec3}
+import std.math
+import std.random
+import atomistic.{UnitCell}
+import atomistic.alloy
+import atomistic.alloy.{Interactions, Parent, Sample}
+import atomistic.alloy.plot as mixing
+import atomistic.electronic
+import atomistic.electronic.{Bands}
+import atomistic.electronic.plot as electrons
+import calphad
+import calphad.{Database}
+import calphad.diagram.plot as phases
+import matlib.kinetics.{Arrhenius}
+import matlib.kinetics.plot as change
+import matlib.kinetics.precipitation
+import matlib.kinetics.precipitation.{Alloy}
+import matlib.kinetics.transformation.{Transformation}
+import matlib.pressure
+import matlib.pressure.plot as squeeze
+import matlib.reliability
+import matlib.reliability.fatigue
+import matlib.reliability.plot as endurance
+import matlib.spectroscopy.{Lattice}
+import matlib.texture
+import matlib.texture.{CubicHigh}
+import matlib.texture.grains
+import matlib.texture.plot as orient
+import matlib.texture.pole
+import matlib.texture.scan.{Grid, Phase, Scan}
+import phasefield.{Separation}
+import phasefield.grid as cells
+import phasefield.grid.plot as fields
+import phasefield.separation
+import plot.plate as p
+
+// Made-up systems. None describes a real alloy.
+const TDB: String = """
+ELEMENT A FCC_A1 27.0 0 0 !
+ELEMENT B FCC_A1 63.0 0 0 !
+PHASE LIQUID % 1 1.0 !
+CONSTITUENT LIQUID :A,B: !
+PARAMETER G(LIQUID,A;0) 298.15 +9000-10*T; 3000 N !
+PARAMETER G(LIQUID,B;0) 298.15 +12000-10*T; 3000 N !
+PARAMETER L(LIQUID,A,B;0) 298.15 -8000; 3000 N !
+PHASE FCC_A1 % 1 1.0 !
+CONSTITUENT FCC_A1 :A,B: !
+PARAMETER G(FCC_A1,A;0) 298.15 0; 3000 N !
+PARAMETER G(FCC_A1,B;0) 298.15 0; 3000 N !
+PARAMETER L(FCC_A1,A,B;0) 298.15 +18000; 3000 N !
+"""
+
+fn formation() -> Result[Array[mixing.Point], String] {
+  let fcc = Parent.new(UnitCell.new(Vec3.new(0.0, 1.9, 1.9), Vec3.new(1.9, 0.0, 1.9), Vec3.new(1.9, 1.9, 0.0))?, [(Vec3.zero(), ["A", "B"])])?
+  let space = alloy.clusters(fcc, [4.0, 3.0])?
+  let known = Interactions.new(space, [-3.5, 0.02, 0.012, -0.004, 0.002])?
+  let mut samples: Array[Sample] = []
+  let noise = random.normal(7, 200, 0.0, 0.003)?
+  for cells in 1..=4 {
+    for box in fcc.supercells(cells)? {
+      for a in space.distinct(box)? { samples = samples.push(Sample { supercell: box, arrangement: a, energy: known.energy(box, a)? + cells.to_f64() * noise[samples.len()] }) }
+    }
+  }
+  let fit = alloy.fit(space, samples, 0.0)?
+  let mut out: Array[mixing.Point] = []
+  for s in samples {
+    let n = s.supercell.cells().to_f64()
+    out = out.push(mixing.Point { fraction: s.supercell.count(s.arrangement, "B").to_f64() / n, calculated: s.energy / n, fitted: fit.energy(s.supercell, s.arrangement)? / n })
+  }
+  Ok(out)
+}
+
+/// Phase diagram, casting, formation energies, separation, transformation and
+/// aging of made-up alloys.
+pub fn alloys() -> Result[Array[fn(p.Slot) -> Result[String, String]], String] {
+  let db = Database.parse(TDB)?
+  let diagram = calphad.binary(db, ("A", "B"), [], 400.0, 1250.0, 60)?
+  let cast = calphad.solidify(db, [("A", 0.8), ("B", 0.2)], "LIQUID", [], 760.0, 500.0, 0.5, 0.001)?
+  let points = formation()?
+
+  let grid = cells.Grid.new(96, 96, 1.0)?
+  let demix = Separation.double_well(1.0, 2.0, 0.0625, 0.0, 1.0)?
+  let late = demix.advance(separation.State.new(grid, grid.noise(0.4, 0.02, 3)?)?, 1000.0, 260)?
+
+  let steel = Transformation.new(3.0, fn(t: F64) { if t >= 1000.0 { 0.0 } else { 0.4 * (-((t - 800.0) / 60.0).pow(2.0)).exp() } })?
+  let law = Arrhenius.new(5.31e-4, 173000.0)?
+  let dilute = Alloy {
+    solute: 0.0018, precipitate: 0.25, atom_volume: 1.6e-29, interface: 0.1, sites: 6.0e28, lattice: 4.05e-10, shape_factor: 1.0,
+    solubility: fn(t: F64) { 20.0 * (-8000.0 / t).exp() },
+    diffusivity: fn(t: F64) { law.at(t) },
+  }
+  let aged = precipitation.precipitate(dilute, fn(_: F64) { 623.0 }, (0..=40).map(fn(i: Int) { 100.0 * 10.0.pow(i.to_f64() / 10.0) }).collect())?
+  Ok([
+    fn(at: p.Slot) { phases.binary_panel(at, "Phase diagram", diagram) },
+    fn(at: p.Slot) { phases.freezing_panel(at, "Scheil solidification", cast) },
+    fn(at: p.Slot) { mixing.formation_panel(at, "Cluster expansion", "B", points) },
+    fn(at: p.Slot) { fields.map_panel(at, "Spinodal decomposition", grid, late.values, (0.0, 1.0), "*{c}", 1.0, "nm") },
+    fn(at: p.Slot) { change.transformation_panel(at, "Transformation", steel, (600.0, 1000.0), [0.01, 0.99], [5.0, 50.0]) },
+    fn(at: p.Slot) { change.aging_panel(at, "Aging at 623 K", aged) },
+  ])
+}
+
+// Grains near three ideal orientations, some of them with a twin.
+fn sheet() -> Result[Scan, String] {
+  let grid = Grid { hexagonal: true, first: 100, second: 99, rows: 115, dx: 1.0, dy: 0.8660254 }
+  let u = random.uniform(4, 480)?
+  let ideal = [texture.from_bunge(0.0, 45.0, 0.0), texture.from_bunge(0.0, 0.0, 0.0), texture.from_bunge(90.0, 35.0, 45.0)]
+  let twin = texture.coincidences(3)?[0]
+  let turns = (0..<80).map(fn(i: Int) {
+    let near = texture.from_bunge(16.0 * (u[6 * i + 2] - 0.5), 16.0 * (u[6 * i + 3] - 0.5), 16.0 * (u[6 * i + 4] - 0.5)).mul(ideal[i % 3])
+    if i % 5 == 0 { near.mul(twin) } else { near }
+  }).collect()
+  let mut all: Array[Quaternion] = []
+  for i in 0..<grid.len() {
+    let (x, y) = grid.position(i)
+    let mut best = 0
+    let mut least = 1.0e9
+    for k in 0..<80 {
+      let d = (100.0 * u[6 * k] - x).powi(2) + (100.0 * u[6 * k + 1] - y).powi(2)
+      if d < least {
+        least = d
+        best = k
+      }
+    }
+    all = all.push(turns[best])
+  }
+  Scan.new(grid, [Phase { name: "Ni", laue: CubicHigh, lattice: Lattice.cubic(3.52)? }], Array.filled(grid.len(), 0), all, [])
+}
+
+/// Orientation map, texture, strength, fatigue, compression and bands. The
+/// data are made up except for the equation of state of gold.
+pub fn properties() -> Result[Array[fn(p.Slot) -> Result[String, String]], String] {
+  let map = sheet()?
+  let colors = pole.sector(CubicHigh)?
+  let normal = Vec3.new(0.0, 0.0, 1.0)
+  let edges = grains.boundaries(map, 5.0)?
+  let inverse = pole.inverse(map.orientations, CubicHigh.symmetry(), normal, 8.0)?
+
+  let strength = [312.0, 355.0, 371.0, 389.0, 402.0, 415.0, 430.0, 430.0, 450.0, 462.0]
+  let failed = [true, true, true, true, true, true, true, false, true, true]
+  let ranks = reliability.fit_ranks(strength, failed)?
+  let weibull = reliability.fit(strength, failed)?
+  let amplitude = [300.0, 320.0, 340.0, 360.0, 380.0, 400.0]
+  let cycles = [2.0e6, 9.0e5, 3.0e5, 2.4e5, 9.0e4, 6.0e4]
+  let broken = [false, true, true, true, true, true]
+  let life = fatigue.basquin(amplitude, cycles, broken)?
+
+  let cell = UnitCell.cubic(4.0)?
+  let names = [("Γ", Vec3.zero()), ("X", Vec3.new(0.5, 0.0, 0.0)), ("M", Vec3.new(0.5, 0.5, 0.0)), ("R", Vec3.new(0.5, 0.5, 0.5))]
+  let at = electronic.path(cell, [[names[0], names[1], names[2], names[0], names[3]]], 0.03)?
+  let cosine = fn(x: F64) { (math.tau() * x).cos() }
+  let model = fn(points: Array[Vec3]) { Bands.new(cell, points, Array.filled(points.len(), 1.0), [points.iter().map(fn(k: Vec3) {
+    let (a, b, c) = (cosine(k.x), cosine(k.y), cosine(k.z))
+    [0.6 * a - 0.15 * (b + c), 0.6 * b - 0.15 * (a + c), 0.6 * c - 0.15 * (a + b)].sorted().push(4.6 - 0.9 * (a + b + c))
+  }).collect()], 2.0, 6.0) }
+  let bands = model(at)?
+  let route = bands.route(names)?
+  let top = bands.gap()?.ok_or("no gap")?.valence.energy
+  let part = fn(i: Int) { (i % 12).to_f64() / 12.0 }
+  let mesh = model((0..<1728).map(fn(i: Int) { Vec3.new(part(i / 144), part(i / 12), part(i)) }).collect())?.mesh((12, 12, 12), (false, false, false))?
+  let density = mesh.dos((0..=200).map(fn(i: Int) { top - 3.0 + 0.05 * i.to_f64() }).collect())?
+  Ok([
+    fn(at: p.Slot) { orient.map_panel(at, "Orientation map", map, normal, colors, edges) },
+    fn(at: p.Slot) { orient.inverse_panel(at, "Normal direction", inverse) },
+    fn(at: p.Slot) { endurance.weibull_panel(at, "Strength", ranks, weibull, 0.9, "Strength (MPa)") },
+    fn(at: p.Slot) { endurance.life_panel(at, "Fatigue", amplitude, cycles, broken, life, 0.05, "Amplitude (MPa)") },
+    fn(at: p.Slot) { squeeze.isotherm_panel(at, "Gold", pressure.gold(), [300.0, 1200.0, 2100.0]) },
+    fn(at: p.Slot) { electrons.bands_panel(at, "Model bands", bands, route, top, (-3.0, 7.0), [("", density)]) },
+  ])
+}

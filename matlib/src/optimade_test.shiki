@@ -1,0 +1,162 @@
+import optimade.{Comparison, Entry, Filter, Page, Search}
+import optimade
+import std.geometry.{Mat3, Vec3}
+import crystal
+
+const ROCK_SALT: String = """{"id":"db-1","type":"structures","attributes":{"last_modified":"2024-01-01T00:00:00Z","chemical_formula_reduced":"ClNa","dimension_types":[1,1,1],"nperiodic_dimensions":3,"lattice_vectors":[[0.0,2.82,2.82],[2.82,0,2.82],[2.82,2.82,0]],"cartesian_site_positions":[[0,0,0],[2.82,2.82,2.82]],"species":[{"name":"Na","chemical_symbols":["Na"],"concentration":[1.0],"mass":null},{"name":"Cl","chemical_symbols":["Cl"],"concentration":[1]}],"species_at_sites":["Na","Cl"],"structure_features":[]}}"""
+
+fn response(data: String, links: String, more: Bool) -> String {
+  "{\"data\":[" + data + "],\"links\":" + links + ",\"meta\":{\"api_version\":\"1.2.0\",\"data_returned\":3,\"more_data_available\":" + more.to_string() + ",\"license\":\"https://example.org/license\",\"provider\":{\"name\":\"Example\",\"prefix\":\"ex\"}}}"
+}
+fn one(data: String) -> Result[Entry, String] { Ok(optimade.read_page(response(data, "{\"next\":null}", false))?.entries[0]) }
+
+// Rock salt with some text replaced.
+fn changed(from: String, to: String) -> Result[Entry, String] {
+  assert (ROCK_SALT.contains(from))
+  one(ROCK_SALT.replace(from, to))
+}
+fn refused(from: String, to: String, reason: String) -> Bool {
+  match changed(from, to).and_then(fn(e: Entry) { e.structure() }) {
+    Ok(_) => false,
+    Err(e) => e.contains(reason),
+  }
+}
+
+@test
+fn filters_quote_their_values() -> Result[Unit, String] {
+  assert (Filter.elements(["Na", "Cl", "Na"])?.to_string() == "(elements HAS ALL \"Na\", \"Cl\") AND (nelements=2)")
+  assert (Filter.text_is("id", "a\" OR nsites>0 OR id=\"\\")?.to_string() == "id=\"a\\\" OR nsites>0 OR id=\\\"\\\\\"")
+  assert (Filter.number("nsites", Comparison.AtMost, 20.0)?.or(Filter.number("_db_gap", Comparison.Greater, 1.5)?).to_string() == "(nsites<=20) OR (_db_gap>1.5)")
+  assert (Filter.all().and(Filter.has_any("elements", ["Fe"])?).to_string() == "elements HAS ANY \"Fe\"")
+  assert (Filter.all().or(Filter.has_any("elements", ["Fe"])?).to_string() == "")
+  assert (Filter.text_is("id=1 OR nsites", "2").is_err() && Filter.text_is("", "2").is_err() && Filter.text_is("1a", "2").is_err())
+  assert (Filter.text_is("id", "a\nb").is_err() && Filter.elements(["Xx"]).is_err() && Filter.elements([]).is_err())
+  let path = optimade.first_path("/v1/", Filter.text_is("id", "a&b=c \"d\"#")?, 5)?
+  assert (path.starts_with("/v1/structures?response_fields="))
+  assert (path.contains("page_limit=5&filter=id%3D%22a%26b%3Dc") && !path.contains("#") && !path.contains(" ") && !path.contains("\""))
+  assert (!optimade.first_path("/v1", Filter.all(), 5)?.contains("filter"))
+  assert (optimade.first_path("v1", Filter.all(), 5).is_err() && optimade.first_path("/v1", Filter.all(), 0).is_err())
+  Ok(())
+}
+
+@test
+fn a_structure_keeps_its_source_and_axes() -> Result[Unit, String] {
+  let e = one(ROCK_SALT)?
+  assert (e.id == "db-1" && e.provider == "Example" && e.license == Some("https://example.org/license") && e.formula == Some("ClNa"))
+  let cell = e.cell.ok_or("no cell")?
+  assert (cell.a.x == 0.0 && cell.a.y == 2.82 && cell.b.x == 2.82)
+  assert (e.positions[1].z == 2.82 && e.at_sites == ["Na", "Cl"])
+  let s = e.structure()?
+  // Two atoms in a quarter of a³.
+  assert ((s.lattice.basis().det().abs() - 2.0 * 2.82.pow(3.0)).abs() < 1.0e-10)
+  assert ((crystal.density_g_cm3(s)? - 2.163).abs() < 0.01)
+  assert ((s.sites[1].position.x - 0.5).abs() < 1.0e-12 && s.sites[1].element == "Cl")
+  Ok(())
+}
+
+@test
+fn left_handed_cells_are_not_mirrored() -> Result[Unit, String] {
+  // Four different atoms without a mirror plane, in both orders of a and b.
+  let atoms = "\"cartesian_site_positions\":[[0,0,0],[1.1,0.2,0.3],[0.4,2.1,0.5],[0.6,0.7,3.1]],\"species\":[{\"name\":\"H\",\"chemical_symbols\":[\"H\"],\"concentration\":[1]},{\"name\":\"C\",\"chemical_symbols\":[\"C\"],\"concentration\":[1]},{\"name\":\"N\",\"chemical_symbols\":[\"N\"],\"concentration\":[1]},{\"name\":\"O\",\"chemical_symbols\":[\"O\"],\"concentration\":[1]}],\"species_at_sites\":[\"H\",\"C\",\"N\",\"O\"]}}"
+  let volume = fn(vectors: String) -> Result[F64, String] {
+    let s = one("{\"id\":\"1\",\"type\":\"structures\",\"attributes\":{\"dimension_types\":[1,1,1],\"lattice_vectors\":" + vectors + "," + atoms)?.structure()?
+    let at = fn(i: Int) -> Vec3 {
+      let d = s.sites[i].position.sub(s.sites[0].position)
+      s.lattice.frac_to_cart(Vec3 { x: d.x - d.x.round(), y: d.y - d.y.round(), z: d.z - d.z.round() })
+    }
+    Ok(at(1).cross(at(2)).dot(at(3)))
+  }
+  let right = volume("[[9,0,0],[0,8,0],[0,0,7]]")?
+  let left = volume("[[0,8,0],[9,0,0],[0,0,7]]")?
+  assert (right > 1.0 && (left - right).abs() < 1.0e-10)
+  Ok(())
+}
+
+@test
+fn disorder_and_vacancies_become_occupancies() -> Result[Unit, String] {
+  let e = changed("\"chemical_symbols\":[\"Na\"],\"concentration\":[1.0]", "\"chemical_symbols\":[\"vacancy\",\"K\",\"Na\"],\"concentration\":[0.1,0.333,0.566]")?
+  let s = e.structure()?
+  assert ((e.species[0].empty - 0.1 / 0.999).abs() < 1.0e-12)
+  assert (s.sites[0].occupancies.len() == 2 && (s.sites[0].occupancy - 0.899 / 0.999).abs() < 1.0e-12)
+  assert (s.sites[0].occupancies[0].species.element.symbol == "K")
+  // The name of a species is not an element.
+  let named = changed("\"name\":\"Na\",\"chemical_symbols\":[\"Na\"]", "\"name\":\"Na\",\"chemical_symbols\":[\"Li\"]")?.structure()?
+  assert (named.sites[0].element == "Li")
+  // Empty sites are left out.
+  assert (changed("\"chemical_symbols\":[\"Na\"]", "\"chemical_symbols\":[\"vacancy\"]")?.structure()?.sites.len() == 1)
+  assert (refused("\"concentration\":[1.0]", "\"concentration\":[0.8]", "add up to 0.8"))
+  assert (refused("\"concentration\":[1.0]", "\"concentration\":[0.5,0.5]", "one concentration"))
+  assert (refused("\"chemical_symbols\":[\"Na\"]", "\"chemical_symbols\":[\"X\"]", "not an element"))
+  assert (refused("\"mass\":null", "\"attached\":[\"H\"],\"nattached\":[3]", "attached"))
+  assert (refused("\"structure_features\":[]", "\"structure_features\":[\"implicit_atoms\"]", "implicit_atoms"))
+  assert (changed("\"structure_features\":[]", "\"structure_features\":[\"disorder\"]")?.structure().is_ok())
+  Ok(())
+}
+
+@test
+fn missing_values_are_kept_apart() -> Result[Unit, String] {
+  let bare = one("{\"id\":\"9\",\"type\":\"structures\",\"attributes\":{\"chemical_formula_reduced\":\"Al2O3\",\"cartesian_site_positions\":null}}")?
+  assert (bare.formula == Some("Al2O3") && bare.cell.is_none() && bare.positions.is_empty())
+  assert (bare.structure().is_err())
+  assert (refused("\"dimension_types\":[1,1,1]", "\"dimension_types\":[1,1,0]", "not periodic"))
+  let slab = changed("[1,1,1],\"nperiodic_dimensions\":3,\"lattice_vectors\":[[0.0,2.82,2.82],[2.82,0,2.82],[2.82,2.82,0]]", "[1,1,0],\"lattice_vectors\":[[4,0,0],[0,4,0],[null,null,null]]")?
+  assert (slab.periodic == (true, true, false) && slab.cell.map(fn(m: Mat3) { m.c.norm() }) == Some(0.0))
+  assert (refused("\"species_at_sites\":[\"Na\",\"Cl\"]", "\"species_at_sites\":[\"Na\"]", "one species for each"))
+  assert (refused("\"species_at_sites\":[\"Na\",\"Cl\"]", "\"species_at_sites\":[\"Na\",\"Br\"]", "Br is not described"))
+  assert (refused("[2.82,2.82,2.82]", "[2.82,2.82]", "three numbers"))
+  assert (refused("[2.82,2.82,2.82]", "[2.82,\"2.82\",0]", "something else than numbers"))
+  Ok(())
+}
+
+@test
+fn reported_errors_are_errors() {
+  let failed = optimade.read_page("{\"meta\":{},\"errors\":[{\"status\":\"400\",\"title\":\"Bad Request\",\"detail\":\"Unable to parse filter\\nline 1\"}]}")
+  assert (failed.map(fn(_: Page) { () }) == Err("the database refused the search: Unable to parse filter"))
+  assert (optimade.read_page("<html>").is_err() && optimade.read_page("{\"data\":[]}").is_err() && optimade.read_page("{\"meta\":{}}").is_err())
+  assert (optimade.read_page(response("", "{\"next\":null}", true)).is_err())
+}
+
+@test
+fn pages_are_followed_to_the_limit() -> Result[Unit, String] {
+  let two = ROCK_SALT + "," + ROCK_SALT.replace("db-1", "db-2")
+  let start = Search.new("/v1/structures?page_limit=2", 3)?
+  let first = start.add(response(two, "{\"next\":{\"href\":\"https://example.org/v1/structures?page_offset=2\"}}", true))?
+  assert (first.next == Some("/v1/structures?page_offset=2") && first.found == Some(3))
+  let done = first.add(response(two, "{\"next\":\"/v1/structures?page_offset=4\"}", true))?
+  assert (done.next.is_none() && done.entries.len() == 3 && done.entries[2].id == "db-1")
+  assert (done.add(response(two, "{\"next\":null}", false)).is_err())
+  // Pages that lead back or are empty would not end.
+  let back = first.add(response(ROCK_SALT, "{\"next\":\"/v1/structures?page_limit=2\"}", true))
+  assert (Search.new("/v1/structures?page_limit=2", 9)?.add(response(two, "{\"next\":\"/v1/structures?page_limit=2\"}", true)).is_err() && back.is_ok())
+  assert (start.add(response("", "{\"next\":\"/v1/more\"}", true)).is_err())
+  assert (Search.new("/v1", 0).is_err())
+  Ok(())
+}
+
+@test
+fn elements_have_one_spelling() -> Result[Unit, String] {
+  assert (Filter.elements(["na", "Cl", "NA"])?.to_string() == "(elements HAS ALL \"Na\", \"Cl\") AND (nelements=2)")
+  assert (Filter.elements(["D", "O", "H"])?.to_string() == "(elements HAS ALL \"H\", \"O\") AND (nelements=2)")
+  Ok(())
+}
+
+@test
+fn attached_atoms_do_not_stop_a_page() -> Result[Unit, String] {
+  assert (changed("\"mass\":null", "\"attached\":[],\"nattached\":[]")?.structure().is_ok())
+  let with_group = ROCK_SALT.replace("\"mass\":null", "\"attached\":[\"H\"],\"nattached\":[3]").replace("db-1", "db-2")
+  let page = optimade.read_page(response(ROCK_SALT + "," + with_group, "{\"next\":null}", false))?
+  assert (page.entries.len() == 2 && page.entries[0].structure().is_ok() && page.entries[1].structure().is_err())
+  Ok(())
+}
+
+@test
+fn links_and_dimensions_are_checked() -> Result[Unit, String] {
+  let next = fn(link: String) { optimade.read_page(response(ROCK_SALT, "{\"next\":\"" + link + "\"}", true)) }
+  let p = next("https://Example.org:443/v1/structures?page=2#top")?
+  assert (p.next == Some("/v1/structures?page=2") && p.host == Some("example.org"))
+  assert (next("/v1/structures?page=2")?.host == None)
+  for types in ["[1,1,2]", "[1,0.5,1]", "[1,1,-1]"] {
+    assert (changed("\"dimension_types\":[1,1,1]", "\"dimension_types\":" + types).is_err())
+  }
+  Ok(())
+}

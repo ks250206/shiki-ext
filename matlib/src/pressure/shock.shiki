@@ -1,0 +1,138 @@
+import regression
+
+/// Shock velocity in km/s as c₀ + s u + q u² of the velocity u in km/s that
+/// the shock gives to the material. The pressure ahead of it is neglected.
+pub struct Hugoniot {
+  // In g/cm³, ahead of the shock.
+  pub density: F64,
+  pub sound: F64,
+  pub slope: F64,
+  pub curvature: F64,
+  // Particle velocities that the constants cover.
+  pub range: (F64, F64),
+  invariant density > 0.0 && density.is_finite() && sound > 0.0 && sound.is_finite() && slope > 0.0 && slope.is_finite() && curvature.is_finite() && range.0 >= 0.0 && range.0 < range.1 && range.1.is_finite()
+}
+
+/// State behind a shock.
+pub struct Shocked {
+  // In km/s.
+  pub particle: F64,
+  pub shock: F64,
+  // In GPa.
+  pub pressure: F64,
+  // In g/cm³.
+  pub density: F64,
+  // Gain in internal energy in kJ/g.
+  pub energy: F64,
+}
+
+pub struct HugoniotFit {
+  pub law: Hugoniot,
+  pub sound_error: F64,
+  pub slope_error: F64,
+  // Of the shock velocities about the line, in km/s.
+  pub scatter: F64,
+}
+
+/// The state from the two velocities: conservation of mass, momentum and
+/// energy across a steady shock into material at rest.
+pub fn state(density: F64, particle: F64, shock: F64) -> Result[Shocked, String] {
+  if !(density > 0.0 && density.is_finite() && particle >= 0.0 && shock > particle && shock.is_finite()) {
+    return Err("expected a positive density and a shock faster than the material")
+  }
+  Ok(Shocked { particle: particle, shock: shock, pressure: density * shock * particle, density: density * shock / (shock - particle), energy: 0.5 * particle * particle })
+}
+
+/// A straight line through measured velocities in km/s. Points across a phase
+/// transition or below the elastic limit do not belong to one line.
+pub fn fit(density: F64, particle: Array[F64], shock: Array[F64]) -> Result[HugoniotFit, String] {
+  if particle.len() != shock.len() || particle.len() < 3 {
+    return Err("expected at least 3 pairs of velocities")
+  }
+  let mut low = particle[0]
+  let mut high = particle[0]
+  for i in 0..<particle.len() {
+    state(density, particle[i], shock[i])?
+    low = low.min(particle[i])
+    high = high.max(particle[i])
+  }
+  if !(high > low) {
+    return Err("expected different particle velocities")
+  }
+  let found = regression.linear(particle.iter().map(fn(u: F64) { [1.0, u] }).collect(), shock)?
+  if !(found.values[0] > 0.0 && found.values[1] > 0.0) {
+    return Err("the shock velocities do not rise from a positive sound velocity")
+  }
+  Ok(HugoniotFit { law: Hugoniot { density: density, sound: found.values[0], slope: found.values[1], curvature: 0.0, range: (low, high) }, sound_error: found.errors[0], slope_error: found.errors[1], scatter: found.scatter })
+}
+
+// Root of a rising function between two bounds.
+fn rising(f: fn(F64) -> F64, from: F64, to: F64) -> Option[F64] {
+  let mut a = from
+  let mut b = to
+  if !(a <= b && f(a) <= 0.0 && f(b) >= 0.0) {
+    return None
+  }
+  for _ in 0..<200 {
+    let m = 0.5 * (a + b)
+    if m == a || m == b { break }
+    if f(m) < 0.0 { a = m } else { b = m }
+  }
+  Some(0.5 * (a + b))
+}
+
+impl Hugoniot {
+  fn speed(self: Self, u: F64) -> F64 { self.sound + u * (self.slope + self.curvature * u) }
+  fn push(self: Self, u: F64) -> F64 { self.density * self.speed(u) * u }
+  fn covers(self: Self, u: F64) -> Result[Unit, String] {
+    let edge = 1.0e-9 * self.range.1
+    if u >= self.range.0 - edge && u <= self.range.1 + edge {
+      return Ok(())
+    }
+    Err("a particle velocity of " + u.to_string() + " km/s is outside the data, " + self.range.0.to_string() + " to " + self.range.1.to_string() + " km/s")
+  }
+
+  /// The state at a particle velocity in km/s.
+  pub fn at(self: Self, particle: F64) -> Result[Shocked, String] {
+    self.covers(particle)?
+    state(self.density, particle, self.speed(particle))
+  }
+
+  /// The state at a pressure in GPa.
+  pub fn at_pressure(self: Self, pressure: F64) -> Result[Shocked, String] {
+    let u = rising(fn(u: F64) { self.push(u) - pressure }, self.range.0, self.range.1).ok_or("a pressure of " + pressure.to_string() + " GPa is outside the data")?
+    self.at(u)
+  }
+
+  /// The state at a density in g/cm³.
+  pub fn at_density(self: Self, density: F64) -> Result[Shocked, String] {
+    let u = rising(fn(u: F64) { self.density * self.speed(u) - density * (self.speed(u) - u) }, self.range.0, self.range.1).ok_or("a density of " + density.to_string() + " g/cm³ is outside the data")?
+    self.at(u)
+  }
+}
+
+/// A flyer at `velocity` km/s hits a target at rest. Returns the states of
+/// the flyer and of the target, at the same pressure. The particle velocity
+/// of the flyer is its loss of velocity.
+pub fn impact(flyer: Hugoniot, target: Hugoniot, velocity: F64) -> Result[(Shocked, Shocked), String] {
+  if !(velocity > 0.0 && velocity.is_finite()) {
+    return Err("expected a positive velocity")
+  }
+  // Only where both have data: a parabola means nothing beyond them.
+  let edge = 1.0e-9 * velocity
+  let u = rising(fn(u: F64) { target.push(u) - flyer.push(velocity - u) }, target.range.0.max(velocity - flyer.range.1 - edge).max(0.0), target.range.1.min(velocity - flyer.range.0 + edge).min(velocity)).ok_or("the shocks do not meet inside the data")?
+  Ok((flyer.at(velocity - u)?, target.at(u)?))
+}
+
+/// The state of a sample behind a standard, from the particle velocity in the
+/// standard, the density of the sample and the shock velocity measured in it.
+/// The standard is unloaded or shocked again along the mirror image of its
+/// Hugoniot, which is good while the two pressures are close.
+pub fn match_impedance(standard: Hugoniot, particle: F64, density: F64, shock: F64) -> Result[Shocked, String] {
+  let first = standard.at(particle)?
+  state(density, 0.0, shock)?
+  let edge = 1.0e-9 * particle
+  let u = rising(fn(u: F64) { density * shock * u - standard.push(2.0 * first.particle - u) }, (2.0 * particle - standard.range.1 - edge).max(0.0), shock.min(2.0 * particle - standard.range.0)).ok_or("the shocks do not meet inside the data")?
+  standard.covers(2.0 * particle - u)?
+  state(density, u, shock)
+}

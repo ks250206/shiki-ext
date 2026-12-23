@@ -35,7 +35,7 @@ def signature(package, item):
     return "\n".join(lines)
 
 
-for package in ("science", "matlib", "atomistic", "plot"):
+for package in ("science", "matlib", "atomistic", "calphad", "phasefield", "plot"):
     api = json.loads(subprocess.check_output(
         ["shiki", "doc", package, "--format", "json"], cwd=root
     ))

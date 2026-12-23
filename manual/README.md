@@ -6,6 +6,9 @@
 shiki run manual -- rietveld_xps > render/work/p25.svg
 shiki run manual -- crystal_tem_pdf > render/work/crystal.svg
 shiki run manual -- characterization_suite > render/work/suite.svg
+shiki run manual -- atomistic_suite > render/work/atoms.svg
+shiki run manual -- alloy_suite > render/work/alloy.svg
+shiki run manual -- properties_suite > render/work/properties.svg
 shiki run render --policy render/files.json -- p25.svg p25.pdf
 shiki run render --policy render/files.json -- crystal.svg crystal.png --dpi 600
 shiki run render --policy render/files.json -- suite.svg suite.tiff --dpi 600
@@ -16,8 +19,13 @@ shiki run render --policy render/files.json -- suite.svg suite.tiff --dpi 600
 | [rietveld_xps](../docs/public/rietveld_xps.svg) | 183 × 88 mm | P25 の二相 Rietveld 解析、Ti 2p の XPS |
 | [crystal_tem_pdf](../docs/public/crystal_tem_pdf.svg) | 183 × 152 mm | アナターゼ、Si の制限視野電子回折、ステレオ投影、ルチルの原子対分布 |
 | [characterization_suite](../docs/public/characterization_suite.svg) | 183 × 122 mm | EXAFS、XRR、逆格子マップ、AFM、EIS、ラマン |
+| [atomistic_suite](../docs/public/atomistic_suite.svg) | 183 × 122 mm | Ar(111) 上の Kr と力、フォノン、状態方程式、空孔の移動の障壁、動径分布関数、分子動力学 |
+| [alloy_suite](../docs/public/alloy_suite.svg) | 183 × 122 mm | 架空の合金の状態図、Scheil 凝固、クラスター展開、スピノーダル分解、TTT 線図、析出 |
+| [properties_suite](../docs/public/properties_suite.svg) | 183 × 122 mm | 結晶方位マップ、逆極点図、ワイブルプロット、S–N 曲線、金の等温線、モデルのバンドと状態密度 |
 
 ## 数値の由来
+
+`atomistic_suite` は moonMatlib の図ではなく、[simulation.shiki](src/simulation.shiki) が Lennard-Jones のアルゴンを計算して描きます。`alloy_suite` と `properties_suite` は [materials.shiki](src/materials.shiki) が架空の系とデータから計算します（金の状態方程式は Fei ら（2007）の定数です）。以下は残りの 3 図の説明です。
 
 すべて合成データです。参照は [moonMatlib 0.4.0 の examples/pub_figure](https://github.com/ks250206/moonMatlib/blob/0aaf477ba168da736c3f9a8d1c69daa60fda5dad/examples/pub_figure/main.mbt)（MIT、© 2026 ks250206）です。
 

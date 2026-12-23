@@ -1,0 +1,88 @@
+import plot.journal as j
+import plot.plate as p
+import alloy.{Interactions}
+import alloy.monte_carlo.{Averages}
+
+/// A structure for `formation_panel`: the fraction of one species, the
+/// calculated and the fitted energy in eV for each site or cell.
+pub struct Point {
+  pub fraction: F64,
+  pub calculated: F64,
+  pub fitted: F64,
+}
+
+/// Formation energies against composition, relative to the lowest calculated
+/// energies of the pure ends, in meV. Open circles are calculated, crosses
+/// are fitted, and the line joins the calculated ground states.
+pub fn formation_panel(slot: p.Slot, title: String, name: String, points: Array[Point]) -> Result[String, String] {
+  let end = fn(x: F64) { points.iter().filter(fn(q: Point) { (q.fraction - x).abs() < 1.0e-9 }).map(fn(q: Point) { q.calculated }).fold(1.0e300, fn(a: F64, b: F64) { a.min(b) }) }
+  let (a, b) = (end(0.0), end(1.0))
+  if a > 1.0e299 || b > 1.0e299 || points.iter().any(fn(q: Point) { !(q.fraction >= 0.0 && q.fraction <= 1.0 && q.calculated.is_finite() && q.fitted.is_finite()) }) {
+    return Err("expected finite energies with both pure ends")
+  }
+  let base = fn(x: F64, e: F64) { 1000.0 * (e - (1.0 - x) * a - x * b) }
+  let x = points.iter().map(fn(q: Point) { q.fraction }).collect()
+  let y = points.iter().map(fn(q: Point) { base(q.fraction, q.calculated) }).collect()
+  let z = points.iter().map(fn(q: Point) { base(q.fraction, q.fitted) }).collect()
+  let (m, mut out) = p.field(slot, title, "Fraction of " + name, "Formation energy (meV)", [0.0, 1.0], y.concat(z), false, false)?
+  // Lower hull from left to right.
+  let order = (0..<x.len()).collect().sort_by_key(fn(i: Int) { (x[i], y[i]) })
+  let mut hull: Array[Int] = []
+  for i in order {
+    if hull.len() > 0 && x[hull[hull.len() - 1]] == x[i] { continue }
+    while hull.len() > 1 {
+      let (r, s) = (hull[hull.len() - 2], hull[hull.len() - 1])
+      if (x[s] - x[r]) * (y[i] - y[r]) - (y[s] - y[r]) * (x[i] - x[r]) > 1.0e-12 { break }
+      hull = hull.iter().take(hull.len() - 1).collect()
+    }
+    hull = hull.push(i)
+  }
+  let pal = slot.style.palette
+  out = out + p.trace(m, hull.iter().map(fn(i: Int) { x[i] }).collect(), hull.iter().map(fn(i: Int) { y[i] }).collect(), pal.muted, 0.9, "")?
+  for i in 0..<x.len() {
+    let (u, v, w) = (m.sx(x[i]), m.sy(y[i]), m.sy(z[i]))
+    out = out + "<circle cx='" + p.num(u) + "' cy='" + p.num(v) + "' r='2' fill='none' stroke='" + j.xml_escape(pal.residual) + "' stroke-width='0.8'/>" + p.path("M" + j.coord(u - 1.5, w - 1.5) + "L" + j.coord(u + 1.5, w + 1.5) + "M" + j.coord(u - 1.5, w + 1.5) + "L" + j.coord(u + 1.5, w - 1.5), pal.series_color(0), 0.8, "")
+  }
+  Ok(out)
+}
+
+/// The energies of clusters with two or more sites in meV, times their
+/// number for each cell, in the order of size and diameter.
+pub fn interactions_panel(slot: p.Slot, title: String, fit: Interactions) -> Result[String, String] {
+  let shown = (0..<fit.values.len()).filter(fn(k: Int) { fit.space.clusters[k].size > 1 }).collect()
+  if shown.is_empty() {
+    return Err("no clusters of two or more sites")
+  }
+  let y = shown.iter().map(fn(k: Int) { 1000.0 * fit.values[k] * fit.space.clusters[k].multiplicity.to_f64() }).collect()
+  let names = ["", "", "Pairs", "Triplets", "4 sites", "5 sites", "6 sites"]
+  let (m, mut out) = p.field(slot, title, "Diameter (Å)", "Interaction (meV)", shown.iter().map(fn(k: Int) { fit.space.clusters[k].diameter }).collect(), y.push(0.0), false, false)?
+  let pal = slot.style.palette
+  out = out + p.line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), pal.muted, 0.45, "3 3")
+  let mut keys: Array[p.Curve] = []
+  for i in 0..<shown.len() {
+    let c = fit.space.clusters[shown[i]]
+    let color = pal.series_color(c.size - 1)
+    // Sizes with equal diameters stand side by side.
+    let u = m.sx(c.diameter) + 3.2 * (c.size - 2).to_f64()
+    out = out + p.line(u, m.sy(0.0), u, m.sy(y[i]), color, 1.6, "") + "<circle cx='" + p.num(u) + "' cy='" + p.num(m.sy(y[i])) + "' r='1.7' fill='" + j.xml_escape(color) + "'/>"
+    if !keys.iter().any(fn(k: p.Curve) { k.name == names[c.size] }) { keys = keys.push(p.Curve { name: names[c.size], x: [], y: [], color: color, dash: "" }) }
+  }
+  Ok(out + p.legend(slot, m, keys, true))
+}
+
+/// Energy (`heat` false, in meV for each cell) or heat capacity (`heat` true,
+/// in units of k for each cell) against temperature, with standard errors.
+pub fn temperature_panel(slot: p.Slot, title: String, kelvin: Array[F64], averages: Array[Averages], heat: Bool) -> Result[String, String] {
+  if kelvin.len() < 2 || kelvin.len() != averages.len() {
+    return Err("expected averages at two or more temperatures")
+  }
+  let k = 8.617333262145179e-5
+  let y = averages.iter().map(fn(a: Averages) { if heat { a.heat_capacity / k } else { 1000.0 * a.energy } }).collect()
+  let e = averages.iter().map(fn(a: Averages) { if heat { a.heat_capacity_error / k } else { 1000.0 * a.energy_error } }).collect()
+  let (m, mut out) = p.field(slot, title, "Temperature (K)", if heat { "Heat capacity (*{k} per cell)" } else { "Energy (meV per cell)" }, kelvin, y.add(e).concat(y.sub(e)), false, false)?
+  let color = slot.style.palette.residual
+  let order = (0..<y.len()).collect().sort_by_key(fn(i: Int) { kelvin[i] })
+  out = out + p.trace(m, order.iter().map(fn(i: Int) { kelvin[i] }).collect(), order.iter().map(fn(i: Int) { y[i] }).collect(), color, 0.7, "")?
+  for i in 0..<y.len() { out = out + p.line(m.sx(kelvin[i]), m.sy(y[i] - e[i]), m.sx(kelvin[i]), m.sy(y[i] + e[i]), color, 0.8, "") }
+  Ok(out + p.marks(m, kelvin, y, color)?)
+}

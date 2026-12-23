@@ -1,0 +1,142 @@
+import std.stats
+
+/// Johnson-Mehl-Avrami-Kolmogorov kinetics: X = 1 - exp(-(k t)^n), with k in
+/// 1/s.
+pub struct Avrami { pub exponent: F64, pub rate: F64 }
+/// A fitted law with standard errors of the exponent and of ln k.
+pub struct AvramiFit { pub law: Avrami, pub exponent_error: F64, pub log_rate_error: F64, pub r_squared: F64 }
+
+fn fraction_ok(x: F64) -> Bool { x > 0.0 && x < 1.0 }
+
+impl Avrami {
+  pub fn new(exponent: F64, rate: F64) -> Result[Self, String] {
+    if !(exponent > 0.0 && exponent.is_finite() && rate > 0.0 && rate.is_finite()) {
+      return Err("expected a positive exponent and rate")
+    }
+    Ok(Avrami { exponent: exponent, rate: rate })
+  }
+  pub fn fraction(self: Self, time: F64) -> F64 { if time <= 0.0 { 0.0 } else { -(-(self.rate * time).pow(self.exponent)).exp_m1() } }
+  /// The time at which a fraction between 0 and 1 has transformed.
+  pub fn time(self: Self, fraction: F64) -> Result[F64, String] {
+    if !fraction_ok(fraction) {
+      return Err("expected a fraction between 0 and 1")
+    }
+    Ok((-(-fraction).ln_1p()).pow(1.0 / self.exponent) / self.rate)
+  }
+  /// Fits the straight line of ln(-ln(1 - X)) over ln t to the points with a
+  /// fraction between `low` and `high`. The ends of a measured curve have
+  /// large errors on these axes.
+  pub fn fit(times: Array[F64], fractions: Array[F64], low: F64, high: F64) -> Result[AvramiFit, String] {
+    if times.len() != fractions.len() || !(fraction_ok(low) && fraction_ok(high) && low < high) {
+      return Err("expected as many fractions as times, and limits between 0 and 1")
+    }
+    let used = (0..<times.len()).filter(fn(i: Int) { times[i] > 0.0 && fractions[i] >= low && fractions[i] <= high }).collect()
+    if used.len() < 3 {
+      return Err("expected at least three points between the limits")
+    }
+    let f = stats.linregress(used.iter().map(fn(i: Int) { times[i].ln() }).collect(), used.iter().map(fn(i: Int) { (-(-fractions[i]).ln_1p()).ln() }).collect())?
+    let law = Avrami.new(f.slope, (f.intercept / f.slope).exp())?
+    // The intercept is n ln k, and depends on the slope.
+    let mean = used.iter().fold(0.0, fn(s: F64, i: Int) { s + times[i].ln() }) / used.len().to_f64()
+    let spread = used.iter().fold(0.0, fn(s: F64, i: Int) { s + (times[i].ln() - mean).pow(2.0) })
+    let variance = f.slope_error * f.slope_error * spread
+    let shift = mean + f.intercept / f.slope
+    Ok(AvramiFit { law: law, exponent_error: f.slope_error, log_rate_error: (variance / used.len().to_f64() + (f.slope_error * shift).pow(2.0)).sqrt() / f.slope, r_squared: f.r_squared })
+  }
+}
+
+/// A transformation whose rate depends on temperature and whose exponent does
+/// not, so that it is additive. The rate is a function of the temperature in K
+/// and returns 1/s, zero where nothing happens.
+pub struct Transformation { pub exponent: F64, pub rate: fn(F64) -> F64 }
+
+impl Transformation {
+  pub fn new(exponent: F64, rate: fn(F64) -> F64) -> Result[Self, String] {
+    if !(exponent > 0.0 && exponent.is_finite()) {
+      return Err("expected a positive exponent")
+    }
+    Ok(Transformation { exponent: exponent, rate: rate })
+  }
+  fn at(self: Self, t: F64) -> Result[F64, String] {
+    let rate = self.rate
+    let k = rate(t)
+    if !(k >= 0.0 && k.is_finite()) {
+      return Err("the rate at " + t.to_string() + " K is negative or not finite")
+    }
+    Ok(k)
+  }
+  /// The fraction after each time of a temperature history that is linear
+  /// between the points. By Scheil's rule of additivity the fraction depends
+  /// only on the integral of the rate.
+  pub fn follow(self: Self, times: Array[F64], temperatures: Array[F64]) -> Result[Array[F64], String] {
+    let n = times.len()
+    if n < 1 || n != temperatures.len() || temperatures.iter().any(fn(t: F64) { !(t > 0.0) }) || (1..<n).any(fn(i: Int) { !(times[i] > times[i - 1]) }) {
+      return Err("expected increasing times and positive temperatures")
+    }
+    let mut out = [0.0]
+    let mut sum = 0.0
+    for i in 1..<n {
+      sum += self.passed(temperatures[i - 1], temperatures[i], times[i] - times[i - 1])?
+      out = out.push(-(-sum.pow(self.exponent)).exp_m1())
+    }
+    Ok(out)
+  }
+  // The integral of the rate over a linear change of temperature.
+  fn passed(self: Self, a: F64, b: F64, dt: F64) -> Result[F64, String] {
+    if a == b {
+      return Ok(dt * self.at(a)?)
+    }
+    // Four points of Gauss on pieces of at most 2 K.
+    let pieces = ((b - a).abs() / 2.0).ceil().to_int().unwrap_or(0)
+    if pieces < 1 || pieces > 100000 {
+      return Err("a change of temperature is too large")
+    }
+    let h = (b - a) / pieces.to_f64()
+    let mut sum = 0.0
+    for i in 0..<pieces {
+      let middle = a + (i.to_f64() + 0.5) * h
+      for (u, w) in [(0.8611363115940526, 0.3478548451374538), (0.3399810435848563, 0.6521451548625461)] { sum += w * (self.at(middle - 0.5 * u * h)? + self.at(middle + 0.5 * u * h)?) }
+    }
+    Ok(0.5 * sum * dt / pieces.to_f64())
+  }
+  /// The time at which a fraction has transformed at each temperature. `None`
+  /// where the rate is zero.
+  pub fn isothermal(self: Self, temperatures: Array[F64], fraction: F64) -> Result[Array[Option[F64]], String] {
+    let unit = Avrami.new(self.exponent, 1.0)?.time(fraction)?
+    let mut out: Array[Option[F64]] = []
+    for t in temperatures {
+      let k = self.at(t)?
+      out = out.push(if k > 0.0 { Some(unit / k) } else { None })
+    }
+    Ok(out)
+  }
+  /// The time and temperature at which a fraction has transformed when cooling
+  /// from a temperature to another at a rate in K/s. `None` where the fraction
+  /// is not reached.
+  pub fn cooling(self: Self, from: F64, to: F64, rate: F64, fraction: F64) -> Result[Option[(F64, F64)], String] {
+    if !(from > to && to > 0.0 && from.is_finite() && rate > 0.0) {
+      return Err("expected a falling temperature and a positive rate")
+    }
+    let need = Avrami.new(self.exponent, 1.0)?.time(fraction)?
+    let steps = ((from - to) / 2.0).ceil().to_int().unwrap_or(0)
+    if steps < 1 || steps > 100000 {
+      return Err("the range of temperature is too large")
+    }
+    let h = (from - to) / steps.to_f64()
+    let mut sum = 0.0
+    for i in 0..<steps {
+      let t = from - i.to_f64() * h
+      let more = self.passed(t, t - h, h / rate)?
+      if sum + more >= need {
+        let (mut low, mut high) = (0.0, h)
+        for _ in 0..<50 {
+          let m = 0.5 * (low + high)
+          if sum + self.passed(t, t - m, m / rate)? >= need { high = m } else { low = m }
+        }
+        return Ok(Some(((from - t + high) / rate, t - high)))
+      }
+      sum += more
+    }
+    Ok(None)
+  }
+}

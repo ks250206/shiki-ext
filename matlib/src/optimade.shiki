@@ -1,0 +1,431 @@
+import crystal.{identity, Element, Site, SiteOccupancy, Species, Structure}
+import spectroscopy.{Lattice}
+import std.geometry.{Mat3, Vec3}
+import std.bytes
+import std.http
+import std.serde
+import std.url
+import std.web
+
+/// A search in the OPTIMADE filter language (www.optimade.org). Values are
+/// quoted here, so text from a user cannot change the search.
+pub struct Filter {
+  text: String,
+}
+
+pub enum Comparison {
+  Less,
+  AtMost,
+  Equal,
+  AtLeast,
+  Greater,
+}
+
+fn property_name(name: String) -> Result[String, String] {
+  let ok = !name.is_empty() && name.chars().enumerate().all(fn(p: (Int, Char)) {
+    let c = p.1
+    c == '_' || (c >= 'a' && c <= 'z') || (p.0 > 0 && c >= '0' && c <= '9')
+  })
+  if ok { Ok(name) } else { Err("a property has lower-case letters, digits and underscores: " + name) }
+}
+
+fn quoted(value: String) -> Result[String, String] {
+  let mut out = "\""
+  for c in value.chars() {
+    if c < ' ' || c == '\u{7f}' {
+      return Err("a value holds a control character")
+    }
+    out = out + if c == '"' || c == '\\' { "\\" } else { "" } + c.to_string()
+  }
+  Ok(out + "\"")
+}
+
+fn listed(values: Array[String]) -> Result[String, String] {
+  if values.is_empty() {
+    return Err("expected at least one value")
+  }
+  let mut parts: Array[String] = []
+  for v in values { parts = parts.push(quoted(v)?) }
+  Ok(parts.join(", "))
+}
+
+impl Filter {
+  /// Every structure of the database.
+  pub fn all() -> Self { Filter { text: "" } }
+  pub fn text_is(property: String, value: String) -> Result[Self, String] { Ok(Filter { text: property_name(property)? + "=" + quoted(value)? }) }
+  pub fn number(property: String, comparison: Comparison, value: F64) -> Result[Self, String] {
+    if !value.is_finite() {
+      return Err("expected a finite value")
+    }
+    let sign = match comparison {
+      Less => "<",
+      AtMost => "<=",
+      Equal => "=",
+      AtLeast => ">=",
+      Greater => ">",
+    }
+    // Databases compare counts as integers.
+    let shown = match value.to_int() {
+      Some(n) if n.to_f64() == value => n.to_string(),
+      _ => value.to_string(),
+    }
+    Ok(Filter { text: property_name(property)? + sign + shown })
+  }
+  /// The list holds all of the values, and perhaps others.
+  pub fn has_all(property: String, values: Array[String]) -> Result[Self, String] { Ok(Filter { text: property_name(property)? + " HAS ALL " + listed(values)? }) }
+  pub fn has_any(property: String, values: Array[String]) -> Result[Self, String] { Ok(Filter { text: property_name(property)? + " HAS ANY " + listed(values)? }) }
+
+  /// Structures of exactly these elements.
+  pub fn elements(symbols: Array[String]) -> Result[Self, String] {
+    let mut known: Array[String] = []
+    for s in symbols { known = known.push(Element.from_symbol(s)?.symbol) }
+    let distinct = known.unique()
+    Ok(Filter.has_all("elements", distinct)?.and(Filter.number("nelements", Comparison.Equal, distinct.len().to_f64())?))
+  }
+
+  pub fn and(self: Self, other: Self) -> Self {
+    if self.text.is_empty() {
+      return other
+    }
+    if other.text.is_empty() {
+      return self
+    }
+    Filter { text: "(" + self.text + ") AND (" + other.text + ")" }
+  }
+  pub fn or(self: Self, other: Self) -> Self {
+    if self.text.is_empty() || other.text.is_empty() {
+      return Filter.all()
+    }
+    Filter { text: "(" + self.text + ") OR (" + other.text + ")" }
+  }
+  pub fn to_string(self: Self) -> String { self.text }
+}
+
+/// Atoms that share a site at random. `parts` are symbols and fractions
+/// without the vacancies, whose fraction is `empty`.
+pub struct Occupant {
+  pub name: String,
+  pub parts: Array[(String, F64)],
+  pub empty: F64,
+  // Symbols of atoms bound to the site, whose positions are not known.
+  pub attached: Array[String],
+}
+
+/// One structure as the database gives it. A database may leave out anything
+/// but the ID. Lengths in Å; the axes are those of the database, so that
+/// `cell` and `positions` also fit `atomistic.UnitCell`.
+pub struct Entry {
+  pub id: String,
+  // The provider of the database and, if it says so, the license of its data.
+  pub provider: String,
+  pub license: Option[String],
+  pub modified: Option[String],
+  pub formula: Option[String],
+  // Cell vectors as rows. A direction without a period has a zero vector.
+  pub cell: Option[Mat3],
+  pub periodic: (Bool, Bool, Bool),
+  pub positions: Array[Vec3],
+  pub species: Array[Occupant],
+  // For each position, the name in `species`.
+  pub at_sites: Array[String],
+  // What the positions do not say by themselves, such as "disorder".
+  pub features: Array[String],
+}
+
+pub struct Page {
+  pub entries: Array[Entry],
+  // Structures in the search, if the database counts them.
+  pub found: Option[Int],
+  // Path of the next page and, if the link is a full address, its host.
+  pub next: Option[String],
+  pub host: Option[String],
+}
+
+fn field(v: serde.Value, key: String) -> Option[serde.Value] {
+  let found = v.get(key)?
+  if found.is_null() { None } else { Some(found) }
+}
+fn text_field(v: serde.Value, key: String) -> Option[String] { field(v, key)?.as_string() }
+
+fn strings(v: serde.Value, what: String) -> Result[Array[String], String] {
+  let mut out: Array[String] = []
+  for item in v.as_array().ok_or(what + " is not a list")? { out = out.push(item.as_string().ok_or(what + " holds something else than text")?) }
+  Ok(out)
+}
+fn numbers(v: serde.Value, what: String) -> Result[Array[F64], String] {
+  let mut out: Array[F64] = []
+  for item in v.as_array().ok_or(what + " is not a list")? { out = out.push(item.as_f64().ok_or(what + " holds something else than numbers")?) }
+  Ok(out)
+}
+fn point(v: serde.Value, what: String) -> Result[Vec3, String] {
+  let x = numbers(v, what)?
+  if x.len() != 3 {
+    return Err(what + " needs three numbers")
+  }
+  Ok(Vec3 { x: x[0], y: x[1], z: x[2] })
+}
+
+fn occupant(v: serde.Value) -> Result[Occupant, String] {
+  let name = text_field(v, "name").ok_or("a species has no name")?
+  let symbols = strings(field(v, "chemical_symbols").ok_or("species " + name + " has no symbols")?, "chemical_symbols")?
+  let shares = numbers(field(v, "concentration").ok_or("species " + name + " has no concentration")?, "concentration")?
+  if symbols.is_empty() || symbols.len() != shares.len() {
+    return Err("species " + name + " needs one concentration for each symbol")
+  }
+  let total = shares.iter().sum()
+  // Rounded fractions add up to 1 almost. Otherwise the rest is unknown.
+  if shares.iter().any(fn(x: F64) { !(x >= 0.0) }) || (total - 1.0).abs() > 0.005 {
+    return Err("the concentrations of species " + name + " add up to " + total.to_string())
+  }
+  let attached = match field(v, "attached") {
+    None => [],
+    Some(list) => strings(list, "attached")?,
+  }
+  let mut parts: Array[(String, F64)] = []
+  let mut empty = 0.0
+  for i in 0..<symbols.len() {
+    if symbols[i] == "vacancy" { empty += shares[i] / total } else if shares[i] > 0.0 { parts = parts.push((symbols[i], shares[i] / total)) }
+  }
+  Ok(Occupant { name: name, parts: parts, empty: empty, attached: attached })
+}
+
+fn entry(v: serde.Value, provider: String, license: Option[String]) -> Result[Entry, String] {
+  let id = text_field(v, "id").ok_or("a structure has no id")?
+  let inside = fn() -> Result[Entry, String] {
+    let a = field(v, "attributes").ok_or("no attributes")?
+    let cell = match field(a, "lattice_vectors") {
+      None => None,
+      Some(rows) => {
+        let given = rows.as_array().ok_or("lattice_vectors is not a list")?
+        if given.len() != 3 {
+          return Err("expected three lattice vectors")
+        }
+        // Unknown vectors of directions without a period are null.
+        let mut out: Array[Vec3] = []
+        for row in given {
+          let hole = row.is_null() || row.as_array().map(fn(x: Array[serde.Value]) { x.iter().any(fn(y: serde.Value) { y.is_null() }) }) == Some(true)
+          out = out.push(if hole { Vec3 { x: 0.0, y: 0.0, z: 0.0 } } else { point(row, "a lattice vector")? })
+        }
+        Some(Mat3 { a: out[0], b: out[1], c: out[2] })
+      },
+    }
+    let along = match field(a, "dimension_types") {
+      None => [false, false, false],
+      Some(types) => {
+        let given = numbers(types, "dimension_types")?
+        if given.len() != 3 || given.iter().any(fn(x: F64) { x != 0.0 && x != 1.0 }) {
+          return Err("dimension_types needs three numbers, each 0 or 1")
+        }
+        given.iter().map(fn(x: F64) { x == 1.0 }).collect()
+      },
+    }
+    let mut positions: Array[Vec3] = []
+    if let Some(list) = field(a, "cartesian_site_positions") {
+      for p in list.as_array().ok_or("cartesian_site_positions is not a list")? { positions = positions.push(point(p, "a position")?) }
+    }
+    let at_sites = match field(a, "species_at_sites") {
+      None => [],
+      Some(names) => strings(names, "species_at_sites")?,
+    }
+    let mut species: Array[Occupant] = []
+    if let Some(list) = field(a, "species") {
+      for s in list.as_array().ok_or("species is not a list")? { species = species.push(occupant(s)?) }
+    }
+    let features = match field(a, "structure_features") {
+      None => [],
+      Some(names) => strings(names, "structure_features")?,
+    }
+    Ok(Entry {
+      id: id, provider: provider, license: license, modified: text_field(a, "last_modified"), formula: text_field(a, "chemical_formula_reduced"),
+      cell: cell, periodic: (along[0], along[1], along[2]), positions: positions, species: species, at_sites: at_sites, features: features,
+    })
+  }
+  inside().map_err(fn(e: String) { provider + " " + id + ": " + e })
+}
+
+// What the "errors" of a response say.
+fn complaint(v: serde.Value) -> Option[String] {
+  let list = field(v, "errors")?.as_array()?
+  if list.is_empty() {
+    return None
+  }
+  Some(list.iter().map(fn(e: serde.Value) { text_field(e, "detail").or(text_field(e, "title")).unwrap_or("unknown error").split("\n")[0] }).collect().join("; "))
+}
+
+// The path and the host of a link, which is a text or an object with "href".
+fn next_path(v: serde.Value) -> Result[(Option[String], Option[String]), String] {
+  let given = match field(v, "links") {
+    None => return Ok((None, None)),
+    Some(links) => match field(links, "next") {
+      None => return Ok((None, None)),
+      Some(next) => next.as_string().or(text_field(next, "href")).ok_or("the link to the next page is not text")?,
+    },
+  }
+  // What follows # is not for the database.
+  let link = given.split("#")[0]
+  if link.starts_with("/") && !link.starts_with("//") {
+    return Ok((Some(link), None))
+  }
+  let start = link.find("://").ok_or("the link to the next page is not an address")? + 3
+  let rest = link.substring(start, link.len()).unwrap_or("")
+  match rest.find("/") {
+    Some(i) => Ok((rest.substring(i, rest.len()), Some(rest.substring(0, i).unwrap_or("").split(":")[0].to_lower()))),
+    None => Err("the link to the next page has no path"),
+  }
+}
+
+/// Read a response of the "structures" endpoint. Values that contradict the
+/// specification and the errors that a database reports are `Err`. Missing
+/// values stay empty in the entries.
+pub fn read_page(text: String) -> Result[Page, String] {
+  let v = serde.parse_json(text)?
+  if let Some(reason) = complaint(v) {
+    return Err("the database refused the search: " + reason)
+  }
+  let meta = field(v, "meta").ok_or("not an OPTIMADE response: no meta")?
+  let provider = match field(meta, "provider") {
+    None => "unknown provider",
+    Some(p) => text_field(p, "name").or(text_field(p, "prefix")).unwrap_or("unknown provider"),
+  }
+  let license = field(meta, "license").and_then(fn(l: serde.Value) { l.as_string().or(text_field(l, "href")) })
+  let mut entries: Array[Entry] = []
+  for item in field(v, "data").and_then(fn(d: serde.Value) { d.as_array() }).ok_or("not a list of structures")? { entries = entries.push(entry(item, provider, license)?) }
+  let (next, host) = next_path(v)?
+  if field(meta, "more_data_available").and_then(fn(m: serde.Value) { m.as_bool() }) == Some(true) && next.is_none() {
+    return Err("the database has more structures but no link to them")
+  }
+  Ok(Page { entries: entries, found: field(meta, "data_returned").and_then(fn(n: serde.Value) { n.as_int() }), next: next, host: host })
+}
+
+impl Entry {
+  /// The structure with every atom in its own site, turned so that a lies
+  /// along x. Entries that lack positions or say that some atoms are missing
+  /// or correlated are `Err`; see `features`.
+  pub fn structure(self: Self) -> Result[Structure, String] {
+    let bad = fn(reason: String) { self.provider + " " + self.id + ": " + reason }
+    let cell = self.cell.ok_or(bad("no cell"))?
+    if self.periodic != (true, true, true) {
+      return Err(bad("not periodic in three directions"))
+    }
+    for f in self.features {
+      if f != "disorder" {
+        return Err(bad("the positions are not the whole structure: " + f))
+      }
+    }
+    if self.positions.is_empty() || self.at_sites.len() != self.positions.len() {
+      return Err(bad("no positions, or not one species for each"))
+    }
+    // As a Structure is right-handed, reverse the vectors and the fractional
+    // coordinates of a left-handed cell. The atoms stay in place.
+    let hand = if cell.det() < 0.0 { -1.0 } else { 1.0 }
+    let lattice = Lattice.from_vectors(cell.a, cell.b, cell.c).map_err(bad)?
+    let basis = cell.transpose()
+    let mut sites: Array[Site] = []
+    for i in 0..<self.positions.len() {
+      let name = self.at_sites[i]
+      let s = self.species.iter().find(fn(o: Occupant) { o.name == name }).ok_or(bad("species " + name + " is not described"))?
+      if !s.attached.is_empty() {
+        return Err(bad("species " + name + " has attached atoms without positions"))
+      }
+      if s.parts.is_empty() { continue }
+      let mut parts: Array[SiteOccupancy] = []
+      for part in s.parts {
+        let element = Element.from_symbol(part.0).map_err(fn(_: String) { bad("species " + name + " holds " + part.0 + ", which is not an element") })?
+        parts = parts.push(SiteOccupancy.new(Species.new(element, 0), part.1.min(1.0)).map_err(bad)?)
+      }
+      let f = basis.solve(self.positions[i]).map_err(bad)?
+      let wrap = fn(x: F64) {
+        let y = hand * x - (hand * x).floor()
+        if y >= 1.0 { 0.0 } else { y }
+      }
+      sites = sites.push(Site.mixed(s.parts[0].0 + (i + 1).to_string(), parts, Vec3 { x: wrap(f.x), y: wrap(f.y), z: wrap(f.z) }, 0.0).map_err(bad)?)
+    }
+    if sites.is_empty() {
+      return Err(bad("every site is empty"))
+    }
+    Structure.try_from(lattice, sites, [identity()], "P 1").map_err(bad)
+  }
+}
+
+/// A database: the name of its host, the address "IP:port" to connect to and
+/// the path of its version 1, such as "/v1".
+pub struct Database {
+  pub host: String,
+  pub address: String,
+  pub base: String,
+}
+
+const FIELDS: String = "chemical_formula_reduced,lattice_vectors,dimension_types,cartesian_site_positions,species,species_at_sites,structure_features,last_modified"
+
+/// Path and query of the first page. `page` is the number of structures to
+/// ask for at once; databases may give fewer.
+pub fn first_path(base: String, filter: Filter, page: Int) -> Result[String, String] {
+  if !base.starts_with("/") || page < 1 {
+    return Err("expected a base such as /v1 and at least one structure in a page")
+  }
+  let mut query = [("response_fields", FIELDS), ("page_limit", page.to_string())]
+  if !filter.text.is_empty() { query = query.push(("filter", filter.text)) }
+  let start = if base.ends_with("/") { base.slice(0, base.len() - 1).unwrap_or("") } else { base }
+  Ok(start + "/structures?" + url.build_query(query)?)
+}
+
+/// Structures collected from the pages of a search.
+pub struct Search {
+  // At most as many as asked for.
+  pub entries: Array[Entry],
+  // Structures in the search, if the database counts them.
+  pub found: Option[Int],
+  // Path of the page to get next. None once the search is complete.
+  pub next: Option[String],
+  // Host in the link to that page, if it has one.
+  pub host: Option[String],
+  most: Int,
+  seen: Array[String],
+}
+
+impl Search {
+  /// Collect at most `most` structures, from the page at `first` on.
+  pub fn new(first: String, most: Int) -> Result[Self, String] {
+    if most < 1 {
+      return Err("expected to ask for at least one structure")
+    }
+    Ok(Search { entries: [], found: None, next: Some(first), host: None, most: most, seen: [] })
+  }
+
+  /// Add the response to a request for `next`.
+  pub fn add(self: Self, response: String) -> Result[Self, String] {
+    let path = self.next.ok_or("the search is complete")?
+    let page = read_page(response)?
+    let entries = self.entries.concat(page.entries)
+    let seen = self.seen.push(path)
+    let next = if entries.len() < self.most { page.next } else { None }
+    if let Some(p) = next {
+      if seen.contains(p) || page.entries.is_empty() {
+        return Err("the pages of the database do not end")
+      }
+    }
+    Ok(Search { entries: entries.take(self.most), found: self.found.or(page.found), next: next, host: page.host, seen: seen, ..self })
+  }
+}
+
+/// Search a database over HTTPS for at most `most` structures. The policy of
+/// the program must allow the address and the name, and its `receive_limit`,
+/// 64 KiB unless set, must hold a page: about 1 KiB and 100 bytes for each
+/// atom of a structure, and more from databases that add their own fields.
+pub async fn search(database: Database, filter: Filter, page: Int, most: Int) -> Result[Search, String] effects { Async, Network } {
+  let mut out = Search.new(first_path(database.base, filter, page.min(most))?, most)?
+  while let Some(path) = out.next {
+    let reply = await web.https(database.host, database.address, http.with_request_header(http.get(path), "Accept", "application/vnd.api+json, application/json"))?
+    if reply.status < 200 || reply.status >= 300 {
+      let reason = bytes.from_utf8(reply.body).ok().and_then(fn(t: String) { serde.parse_json(t).ok() }).and_then(complaint).map(fn(e: String) { ": " + e }).unwrap_or("")
+      return Err(database.host + " answered " + reply.status.to_string() + reason)
+    }
+    out = out.add(bytes.from_utf8(reply.body)?)?
+    if let (Some(_), Some(host)) = (out.next, out.host) {
+      if host != database.host.to_lower() {
+        return Err("the next page is on another host, " + host + "; search there")
+      }
+    }
+  }
+  Ok(out)
+}

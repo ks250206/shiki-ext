@@ -220,6 +220,53 @@ pub fn cells(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops: A
   }
   return Ok(paths.join(""))
 }
+/// The same as one embedded image, for fields with many values. The first row
+/// is at the bottom, and `stops` are colors such as "0D0602".
+pub fn picture(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String] {
+  if nx <= 0 || ny <= 0 || data.len() != nx * ny || stops.len() < 2 || !(hi > lo && (hi - lo).is_finite()) {
+    return Err("invalid field")
+  }
+  let mut palette: Array[Array[Int]] = []
+  for s in stops { palette = palette.push(bytes.from_hex(s)?) }
+  if palette.iter().any(fn(c: Array[Int]) { c.len() != 3 }) {
+    return Err("expected RGB")
+  }
+  let ramp = (0..<256).map(fn(i: Int) { rgb(palette, i.to_f64() / 255.0) }).collect()
+  let mut pixels: Array[Int] = []
+  for j in 0..<ny {
+    for i in 0..<nx {
+      let c = ramp[((data[(ny - 1 - j) * nx + i] - lo) / (hi - lo) * 255.0).round().to_int().ok_or("invalid value")?.max(0).min(255)]
+      pixels = pixels.push(c[0])
+      pixels = pixels.push(c[1])
+      pixels = pixels.push(c[2])
+    }
+  }
+  painted(nx, ny, pixels, box)
+}
+/// An embedded image from the red, green and blue of its points, 0 to 255,
+/// row by row. The first row is at the top.
+pub fn painted(nx: Int, ny: Int, pixels: Array[Int], box: journal.PlotRect) -> Result[String, String] {
+  if nx <= 0 || ny <= 0 || pixels.len() != 3 * nx * ny || pixels.iter().any(fn(v: Int) { v < 0 || v > 255 }) {
+    return Err("expected three values from 0 to 255 for each point")
+  }
+  if ![box.x, box.y, box.w, box.h].iter().all(fn(v: F64) { v.is_finite() }) || !(box.w > 0.0 && box.h > 0.0) {
+    return Err("expected a box with a positive size")
+  }
+  // Large images are cut into strips, each a little higher so that no gap
+  // shows between them.
+  let most = (65536 / nx).max(1)
+  let step = box.h / ny.to_f64()
+  let mut out = ""
+  let mut row = 0
+  while row < ny {
+    let rows = most.min(ny - row)
+    let under = if row + rows < ny { 1 } else { 0 }
+    let part = pixels.slice(3 * nx * row, 3 * nx * (row + rows)).unwrap_or([])
+    out = out + "<image x='" + fmt(box.x) + "' y='" + fmt(box.y + row.to_f64() * step) + "' width='" + fmt(box.w) + "' height='" + fmt(rows.to_f64() * step + 0.1 * under.to_f64()) + "' preserveAspectRatio='none' href='" + png(nx, rows, part)? + "'/>"
+    row += rows
+  }
+  Ok(out)
+}
 pub fn scale_bar(x: F64, y: F64, h: F64, stops: Array[String], low: String, high: String) -> Result[String, String] {
   let data = (0..<48).map(fn(i: Int) { (47 - i).to_f64() }).collect()
   let bar = cells(1, 48, data, journal.PlotRect { x: x, y: y, w: 6.5, h: h }, stops, 0.0, 47.0)?

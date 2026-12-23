@@ -1,0 +1,259 @@
+import plot.journal as j
+import plot.plate as p
+import plot.raster
+import std.geometry.{Vec3}
+import std.math
+import texture
+import texture.{Laue}
+import texture.grains.{Boundary}
+import texture.pole
+import texture.pole.{Density, Inverse, Sector}
+import texture.scan.{Scan}
+
+const HEAT: Array[String] = ["FFFFFF", "C9D8EE", "7FA3D1", "3C5488", "8C3B6B", "E64B35", "F7C548"]
+
+fn byte(v: F64) -> Int { (255.0 * v).round().to_int().unwrap_or(0).max(0).min(255) }
+fn ink(c: (F64, F64, F64)) -> Array[Int] { [byte(c.0), byte(c.1), byte(c.2)] }
+
+// The points of the image next to each point of a fine square grid, and the
+// place of the image in the panel.
+fn frame(slot: p.Slot, s: Scan) -> Result[(Array[Int], Int, Int, j.PlotRect), String] {
+  let g = s.grid
+  let width = g.first.to_f64() * g.dx
+  let height = g.rows.to_f64() * g.dy
+  let across = if g.hexagonal { 2 * g.first } else { g.first }
+  let mut from: Array[Int] = []
+  for r in 0..<g.rows {
+    for c in 0..<across {
+      // Every second row on hexagons starts half a step later.
+      let k = if g.hexagonal { (c - r % 2).max(0) / 2 } else { c }
+      from = from.push(g.index(k.min(if r % 2 == 0 { g.first } else { g.second } - 1), r).ok_or("invalid grid")?)
+    }
+  }
+  let (w, h) = (slot.width - 16.0, slot.height - 40.0)
+  let k = (w / width).min(h / height)
+  if !(k > 0.0) {
+    return Err("the panel is too small")
+  }
+  Ok((from, across, g.rows, j.PlotRect { x: 8.0 + 0.5 * (w - k * width), y: 20.0, w: k * width, h: k * height }))
+}
+
+/// A map in the colors of `sector`, for the direction of the crystals along
+/// `sample`. Boundaries of `lines` are drawn in black, and points without an
+/// orientation of that Laue class are gray.
+pub fn map_panel(slot: p.Slot, title: String, s: Scan, sample: Vec3, colors: Sector, lines: Array[Boundary]) -> Result[String, String] {
+  let (from, across, down, b) = frame(slot, s)?
+  let mut inks: Array[Array[Int]] = []
+  for i in 0..<s.phase.len() {
+    let fits = s.phase[i] >= 0 && s.phases[s.phase[i]].laue == colors.laue
+    inks = inks.push(if fits { ink(colors.color(texture.turned(s.orientations[i].conjugate(), sample))?) } else { [205, 205, 205] })
+  }
+  let mut pixels: Array[Int] = []
+  for i in from {
+    for k in 0..<3 { pixels = pixels.push(inks[i][k]) }
+  }
+  let g = s.grid
+  let scale = b.w / (g.first.to_f64() * g.dx)
+  let mut edges = ""
+  let mut parts: Array[String] = []
+  for e in lines {
+    let (x0, y0) = g.position(e.first)
+    let (x1, y1) = g.position(e.second)
+    // Half of the side that the two cells share, on both sides of its middle.
+    let side = if g.hexagonal { 0.5 * g.dx / 3.0.sqrt() } else if y0 == y1 { 0.5 * g.dy } else { 0.5 * g.dx }
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let f = side / dx.hypot(dy)
+    let (mx, my) = (0.5 * (x0 + x1 + g.dx), 0.5 * (y0 + y1 + g.dy))
+    parts = parts.push("M" + j.coord(b.x + scale * (mx - f * dy), b.y + scale * (my + f * dx)) + "L" + j.coord(b.x + scale * (mx + f * dy), b.y + scale * (my - f * dx)))
+  }
+  if !parts.is_empty() { edges = p.path(parts.join(""), "#111111", 0.55, "") }
+  // A bar with a round length below the map.
+  let whole = g.first.to_f64() * g.dx
+  let step = 10.0.pow((0.4 * whole).log10().floor())
+  let size = [1.0, 2.0, 5.0].iter().fold(step, fn(a: F64, k: F64) { if k * step <= 0.4 * whole { k * step } else { a } })
+  let y = b.y + b.h + 5.0
+  let bar = p.rect(b.x, y, size * scale, 1.6, slot.style.palette.text) + p.text(b.x + size * scale + 3.0, y + 3.0, slot.style.legend_font_pt, "start", (if size >= 1.0 { j.fmt_fixed(size, 0) } else { size.to_string() }) + " µm", slot.style.palette.text, false)
+  Ok(p.title(slot, title) + raster.painted(across, down, pixels, b)? + edges + "<rect x='" + p.num(b.x) + "' y='" + p.num(b.y) + "' width='" + p.num(b.w) + "' height='" + p.num(b.h) + "' fill='none' stroke='" + slot.style.palette.frame + "' stroke-width='" + p.num(slot.style.frame_stroke_pt) + "'/>" + bar)
+}
+
+const SIDE: Int = 72
+
+// An image of a value over the upper hemisphere within a square, white where
+// `value` gives None.
+fn field(values: Array[Option[F64]], box: j.PlotRect, high: F64) -> Result[String, String] {
+  raster.picture(SIDE, SIDE, values.iter().map(fn(v: Option[F64]) { v.unwrap_or(0.0) }).collect(), box, HEAT, 0.0, high)
+}
+fn round_up(v: F64) -> F64 {
+  let step = 10.0.pow(v.log10().floor())
+  [1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0].iter().find(fn(k: F64) { k * step >= v * 0.999 }).unwrap_or(10.0) * step
+}
+fn shown(v: F64) -> String { if v == v.round() { j.fmt_fixed(v, 0) } else { v.to_string() } }
+
+/// A pole figure in equal-area projection with x to the right and y up, in
+/// multiples of a random distribution. White is 0.
+pub fn pole_panel(slot: p.Slot, title: String, figure: Density) -> Result[String, String] {
+  let r = 0.5 * (slot.width - 46.0).min(slot.height - 44.0)
+  if !(r > 0.0) {
+    return Err("the panel is too small")
+  }
+  let (cx, cy) = (8.0 + r, 30.0 + r)
+  let mut values: Array[Option[F64]] = []
+  let mut most = 1.0
+  for i in 0..<SIDE {
+    for k in 0..<SIDE {
+      let at = fn(n: Int) { 2.0 * (n.to_f64() + 0.5) / SIDE.to_f64() - 1.0 }
+      // Values just outside the circle keep its edge smooth.
+      let (x, y) = (at(k), at(i))
+      let far = x.hypot(y)
+      let f = if far > 1.0 { 0.99999 / far } else { 1.0 }
+      let v = if far > 1.06 { None } else { match pole.from_disc(f * x, f * y) { Some(d) => Some(figure.at(d)?), None => None } }
+      most = most.max(v.unwrap_or(0.0))
+      values = values.push(v)
+    }
+  }
+  let high = round_up(most)
+  let box = j.PlotRect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r }
+  let style = slot.style
+  // A white frame with a round hole covers the corners.
+  let hole = "M" + j.coord(cx - r - 1.0, cy - r - 1.0) + "h" + p.num(2.0 * r + 2.0) + "v" + p.num(2.0 * r + 2.0) + "h-" + p.num(2.0 * r + 2.0) + "Z" + circle(cx, cy, r)
+  let mut out = p.title(slot, title) + field(values, box, high)? + "<path d='" + hole + "' fill='#FFFFFF' fill-rule='evenodd'/>" + p.path(circle(cx, cy, r), style.palette.frame, style.frame_stroke_pt, "")
+  out = out + p.line(cx + r, cy, cx + r - 4.0, cy, style.palette.frame, 0.65, "") + p.line(cx, cy - r, cx, cy - r + 4.0, style.palette.frame, 0.65, "")
+  out = out + p.text(cx + r + 3.0, cy + 2.5, style.legend_font_pt, "start", "*{x}", style.palette.text, false) + p.text(cx, cy - r - 3.0, style.legend_font_pt, "middle", "*{y}", style.palette.text, false)
+  Ok(out + raster.scale_bar(cx + r + 14.0, cy - 0.7 * r, 1.4 * r, HEAT, "0", shown(high))?)
+}
+
+fn circle(x: F64, y: F64, r: F64) -> String {
+  "M" + (0..<120).map(fn(i: Int) {
+    let a = 2.0 * math.pi() * i.to_f64() / 120.0
+    j.coord(x + r * a.cos(), y + r * a.sin())
+  }).collect().join("L") + "Z"
+}
+
+// Points of the disc along the edge of a sector, and its place in a panel.
+struct Outline {
+  edge: Array[(F64, F64)],
+  box: j.PlotRect,
+  // Lower left corner and size of the part of the disc that is shown.
+  x: F64,
+  y: F64,
+  size: F64,
+}
+
+fn on_disc(v: Vec3) -> (F64, F64) {
+  let f = 1.0 / (v.norm() * (v.norm() + v.z)).sqrt()
+  (f * v.x, f * v.y)
+}
+
+// The corner of a cubic sector lies at z >= y >= x. Show it with 101 to the
+// right as usual, by swapping x and y.
+fn drawn(k: Sector, v: Vec3) -> Vec3 { if k.laue == Laue.CubicHigh { Vec3 { x: v.y, y: v.x, z: v.z } } else { v } }
+
+fn outline(slot: p.Slot, k: Sector, right: F64) -> Result[Outline, String] {
+  let mut edge: Array[(F64, F64)] = []
+  for (a, b) in [(k.red, k.green), (k.green, k.blue), (k.blue, k.red)] {
+    for i in 0..<30 {
+      let t = i.to_f64() / 30.0
+      edge = edge.push(on_disc(drawn(k, a.scale(1.0 - t).add(b.scale(t)))))
+    }
+  }
+  let (x0, x1) = p.extent(edge.iter().map(fn(e: (F64, F64)) { e.0 }).collect())?
+  let (y0, y1) = p.extent(edge.iter().map(fn(e: (F64, F64)) { e.1 }).collect())?
+  let size = (x1 - x0).max(y1 - y0)
+  let w = (slot.width - 24.0 - right).min(slot.height - 56.0)
+  if !(w > 0.0) {
+    return Err("the panel is too small")
+  }
+  Ok(Outline { edge: edge, box: j.PlotRect { x: 14.0 + 0.5 * (slot.width - 24.0 - right - w), y: 30.0, w: w, h: w }, x: x0 - 0.5 * (size - (x1 - x0)), y: y0 - 0.5 * (size - (y1 - y0)), size: size })
+}
+
+impl Outline {
+  fn place(self: Self, e: (F64, F64)) -> (F64, F64) { (self.box.x + (e.0 - self.x) / self.size * self.box.w, self.box.y + self.box.h - (e.1 - self.y) / self.size * self.box.h) }
+  // The direction at a point of the image, moved into the sector if it is
+  // just outside.
+  fn direction(self: Self, i: Int, row: Int) -> Option[Vec3] {
+    let at = fn(n: Int) { (n.to_f64() + 0.5) / SIDE.to_f64() * self.size }
+    let (x, y) = (self.x + at(i), self.y + at(row))
+    let far = x.hypot(y)
+    if far > 1.1 {
+      return None
+    }
+    let f = if far > 1.0 { 0.99999 / far } else { 1.0 }
+    pole.from_disc(f * x, f * y)
+  }
+  fn mask(self: Self) -> String {
+    let b = self.box
+    "<path d='M" + j.coord(b.x - 1.0, b.y - 1.0) + "h" + p.num(b.w + 2.0) + "v" + p.num(b.h + 2.0) + "h-" + p.num(b.w + 2.0) + "Z" + self.line() + "' fill='#FFFFFF' fill-rule='evenodd'/>"
+  }
+  fn line(self: Self) -> String { "M" + self.edge.iter().map(fn(e: (F64, F64)) {
+    let q = self.place(e);
+    j.coord(q.0, q.1)
+  }).collect().join("L") + "Z" }
+  fn names(self: Self, slot: p.Slot, k: Sector) -> String {
+    let style = slot.style
+    let mut out = p.path(self.line(), style.palette.frame, style.frame_stroke_pt, "")
+    let middle = self.box.y + 0.5 * self.box.h
+    for (v, name) in [(k.red, k.names.0), (k.green, k.names.1), (k.blue, k.names.2)] {
+      let q = self.place(on_disc(drawn(k, v)))
+      out = out + p.text(q.0, q.1 + if q.1 > middle { style.legend_font_pt + 2.5 } else { -3.5 }, style.legend_font_pt, "middle", indices(name), style.palette.text, false)
+    }
+    out
+  }
+}
+
+// Negative indices with a sign, as fonts lack the bar.
+fn indices(name: String) -> String { name.replace("-", "−") }
+
+/// The colors of `map_panel` over the directions of the crystal.
+pub fn key_panel(slot: p.Slot, title: String, colors: Sector) -> Result[String, String] {
+  let o = outline(slot, colors, 0.0)?
+  let mut pixels: Array[Int] = []
+  for i in 0..<SIDE {
+    for k in 0..<SIDE {
+      let c = match o.direction(k, SIDE - 1 - i) { Some(d) => ink(colors.color(drawn(colors, d))?), None => [255, 255, 255] }
+      for v in c { pixels = pixels.push(v) }
+    }
+  }
+  Ok(p.title(slot, title) + raster.painted(SIDE, SIDE, pixels, o.box)? + o.mask() + o.names(slot, colors))
+}
+
+/// An inverse pole figure in the sector of the Laue class, in multiples of a
+/// random distribution.
+pub fn inverse_panel(slot: p.Slot, title: String, figure: Inverse) -> Result[String, String] {
+  let k = pole.sector(figure.symmetry.laue)?
+  let o = outline(slot, k, 26.0)?
+  let mut values: Array[Option[F64]] = []
+  let mut most = 1.0
+  for i in 0..<SIDE {
+    for c in 0..<SIDE {
+      let v = match o.direction(c, i) { Some(d) => Some(figure.at(drawn(k, d))?), None => None }
+      most = most.max(v.unwrap_or(0.0))
+      values = values.push(v)
+    }
+  }
+  let high = round_up(most)
+  Ok(p.title(slot, title) + field(values, o.box, high)? + o.mask() + o.names(slot, k) + raster.scale_bar(slot.width - 24.0, o.box.y + 4.0, o.box.h - 8.0, HEAT, "0", shown(high))?)
+}
+
+/// How often the angles of boundaries occur, with the law for random cubic
+/// crystals (Mackenzie, 1958) if `random` is true. The bars are `width`
+/// degrees wide, and their area is 1.
+pub fn angle_panel(slot: p.Slot, title: String, degrees: Array[F64], width: F64, random: Bool) -> Result[String, String] {
+  if degrees.is_empty() || !(width > 0.0) {
+    return Err("expected angles and a positive width")
+  }
+  let bins = (p.extent(degrees)?.1.max(if random { 62.8 } else { 0.0 }) / width).floor().to_int().unwrap_or(0) + 1
+  let mut bars = Array.filled(bins, 0.0)
+  for a in degrees {
+    let k = (a / width).floor().to_int().unwrap_or(0).max(0)
+    bars = bars.set(k, bars[k] + 1.0 / (width * degrees.len().to_f64()))
+  }
+  let law = if random { (0..=126).map(fn(i: Int) { (0.5 * i.to_f64(), texture.random_cubic(0.5 * i.to_f64())) }).collect() } else { [] }
+  let (m, mut out) = p.field(slot, title, "Misorientation (°)", "Density (1/°)", [0.0, bins.to_f64() * width], bars.concat(law.iter().map(fn(e: (F64, F64)) { e.1 }).collect()).push(0.0), false, false)?
+  for k in 0..<bins {
+    let x = m.sx(k.to_f64() * width)
+    let y = m.sy(bars[k])
+    if bars[k] > 0.0 { out = out + p.rect(x + 0.3, y, m.sx((k + 1).to_f64() * width) - x - 0.6, m.sy(0.0) - y, slot.style.palette.series_color(1)) }
+  }
+  if random { out = out + p.trace(m, law.iter().map(fn(e: (F64, F64)) { e.0 }).collect(), law.iter().map(fn(e: (F64, F64)) { e.1 }).collect(), slot.style.palette.text, 0.9, "3 2")? }
+  Ok(out)
+}

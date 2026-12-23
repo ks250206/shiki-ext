@@ -1,0 +1,158 @@
+import std.fft
+import std.numeric
+import grid.{Grid}
+
+/// A conserved composition u that lowers
+///
+///   F = ∫ f(u) + κ/2 |∇u|² dA
+///
+/// by ∂u/∂t = ∇·(M ∇(f'(u) − κ ∇²u)), the Cahn–Hilliard equation with a
+/// constant mobility M. Units are free as long as they agree.
+pub struct Separation {
+  pub mobility: F64, pub gradient: F64,
+  /// Free energy per area and its derivative.
+  pub energy: fn(F64) -> F64, pub slope: fn(F64) -> F64,
+  /// The part of f'' that is taken at the end of a step. The free energy
+  /// cannot increase for any step if this is at least half of the largest f''
+  /// that occurs. A larger value damps more and makes the kinetics less exact.
+  pub stabilizer: F64,
+}
+
+/// A flat interface between two compositions in equilibrium. The width is the
+/// difference of the compositions over the steepest slope.
+pub struct Interface { pub low: F64, pub high: F64, pub energy: F64, pub width: F64 }
+
+pub struct State { pub grid: Grid, pub values: Array[F64], pub time: F64 }
+
+const FORMAT: String = "phasefield.separation.1"
+struct Saved { format: String, nx: Int, ny: Int, spacing: F64, values: Array[F64], time: F64 }
+
+impl State {
+  pub fn new(grid: Grid, values: Array[F64]) -> Result[Self, String] {
+    grid.check(values)?
+    Ok(State { grid: grid, values: values, time: 0.0 })
+  }
+  pub fn to_json(self: Self) -> Result[String, String] { Json.encode(Saved { format: FORMAT, nx: self.grid.nx, ny: self.grid.ny, spacing: self.grid.spacing, values: self.values, time: self.time }) }
+  pub fn from_json(text: String) -> Result[Self, String] {
+    let v: Saved = Json.decode(text)?
+    if v.format != FORMAT || !v.time.is_finite() {
+      return Err("not a separation state of this version")
+    }
+    Ok(State { time: v.time, ..State.new(Grid.new(v.nx, v.ny, v.spacing)?, v.values)? })
+  }
+}
+
+impl Separation {
+  pub fn new(mobility: F64, gradient: F64, energy: fn(F64) -> F64, slope: fn(F64) -> F64, stabilizer: F64) -> Result[Self, String] {
+    if [mobility, gradient].iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) || !(stabilizer >= 0.0 && stabilizer.is_finite()) {
+      return Err("expected a positive mobility and gradient coefficient and a stabilizer of at least zero")
+    }
+    Ok(Separation { mobility: mobility, gradient: gradient, energy: energy, slope: slope, stabilizer: stabilizer })
+  }
+  /// f = W (u − low)² (high − u)², with the barrier W (high − low)⁴ / 16.
+  pub fn double_well(mobility: F64, gradient: F64, barrier: F64, low: F64, high: F64) -> Result[Self, String] {
+    if !(barrier > 0.0 && barrier.is_finite() && low < high && (high - low).is_finite()) {
+      return Err("expected a positive barrier and two compositions in order")
+    }
+    let w = 16.0 * barrier / (high - low).pow(4.0)
+    let energy = fn(u: F64) { w * (u - low) * (u - low) * (high - u) * (high - u) }
+    let slope = fn(u: F64) { 2.0 * w * (u - low) * (high - u) * (low + high - 2.0 * u) }
+    // Covers compositions a fifth of the gap beyond the wells.
+    Separation.new(mobility, gradient, energy, slope, 2.5 * w * (high - low) * (high - low))
+  }
+  // f'' from the slope.
+  fn curvature(self: Self, u: F64, h: F64) -> F64 { ((self.slope)(u + h) - (self.slope)(u - h)) / (2.0 * h) }
+  /// Rate at which a wave of small amplitude grows in a uniform composition.
+  pub fn growth_rate(self: Self, composition: F64, wave_number: F64) -> F64 {
+    let q = wave_number * wave_number
+    -self.mobility * q * (self.curvature(composition, 1.0e-5) + self.gradient * q)
+  }
+  /// The two compositions with a common tangent, from guesses near them.
+  pub fn coexistence(self: Self, low: F64, high: F64) -> Result[(F64, F64), String] {
+    let (mut a, mut b) = (low, high)
+    let h = 1.0e-6 * (high - low)
+    if !(h > 0.0) {
+      return Err("expected two compositions in order")
+    }
+    for _ in 0..<100 {
+      let (sa, sb) = ((self.slope)(a), (self.slope)(b))
+      let (ka, kb) = (self.curvature(a, h), self.curvature(b, h))
+      if !(ka > 0.0 && kb > 0.0) {
+        return Err("a guess lies where the solution is unstable")
+      }
+      // Equal slopes, and a tangent that meets both.
+      let gap = (self.energy)(b) - (self.energy)(a) - sa * (b - a)
+      let da = gap / (ka * (b - a))
+      let db = (sa + ka * da - sb) / kb
+      let most = 0.1 * (b - a)
+      let k = (most / da.abs().max(db.abs()).max(1.0e-300)).min(1.0)
+      a += k * da
+      b += k * db
+      if !(a.is_finite() && b.is_finite() && a < b) { break }
+      if k == 1.0 && da.abs().max(db.abs()) < 1.0e-9 * (high - low) {
+        return Ok((a, b))
+      }
+    }
+    Err("found no common tangent near these compositions")
+  }
+  /// The flat interface between two compositions in equilibrium.
+  pub fn interface(self: Self, low: F64, high: F64) -> Result[Interface, String] {
+    let (a, b) = self.coexistence(low, high)?
+    let slope = ((self.energy)(b) - (self.energy)(a)) / (b - a)
+    let base = (self.energy)(a)
+    let above = fn(u: F64) { ((self.energy)(u) - base - slope * (u - a)).max(0.0) }
+    let steepest = (0..=2000).fold(0.0, fn(m: F64, i: Int) { m.max(above(a + (b - a) * i.to_f64() / 2000.0)) })
+    if !(steepest > 0.0) {
+      return Err("nothing separates these compositions")
+    }
+    let energy = numeric.quad(fn(u: F64) { (2.0 * self.gradient * above(u)).sqrt() }, a, b, 1.0e-10 * (b - a) * (2.0 * self.gradient * steepest).sqrt())?
+    Ok(Interface { low: a, high: b, energy: energy, width: (b - a) / (2.0 * steepest / self.gradient).sqrt() })
+  }
+  /// The total free energy.
+  pub fn total(self: Self, state: State) -> F64 {
+    let k = squared_gradient(state)
+    let bulk = state.values.iter().fold(0.0, fn(s: F64, u: F64) { s + (self.energy)(u) })
+    (bulk + 0.5 * self.gradient * k) * state.grid.spacing * state.grid.spacing
+  }
+  /// The state after a duration in equal steps, of first order in the time and
+  /// spectral in space. Resolve an interface with at least four cells over its
+  /// width, and compare with half the step.
+  pub fn advance(self: Self, state: State, duration: F64, steps: Int) -> Result[State, String] {
+    if !(duration > 0.0 && duration.is_finite()) || steps < 1 {
+      return Err("expected a positive duration and at least one step")
+    }
+    let g = state.grid
+    let dt = duration / steps.to_f64()
+    // u' (1 + dt M k² (S + κ k²)) = u − dt M k² (f'(u) − S u)
+    let drive = g.squares().iter().map(fn(row: Array[F64]) { row * (-dt * self.mobility) }).collect()
+    let keep = g.squares().iter().map(fn(row: Array[F64]) { 1.0 / (row * (row * self.gradient + self.stabilizer) * (dt * self.mobility) + 1.0) }).collect()
+    let mut u = state.values
+    let mut h = fft.rfft2(u.chunks(g.nx))?
+    for _ in 0..<steps {
+      let force = u.iter().map(fn(v: F64) { (self.slope)(v) - self.stabilizer * v }).collect()
+      g.check(force).map_err(fn(e: String) { "the slope of the free energy is not finite; use smaller steps" })?
+      let f = fft.rfft2(force.chunks(g.nx))?
+      h = (0..<h.len()).map(fn(j: Int) {
+        let (a, b, d, k) = (h[j], f[j], drive[j], keep[j])
+        (0..<a.len()).map(fn(i: Int) { Complex(k[i] * (a[i].real() + d[i] * b[i].real()), k[i] * (a[i].imag() + d[i] * b[i].imag())) }).collect()
+      }).collect()
+      u = fft.irfft2(h, g.nx)?.flatten()
+    }
+    g.check(u)?
+    Ok(State { grid: g, values: u, time: state.time + duration })
+  }
+}
+
+// Σ |∇u|² over the cells, from the spectrum.
+fn squared_gradient(s: State) -> F64 {
+  let h = fft.rfft2(s.values.chunks(s.grid.nx)).unwrap_or([])
+  let k = s.grid.squares()
+  let mut sum = 0.0
+  for j in 0..<h.len() {
+    for i in 0..<h[j].len() {
+      let w = if i == 0 || 2 * i == s.grid.nx { 1.0 } else { 2.0 }
+      sum += w * k[j][i] * (h[j][i].real() * h[j][i].real() + h[j][i].imag() * h[j][i].imag())
+    }
+  }
+  sum / s.grid.len().to_f64()
+}

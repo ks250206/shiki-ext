@@ -1,0 +1,425 @@
+import plot.export
+import plot.journal
+import plot.plate
+import texture.plot as figures
+import spectroscopy.{Lattice}
+import std.geometry.{Quaternion, Vec3}
+import std.math
+import std.random
+import texture.{Laue}
+import texture
+import texture.grains
+import texture.grains.{Boundary, BoundaryKind, Grain}
+import texture.pole
+import texture.scan.{Grid, Phase, Scan}
+import texture.scan
+
+fn close(a: F64, b: F64, tolerance: F64) -> Bool { (a - b).abs() <= tolerance }
+fn vec(x: F64, y: F64, z: F64) -> Vec3 { Vec3 { x: x, y: y, z: z } }
+
+fn classes() -> Array[(Laue, Int)] { [(Laue.Triclinic, 1), (Laue.Monoclinic, 2), (Laue.Orthorhombic, 4), (Laue.TetragonalLow, 4), (Laue.TetragonalHigh, 8), (Laue.TrigonalLow, 3), (Laue.TrigonalHigh, 6), (Laue.HexagonalLow, 6), (Laue.HexagonalHigh, 12), (Laue.CubicLow, 12), (Laue.CubicHigh, 24)] }
+
+// Uniform random rotations: unit quaternions from four normal values.
+fn uniform(n: Int, seed: Int) -> Result[Array[Quaternion], String] {
+  let (u, _) = random.rng(seed).fill_uniform(4 * n)?
+  let mut out: Array[Quaternion] = []
+  for i in 0..<n {
+    // Shoemake's map of three uniform values.
+    let (a, b, c) = (u[4 * i], 2.0 * math.pi() * u[4 * i + 1], 2.0 * math.pi() * u[4 * i + 2])
+    out = out.push(Quaternion { w: a.sqrt() * c.cos(), x: (1.0 - a).sqrt() * b.sin(), y: (1.0 - a).sqrt() * b.cos(), z: a.sqrt() * c.sin() })
+  }
+  Ok(out)
+}
+
+@test
+fn euler_angles_go_back_and_forth() -> Result[Unit, String] {
+  // Bunge's matrix takes the sample to the crystal; its first row is a.
+  let q = texture.from_bunge(30.0, 50.0, 70.0)
+  let r = fn(d: F64) { math.deg_to_rad(d) }
+  let a = texture.turned(q, vec(1.0, 0.0, 0.0))
+  assert (close(a.x, r(30.0).cos() * r(70.0).cos() - r(30.0).sin() * r(70.0).sin() * r(50.0).cos(), 1.0e-12))
+  assert (close(a.y, r(30.0).sin() * r(70.0).cos() + r(30.0).cos() * r(70.0).sin() * r(50.0).cos(), 1.0e-12))
+  assert (close(a.z, r(70.0).sin() * r(50.0).sin(), 1.0e-12))
+  for t in [(30.0, 50.0, 70.0), (0.0, 90.0, 0.0), (359.0, 1.0, 200.0), (123.0, 179.0, 45.0)] {
+    let e = texture.to_bunge(texture.from_bunge(t.0, t.1, t.2))
+    assert (close(e.0, t.0, 1.0e-9) && close(e.1, t.1, 1.0e-9) && close(e.2, t.2, 1.0e-9))
+  }
+  for q in uniform(200, 1)? {
+    let e = texture.to_bunge(q)
+    let back = texture.from_bunge(e.0, e.1, e.2)
+    assert (texture.degrees(q.conjugate().mul(back)) < 1.0e-6 && e.0 >= 0.0 && e.0 < 360.0 && e.2 >= 0.0 && e.2 < 360.0)
+  }
+  // Without a tilt only the sum counts.
+  let flat = texture.to_bunge(texture.from_bunge(20.0, 0.0, 30.0))
+  assert (close(flat.0, 50.0, 1.0e-9) && flat.2 == 0.0)
+  let over = texture.to_bunge(texture.from_bunge(20.0, 180.0, 30.0))
+  assert (close(over.0, 350.0, 1.0e-9) && close(over.1, 180.0, 1.0e-9))
+  // Goss, {110}<001>, is (0, 45, 0).
+  let goss = texture.from_plane(vec(0.0, 1.0, 1.0), vec(1.0, 0.0, 0.0))?
+  assert (Laue.CubicHigh.symmetry().angle(goss, texture.from_bunge(0.0, 45.0, 0.0)) < 1.0e-6)
+  assert (texture.from_plane(vec(0.0, 1.0, 1.0), vec(0.0, 1.0, 0.0)).is_err())
+  Ok(())
+}
+
+@test
+fn symmetry_does_not_change_a_disorientation() -> Result[Unit, String] {
+  let q = uniform(8, 2)?
+  for (laue, order) in classes() {
+    let s = laue.symmetry()
+    assert (s.rotations.len() == order)
+    for i in 0..<4 {
+      let (a, b) = (q[2 * i], q[2 * i + 1])
+      let d = s.disorientation(a, b)
+      let mut least = 180.0
+      for r in s.rotations {
+        let other = s.disorientation(a.mul(r), b.mul(s.rotations[i % order]))
+        assert (close(other.degrees, d.degrees, 1.0e-6) && other.axis.sub(d.axis).norm() < 1.0e-6)
+        least = least.min(texture.degrees(a.conjugate().mul(b).mul(r)))
+      }
+      assert (close(least, d.degrees, 1.0e-6))
+      assert (close(s.angle(b, a), d.degrees, 1.0e-6))
+      assert (close(s.angle(a, s.beside(a, b)), d.degrees, 1.0e-6) && close(texture.degrees(a.conjugate().mul(s.beside(a, b))), d.degrees, 1.0e-6))
+    }
+  }
+  Ok(())
+}
+
+@test
+fn random_cubic_crystals_follow_mackenzie() -> Result[Unit, String] {
+  let s = Laue.CubicHigh.symmetry()
+  let q = uniform(6000, 3)?
+  let mut most = 0.0
+  let mut sum = 0.0
+  let mut below = 0
+  for i in 0..<3000 {
+    let a = s.angle(q[2 * i], q[2 * i + 1])
+    most = most.max(a)
+    sum += a
+    if a < 45.0 { below += 1 }
+  }
+  // Largest 62.80°, mean 40.74° (Mackenzie, Biometrika 45, 229, 1958). The
+  // standard error of the mean is 0.21°.
+  assert (most < 62.8 && most > 60.0)
+  assert (close(sum / 3000.0, 40.74, 0.7))
+  // The law has the area 1 and the same mean.
+  let law = (0..<12800).map(fn(i: Int) { 0.005 * (i.to_f64() + 0.5) }).collect()
+  assert (close(law.iter().map(fn(a: F64) { 0.005 * texture.random_cubic(a) }).collect().iter().sum(), 1.0, 1.0e-4) && texture.random_cubic(63.0) == 0.0)
+  assert (close(law.iter().map(fn(a: F64) { 0.005 * a * texture.random_cubic(a) }).collect().iter().sum(), 40.736, 0.01))
+  assert (close(below.to_f64() / 3000.0, law.iter().filter(fn(a: F64) { a < 45.0 }).map(fn(a: F64) { 0.005 * texture.random_cubic(a) }).collect().iter().sum(), 0.035))
+  // The angle whose rotation is the farthest from all of the symmetry,
+  // with the half cosine (2 + √2)/4 about <1, 1, √2 - 1>.
+  let far = Quaternion { w: (2.0 + 2.0.sqrt()) / 4.0, x: 0.0, y: 0.0, z: 0.0 }
+  let n = vec(1.0, 1.0, 2.0.sqrt() - 1.0).normalize()?.scale((1.0 - far.w * far.w).sqrt())
+  let corner = s.angle(Quaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }, Quaternion { w: far.w, x: n.x, y: n.y, z: n.z })
+  assert (close(corner, 62.7994, 1.0e-3))
+  Ok(())
+}
+
+@test
+fn coincidence_lattices_have_their_angles_and_axes() -> Result[Unit, String] {
+  let s = Laue.CubicHigh.symmetry()
+  let one = Quaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }
+  for (sigma, degrees, axis) in [(3, 60.0, vec(1.0, 1.0, 1.0)), (5, 36.87, vec(0.0, 0.0, 1.0)), (7, 38.21, vec(1.0, 1.0, 1.0)), (9, 38.94, vec(0.0, 1.0, 1.0)), (11, 50.48, vec(0.0, 1.0, 1.0))] {
+    let found = texture.coincidences(sigma)?
+    assert (found.len() == 1)
+    let d = s.disorientation(one, found[0])
+    assert (close(d.degrees, degrees, 0.006) && d.axis.sub(axis.normalize()?).norm() < 1.0e-6)
+  }
+  let mut thirteen: Array[F64] = []
+  for q in texture.coincidences(13)? { thirteen = thirteen.push(s.angle(one, q)) }
+  assert (thirteen.len() == 2 && thirteen.iter().any(fn(a: F64) { close(a, 22.62, 0.006) }) && thirteen.iter().any(fn(a: F64) { close(a, 27.80, 0.006) }))
+  assert (texture.coincidences(4).is_err() && texture.coincidences(1).is_err())
+  let make = fn(rotation: Quaternion) { Boundary { first: 0, second: 1, phase: 0, rotation: rotation, degrees: s.angle(one, rotation) } }
+  let twin = texture.coincidences(3)?[0]
+  let bend = fn(degrees: F64) { texture.from_bunge(degrees, 0.0, 0.0) }
+  // Brandon's limit for Σ3 is 8.66°. A turn of both crystals changes nothing.
+  let cases = [make(twin), make(s.rotations[7].mul(twin).mul(s.rotations[13])), make(twin.conjugate()), make(bend(8.5).mul(twin)), make(bend(9.0).mul(twin)), make(bend(5.0)), make(bend(40.0))]
+  assert (grains.kinds(cases, Laue.CubicHigh, [3, 9])? == [BoundaryKind.Coincidence(3), BoundaryKind.Coincidence(3), BoundaryKind.Coincidence(3), BoundaryKind.Coincidence(3), BoundaryKind.HighAngle, BoundaryKind.LowAngle, BoundaryKind.HighAngle])
+  assert (grains.kinds(cases, Laue.HexagonalHigh, [3]).is_err())
+  Ok(())
+}
+
+fn nickel() -> Result[Phase, String] { Ok(Phase { name: "Ni", laue: Laue.CubicHigh, lattice: Lattice.cubic(3.524)? }) }
+
+// Four quarters of a map with small turns inside.
+fn quarters(grid: Grid, ideal: Array[Quaternion]) -> Result[Scan, String] {
+  let s = Laue.CubicHigh.symmetry()
+  let (noise, _) = random.rng(5).fill_uniform(3 * grid.len())?
+  let mut q: Array[Quaternion] = []
+  let (w, h) = (0.5 * grid.first.to_f64() * grid.dx, 0.5 * grid.rows.to_f64() * grid.dy)
+  for i in 0..<grid.len() {
+    let (x, y) = grid.position(i)
+    let k = (if x < w { 0 } else { 1 }) + (if y < h { 0 } else { 2 })
+    let small = Quaternion { w: 1.0, x: 0.01 * (noise[3 * i] - 0.5), y: 0.01 * (noise[3 * i + 1] - 0.5), z: 0.01 * (noise[3 * i + 2] - 0.5) }.normalize()?
+    // Software may write any of the equivalent orientations.
+    q = q.push(ideal[k].mul(small).mul(s.rotations[i * 7 % 24]))
+  }
+  Scan.new(grid, [nickel()?], Array.filled(grid.len(), 0), q, [])
+}
+
+@test
+fn grains_are_found_again() -> Result[Unit, String] {
+  let s = Laue.CubicHigh.symmetry()
+  let base = texture.from_bunge(10.0, 20.0, 30.0)
+  let twin = base.mul(texture.coincidences(3)?[0])
+  let ideal = [base, twin, texture.from_bunge(80.0, 40.0, 10.0), base]
+  for grid in [Grid.square(20, 20, 0.5)?, Grid { hexagonal: true, first: 20, second: 19, rows: 22, dx: 0.5, dy: 0.4330127 }] {
+    let scan = quarters(grid, ideal)?
+    let g = grains.find(scan, 5.0, 3)?
+    assert (g.grains.len() == 4 && g.labels.iter().all(fn(k: Int) { k >= 0 }))
+    assert (g.grains.iter().fold(0, fn(n: Int, x: Grain) { n + x.points }) == grid.len())
+    for x in g.grains {
+      assert (x.cut && x.spread < 0.6 && x.spread > 0.1)
+      // The mean of 100 turns of 0.6° is off by 0.06° typically.
+      assert (ideal.iter().any(fn(q: Quaternion) { s.angle(q, x.mean) < 0.2 }))
+    }
+    let edges = grains.boundaries(scan, 5.0)?
+    let kinds = grains.kinds(edges, Laue.CubicHigh, [3])?
+    // The first and the last quarter are twins of the second one.
+    let like = fn(i: Int, q: Quaternion) { s.angle(g.grains[g.labels[i]].mean, q) < 1.0 }
+    for k in 0..<edges.len() {
+      let (a, b) = (edges[k].first, edges[k].second)
+      let twins = like(a, base) && like(b, twin) || like(a, twin) && like(b, base)
+      assert (kinds[k] == if twins { BoundaryKind.Coincidence(3) } else { BoundaryKind.HighAngle })
+    }
+    assert (kinds.contains(BoundaryKind.Coincidence(3)) && kinds.contains(BoundaryKind.HighAngle))
+    let bend = grains.local_bending(scan, 5.0)?
+    assert (bend.iter().all(fn(v: Option[F64]) { v.map(fn(x: F64) { x > 0.0 && x < 1.5 }) == Some(true) }))
+  }
+  Ok(())
+}
+
+@test
+fn islands_and_unindexed_points() -> Result[Unit, String] {
+  let grid = Grid.square(7, 7, 2.0)?
+  let (a, b) = (texture.from_bunge(0.0, 0.0, 0.0), texture.from_bunge(30.0, 0.0, 0.0))
+  // One grain of 3 × 3 points inside another, with one bad point and one
+  // single point of its own.
+  let q = (0..<49).map(fn(i: Int) {
+    let (c, r) = (i % 7, i / 7);
+    if c >= 2 && c <= 4 && r >= 2 && r <= 4 || i == 0 { b } else { a }
+  }).collect()
+  let scan = Scan.new(grid, [nickel()?], (0..<49).map(fn(i: Int) { if i == 24 { -1 } else { 0 } }).collect(), q, [("CI", (0..<49).map(fn(i: Int) { i.to_f64() }).collect())])?
+  let g = grains.find(scan, 10.0, 2)?
+  assert (g.grains.len() == 2 && g.labels[0] == -1 && g.labels[24] == -1)
+  assert (g.grains[0].cut && !g.grains[1].cut && g.grains[1].points == 8 && g.grains[1].area == 32.0)
+  assert (close(g.diameters(true)[0], (4.0 * 32.0 / math.pi()).sqrt(), 1.0e-12) && g.diameters(true).len() == 1 && g.diameters(false).len() == 2)
+  let good = scan.only(scan.column("CI")?.iter().map(fn(v: F64) { v >= 7.0 }).collect())?
+  assert (close(good.indexed(), 41.0 / 49.0, 1.0e-12) && scan.column("MAD").is_err())
+  assert (grains.find(scan, 0.0, 1).is_err())
+  // A chain of small steps is one grain, although its ends differ.
+  let line = Scan.new(Grid.square(30, 1, 1.0)?, [nickel()?], Array.filled(30, 0), (0..<30).map(fn(i: Int) { texture.from_bunge(3.0 * i.to_f64(), 0.0, 0.0) }).collect(), [])?
+  let one = grains.find(line, 5.0, 1)?
+  assert (one.grains.len() == 1 && close(one.grains[0].spread, 22.5, 0.5))
+  // Rounding must not grow along a long grain and join it to the next one.
+  let long = Scan.new(Grid.square(2000, 1, 1.0)?, [nickel()?], Array.filled(2000, 0), (0..<2000).map(fn(i: Int) { texture.from_bunge(if i < 1000 { 10.0 } else { 47.0 }, 21.0, 33.0).mul(Laue.CubicHigh.symmetry().rotations[i * 5 % 24]) }).collect(), [])?
+  let two = grains.find(long, 5.0, 1)?
+  assert (two.grains.len() == 2 && two.grains[0].points == 1000 && two.grains[1].spread < 1.0e-5)
+  Ok(())
+}
+
+const ANG: String = """# TEM_PIXperUM          1.000000
+#
+# Phase 1
+# MaterialName  	Nickel super alloy
+# Symmetry              43
+# LatticeConstants      3.520 3.520 3.520  90.000  90.000  90.000
+# NumberFamilies        0
+# Phase 2
+# MaterialName  	Ti
+# Symmetry              62
+# LatticeConstants      2.950 2.950 4.680  90.000  90.000 120.000
+# GRID: HexGrid
+# XSTEP: 0.500000
+# YSTEP: 0.433013
+# NCOLS_ODD: 3
+# NCOLS_EVEN: 2
+# NROWS: 3
+#
+  1.00000   0.50000   0.25000      0.00000      0.00000 101.5  0.910  1      1  0.512
+  1.00000   0.50000   0.25000      0.50000      0.00000 101.5  0.900  2      1  0.512
+ 12.56637  12.56637  12.56637      1.00000      0.00000  11.5 -1.000  0      1  180.0
+  1.00000   0.50000   0.25000      0.25000      0.43301 101.5  0.100  1      1  0.512
+  1.00000   0.50000   0.25000      0.75000      0.43301 101.5  0.700  1      1  0.512
+  1.00000   0.50000   0.25000      0.00000      0.86603 101.5  0.700  1      1  0.512
+  1.00000   0.50000   0.25000      0.50000      0.86603 101.5  0.700  1      1  0.512
+  1.00000   0.50000   0.25000      1.00000      0.86603 101.5  0.700  1      1  0.512
+"""
+
+const CTF: String = "Channel Text File\nPrj\tsample\nAuthor\t\nJobMode\tGrid\nXCells\t3\nYCells\t2\nXStep\t0,5\nYStep\t0,5\nAcqE1\t0\nAcqE2\t0\nAcqE3\t0\nEuler angles refer to Sample Coordinate system (CS0)!\tMag\t500\nPhases\t2\n3,66;3,66;3,66\t90;90;90\tIron fcc\t11\t225\t\t\tsource\n2,95;2,95;4,68\t90;90;120\tTi-Hex\t9\t194\t\t\tsource\nPhase\tX\tY\tBands\tError\tEuler1\tEuler2\tEuler3\tMAD\tBC\tBS\n1\t0\t0\t8\t0\t57,3\t28,6\t14,3\t0,5\t120\t200\n0\t0,5\t0\t0\t3\t0\t0\t0\t0\t20\t0\n2\t1\t0\t7\t0\t0\t0\t0\t0,6\t110\t190\n1\t0\t0,5\t8\t0\t57,3\t28,6\t14,3\t0,5\t120\t200\n1\t0,5\t0,5\t8\t0\t57,3\t28,6\t14,3\t0,5\t120\t200\n1\t1\t0,5\t8\t0\t57,3\t28,6\t14,3\t0,5\t120\t200\n"
+
+@test
+fn ang_files_are_read() -> Result[Unit, String] {
+  for text in [ANG, ANG.replace("\n", "\r\n")] {
+    let s = scan.read_ang(text)?
+    assert (s.grid.hexagonal && s.grid.len() == 8 && s.phase == [0, 1, -1, 0, 0, 0, 0, 0])
+    assert (s.phases[0].name == "Nickel super alloy" && s.phases[1].laue == Laue.HexagonalHigh && s.phases[1].lattice.c == 4.68)
+    assert (texture.degrees(s.orientations[0].conjugate().mul(texture.from_bunge(math.rad_to_deg(1.0), math.rad_to_deg(0.5), math.rad_to_deg(0.25)))) < 1.0e-6)
+    assert (s.column("CI")?[3] == 0.1 && s.column("fit")?[2] == 180.0 && s.column("IQ")?.len() == 8)
+    // Neighbors on hexagons lie one step apart.
+    let pairs = s.grid.pairs()
+    assert (pairs.len() == 13)
+    for (i, j) in pairs {
+      let (a, b) = (s.grid.position(i), s.grid.position(j))
+      assert (close((a.0 - b.0).hypot(a.1 - b.1), 0.5, 1.0e-6))
+    }
+  }
+  // Eight columns are enough. One phase may be numbered 0.
+  let short = scan.read_ang(ANG.replace("      1  0.512", "").replace("      1  180.0", ""))?
+  assert (short.column("fit").is_err() && short.column("CI")?.len() == 8)
+  let single = ANG.split("# Phase 2")[0] + "# GRID: SqrGrid\n# XSTEP: 1\n# YSTEP: 1\n# NCOLS_ODD: 2\n# NCOLS_EVEN: 2\n# NROWS: 1\n1 0.5 0.25 0 0 9 0.9 0\n1 0.5 0.25 1 0 9 0.9 0\n"
+  assert (scan.read_ang(single)?.phase == [0, 0])
+  for (from, to) in [("# NROWS: 3", "# NROWS: 4"), ("# NROWS: 3\n", ""), ("Symmetry              43", "Symmetry              99"), ("0.910  1 ", "0.910  7 "), ("101.5  0.910", "x  0.910"), ("  1      1  0.512\n  1.00000   0.50000   0.25000      0.50000      0.00000", "\n  1.00000   0.50000   0.25000      0.50000      0.00000"), ("HexGrid", "Grid"), ("LatticeConstants      3.520 3.520", "LatticeConstants      3.520")] {
+    assert (ANG.contains(from) && scan.read_ang(ANG.replace(from, to)).is_err())
+  }
+  assert (scan.read_ang("").is_err())
+  Ok(())
+}
+
+@test
+fn ctf_files_are_read_into_the_same_axes() -> Result[Unit, String] {
+  for text in [CTF, CTF.replace(",", "."), CTF.replace("\n", "\r\n")] {
+    let s = scan.read_ctf(text)?
+    assert (s.phase == [0, -1, 1, 0, 0, 0] && s.grid.dx == 0.5 && s.phases[0].name == "Iron fcc" && s.phases[1].laue == Laue.HexagonalHigh)
+    assert (s.column("MAD")?[2] == 0.6 && s.column("Bands")?[0] == 8.0 && s.columns.len() == 5)
+    assert (texture.degrees(s.orientations[0].conjugate().mul(texture.from_bunge(57.3, 28.6, 14.3))) < 1.0e-6)
+    // x of the file is a*, the normal of (10-10), and y is b.
+    let l = s.phases[1].lattice
+    assert (texture.turned(s.orientations[2], pole.normal(l, 1, 0, 0)?).sub(vec(1.0, 0.0, 0.0)).norm() < 1.0e-9)
+    assert (texture.turned(s.orientations[2], pole.direction(l, 0, 1, 0)?).sub(vec(0.0, 1.0, 0.0)).norm() < 1.0e-9)
+  }
+  for (from, to) in [("YCells\t2", "YCells\t3"), ("XCells\t3\n", ""), ("Euler2", "Phi"), ("90;90;120", "90;90"), ("\t9\t194", "\t12\t194"), ("\n2\t1\t0\t7", "\n3\t1\t0\t7"), ("\t110\t190", "\t110")] {
+    assert (CTF.contains(from) && scan.read_ctf(CTF.replace(from, to)).is_err())
+  }
+  Ok(())
+}
+
+@test
+fn poles_of_a_crystal_and_of_random_ones() -> Result[Unit, String] {
+  let s = Laue.CubicHigh.symmetry()
+  let l = Lattice.cubic(3.6)?
+  // The kernel has the mean 1 on the sphere and falls to a half at 10°.
+  let q = texture.from_bunge(20.0, 35.0, 10.0)
+  let f = pole.figure([q], s, pole.normal(l, 1, 0, 0)?, 10.0)?
+  let top = texture.turned(q, vec(1.0, 0.0, 0.0))
+  let aside = texture.turned(q.mul(texture.from_bunge(10.0, 0.0, 0.0)), vec(1.0, 0.0, 0.0))
+  assert (close(f.at(aside)? / f.at(top)?, 0.5, 0.01) && close(f.at(top)?, f.at(top.scale(-1.0))?, 1.0e-9))
+  let mut sum = 0.0
+  let mut count = 0.0
+  for i in 0..<41 {
+    for j in 0..<41 { if let Some(v) = pole.from_disc(i.to_f64() / 20.0 - 1.0, j.to_f64() / 20.0 - 1.0) {
+      sum += f.at(v)?
+      count += 1.0
+    }
+    }
+  }
+  assert (close(sum / count, 1.0, 0.02))
+  let many = uniform(4000, 9)?
+  let flat = pole.figure(many, s, pole.normal(l, 1, 1, 1)?, 15.0)?
+  let back = pole.inverse(many, s, vec(0.0, 0.0, 1.0), 15.0)?
+  for v in [vec(0.0, 0.0, 1.0), vec(1.0, 0.2, 0.3), vec(-1.0, 1.0, 0.1)] {
+    assert (close(flat.at(v)?, 1.0, 0.15) && close(back.at(v)?, 1.0, 0.15))
+  }
+  // Goss has <110> along z and <001> along x.
+  let goss = pole.inverse([texture.from_bunge(0.0, 45.0, 0.0)], s, vec(0.0, 0.0, 1.0), 10.0)?
+  assert (goss.at(vec(1.0, 1.0, 0.0))? > 5.0 && goss.at(vec(1.0, 0.0, 0.0))? < 0.01 && close(goss.at(vec(1.0, 1.0, 0.0))?, goss.at(vec(0.0, -1.0, 1.0))?, 1.0e-6))
+  assert (pole.density([], 10.0).is_err() && pole.density([vec(0.0, 0.0, 1.0)], 1.0).is_err() && pole.normal(l, 0, 0, 0).is_err())
+  Ok(())
+}
+
+@test
+fn sectors_hold_every_direction_once() -> Result[Unit, String] {
+  for laue in [Laue.CubicHigh, Laue.HexagonalHigh, Laue.HexagonalLow, Laue.TrigonalHigh, Laue.TrigonalLow, Laue.TetragonalHigh, Laue.TetragonalLow, Laue.Orthorhombic] {
+    let k = pole.sector(laue)?
+    let s = laue.symmetry()
+    assert (k.color(k.red)? == (1.0, 0.0, 0.0))
+    for q in uniform(12, 4)? {
+      let v = texture.turned(q, vec(0.0, 0.0, 1.0))
+      let d = k.inside(v)?
+      assert (s.directions(v).iter().any(fn(o: Vec3) { o.sub(d).norm() < 1.0e-9 }) && s.directions(v).len() == 2 * s.rotations.len())
+      for o in s.directions(v) {
+        assert (k.inside(o)?.sub(d).norm() < 1.0e-9)
+      }
+    }
+  }
+  let k = pole.sector(Laue.CubicHigh)?
+  let blue = k.color(vec(-1.0, 1.0, 1.0))?
+  assert (close(blue.2, 1.0, 1.0e-12) && blue.0 < 1.0e-6 && pole.sector(Laue.CubicLow).is_err())
+  Ok(())
+}
+
+@test
+fn figures_of_textures() -> Result[Unit, String] {
+  let base = texture.from_bunge(10.0, 20.0, 30.0)
+  let twin = base.mul(texture.coincidences(3)?[0])
+  let ideal = [base, twin, texture.from_bunge(80.0, 40.0, 10.0), base]
+  let s = quarters(Grid { hexagonal: true, first: 10, second: 9, rows: 10, dx: 0.5, dy: 0.4330127 }, ideal)?
+  let k = pole.sector(Laue.CubicHigh)?
+  let c = Laue.CubicHigh.symmetry()
+  let edges = grains.boundaries(s, 5.0)?
+  let z = vec(0.0, 0.0, 1.0)
+  let page = plate.compose(journal.Custom(183.0, 122.0), 3, [
+    fn(at: plate.Slot) { figures.map_panel(at, "Map", s, z, k, edges) },
+    fn(at: plate.Slot) { figures.key_panel(at, "Key", k) },
+    fn(at: plate.Slot) { figures.angle_panel(at, "Boundaries", edges.iter().map(fn(b: Boundary) { b.degrees }).collect(), 5.0, true) },
+    fn(at: plate.Slot) { figures.pole_panel(at, "{111}", pole.figure(s.orientations, c, vec(1.0, 1.0, 1.0), 10.0)?) },
+    fn(at: plate.Slot) { figures.inverse_panel(at, "ND", pole.inverse(s.orientations, c, z, 10.0)?) },
+  ])?
+  assert (export.export_pdf(page)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70] && !page.contains("NaN"))
+  assert (plate.single(journal.Custom(61.0, 61.0), fn(at: plate.Slot) { figures.angle_panel(at, "No boundary", [], 5.0, true) }).is_err())
+  Ok(())
+}
+
+@test
+fn headers_of_ctf_files_are_checked() -> Result[Unit, String] {
+  assert (scan.read_ctf(CTF.replace("Phases\t2", "Phases\t-1")).is_err() && scan.read_ctf(CTF.replace("Phases\t2", "Phases\t-3")).is_err())
+  for step in ["0", "-0.5", "nan"] {
+    assert (CTF.contains("YStep\t0,5") && scan.read_ctf(CTF.replace("YStep\t0,5", "YStep\t" + step)).is_err())
+  }
+  Ok(())
+}
+
+@test
+fn densities_take_any_length() -> Result[Unit, String] {
+  let v = [vec(1.0, 2.0, 3.0), vec(-1.0, 0.2, 0.1)]
+  let a = pole.density(v.iter().map(fn(u: Vec3) { u.normalize().unwrap() }).collect(), 10.0)?
+  let b = pole.density([v[0].scale(5.0), v[1].scale(0.01)], 10.0)?
+  for u in v {
+    assert (close(a.at(u)?, b.at(u)?, 1.0e-9))
+  }
+  assert (pole.density([vec(0.0, 0.0, 0.0)], 10.0).is_err())
+  Ok(())
+}
+
+@test
+fn colors_do_not_depend_on_the_equivalent() -> Result[Unit, String] {
+  let mut directions = [vec(0.0, 0.0, 1.0), vec(1.0, 1.0, 1.0), vec(0.3, -0.5, 0.2)]
+  // Also in the equator, where the sectors have edges.
+  for i in 0..<24 { directions = directions.push(vec(math.deg_to_rad(15.0 * i.to_f64()).cos(), math.deg_to_rad(15.0 * i.to_f64()).sin(), 0.0)) }
+  for laue in [Laue.CubicHigh, Laue.HexagonalHigh, Laue.HexagonalLow, Laue.TrigonalHigh, Laue.TrigonalLow, Laue.TetragonalHigh, Laue.TetragonalLow, Laue.Orthorhombic] {
+    let k = pole.sector(laue)?
+    for v in directions {
+      let c = k.color(v)?
+      for u in laue.symmetry().directions(v) {
+        for w in [u, u.scale(-1.0)] {
+          let o = k.color(w)?
+          assert (close(o.0, c.0, 1.0e-6) && close(o.1, c.1, 1.0e-6) && close(o.2, c.2, 1.0e-6))
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+@test
+fn the_spread_counts_equivalent_orientations() -> Result[Unit, String] {
+  // A cubic crystal that turns by 100° about z in small steps.
+  let n = 101
+  let turns = (0..<n).map(fn(i: Int) { texture.from_bunge(i.to_f64(), 0.0, 0.0) }).collect()
+  let phase = Phase { name: "x", laue: Laue.CubicHigh, lattice: Lattice.cubic(4.0)? }
+  let s = Scan.new(Grid.try_from(false, n, n, 1, 1.0, 1.0)?, [phase], Array.filled(n, 0), turns, [])?
+  let g = grains.find(s, 5.0, 1)?.grains[0]
+  let mean = (0..<n).fold(0.0, fn(a: F64, i: Int) { a + Laue.CubicHigh.symmetry().angle(g.mean, turns[i]) }) / n.to_f64()
+  assert (g.points == n && close(g.spread, mean, 1.0e-6) && g.spread < 25.0)
+  Ok(())
+}
