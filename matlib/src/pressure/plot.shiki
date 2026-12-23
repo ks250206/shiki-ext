@@ -1,0 +1,38 @@
+import plot.plate as p
+import plot.journal as j
+import pressure.{Standard}
+import pressure.shock.{HugoniotFit}
+
+fn even(from: F64, to: F64) -> Array[F64] { (0..=60).map(fn(i: Int) { from + (to - from) * i.to_f64() / 60.0 }).collect() }
+
+/// Isotherms of a standard over its calibrated pressures: the volume of the
+/// cell over the pressure.
+pub fn isotherm_panel(slot: p.Slot, title: String, standard: Standard, kelvins: Array[F64]) -> Result[String, String] {
+  if kelvins.is_empty() {
+    return Err("expected at least one temperature")
+  }
+  let pressures = even(standard.pressures.0, standard.pressures.1)
+  let mut curves: Array[p.Curve] = []
+  for t in kelvins {
+    let mut volumes: Array[F64] = []
+    for v in pressures { volumes = volumes.push(standard.volume_at(v, t)?) }
+    curves = curves.push(p.Curve { name: t.to_string() + " K", x: pressures, y: volumes, color: slot.style.palette.series_color(curves.len()), dash: "" })
+  }
+  let (m, mut out) = p.field(slot, title, "Pressure (GPa)", "Volume (Å^{3})", pressures, curves.iter().map(fn(c: p.Curve) { c.y }).collect().flatten(), false, false)?
+  for c in curves { out = out + p.trace(m, c.x, c.y, c.color, 1.05, "")? }
+  Ok(out + p.legend(slot, m, curves, true))
+}
+
+/// Measured shock and particle velocities with the fitted line.
+pub fn hugoniot_panel(slot: p.Slot, title: String, particle: Array[F64], shock: Array[F64], fit: HugoniotFit) -> Result[String, String] {
+  if particle.is_empty() || particle.len() != shock.len() {
+    return Err("expected one shock velocity for each particle velocity")
+  }
+  let style = slot.style
+  let x = even(fit.law.range.0, fit.law.range.1)
+  let mut line: Array[F64] = []
+  for u in x { line = line.push(fit.law.at(u)?.shock) }
+  let (m, out) = p.field(slot, title, "Particle velocity (km/s)", "Shock velocity (km/s)", particle.concat(x), shock.concat(line), false, false)?
+  let text = "*{U}_{s} = " + j.fmt_fixed(fit.law.sound, 2) + " + " + j.fmt_fixed(fit.law.slope, 3) + " *{u}_{p}"
+  Ok(out + p.trace(m, x, line, style.palette.series_color(0), 1.05, "")? + p.marks(m, particle, shock, style.palette.obs)? + p.text(m.left + 6.0, m.top + 10.0, style.legend_font_pt, "start", text, style.palette.text, false))
+}

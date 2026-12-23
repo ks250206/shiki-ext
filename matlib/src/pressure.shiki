@@ -1,0 +1,283 @@
+import std.math
+import std.optimize
+
+/// Pressure from the ruby R1 line at a fixed temperature. Pressures in GPa,
+/// wavelengths in nm.
+pub enum Ruby {
+  // Shen et al., High Press. Res. 40, 299 (2020), recommended by AIRAPT:
+  // 1870 d (1 + 5.63 d) with d = Δλ/λ₀. To 150 GPa.
+  Ruby2020,
+  // Dewaele et al., Phys. Rev. B 78, 104102 (2008):
+  // 1920/9.61 ((λ/λ₀)^9.61 - 1). To 200 GPa.
+  Dewaele2008,
+  // Mao et al., J. Geophys. Res. 91, 4673 (1986), quasi-hydrostatic:
+  // 1904/7.665 ((λ/λ₀)^7.665 - 1). To 80 GPa. Low above about 40 GPa.
+  Mao1986,
+  // Mao et al., J. Appl. Phys. 49, 3276 (1978), without a pressure medium:
+  // 1904/5 ((λ/λ₀)^5 - 1). To 100 GPa.
+  Mao1978,
+}
+
+/// Pressure from the high-frequency edge of the Raman band of the diamond
+/// anvil at the culet, as the stress normal to it. Wavenumbers in cm⁻¹.
+pub enum DiamondEdge {
+  // Akahama and Kawamura, J. Appl. Phys. 100, 043516 (2006):
+  // 547 d (1 + (3.75 - 1)/2 d) with d = Δν/ν₀. To 310 GPa.
+  Akahama2006,
+  // Eremets et al., Nat. Commun. 14, 907 (2023): 517 d + 764 d². To 477 GPa.
+  Eremets2023,
+}
+
+/// Noise at ambient pressure gives slightly negative values. Lower ones are
+/// refused: the line at zero pressure does not fit.
+const LOWEST: F64 = -1.0
+
+fn within(pressure: F64, limit: F64) -> Result[F64, String] {
+  if pressure >= LOWEST && pressure <= limit {
+    return Ok(pressure)
+  }
+  Err("a pressure of " + pressure.to_string() + " GPa is outside the calibration, 0 to " + limit.to_string() + " GPa")
+}
+
+// a d (1 + b d), and its inverse.
+fn quadratic(a: F64, b: F64, d: F64) -> F64 { a * d * (1.0 + b * d) }
+fn root(a: F64, b: F64, pressure: F64) -> F64 { 2.0 * pressure / (a + (a * a + 4.0 * a * b * pressure).sqrt()) }
+
+fn fraction(value: F64, zero: F64) -> Result[F64, String] {
+  if value > 0.0 && value.is_finite() && zero > 0.0 && zero.is_finite() {
+    return Ok(value / zero - 1.0)
+  }
+  Err("expected positive line positions")
+}
+
+impl Ruby {
+  /// Highest pressure of the calibration in GPa.
+  pub fn limit(self: Self) -> F64 {
+    match self {
+      Ruby2020 => 150.0,
+      Dewaele2008 => 200.0,
+      Mao1986 => 80.0,
+      Mao1978 => 100.0,
+    }
+  }
+
+  /// `zero_nm` is the line of the same ruby at zero pressure and at the
+  /// temperature of the measurement; see `ruby_at`.
+  pub fn pressure(self: Self, line_nm: F64, zero_nm: F64) -> Result[F64, String] {
+    let d = fraction(line_nm, zero_nm)?
+    let power = fn(a: F64, b: F64) { a / b * (b * d.ln_1p()).exp_m1() }
+    within(match self {
+      Ruby2020 => quadratic(1870.0, 5.63, d),
+      Dewaele2008 => power(1920.0, 9.61),
+      Mao1986 => power(1904.0, 7.665),
+      Mao1978 => power(1904.0, 5.0),
+    }, self.limit())
+  }
+
+  /// The line at a pressure in GPa.
+  pub fn line(self: Self, pressure: F64, zero_nm: F64) -> Result[F64, String] {
+    let p = within(pressure, self.limit())?
+    fraction(zero_nm, zero_nm)?
+    let power = fn(a: F64, b: F64) { ((p * b / a).ln_1p() / b).exp_m1() }
+    Ok(zero_nm * (1.0 + match self {
+      Ruby2020 => root(1870.0, 5.63, p),
+      Dewaele2008 => power(1920.0, 9.61),
+      Mao1986 => power(1904.0, 7.665),
+      Mao1978 => power(1904.0, 5.0),
+    }))
+  }
+}
+
+impl DiamondEdge {
+  /// Highest pressure of the calibration in GPa.
+  pub fn limit(self: Self) -> F64 {
+    match self {
+      Akahama2006 => 310.0,
+      Eremets2023 => 477.0,
+    }
+  }
+
+  /// `zero` is the edge of the same anvil without load, near 1333 cm⁻¹.
+  pub fn pressure(self: Self, edge: F64, zero: F64) -> Result[F64, String] {
+    let d = fraction(edge, zero)?
+    within(match self {
+      Akahama2006 => quadratic(547.0, 1.375, d),
+      Eremets2023 => quadratic(517.0, 764.0 / 517.0, d),
+    }, self.limit())
+  }
+
+  /// The edge at a pressure in GPa.
+  pub fn edge(self: Self, pressure: F64, zero: F64) -> Result[F64, String] {
+    let p = within(pressure, self.limit())?
+    fraction(zero, zero)?
+    Ok(zero * (1.0 + match self {
+      Akahama2006 => root(547.0, 1.375, p),
+      Eremets2023 => root(517.0, 764.0 / 517.0, p),
+    }))
+  }
+}
+
+// Ragan, Gustavsen and Schiferl, J. Appl. Phys. 72, 5539 (1992), in cm⁻¹.
+fn ragan(t: F64) -> F64 { 14423.0 + t * (4.49e-2 + t * (-4.81e-4 + t * 3.71e-7)) }
+
+/// The ruby R1 line at zero pressure and `kelvin`, from its value `zero_nm`
+/// measured at `reference_kelvin`. Both between 15 K and 600 K (Ragan et al.,
+/// J. Appl. Phys. 72, 5539, 1992). With it, a gauge neglects that the shift
+/// with pressure itself changes with temperature.
+pub fn ruby_at(kelvin: F64, zero_nm: F64, reference_kelvin: F64) -> Result[F64, String] {
+  for t in [kelvin, reference_kelvin] {
+    if !(t >= 15.0 && t <= 600.0) {
+      return Err("the line of ruby is known from 15 K to 600 K, not at " + t.to_string() + " K")
+    }
+  }
+  fraction(zero_nm, zero_nm)?
+  Ok(1.0e7 / (1.0e7 / zero_nm + ragan(kelvin) - ragan(reference_kelvin)))
+}
+
+pub enum Form {
+  // Third order in the Eulerian strain (Birch, Phys. Rev. 71, 809, 1947).
+  BirchMurnaghan,
+  // Vinet et al., J. Phys. Condens. Matter 1, 1941 (1989).
+  Vinet,
+}
+
+/// How the Debye temperature follows γ = γ₀ (V/V₀)^q.
+pub enum DebyeRule {
+  // θ₀ (V/V₀)^(-γ), as in Fei et al.
+  Power,
+  // θ₀ exp((γ₀ - γ)/q), which integrates γ = -d ln θ / d ln V.
+  Integrated,
+}
+
+/// Mie–Grüneisen–Debye equation of state of a pressure standard. The
+/// constants hold together: take all of them from the same publication.
+pub struct Standard {
+  pub name: String,
+  pub form: Form,
+  // Isotherm at `reference` kelvin: volume in Å³ of the cell with `atoms`
+  // atoms, bulk modulus in GPa and its pressure derivative.
+  pub atoms: F64,
+  pub volume: F64,
+  pub bulk: F64,
+  pub derivative: F64,
+  pub reference: F64,
+  pub debye: F64,
+  pub gamma: F64,
+  pub q: F64,
+  pub rule: DebyeRule,
+  // Pressures in GPa and temperatures in K that the constants cover.
+  pub pressures: (F64, F64),
+  pub temperatures: (F64, F64),
+  invariant atoms > 0.0 && volume > 0.0 && bulk > 0.0 && derivative > 1.0 && reference > 0.0 && debye > 0.0 && gamma >= 0.0 && q > 0.0 && pressures.0 < pressures.1 && temperatures.0 > 0.0 && temperatures.0 <= reference && reference <= temperatures.1
+}
+
+fn fei(name: String, atoms: F64, isotherm: (F64, F64, F64), thermal: (F64, F64, F64), pressures: (F64, F64), hottest: F64) -> Standard {
+  Standard {
+    name: name, form: Vinet, atoms: atoms, volume: isotherm.0, bulk: isotherm.1, derivative: isotherm.2, reference: 300.0,
+    debye: thermal.0, gamma: thermal.1, q: thermal.2, rule: Power, pressures: pressures, temperatures: (300.0, hottest),
+  }
+}
+
+/// Constants from Fei et al., Proc. Natl. Acad. Sci. 104, 9182 (2007), with
+/// the Vinet isotherm. The ranges are those of the data they fitted.
+pub fn gold() -> Standard { fei("Au", 4.0, (67.850, 167.0, 6.00), (170.0, 2.97, 0.6), (0.0, 94.0), 2173.0) }
+pub fn platinum() -> Standard { fei("Pt", 4.0, (60.38, 277.0, 5.08), (230.0, 2.72, 0.5), (0.0, 94.0), 1873.0) }
+/// The CsCl structure, which NaCl takes above about 30 GPa.
+pub fn sodium_chloride_b2() -> Standard { fei("NaCl-B2", 2.0, (41.35, 26.86, 5.25), (290.0, 1.70, 0.5), (30.0, 107.0), 1000.0) }
+/// Neon freezes at 4.8 GPa at 300 K.
+pub fn neon() -> Standard { fei("Ne", 4.0, (88.967, 1.16, 8.23), (75.1, 2.05, 0.6), (4.8, 115.0), 1000.0) }
+
+/// 3/x³ ∫₀ˣ t³/(eᵗ - 1) dt, by the series for small x and for large x.
+fn debye3(x: F64) -> F64 {
+  if x < 1.0 {
+    let s = x * x
+    return 1.0 - 0.375 * x + s * (1.0 / 20.0 + s * (-1.0 / 1680.0 + s * (1.0 / 90720.0 + s * (-1.0 / 4435200.0 + s / 207567360.0))))
+  }
+  let mut sum = math.pi().pow(4.0) / 15.0
+  let mut k = 1.0
+  while k * x < 45.0 {
+    sum -= (-k * x).exp() * (x * x * x / k + 3.0 * x * x / (k * k) + 6.0 * x / k.pow(3.0) + 6.0 / k.pow(4.0))
+    k += 1.0
+  }
+  3.0 * sum / (x * x * x)
+}
+
+// k_B in GPa Å³/K.
+const BOLTZMANN: F64 = 0.01380649
+
+impl Standard {
+  /// Pressure in GPa on the isotherm at `reference`.
+  fn cold(self: Self, volume: F64) -> F64 {
+    let x = (volume / self.volume).cbrt()
+    match self.form {
+      BirchMurnaghan => {
+        let e = 1.0 / (x * x)
+        1.5 * self.bulk * (e.pow(3.5) - e.pow(2.5)) * (1.0 + 0.75 * (self.derivative - 4.0) * (e - 1.0))
+      },
+      Vinet => 3.0 * self.bulk * (1.0 - x) / (x * x) * (1.5 * (self.derivative - 1.0) * (1.0 - x)).exp(),
+    }
+  }
+
+  // Pressure of the lattice vibrations above that at `reference`.
+  fn thermal(self: Self, volume: F64, kelvin: F64) -> F64 {
+    let ratio = volume / self.volume
+    let gamma = self.gamma * ratio.pow(self.q)
+    let theta = self.debye * match self.rule {
+      Power => ratio.pow(-gamma),
+      Integrated => ((self.gamma - gamma) / self.q).exp(),
+    }
+    let energy = fn(t: F64) { 3.0 * self.atoms * BOLTZMANN * t * debye3(theta / t) }
+    gamma / volume * (energy(kelvin) - energy(self.reference))
+  }
+
+  fn total(self: Self, volume: F64, kelvin: F64) -> F64 { self.cold(volume) + self.thermal(volume, kelvin) }
+
+  fn warm(self: Self, kelvin: F64) -> Result[Unit, String] {
+    if kelvin >= self.temperatures.0 && kelvin <= self.temperatures.1 {
+      return Ok(())
+    }
+    Err(self.name + " is calibrated from " + self.temperatures.0.to_string() + " K to " + self.temperatures.1.to_string() + " K, not at " + kelvin.to_string() + " K")
+  }
+
+  fn inside(self: Self, pressure: F64) -> Result[F64, String] {
+    // Noise of the lattice parameter at the lower end.
+    if pressure >= self.pressures.0 + LOWEST && pressure <= self.pressures.1 {
+      return Ok(pressure)
+    }
+    Err(self.name + " is calibrated from " + self.pressures.0.to_string() + " GPa to " + self.pressures.1.to_string() + " GPa, not at " + pressure.to_string() + " GPa")
+  }
+
+  /// Pressure in GPa from the volume of the cell in Å³ and the temperature.
+  pub fn pressure(self: Self, volume: F64, kelvin: F64) -> Result[F64, String] {
+    if !(volume > 0.0 && volume.is_finite()) {
+      return Err("expected a positive volume")
+    }
+    self.warm(kelvin)?
+    self.inside(self.total(volume, kelvin))
+  }
+
+  /// Pressure from the lattice parameter in Å of a cubic cell.
+  pub fn pressure_of_cubic(self: Self, a: F64, kelvin: F64) -> Result[F64, String] { self.pressure(a * a * a, kelvin) }
+
+  /// Volume of the cell in Å³ at a pressure in GPa.
+  pub fn volume_at(self: Self, pressure: F64, kelvin: F64) -> Result[F64, String] {
+    self.warm(kelvin)?
+    self.inside(pressure)?
+    // The pressure falls with the volume until the crystal is no longer
+    // stable. Look for the first volume below the pressure.
+    let mut dense = 0.3 * self.volume
+    while self.total(dense, kelvin) < pressure { dense *= 0.8 }
+    let mut wide = dense
+    let mut above = self.total(dense, kelvin)
+    loop {
+      wide *= 1.01
+      let next = self.total(wide, kelvin)
+      if next <= pressure { break }
+      if next >= above {
+        return Err(self.name + " is not stable at " + pressure.to_string() + " GPa and " + kelvin.to_string() + " K")
+      }
+      above = next
+    }
+    Ok(optimize.brent(fn(v: F64) { self.total(v, kelvin) - pressure }, wide / 1.01, wide, optimize.RootOptions { tol: 1.0e-12 * self.volume, max_iter: 100 })?.root)
+  }
+}

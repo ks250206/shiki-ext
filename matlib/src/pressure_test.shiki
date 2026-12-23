@@ -1,0 +1,180 @@
+import plot.journal
+import plot.plate
+import pressure.plot as figures
+import pressure.{Ruby, DiamondEdge, Standard}
+import pressure
+import pressure.shock.{Hugoniot}
+import pressure.shock
+
+fn near(a: F64, b: F64, tolerance: F64) -> Bool { (a - b).abs() <= tolerance }
+
+@test
+fn ruby_scales_follow_their_papers() -> Result[Unit, String] {
+  // Written out by hand from the published formulas at Δλ = 20 nm.
+  let d = 20.0 / 694.25
+  let line = 714.25
+  assert (near(Ruby.Ruby2020.pressure(line, 694.25)?, 1870.0 * d + 1870.0 * 5.63 * d * d, 1.0e-10))
+  assert (near(Ruby.Mao1986.pressure(line, 694.25)?, 1904.0 / 7.665 * ((line / 694.25).pow(7.665) - 1.0), 1.0e-9))
+  // All start with nearly the same slope, 0.37 nm/GPa.
+  for scale in [Ruby.Ruby2020, Ruby.Dewaele2008, Ruby.Mao1986, Ruby.Mao1978] {
+    assert (near(scale.line(1.0, 694.25)? - 694.25, 0.365, 0.008))
+    for p in [-0.5, 0.0, 3.0, 40.0, scale.limit()] {
+      let back = scale.pressure(scale.line(p, 694.25)?, 694.25)
+      assert (near(back.unwrap_or(scale.limit()), p, 1.0e-9))
+    }
+    assert (scale.line(scale.limit() + 1.0, 694.25).is_err())
+    assert (scale.pressure(scale.line(scale.limit(), 694.25)? + 1.0, 694.25).is_err())
+    assert (scale.pressure(690.0, 694.25).is_err())
+  }
+  // Mao's scale reads low at high pressure.
+  let same = Ruby.Dewaele2008.line(80.0, 694.25)?
+  assert (near(Ruby.Mao1986.pressure(same, 694.25)?, 77.0, 1.0))
+  assert (near(Ruby.Ruby2020.pressure(same, 694.25)?, 80.0, 1.5))
+  Ok(())
+}
+
+@test
+fn ruby_moves_with_temperature() -> Result[Unit, String] {
+  assert (near(pressure.ruby_at(300.0, 694.25, 300.0)?, 694.25, 1.0e-10))
+  // 0.0073 nm/K near room temperature: 50 K looks like 1 GPa.
+  let warm = pressure.ruby_at(350.0, 694.25, 300.0)?
+  assert (near((warm - 694.25) / 50.0, 0.0073, 0.0004))
+  assert (near(Ruby.Ruby2020.pressure(warm, 694.25)?, 1.0, 0.05))
+  let zero = pressure.ruby_at(77.0, 694.25, 296.0)?
+  assert (near(zero - 694.25, -0.9, 0.1))
+  assert (near(pressure.ruby_at(296.0, zero, 77.0)?, 694.25, 1.0e-9))
+  assert (pressure.ruby_at(700.0, 694.25, 300.0).is_err())
+  assert (pressure.ruby_at(300.0, 694.25, 4.0).is_err())
+  Ok(())
+}
+
+@test
+fn diamond_edges_follow_their_papers() -> Result[Unit, String] {
+  let d = 0.2
+  assert (near(DiamondEdge.Akahama2006.pressure(1333.0 * (1.0 + d), 1333.0)?, 547.0 * d * (1.0 + 0.5 * 2.75 * d), 1.0e-9))
+  assert (near(DiamondEdge.Eremets2023.pressure(1332.5 * (1.0 + d), 1332.5)?, 517.0 * d + 764.0 * d * d, 1.0e-9))
+  for scale in [DiamondEdge.Akahama2006, DiamondEdge.Eremets2023] {
+    let edge = scale.edge(200.0, 1333.0)?
+    assert (near(scale.pressure(edge, 1333.0)?, 200.0, 1.0e-9))
+    assert (scale.edge(scale.limit() + 1.0, 1333.0).is_err())
+    assert (scale.pressure(2400.0, 1333.0).is_err())
+  }
+  Ok(())
+}
+
+@test
+fn standards_reproduce_their_isotherms() -> Result[Unit, String] {
+  for s in [pressure.gold(), pressure.platinum(), pressure.sodium_chloride_b2(), pressure.neon()] {
+    for t in [s.temperatures.0, s.temperatures.1] {
+      let v = s.volume_at(60.0, t)?
+      assert (near(s.pressure(v, t)?, 60.0, 1.0e-8))
+    }
+    // Heating at a fixed pressure expands the crystal.
+    assert (s.volume_at(60.0, 1000.0)? > s.volume_at(60.0, 300.0)?)
+    assert (s.pressure(s.volume, s.temperatures.1 + 1.0).is_err())
+    assert (s.volume_at(s.pressures.1 + 1.0, 300.0).is_err())
+    assert (s.pressure(0.2 * s.volume, 300.0).is_err())
+  }
+  // The slope of the isotherm at V₀ is the bulk modulus.
+  let gold = pressure.gold()
+  let step = 1.0e-5 * gold.volume
+  let slope = (gold.pressure(gold.volume - step, 300.0)? - gold.pressure(gold.volume + step, 300.0)?) / (2.0 * step)
+  assert (near(slope * gold.volume, 167.0, 1.0e-4))
+  // B2 NaCl does not exist at ambient pressure.
+  assert (pressure.sodium_chloride_b2().pressure(41.35, 300.0).is_err())
+  // Solved by bisection of the published formula in another program.
+  assert (near(gold.volume_at(50.0, 300.0)? / gold.volume, 0.83706, 1.0e-5))
+  assert (near(pressure.platinum().volume_at(50.0, 300.0)? / 60.38, 0.87778, 1.0e-5))
+  Ok(())
+}
+
+@test
+fn thermal_pressure_has_the_classical_and_quantum_limits() -> Result[Unit, String] {
+  let gold = pressure.gold()
+  // 3 n k_B γ ΔT / V well above the Debye temperature.
+  let hot = gold.pressure(gold.volume, 1300.0)? - gold.pressure(gold.volume, 1200.0)?
+  assert (near(hot, 3.0 * 4.0 * 0.01380649 * 2.97 * 100.0 / 67.85, 2.0e-3 * hot))
+  // Far below it the energy is π⁴/5 · 3 n k_B T⁴/θ³.
+  let cold = Standard { debye: 1000.0, reference: 20.0, temperatures: (1.0, 300.0), ..gold }
+  let rise = cold.pressure(gold.volume, 20.0)? - cold.pressure(gold.volume, 10.0)?
+  let law = 2.97 / 67.85 * 97.40909103400244 / 5.0 * 3.0 * 4.0 * 0.01380649 * (20.0.pow(4.0) - 10.0.pow(4.0)) / 1.0e9
+  assert (near(rise, law, 1.0e-6 * law + 1.0e-12))
+  // The energy is smooth where its two expansions meet, at T = θ.
+  let at = fn(t: F64) { Standard { debye: 500.0, ..gold }.pressure(gold.volume, t) }
+  let left = at(500.0)? - at(499.0)?
+  let right = at(501.0)? - at(500.0)?
+  assert (near(left, right, 1.0e-3 * left))
+  // The two rules for the Debye temperature agree at V₀ and differ little.
+  let other = Standard { rule: pressure.DebyeRule.Integrated, ..gold }
+  assert (near(other.pressure(gold.volume, 1500.0)?, gold.pressure(gold.volume, 1500.0)?, 1.0e-10))
+  assert (near(other.pressure(0.85 * gold.volume, 1500.0)?, gold.pressure(0.85 * gold.volume, 1500.0)?, 0.1))
+  Ok(())
+}
+
+fn copper() -> Hugoniot { Hugoniot { density: 8.93, sound: 3.94, slope: 1.489, curvature: 0.0, range: (0.0, 6.0) } }
+fn aluminium() -> Hugoniot { Hugoniot { density: 2.785, sound: 5.328, slope: 1.338, curvature: 0.0, range: (0.0, 6.0) } }
+
+@test
+fn shocks_conserve_mass_momentum_and_energy() -> Result[Unit, String] {
+  let h = copper()
+  for u in [0.0, 0.5, 2.0, 5.0] {
+    let s = h.at(u)?
+    assert (near(h.density * s.shock, s.density * (s.shock - u), 1.0e-12 * h.density * s.shock))
+    assert (near(s.pressure, h.density * s.shock * u, 1.0e-10))
+    // E - E₀ = P (1/ρ₀ - 1/ρ) / 2; GPa cm³/g = kJ/g.
+    assert (near(s.energy, 0.5 * s.pressure * (1.0 / h.density - 1.0 / s.density), 1.0e-10))
+    assert (near(h.at_pressure(s.pressure)?.particle, u, 1.0e-9))
+    assert (near(h.at_density(s.density)?.particle, u, 1.0e-9))
+  }
+  // Copper reaches 100 GPa at 1.77 km/s.
+  assert (near(h.at_pressure(100.0)?.particle, 1.72, 0.06))
+  assert (h.at(6.5).is_err() && h.at_pressure(1.0e4).is_err() && h.at_density(8.0).is_err())
+  Ok(())
+}
+
+@test
+fn a_line_is_fitted_with_errors() -> Result[Unit, String] {
+  let u = (1..=12).map(fn(i: Int) { 0.4 * i.to_f64() }).collect()
+  let noise = u.iter().enumerate().map(fn(p: (Int, F64)) { if p.0 % 2 == 0 { 0.02 } else { -0.02 } }).collect()
+  let shocks = u.iter().map(fn(v: F64) { 3.94 + 1.489 * v }).collect() + noise
+  let f = shock.fit(8.93, u, shocks)?
+  assert (near(f.law.sound, 3.94, 2.5 * f.sound_error) && near(f.law.slope, 1.489, 2.5 * f.slope_error))
+  assert (f.sound_error > 0.005 && f.sound_error < 0.02 && near(f.scatter, 0.022, 0.003))
+  assert (f.law.at(0.1).is_err() && f.law.at(5.0).is_err() && f.law.at(0.4).is_ok())
+  assert (shock.fit(8.93, [1.0, 1.0, 1.0], [5.0, 5.1, 5.2]).is_err())
+  assert (shock.fit(8.93, [1.0, 2.0, 3.0], [0.5, 5.1, 5.2]).is_err())
+  Ok(())
+}
+
+@test
+fn impedances_match() -> Result[Unit, String] {
+  // A flyer of the same material gives half of its velocity.
+  let (a, b) = shock.impact(copper(), copper(), 3.0)?
+  assert (near(a.particle, 1.5, 1.0e-12) && near(b.particle, 1.5, 1.0e-12))
+  let (flyer, target) = shock.impact(copper(), aluminium(), 4.0)?
+  assert (near(flyer.pressure, target.pressure, 1.0e-9))
+  assert (near(flyer.particle + target.particle, 4.0, 1.0e-9) && target.particle > flyer.particle)
+  // A sample of the standard itself keeps the state.
+  let known = aluminium().at(2.0)?
+  let same = shock.match_impedance(aluminium(), 2.0, 2.785, known.shock)?
+  assert (near(same.particle, 2.0, 1.0e-12))
+  // A denser sample is slower and at a higher pressure, on the mirrored curve.
+  let sample = shock.match_impedance(aluminium(), 2.0, 8.93, 6.0)?
+  assert (sample.particle < 2.0 && sample.pressure > known.pressure)
+  assert (near(sample.pressure, aluminium().at(4.0 - sample.particle)?.pressure, 1.0e-9))
+  assert (shock.impact(copper(), aluminium(), 20.0).is_err())
+  Ok(())
+}
+
+@test
+fn figures_are_drawn() -> Result[Unit, String] {
+  let u = [0.5, 1.0, 2.0, 3.0]
+  let v = [4.7, 5.4, 6.9, 8.4]
+  let page = plate.compose(journal.Custom(122.0, 61.0), 2, [
+    fn(at: plate.Slot) { figures.isotherm_panel(at, "Gold", pressure.gold(), [300.0, 1000.0]) },
+    fn(at: plate.Slot) { figures.hugoniot_panel(at, "Copper", u, v, shock.fit(8.93, u, v)?) },
+  ])?
+  assert (page.contains("1000 K") && page.contains("Shock velocity (km/s)") && !page.contains("NaN"))
+  assert (plate.single(journal.Custom(61.0, 61.0), fn(at: plate.Slot) { figures.isotherm_panel(at, "Gold", pressure.gold(), [100.0]) }).is_err())
+  Ok(())
+}
