@@ -152,6 +152,10 @@ impl NeighborList {
     Ok(NeighborList { first: first, partner: partner, shift: shift, cutoff: cutoff, skin: skin, origin: x, cell: s.cell, pbc: s.pbc })
   }
 
+  /// The positions the list was built for. Building again from them with the
+  /// same cell, cutoff and skin gives the same pairs in the same order.
+  pub fn built_at(self: Self) -> Array[F64] { self.origin }
+
   /// Number of pairs, each counted once.
   pub fn len(self: Self) -> Int { self.partner.len() }
   pub fn is_empty(self: Self) -> Bool { self.partner.is_empty() }

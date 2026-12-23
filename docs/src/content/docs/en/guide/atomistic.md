@@ -1,6 +1,6 @@
 ---
-title: Relax explicit atoms
-description: Build atomic systems, compute energies and forces, relax structures and read extended XYZ.
+title: Relax and move explicit atoms
+description: Build atomic systems, compute energies and forces, relax structures and cells, run molecular dynamics and read extended XYZ.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -48,13 +48,89 @@ A structure has converged when the largest force on one atom over its free coord
 - The methods are `Fire` and `Lbfgs(memory)`. Both limit one move to `max_step`, 0.2 Å by default.
 - `relax.start(system).fix_atoms([0, 1])?` fixes atoms and `with_free` fixes single coordinates.
 - Save with `r.state.to_json()` and load with `State.from_json`. The result equals an uninterrupted run.
-- The cell stays fixed. Cell relaxation is [planned](https://github.com/ks250206/shiki-ext/issues/10).
+
+## Relax the cell
+
+`with_variable_cell` minimizes the enthalpy E + PV at an external pressure P in eV/Å³. `units.from_gpa` converts from GPa. It needs a calculator with stress and three periodic axes.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.relax
+import atomistic.units
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let options = relax.Options { method: relax.Lbfgs(10), smax: 1.0e-6, ..relax.options() }
+  for gpa in [0.0, 1.0] {
+    let start = relax.start(fcc).with_variable_cell(relax.Vectors((true, true, true)), units.from_gpa(gpa))?
+    match relax.minimize(model, start, options, 200) {
+      Ok(r) => println(r.system.cell.map(fn(c: UnitCell) { c.volume().to_fixed(2).unwrap_or("?") + " Å³" })),
+      Err(stopped) => println(stopped.error.message()),
+    }
+  }
+  Ok(())
+}
+```
+
+```text title="Output"
+Some("153.12 Å³")
+Some("126.02 Å³")
+```
+
+- `Vectors((a, b, c))` changes only the cell vectors marked `true`. `Isotropic` keeps the shape and `ConstantVolume` keeps the volume.
+- Convergence also requires that no component of the remaining stress exceeds `smax` (eV/Å³). The default of 0.0001 is 0.016 GPa.
+- `r.state.enthalpy(r.evaluation)` returns the enthalpy.
+- Fixed atoms follow the strain of the cell and keep their fractional coordinates.
+
+## Molecular dynamics
+
+`Nve` is velocity Verlet and `Langevin((temperature, friction))` is Langevin dynamics with the BAOAB splitting. Times are in fs, friction in 1/fs and temperatures in K. This example adds a frame to a trajectory every 50 steps.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.extxyz
+import atomistic.md
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?.repeat(2, 2, 2)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let options = md.Options { ensemble: md.Langevin((40.0, 0.01)), dt: 5.0 }
+  let mut state = md.start(fcc, 1).with_temperature(40.0)?
+  let mut trajectory = ""
+  for _ in 0..<4 {
+    state = md.run(model, state, options, 50, false).map_err(fn(i: md.Interrupted) { i.error.message() })?
+    trajectory += extxyz.write(state.frame())?
+  }
+  println(state.time.to_string() + " fs")
+  println(extxyz.read(trajectory)?.len().to_string() + " frames")
+  Ok(())
+}
+```
+
+```text title="Output"
+1000 fs
+4 frames
+```
+
+- `with_temperature` draws velocities from the Maxwell–Boltzmann distribution and removes the total momentum along directions without fixed coordinates. The temperature of one draw scatters around the target.
+- `temperature()` leaves out fixed coordinates and conserved center-of-mass motion. It does not leave out rotations of a molecule.
+- Save with `state.to_json()` and load with `State.from_json` to continue with exactly the same bits. A restart from extended XYZ differs, because the file has neither the random number state nor the neighbor list.
+- Positions are never wrapped into the cell, so mean squared displacements can use them directly.
+- With `Nve`, check the drift of `total_energy()` and reduce `dt` if it is large. The error is proportional to `dt` squared.
+- Constant-pressure dynamics is [planned](https://github.com/ks250206/shiki-ext/issues/15).
 
 ## Connect a calculator
 
-`Calculator` is a trait with one method, `evaluate(system, stress)`. A calculator that cannot give a requested stress returns `Unsupported`.
+`Calculator` is a trait that requires `evaluate(system, stress)`. A calculator that reuses neighbor lists can also implement the optional `evaluate_next`. A calculator that cannot give a requested stress returns `Unsupported`.
 
-Wrap a calculator that uses a process or a network in an `async fn(AtomicSystem) -> Result[Evaluation, CalculationError]` and pass it to `relax.minimize_async`. In your own loop, pass each `Evaluation` to `relax.advance` to get the next structure.
+Wrap a calculator that uses a process or a network in an `async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError]` and pass it to `relax.minimize_async` or `md.run_async`. The second argument asks for the stress. In your own loop, pass each `Evaluation` to `relax.advance`, or use `md.predict` and `md.correct` for dynamics.
 
 | Quantity | Unit and sign |
 | --- | --- |
@@ -96,7 +172,7 @@ Li 0 0 7.5 0 0 0.25
 
 ## Neighbor lists
 
-`NeighborList.build(system, cutoff, skin)` handles skewed cells, periodicity per axis and cells smaller than the cutoff. Each pair appears once, with its periodic image in `shift`. While no atom has moved more than half of `skin`, `is_valid_for` returns `true` and the list can be reused with `LennardJones.evaluate_with`.
+`NeighborList.build(system, cutoff, skin)` handles skewed cells, periodicity per axis and cells smaller than the cutoff. Each pair appears once, with its periodic image in `shift`. While no atom has moved more than half of `skin`, `is_valid_for` returns `true` and the list can be reused with `LennardJones.evaluate_with`. `md.run` does this for you. `with_skin` sets the extra range, which changes results only by rounding.
 
 ## Partial occupancies
 

@@ -51,6 +51,12 @@ pub trait Calculator {
   /// Fail with Unsupported if `stress` is requested but not available. Never
   /// replace a missing quantity with zero.
   fn evaluate(self: Self, system: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError]
+
+  /// The same for one of many similar structures. A calculator with a
+  /// neighbor list returns it, gets it back next time and may reuse it.
+  fn evaluate_next(self: Self, system: AtomicSystem, stress: Bool, list: Option[NeighborList]) -> Result[(Evaluation, Option[NeighborList]), CalculationError] {
+    Ok((self.evaluate(system, stress)?, None))
+  }
 }
 ```
 
@@ -314,6 +320,7 @@ No long-range correction is added.
 pub struct LennardJones {
   pub cutoff: F64,
   pub shifted: Bool,
+  pub skin: F64,
   /* private fields */
 }
 ```
@@ -336,6 +343,15 @@ Set ε in eV and σ in Å for a pair of elements. No mixing rule is assumed.
 pub fn with_pair(self: Self, a: String, b: String, epsilon: F64, sigma: F64) -> Result[Self, String]
 ```
 
+### `with_skin`
+
+Set the extra range in Å of reused neighbor lists, a tenth of the cutoff
+by default. It changes the speed only.
+
+```shiki
+pub fn with_skin(self: Self, skin: F64) -> Result[Self, String]
+```
+
 ### `evaluate_with`
 
 Evaluate with a neighbor list that is valid for this system.
@@ -348,6 +364,236 @@ pub fn evaluate_with(self: Self, s: AtomicSystem, list: NeighborList, stress: Bo
 
 ```shiki
 fn evaluate(self: Self, system: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError]
+```
+
+### `evaluate_next`
+
+```shiki
+fn evaluate_next(self: Self, system: AtomicSystem, stress: Bool, list: Option[NeighborList]) -> Result[(Evaluation, Option[NeighborList]), CalculationError]
+```
+
+## `atomistic.md`
+
+### `Ensemble`
+
+What the dynamics keeps constant besides the cell and the atoms.
+
+```shiki
+pub enum Ensemble {
+  // Constant energy, velocity Verlet.
+  Nve,
+  // Constant temperature in K with a friction in 1/fs: Langevin dynamics
+  // split as BAOAB (Leimkuhler and Matthews, Appl. Math. Res. Express 2013,
+  // 34), which is velocity Verlet at zero friction.
+  Langevin((F64, F64)),
+}
+```
+
+### `Options`
+
+Time step `dt` in fs.
+
+```shiki
+pub struct Options {
+  pub ensemble: Ensemble,
+  pub dt: F64,
+  invariant dt > 0.0 && dt.is_finite() && valid_ensemble(ensemble)
+}
+```
+
+### `State`
+
+A point of a trajectory and everything needed to continue it: `to_json`
+and `from_json` save and restore it so that the continued trajectory has
+the same bits. Positions are never wrapped into the cell.
+
+```shiki
+pub struct State {
+  pub system: AtomicSystem,
+  // Å/fs, zero for coordinates that are not free.
+  pub velocities: Array[F64],
+  pub free: Array[Bool],
+  // Results for this structure; None before the first step.
+  pub evaluation: Option[Evaluation],
+  pub steps: Int,
+  // Elapsed time in fs.
+  pub time: F64,
+  pub rng: Rng,
+  // Cartesian directions whose total momentum was set to zero.
+  pub at_rest: (Bool, Bool, Bool),
+  // Reused by calculators that have a neighbor list.
+  pub neighbors: Option[NeighborList],
+}
+```
+
+### `Moving`
+
+A step waiting for the evaluation of `system`.
+
+```shiki
+pub struct Moving {
+  pub system: AtomicSystem,
+  /* private fields */
+}
+```
+
+### `Interrupted`
+
+A failed evaluation and the last complete state.
+
+```shiki
+pub struct Interrupted {
+  pub error: CalculationError,
+  pub state: State,
+}
+```
+
+### `start`
+
+Atoms at rest. `seed` starts the random numbers of velocities and of
+Langevin dynamics.
+
+```shiki
+pub fn start(s: AtomicSystem, seed: Int) -> State
+```
+
+### `predict`
+
+The first part of a step, up to the structure that needs an evaluation.
+Fails before the first evaluation of the state.
+
+```shiki
+pub fn predict(state: State, o: Options) -> Result[Moving, CalculationError]
+```
+
+### `correct`
+
+The second part of a step, from the evaluation of `moving.system`.
+
+```shiki
+pub fn correct(moving: Moving, e: Evaluation) -> Result[State, CalculationError]
+```
+
+### `run`
+
+Run `steps` steps. Call it again with the result to continue, for example
+between frames of a trajectory. With `stress` each state has a stress.
+
+```shiki
+pub fn run(c: dyn Calculator, from: State, o: Options, steps: Int, stress: Bool) -> Result[State, Interrupted]
+```
+
+### `run_async`
+
+Run with an asynchronous evaluation, for example an external program. Its
+second argument asks for the stress. Its effects become the effects of
+this call.
+
+```shiki
+pub async fn run_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: State, o: Options, steps: Int, stress: Bool) -> Result[State, Interrupted] effects { Async | e }
+```
+
+## `atomistic.md.State`
+
+### `from_json`
+
+```shiki
+pub fn from_json(text: String) -> Result[Self, String]
+```
+
+### `with_free`
+
+Set one flag per coordinate; false holds it in place. Held coordinates
+lose their velocity.
+
+```shiki
+pub fn with_free(self: Self, free: Array[Bool]) -> Result[Self, String]
+```
+
+### `fix_atoms`
+
+Hold these atoms in place, in addition to earlier constraints.
+
+```shiki
+pub fn fix_atoms(self: Self, indices: Array[Int]) -> Result[Self, String]
+```
+
+### `with_velocities`
+
+Set the velocities in Å/fs. Held coordinates need zeros.
+
+```shiki
+pub fn with_velocities(self: Self, v: Array[F64]) -> Result[Self, String]
+```
+
+### `with_temperature`
+
+Draw velocities from the Maxwell-Boltzmann distribution, then remove the
+total momentum along directions without fixed coordinates. The
+temperature of one draw scatters around `kelvin`.
+
+```shiki
+pub fn with_temperature(self: Self, kelvin: F64) -> Result[Self, String]
+```
+
+### `without_drift`
+
+Remove the total momentum along each direction in which all coordinates
+are free. Constant-energy dynamics keeps it at zero if the forces add up
+to zero, which takes one degree of freedom per direction.
+
+```shiki
+pub fn without_drift(self: Self) -> Result[Self, String]
+```
+
+### `degrees_of_freedom`
+
+Free coordinates minus the directions with conserved zero momentum.
+Rotations of a molecule are not subtracted.
+
+```shiki
+pub fn degrees_of_freedom(self: Self) -> Int
+```
+
+### `kinetic_energy`
+
+In eV.
+
+```shiki
+pub fn kinetic_energy(self: Self) -> F64
+```
+
+### `temperature`
+
+Kinetic temperature in K; None without degrees of freedom.
+
+```shiki
+pub fn temperature(self: Self) -> Option[F64]
+```
+
+### `total_energy`
+
+Kinetic plus potential energy in eV, once evaluated.
+
+```shiki
+pub fn total_energy(self: Self) -> Option[F64]
+```
+
+### `frame`
+
+An extended XYZ frame with velocities, results, `step` and `time_fs`.
+Append the text of `extxyz.write` to a file to record a trajectory.
+
+```shiki
+pub fn frame(self: Self) -> Frame
+```
+
+### `to_json`
+
+The stress is not saved; the next step computes it if asked to.
+
+```shiki
+pub fn to_json(self: Self) -> Result[String, String]
 ```
 
 ## `atomistic.neighbor`
@@ -380,6 +626,15 @@ Build with linked cells in time proportional to the number of pairs.
 
 ```shiki
 pub fn build(s: AtomicSystem, cutoff: F64, skin: F64) -> Result[Self, String]
+```
+
+### `built_at`
+
+The positions the list was built for. Building again from them with the
+same cell, cutoff and skin gives the same pairs in the same order.
+
+```shiki
+pub fn built_at(self: Self) -> Array[F64]
 ```
 
 ### `len`
@@ -447,6 +702,38 @@ separate runs is listed once per run. IDs and masses are not stored.
 pub fn write(p: Poscar) -> Result[String, String]
 ```
 
+## `atomistic.record`
+
+### `SystemRecord`
+
+Plain form of an AtomicSystem for JSON. Types with an invariant cannot be
+decoded directly, so saved states hold this and check it when read.
+
+```shiki
+pub struct SystemRecord {
+  pub ids: Array[Int],
+  pub numbers: Array[Int],
+  pub masses: Array[F64],
+  pub coords: Array[F64],
+  // Nine components, or empty without a cell.
+  pub lattice: Array[F64],
+  pub pbc: Array[Bool],
+  pub next_id: Int,
+}
+```
+
+### `pack`
+
+```shiki
+pub fn pack(s: AtomicSystem) -> SystemRecord
+```
+
+### `unpack`
+
+```shiki
+pub fn unpack(v: SystemRecord) -> Result[AtomicSystem, String]
+```
+
 ## `atomistic.relax`
 
 ### `Method`
@@ -465,15 +752,46 @@ pub enum Method {
 
 ### `Options`
 
-Converged when no atom feels a free force above `fmax` eV/Å. No atom moves
-more than `max_step` Å at once.
+Converged when no atom feels a free force above `fmax` eV/Å and, with a
+variable cell, no component of the residual stress exceeds `smax` eV/Å³.
+No atom moves more than `max_step` Å at once, apart from the strain of a
+variable cell, whose vectors have the same limit.
 
 ```shiki
 pub struct Options {
   pub method: Method,
   pub fmax: F64,
+  pub smax: F64,
   pub max_step: F64,
-  invariant valid_method(method) && fmax > 0.0 && fmax.is_finite() && max_step > 0.0 && max_step.is_finite()
+  invariant valid_method(method) && fmax > 0.0 && fmax.is_finite() && smax > 0.0 && smax.is_finite() && max_step > 0.0 && max_step.is_finite()
+}
+```
+
+### `CellMode`
+
+Which changes of the cell are allowed.
+
+```shiki
+pub enum CellMode {
+  // Vectors a, b and c that may change. All three free is a full relaxation.
+  Vectors((Bool, Bool, Bool)),
+  // One scale factor for the whole cell; its shape stays.
+  Isotropic,
+  // Any shape with the starting volume. Pressure has no effect.
+  ConstantVolume,
+}
+```
+
+### `VariableCell`
+
+A variable cell at an external pressure in eV/Å³. `reference` is the cell
+at the start: atoms are described by their positions in it.
+
+```shiki
+pub struct VariableCell {
+  pub mode: CellMode,
+  pub pressure: F64,
+  pub reference: UnitCell,
 }
 ```
 
@@ -488,6 +806,7 @@ pub struct State {
   pub system: AtomicSystem,
   // One flag per coordinate; false keeps it in place.
   pub free: Array[Bool],
+  pub variable_cell: Option[VariableCell],
   // Steps taken so far.
   pub steps: Int,
   pub velocity: Array[F64],
@@ -524,6 +843,8 @@ pub struct Relaxation {
   pub system: AtomicSystem,
   pub evaluation: Evaluation,
   pub fmax: F64,
+  // Largest residual stress component in eV/Å³; zero with a fixed cell.
+  pub smax: F64,
   pub converged: Bool,
   pub state: State,
 }
@@ -543,7 +864,7 @@ pub struct Interrupted {
 
 ### `options`
 
-FIRE, 0.01 eV/Å and steps of at most 0.2 Å.
+FIRE, 0.01 eV/Å, 0.0001 eV/Å³ (0.016 GPa) and steps of at most 0.2 Å.
 
 ```shiki
 pub fn options() -> Options
@@ -559,8 +880,9 @@ pub fn start(s: AtomicSystem) -> State
 
 ### `advance`
 
-Take one step from the evaluation of `state.system`. This function runs no
-calculator, so energies and forces may come from any source.
+Take one step from the evaluation of `state.system`, which must include the
+stress if the cell is variable. This function runs no calculator, so
+energies and forces may come from any source.
 
 ```shiki
 pub fn advance(state: State, e: Evaluation, o: Options) -> Result[Progress, CalculationError]
@@ -577,10 +899,11 @@ pub fn minimize(c: dyn Calculator, from: State, o: Options, max_steps: Int) -> R
 ### `minimize_async`
 
 Relax with an asynchronous evaluation, for example an external program or
-a server. Its effects become the effects of this call.
+a server. Its second argument asks for the stress. Its effects become the
+effects of this call.
 
 ```shiki
-pub async fn minimize_async(evaluate: async fn(AtomicSystem) -> Result[Evaluation, CalculationError] effects { Async | e }, from: State, o: Options, max_steps: Int) -> Result[Relaxation, Interrupted] effects { Async | e }
+pub async fn minimize_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: State, o: Options, max_steps: Int) -> Result[Relaxation, Interrupted] effects { Async | e }
 ```
 
 ## `atomistic.relax.State`
@@ -589,6 +912,16 @@ pub async fn minimize_async(evaluate: async fn(AtomicSystem) -> Result[Evaluatio
 
 ```shiki
 pub fn from_json(text: String) -> Result[Self, String]
+```
+
+### `with_variable_cell`
+
+Relax the cell as well, minimizing the enthalpy E + PV at an external
+pressure in eV/Å³ (`units.from_gpa` converts). Fixed atoms and fixed
+coordinates then follow the strain of the cell.
+
+```shiki
+pub fn with_variable_cell(self: Self, mode: CellMode, pressure: F64) -> Result[Self, String]
 ```
 
 ### `with_free`
@@ -619,6 +952,23 @@ Largest force in eV/Å on one atom over the free coordinates.
 
 ```shiki
 pub fn free_fmax(self: Self, e: Evaluation) -> F64
+```
+
+### `free_smax`
+
+Largest component in eV/Å³ of the stress that the variable cell can
+still relax: stress plus pressure within the allowed changes.
+
+```shiki
+pub fn free_smax(self: Self, e: Evaluation) -> F64
+```
+
+### `enthalpy`
+
+E + PV in eV at the external pressure, or E with a fixed cell.
+
+```shiki
+pub fn enthalpy(self: Self, e: Evaluation) -> F64
 ```
 
 ## `atomistic.system`

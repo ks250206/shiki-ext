@@ -14,6 +14,8 @@ pub struct LennardJones {
   pairs: Array[Pair],
   pub cutoff: F64,
   pub shifted: Bool,
+  // Extra range in Å of the neighbor lists that dynamics reuses.
+  pub skin: F64,
 }
 
 impl LennardJones {
@@ -22,7 +24,7 @@ impl LennardJones {
     if !(cutoff > 0.0 && cutoff.is_finite()) {
       return Err("expected a positive cutoff")
     }
-    Ok(LennardJones { pairs: [], cutoff: cutoff, shifted: shifted })
+    Ok(LennardJones { pairs: [], cutoff: cutoff, shifted: shifted, skin: 0.1 * cutoff })
   }
   /// Set ε in eV and σ in Å for a pair of elements. No mixing rule is assumed.
   pub fn with_pair(self: Self, a: String, b: String, epsilon: F64, sigma: F64) -> Result[Self, String] {
@@ -33,6 +35,15 @@ impl LennardJones {
     let q = Element.from_symbol(b)?.z
     let rest = self.pairs.iter().filter(fn(x: Pair) { !(x.a == p.min(q) && x.b == p.max(q)) }).collect()
     Ok(LennardJones { pairs: rest.push(Pair { a: p.min(q), b: p.max(q), epsilon: epsilon, sigma: sigma }), ..self })
+  }
+
+  /// Set the extra range in Å of reused neighbor lists, a tenth of the cutoff
+  /// by default. It changes the speed only.
+  pub fn with_skin(self: Self, skin: F64) -> Result[Self, String] {
+    if !(skin >= 0.0 && skin.is_finite()) {
+      return Err("expected a nonnegative skin")
+    }
+    Ok(LennardJones { skin: skin, ..self })
   }
 
   /// Evaluate with a neighbor list that is valid for this system.
@@ -134,5 +145,12 @@ impl Calculator for LennardJones {
       Ok(list) => self.evaluate_with(system, list, stress),
       Err(message) => Err(calculator.Unsupported(message)),
     }
+  }
+  fn evaluate_next(self: Self, system: AtomicSystem, stress: Bool, list: Option[NeighborList]) -> Result[(Evaluation, Option[NeighborList]), CalculationError] {
+    let current = match list {
+      Some(old) if old.cutoff == self.cutoff && old.is_valid_for(system) => old,
+      _ => NeighborList.build(system, self.cutoff, self.skin).map_err(fn(message: String) { calculator.Unsupported(message) })?,
+    }
+    Ok((self.evaluate_with(system, current, stress)?, Some(current)))
   }
 }

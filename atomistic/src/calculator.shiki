@@ -1,5 +1,6 @@
 import std.geometry.{Mat3}
 import system.{AtomicSystem}
+import neighbor.{NeighborList}
 
 /// Why a calculator gave no result.
 pub enum CalculationError {
@@ -56,6 +57,12 @@ pub trait Calculator {
   /// Fail with Unsupported if `stress` is requested but not available. Never
   /// replace a missing quantity with zero.
   fn evaluate(self: Self, system: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError]
+
+  /// The same for one of many similar structures. A calculator with a
+  /// neighbor list returns it, gets it back next time and may reuse it.
+  fn evaluate_next(self: Self, system: AtomicSystem, stress: Bool, list: Option[NeighborList]) -> Result[(Evaluation, Option[NeighborList]), CalculationError] {
+    Ok((self.evaluate(system, stress)?, None))
+  }
 }
 
 /// Check the shape and finiteness of a result, whatever produced it.

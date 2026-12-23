@@ -1,0 +1,319 @@
+import std.math
+import std.random
+import std.random.{Rng}
+import system.{AtomicSystem}
+import neighbor.{NeighborList}
+import record
+import record.{SystemRecord}
+import calculator
+import calculator.{Calculator, CalculationError, Evaluation}
+import extxyz.{Frame}
+import units
+
+/// What the dynamics keeps constant besides the cell and the atoms.
+pub enum Ensemble {
+  // Constant energy, velocity Verlet.
+  Nve,
+  // Constant temperature in K with a friction in 1/fs: Langevin dynamics
+  // split as BAOAB (Leimkuhler and Matthews, Appl. Math. Res. Express 2013,
+  // 34), which is velocity Verlet at zero friction.
+  Langevin((F64, F64)),
+}
+
+fn valid_ensemble(e: Ensemble) -> Bool {
+  match e {
+    Nve => true,
+    Langevin((kelvin, friction)) => kelvin >= 0.0 && kelvin.is_finite() && friction >= 0.0 && friction.is_finite(),
+  }
+}
+
+/// Time step `dt` in fs.
+pub struct Options {
+  pub ensemble: Ensemble,
+  pub dt: F64,
+  invariant dt > 0.0 && dt.is_finite() && valid_ensemble(ensemble)
+}
+
+/// A point of a trajectory and everything needed to continue it: `to_json`
+/// and `from_json` save and restore it so that the continued trajectory has
+/// the same bits. Positions are never wrapped into the cell.
+pub struct State {
+  pub system: AtomicSystem,
+  // Å/fs, zero for coordinates that are not free.
+  pub velocities: Array[F64],
+  pub free: Array[Bool],
+  // Results for this structure; None before the first step.
+  pub evaluation: Option[Evaluation],
+  pub steps: Int,
+  // Elapsed time in fs.
+  pub time: F64,
+  pub rng: Rng,
+  // Cartesian directions whose total momentum was set to zero.
+  pub at_rest: (Bool, Bool, Bool),
+  // Reused by calculators that have a neighbor list.
+  pub neighbors: Option[NeighborList],
+}
+
+/// A step waiting for the evaluation of `system`.
+pub struct Moving {
+  pub system: AtomicSystem,
+  from: State,
+  velocities: Array[F64],
+  rng: Rng,
+  at_rest: (Bool, Bool, Bool),
+  dt: F64,
+}
+
+/// A failed evaluation and the last complete state.
+pub struct Interrupted {
+  pub error: CalculationError,
+  pub state: State,
+}
+
+/// Atoms at rest. `seed` starts the random numbers of velocities and of
+/// Langevin dynamics.
+pub fn start(s: AtomicSystem, seed: Int) -> State {
+  let zero = s.coords.iter().map(fn(x: F64) { 0.0 }).collect()
+  State { system: s, velocities: zero, free: zero.iter().map(fn(x: F64) { true }).collect(), evaluation: None, steps: 0, time: 0.0, rng: random.rng(seed), at_rest: (false, false, false), neighbors: None }
+}
+
+impl State {
+  /// Set one flag per coordinate; false holds it in place. Held coordinates
+  /// lose their velocity.
+  pub fn with_free(self: Self, free: Array[Bool]) -> Result[Self, String] {
+    if free.len() != self.system.coords.len() {
+      return Err("expected one flag per coordinate")
+    }
+    State { free: free, ..self }.with_velocities((0..<free.len()).map(fn(k: Int) { if free[k] { self.velocities[k] } else { 0.0 } }).collect())
+  }
+  /// Hold these atoms in place, in addition to earlier constraints.
+  pub fn fix_atoms(self: Self, indices: Array[Int]) -> Result[Self, String] {
+    let mut free = self.free
+    for i in indices {
+      if i < 0 || i >= self.system.len() {
+        return Err("atom index out of range")
+      }
+      for k in 0..<3 { free[3 * i + k] = false }
+    }
+    self.with_free(free)
+  }
+  /// Set the velocities in Å/fs. Held coordinates need zeros.
+  pub fn with_velocities(self: Self, v: Array[F64]) -> Result[Self, String] {
+    if v.len() != self.system.coords.len() || v.iter().any(fn(x: F64) { !x.is_finite() }) {
+      return Err("expected three finite velocities per atom")
+    }
+    if (0..<v.len()).any(fn(k: Int) { !self.free[k] && v[k] != 0.0 }) {
+      return Err("a fixed coordinate cannot have a velocity")
+    }
+    Ok(State { velocities: v, at_rest: (false, false, false), ..self })
+  }
+  /// Draw velocities from the Maxwell-Boltzmann distribution, then remove the
+  /// total momentum along directions without fixed coordinates. The
+  /// temperature of one draw scatters around `kelvin`.
+  pub fn with_temperature(self: Self, kelvin: F64) -> Result[Self, String] {
+    if !(kelvin >= 0.0 && kelvin.is_finite()) {
+      return Err("expected a nonnegative temperature")
+    }
+    let m = self.system.masses
+    let (noise, rng) = self.rng.fill_normal(self.free.len(), 0.0, 1.0)?
+    let heat = units.BOLTZMANN * kelvin * units.ACCELERATION
+    let v = (0..<noise.len()).map(fn(k: Int) { if self.free[k] { (heat / m[k / 3]).sqrt() * noise[k] } else { 0.0 } }).collect()
+    State { rng: rng, ..self }.with_velocities(v)?.without_drift()
+  }
+  /// Remove the total momentum along each direction in which all coordinates
+  /// are free. Constant-energy dynamics keeps it at zero if the forces add up
+  /// to zero, which takes one degree of freedom per direction.
+  pub fn without_drift(self: Self) -> Result[Self, String] {
+    let n = self.system.len()
+    let m = self.system.masses
+    let mut v = self.velocities
+    let mut rest = [false, false, false]
+    for axis in 0..<3 {
+      if n == 0 || (0..<n).any(fn(i: Int) { !self.free[3 * i + axis] }) { continue }
+      let momentum = math.compensated_sum((0..<n).map(fn(i: Int) { m[i] * self.velocities[3 * i + axis] }).collect())?
+      let drift = momentum / math.compensated_sum(m)?
+      for i in 0..<n { v[3 * i + axis] -= drift }
+      rest[axis] = true
+    }
+    Ok(State { velocities: v, at_rest: (rest[0], rest[1], rest[2]), ..self })
+  }
+
+  /// Free coordinates minus the directions with conserved zero momentum.
+  /// Rotations of a molecule are not subtracted.
+  pub fn degrees_of_freedom(self: Self) -> Int {
+    let moving = self.free.iter().filter(fn(b: Bool) { b }).count()
+    let (x, y, z) = self.at_rest
+    moving - [x, y, z].iter().filter(fn(b: Bool) { b }).count()
+  }
+  /// In eV.
+  pub fn kinetic_energy(self: Self) -> F64 { units.kinetic_energy(self.system.masses, self.velocities).unwrap_or(0.0) }
+  /// Kinetic temperature in K; None without degrees of freedom.
+  pub fn temperature(self: Self) -> Option[F64] {
+    let n = self.degrees_of_freedom()
+    if n > 0 { Some(2.0 * self.kinetic_energy() / (n.to_f64() * units.BOLTZMANN)) } else { None }
+  }
+  /// Kinetic plus potential energy in eV, once evaluated.
+  pub fn total_energy(self: Self) -> Option[F64] { self.evaluation.map(fn(e: Evaluation) { e.energy + self.kinetic_energy() }) }
+
+  /// An extended XYZ frame with velocities, results, `step` and `time_fs`.
+  /// Append the text of `extxyz.write` to a file to record a trajectory.
+  pub fn frame(self: Self) -> Frame {
+    let info = [("step", self.steps.to_string()), ("time_fs", self.time.to_string())]
+    let base = Frame { velocities: Some(self.velocities), info: info, ..Frame.new(self.system) }
+    match self.evaluation {
+      Some(e) => Frame { energy: Some(e.energy), forces: Some(e.forces), stress: e.stress, ..base },
+      None => base,
+    }
+  }
+
+  /// The stress is not saved; the next step computes it if asked to.
+  pub fn to_json(self: Self) -> Result[String, String] {
+    let (list_coords, cutoff, skin) = match self.neighbors {
+      Some(list) => (list.built_at(), list.cutoff, list.skin),
+      None => ([], 0.0, 0.0),
+    }
+    let (energy, forces) = match self.evaluation {
+      Some(e) => (Some(e.energy), e.forces),
+      None => (None, []),
+    }
+    Json.encode(Saved { format: FORMAT, system: record.pack(self.system), velocities: self.velocities, free: self.free, energy: energy, forces: forces, steps: self.steps, time: self.time, random: self.rng.state(), at_rest: [self.at_rest.0, self.at_rest.1, self.at_rest.2], list_coords: list_coords, cutoff: cutoff, skin: skin })
+  }
+  pub fn from_json(text: String) -> Result[Self, String] {
+    let v: Saved = Json.decode(text)?
+    if v.format != FORMAT {
+      return Err("not a dynamics state of this version")
+    }
+    let s = record.unpack(v.system)?
+    let base = start(s, v.random).with_free(v.free)?.with_velocities(v.velocities)?
+    if v.at_rest.len() != 3 || v.steps < 0 || !v.time.is_finite() {
+      return Err("inconsistent dynamics state")
+    }
+    let evaluation = match v.energy {
+      Some(energy) => Some(calculator.checked(s, Evaluation { energy: energy, forces: v.forces, stress: None }, false).map_err(fn(e: CalculationError) { e.message() })?),
+      None => None,
+    }
+    // The order of the pairs decides the rounding of the forces.
+    let list = if v.cutoff > 0.0 { Some(NeighborList.build(s.with_coords(v.list_coords)?, v.cutoff, v.skin)?) } else { None }
+    Ok(State { evaluation: evaluation, steps: v.steps, time: v.time, at_rest: (v.at_rest[0], v.at_rest[1], v.at_rest[2]), neighbors: list, ..base })
+  }
+}
+
+const FORMAT: String = "atomistic.md.1"
+struct Saved {
+  format: String,
+  system: SystemRecord,
+  velocities: Array[F64],
+  free: Array[Bool],
+  energy: Option[F64],
+  forces: Array[F64],
+  steps: Int,
+  time: F64,
+  random: Int,
+  at_rest: Array[Bool],
+  list_coords: Array[F64],
+  cutoff: F64,
+  skin: F64,
+}
+
+// Half a step of acceleration.
+fn kick(v: Array[F64], free: Array[Bool], masses: Array[F64], forces: Array[F64], dt: F64) -> Array[F64] {
+  let h = 0.5 * dt * units.ACCELERATION
+  (0..<v.len()).map(fn(k: Int) { if free[k] { v[k] + h * forces[k] / masses[k / 3] } else { 0.0 } }).collect()
+}
+
+/// The first part of a step, up to the structure that needs an evaluation.
+/// Fails before the first evaluation of the state.
+pub fn predict(state: State, o: Options) -> Result[Moving, CalculationError] {
+  let e = match state.evaluation {
+    Some(e) => e,
+    None => return Err(calculator.Unsupported("evaluate the starting structure first")),
+  }
+  let s = state.system
+  let dt = o.dt
+  let v = kick(state.velocities, state.free, s.masses, e.forces, dt)
+  let drift = fn(x: Array[F64], u: Array[F64], t: F64) { (0..<x.len()).map(fn(k: Int) { x[k] + t * u[k] }).collect() }
+  let mut rng = state.rng
+  let mut rest = state.at_rest
+  let mut u = v
+  let mut x = s.coords
+  match o.ensemble {
+    Nve => { x = drift(x, v, dt) },
+    Langevin((kelvin, friction)) => {
+      x = drift(x, v, 0.5 * dt)
+      let keep = (-friction * dt).exp()
+      let heat = (1.0 - keep * keep) * units.BOLTZMANN * kelvin * units.ACCELERATION
+      let (noise, next) = match rng.fill_normal(x.len(), 0.0, 1.0) {
+        Ok(drawn) => drawn,
+        Err(message) => return Err(calculator.Unsupported(message)),
+      }
+      rng = next
+      u = (0..<v.len()).map(fn(k: Int) { if state.free[k] { keep * v[k] + (heat / s.masses[k / 3]).sqrt() * noise[k] } else { 0.0 } }).collect()
+      x = drift(x, u, 0.5 * dt)
+      // The heat bath moves the center of mass.
+      if friction > 0.0 { rest = (false, false, false) }
+    },
+  }
+  match s.with_coords(x) {
+    Ok(moved) => Ok(Moving { system: moved, from: state, velocities: u, rng: rng, at_rest: rest, dt: dt }),
+    Err(_) => Err(calculator.InvalidResult("the trajectory diverged; use a smaller time step")),
+  }
+}
+
+/// The second part of a step, from the evaluation of `moving.system`.
+pub fn correct(moving: Moving, e: Evaluation) -> Result[State, CalculationError] {
+  let e = calculator.checked(moving.system, e, false)?
+  let old = moving.from
+  let v = kick(moving.velocities, old.free, moving.system.masses, e.forces, moving.dt)
+  Ok(State { system: moving.system, velocities: v, evaluation: Some(e), steps: old.steps + 1, time: old.time + moving.dt, rng: moving.rng, at_rest: moving.at_rest, ..old })
+}
+
+/// Run `steps` steps. Call it again with the result to continue, for example
+/// between frames of a trajectory. With `stress` each state has a stress.
+pub fn run(c: dyn Calculator, from: State, o: Options, steps: Int, stress: Bool) -> Result[State, Interrupted] {
+  let mut state = from
+  if needs_evaluation(state, stress) {
+    let here = state
+    let (e, list) = c.evaluate_next(here.system, stress, here.neighbors).and_then(fn(r: (Evaluation, Option[NeighborList])) {
+      calculator.checked(here.system, r.0, stress).map(fn(e: Evaluation) { (e, r.1) })
+    }).map_err(fn(error: CalculationError) { Interrupted { error: error, state: here } })?
+    state = State { evaluation: Some(e), neighbors: list, ..here }
+  }
+  for _ in 0..<steps {
+    let here = state
+    let stop = fn(error: CalculationError) { Interrupted { error: error, state: here } }
+    let moving = predict(here, o).map_err(stop)?
+    let (e, list) = c.evaluate_next(moving.system, stress, here.neighbors).map_err(stop)?
+    let e = calculator.checked(moving.system, e, stress).map_err(stop)?
+    state = State { neighbors: list, ..correct(moving, e).map_err(stop)? }
+  }
+  Ok(state)
+}
+
+fn needs_evaluation(state: State, stress: Bool) -> Bool {
+  match state.evaluation {
+    Some(e) => stress && e.stress.is_none(),
+    None => true,
+  }
+}
+
+/// Run with an asynchronous evaluation, for example an external program. Its
+/// second argument asks for the stress. Its effects become the effects of
+/// this call.
+pub async fn run_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: State, o: Options, steps: Int, stress: Bool) -> Result[State, Interrupted] effects { Async | e } {
+  let mut state = from
+  if needs_evaluation(state, stress) {
+    let here = state
+    let stop = fn(error: CalculationError) { Interrupted { error: error, state: here } }
+    let e = (await evaluate(here.system, stress)).map_err(stop)?
+    state = State { evaluation: Some(calculator.checked(here.system, e, stress).map_err(stop)?), ..here }
+  }
+  for _ in 0..<steps {
+    let here = state
+    let stop = fn(error: CalculationError) { Interrupted { error: error, state: here } }
+    let moving = predict(here, o).map_err(stop)?
+    let e = (await evaluate(moving.system, stress)).map_err(stop)?
+    let e = calculator.checked(moving.system, e, stress).map_err(stop)?
+    state = correct(moving, e).map_err(stop)?
+  }
+  Ok(state)
+}

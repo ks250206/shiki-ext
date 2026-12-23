@@ -19,7 +19,7 @@ hero:
 ## 目的から選ぶ
 
 - [材料分析](./guide/materials/) で単位、モデルの仮定、解析区間を確認する
-- [原子シミュレーション](./guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和する
+- [原子シミュレーション](./guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行する
 - [作図](./guide/plot/) で測定点とモデルを重ね、残差を SVG に保存する
 
 [式の言語ガイド](https://ks250206.github.io/shiki-lang/) · [matlib](./reference/matlib/) · [atomistic](./reference/atomistic/) · [plot](./reference/plot/)
