@@ -1,0 +1,113 @@
+import std.geometry.{Vec3, Mat3}
+
+fn finite(v: Vec3) -> Bool { v.x.is_finite() && v.y.is_finite() && v.z.is_finite() }
+fn usable(a: Vec3, b: Vec3, c: Vec3) -> Bool {
+  finite(a) && finite(b) && finite(c) && a.dot(b.cross(c)).abs() > 1.0e-12 * a.norm() * b.norm() * c.norm()
+}
+
+/// Three cell vectors in Å, in any orientation and of either handedness.
+/// Nothing in this package rotates them to a standard setting.
+pub struct UnitCell {
+  pub a: Vec3,
+  pub b: Vec3,
+  pub c: Vec3,
+  invariant usable(a, b, c)
+}
+
+impl UnitCell {
+  pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Result[Self, String] {
+    if !usable(a, b, c) {
+      return Err("cell vectors must be finite and linearly independent")
+    }
+    Ok(UnitCell { a: a, b: b, c: c })
+  }
+  pub fn orthorhombic(a: F64, b: F64, c: F64) -> Result[Self, String] {
+    UnitCell.new(Vec3.new(a, 0.0, 0.0), Vec3.new(0.0, b, 0.0), Vec3.new(0.0, 0.0, c))
+  }
+  pub fn cubic(a: F64) -> Result[Self, String] { UnitCell.orthorhombic(a, a, a) }
+  /// Nine numbers: ax ay az bx by bz cx cy cz.
+  pub fn from_array(v: Array[F64]) -> Result[Self, String] {
+    if v.len() != 9 {
+      return Err("expected nine cell components")
+    }
+    UnitCell.new(Vec3.new(v[0], v[1], v[2]), Vec3.new(v[3], v[4], v[5]), Vec3.new(v[6], v[7], v[8]))
+  }
+  pub fn to_array(self: Self) -> Array[F64] {
+    [self.a.x, self.a.y, self.a.z, self.b.x, self.b.y, self.b.z, self.c.x, self.c.y, self.c.z]
+  }
+  /// Triple product a · (b × c). Negative for a left-handed cell.
+  pub fn signed_volume(self: Self) -> F64 { self.a.dot(self.b.cross(self.c)) }
+  /// Volume in Å³.
+  pub fn volume(self: Self) -> F64 { self.signed_volume().abs() }
+  pub fn is_left_handed(self: Self) -> Bool { self.signed_volume() < 0.0 }
+
+  /// Reciprocal vectors without a factor of 2π. Fractional coordinates are
+  /// their dot products with a Cartesian vector.
+  pub fn reciprocal(self: Self) -> (Vec3, Vec3, Vec3) {
+    let k = 1.0 / self.signed_volume()
+    (self.b.cross(self.c).scale(k), self.c.cross(self.a).scale(k), self.a.cross(self.b).scale(k))
+  }
+  /// Distances in Å between opposite faces, normal to each face.
+  pub fn widths(self: Self) -> (F64, F64, F64) {
+    let (u, v, w) = self.reciprocal()
+    (1.0 / u.norm(), 1.0 / v.norm(), 1.0 / w.norm())
+  }
+  pub fn to_cartesian(self: Self, f: Vec3) -> Vec3 {
+    self.a.scale(f.x).add(self.b.scale(f.y)).add(self.c.scale(f.z))
+  }
+  pub fn to_fractional(self: Self, r: Vec3) -> Vec3 {
+    let (u, v, w) = self.reciprocal()
+    Vec3.new(u.dot(r), v.dot(r), w.dot(r))
+  }
+  /// Cartesian translation of a periodic image.
+  pub fn translation(self: Self, shift: (Int, Int, Int)) -> Vec3 {
+    self.to_cartesian(Vec3.new(shift.0.to_f64(), shift.1.to_f64(), shift.2.to_f64()))
+  }
+  /// Move a point into the cell along the periodic axes only.
+  pub fn wrap(self: Self, r: Vec3, pbc: (Bool, Bool, Bool)) -> Vec3 {
+    let f = self.to_fractional(r)
+    let whole = fn(on: Bool, t: F64) { if on { t.floor() } else { 0.0 } }
+    r.sub(self.to_cartesian(Vec3.new(whole(pbc.0, f.x), whole(pbc.1, f.y), whole(pbc.2, f.z))))
+  }
+
+  /// The shortest periodic image of a displacement and its image shift, so
+  /// that image = d + translation(shift). Exact for skewed cells: rounding
+  /// gives a first candidate, and every vector no longer than it has
+  /// |fractional component| <= length / width.
+  pub fn minimum_image(self: Self, d: Vec3, pbc: (Bool, Bool, Bool)) -> (Vec3, (Int, Int, Int)) {
+    let f = self.to_fractional(d)
+    let near = fn(on: Bool, t: F64) { if on { -t.round() } else { 0.0 } }
+    let nx = near(pbc.0, f.x)
+    let ny = near(pbc.1, f.y)
+    let nz = near(pbc.2, f.z)
+    let mut best = d.add(self.to_cartesian(Vec3.new(nx, ny, nz)))
+    let mut shift = (nx, ny, nz)
+    let r = best.norm() * (1.0 + 1.0e-12)
+    let (wx, wy, wz) = self.widths()
+    let low = fn(on: Bool, t: F64, w: F64) { if on { (-t - r / w).ceil() } else { 0.0 } }
+    let high = fn(on: Bool, t: F64, w: F64) { if on { (-t + r / w).floor() } else { 0.0 } }
+    let mut i = low(pbc.0, f.x, wx)
+    while i <= high(pbc.0, f.x, wx) {
+      let mut j = low(pbc.1, f.y, wy)
+      while j <= high(pbc.1, f.y, wy) {
+        let mut k = low(pbc.2, f.z, wz)
+        while k <= high(pbc.2, f.z, wz) {
+          let candidate = d.add(self.to_cartesian(Vec3.new(i, j, k)))
+          if candidate.norm_sq() < best.norm_sq() {
+            best = candidate
+            shift = (i, j, k)
+          }
+          k += 1.0
+        }
+        j += 1.0
+      }
+      i += 1.0
+    }
+    (best, (shift.0.to_int().unwrap_or(0), shift.1.to_int().unwrap_or(0), shift.2.to_int().unwrap_or(0)))
+  }
+
+  /// Multiply each cell vector by a 3x3 matrix, for example 1 + strain.
+  pub fn deform(self: Self, m: Mat3) -> Result[Self, String] {
+    UnitCell.new(m.mul_vec3(self.a), m.mul_vec3(self.b), m.mul_vec3(self.c))
+  }
+}

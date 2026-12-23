@@ -1,0 +1,94 @@
+import std.geometry.{Vec3, Mat3}
+import cell.{UnitCell}
+import system.{AtomicSystem}
+import extxyz
+import extxyz.{Frame}
+import poscar
+
+@test fn extxyz_keeps_the_frame() -> Result[Unit, String] {
+  // A rotated, left-handed slab with an atom above the cell.
+  let f = extxyz.read_one("2\nLattice=\"0 3 0 -4 0 0 0 0 -5\" Properties=species:S:1:pos:R:3 pbc=\"T T F\"\nLi 0 0 0\nCl -1 0.3 7.5\n")?
+  assert f.system.cell.unwrap().is_left_handed() && f.system.pbc == (true, true, false)
+  assert f.system.position(1)? == Vec3.new(-1.0, 0.3, 7.5)
+  assert extxyz.read_one(extxyz.write(f)?)? == f
+  Ok(())
+}
+
+@test fn extxyz_round_trips_results_exactly() -> Result[Unit, String] {
+  let box = UnitCell.new(Vec3.new(3.1, 0.1, 0.0), Vec3.new(-1.0 / 3.0, 4.0, 0.2), Vec3.new(0.0, 0.7, 5.0))?
+  let s = AtomicSystem.build(["O", "D", "H"], [Vec3.new(0.1, 1.0 / 3.0, 1.0e-17), Vec3.new(-2.0e5, 0.0, 1.0), Vec3.new(1.0, 2.0, 3.0)], Some(box), (true, false, true))?.select([2, 0, 1])?
+  let f = Frame { energy: Some(-1.0 / 7.0), forces: Some([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]), velocities: Some([1.0e-3, 0.0, 0.0, 0.0, -1.0 / 3.0, 0.0, 0.0, 0.0, 2.0]), stress: Some(Mat3.new(1.0, 0.1, 0.2, 0.1, 2.0, 0.3, 0.2, 0.3, 3.0)), info: [("step", "4"), ("note", "two words")], columns: [extxyz.Column { name: "site", kind: "I", width: 2, values: ["1", "2", "3", "4", "5", "6"] }], ..Frame.new(s) }
+  let text = extxyz.write(f)?
+  assert extxyz.read_one(text)? == f
+  let two = extxyz.read(text + extxyz.write(Frame.new(s))?)?
+  assert two.len() == 2 && two[0] == f && two[1].energy.is_none()
+  Ok(())
+}
+
+@test fn extxyz_reads_foreign_headers() -> Result[Unit, String] {
+  // Header layout used by ASE, with momenta in ASE's own units.
+  let f = extxyz.read_one("1\nLattice=\"4.0 0.0 0.0 0.0 4.0 0.0 0.0 0.0 4.0\" Properties=species:S:1:pos:R:3:momenta:R:3:forces:R:3 energy=-3.5 stress=\"0.1 0.0 0.0 0.0 0.1 0.0 0.0 0.0 0.1\" free_energy=-3.5 relaxed pbc=\"T T T\"\nAr       0.00000000       0.50000000       1.00000000       1.0 2.0 3.0      0.00000000       0.00000000      -0.25000000\n")?
+  assert f.energy == Some(-3.5) && f.forces == Some([0.0, 0.0, -0.25]) && f.velocities.is_none()
+  assert f.info == [("free_energy", "-3.5"), ("relaxed", "T")]
+  assert f.columns.len() == 1 && f.columns[0].name == "momenta"
+  // Velocities of unknown unit are kept but not interpreted.
+  let v = extxyz.read_one("1\nProperties=species:S:1:pos:R:3:velocities:R:3\nAr 0 0 0 1 2 3\n")?
+  assert v.velocities.is_none() && v.columns[0].values == ["1", "2", "3"] && v.system.cell.is_none()
+  let plain = extxyz.read_one("1\nwater = wet\nO 0 0 1\n")?
+  assert plain.info == [("comment", "water = wet")] && plain.system.pbc == (false, false, false)
+  assert extxyz.read_one("1\nProperties=Z:I:1:pos:R:3\n8 0 0 1\n")?.system.numbers == [8]
+  Ok(())
+}
+
+@test fn extxyz_rejects_bad_input() -> Result[Unit, String] {
+  for text in [
+    "2\n\nLi 0 0 0\n",
+    "x\n\nLi 0 0 0\n",
+    "1\n\nLi 0 0\n",
+    "1\n\nLi 0 0 nan\n",
+    "1\n\nQq 0 0 0\n",
+    "1\nLattice=\"1 0 0 0 1 0 0 0\" Properties=species:S:1:pos:R:3\nLi 0 0 0\n",
+    "1\nLattice=\"1 0 0 2 0 0 0 0 1\" Properties=species:S:1:pos:R:3\nLi 0 0 0\n",
+    "1\nProperties=species:S:1:pos:R:3 pbc=\"T F F\"\nLi 0 0 0\n",
+    "1\nProperties=species:S:1:pos:R:3:x:Q:1\nLi 0 0 0 1\n",
+    "1\nProperties=species:S:1:pos:R:3 note=\"open\nLi 0 0 0\n",
+    "1\nProperties=species:S:1:pos:R:3\nLi 0 0 0 9\n",
+    "",
+  ] {
+    assert extxyz.read_one(text).is_err()
+  }
+  let s = AtomicSystem.molecule(["H"], [Vec3.zero()])?
+  assert extxyz.write(Frame { forces: Some([0.0]), ..Frame.new(s) }).is_err()
+  assert extxyz.write(Frame { info: [("a b", "1")], ..Frame.new(s) }).is_err()
+  assert extxyz.write(Frame { info: [("energy", "1")], ..Frame.new(s) }).is_err()
+  Ok(())
+}
+
+@test fn poscar_keeps_orientation_and_order() -> Result[Unit, String] {
+  let text = "test\n2.0\n0 1.5 0\n-2 0 0\n0 0 -2.5\nLi_sv Cl Li\n1 1 1\nSelective dynamics\nDirect\n0 0 0 T T F\n0.1 0.25 -1.5 F F F\n0.5 0.5 0.5 .TRUE. .FALSE. .TRUE.\n\n0.001 0 0\n0 0.002 0\n0 0 0.003\n"
+  let p = poscar.read(text)?
+  assert p.system.symbols()? == ["Li", "Cl", "Li"] && p.system.cell.unwrap().is_left_handed()
+  assert p.system.position(1)?.approx_eq(Vec3.new(-1.0, 0.3, 7.5), 1.0e-12, 1.0e-12)
+  assert p.free == Some([true, true, false, false, false, false, true, false, true])
+  assert p.velocities == Some([0.001, 0.0, 0.0, 0.0, 0.002, 0.0, 0.0, 0.0, 0.003])
+  assert poscar.read(poscar.write(p)?)? == p
+  // A negative scale is the volume; three factors scale x, y and z.
+  let v = poscar.read("v\n-64\n1 0 0\n0 1 0\n0 0 1\nAr\n1\nCartesian\n0.5 0 0\n")?
+  assert (v.system.cell.unwrap().volume() - 64.0).abs() < 1.0e-10 && (v.system.coords[0] - 2.0).abs() < 1.0e-12
+  let t = poscar.read("t\n1 2 3\n1 1 1\n0 1 0\n0 0 1\nAr\n1\nC\n1 1 1\n")?
+  assert t.system.cell.unwrap().a == Vec3.new(1.0, 2.0, 3.0) && t.system.coords == [1.0, 2.0, 3.0]
+  assert v.velocities.is_none() && v.free.is_none()
+  Ok(())
+}
+
+@test fn poscar_rejects_bad_input() -> Result[Unit, String] {
+  let good = "t\n1\n4 0 0\n0 4 0\n0 0 4\nAr\n1\nDirect\n0 0 0\n"
+  assert poscar.read(good).is_ok()
+  for (from, to) in [("Ar\n", ""), ("\n1\n4", "\n0\n4"), ("\n1\nDirect", "\n2\nDirect"), ("Direct", "Elsewhere"), ("0 0 0\n", "0 0 inf\n"), ("0 4 0", "8 0 0"), ("\nAr", "\nQq")] {
+    assert poscar.read(good.replace(from, to)).is_err()
+  }
+  assert poscar.read(good + "Direct\n0 0 0\n").is_err()
+  let s = AtomicSystem.molecule(["H"], [Vec3.zero()])?
+  assert poscar.write(poscar.Poscar { comment: "", system: s, free: None, velocities: None }).is_err()
+  Ok(())
+}

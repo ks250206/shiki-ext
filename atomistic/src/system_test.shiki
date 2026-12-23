@@ -1,0 +1,105 @@
+import std.geometry.{Vec3, Mat3}
+import std.random
+import matlib.crystal
+import cell.{UnitCell}
+import system
+import system.{AtomicSystem}
+
+const NACL: String = "data_NaCl\n_cell_length_a 5.64\n_cell_length_b 5.64\n_cell_length_c 5.64\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'F m -3 m'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\nNa1 Na 0 0 0 OCC\nCl1 Cl 0.5 0.5 0.5 1\n"
+
+fn skewed() -> Result[UnitCell, String] {
+  UnitCell.new(Vec3.new(0.3, 4.0, 0.1), Vec3.new(-3.0, 9.5, 0.4), Vec3.new(2.2, -5.0, -3.1))
+}
+
+@test fn cell_keeps_orientation_and_handedness() -> Result[Unit, String] {
+  let c = UnitCell.new(Vec3.new(0.0, 3.0, 0.0), Vec3.new(-4.0, 0.0, 0.0), Vec3.new(0.0, 0.0, -5.0))?
+  assert c.is_left_handed() && (c.volume() - 60.0).abs() < 1.0e-12
+  let p = Vec3.new(-1.0, 0.3, 7.5)
+  let f = c.to_fractional(p)
+  assert f.approx_eq(Vec3.new(0.1, 0.25, -1.5), 1.0e-12, 1.0e-12)
+  assert c.to_cartesian(f).approx_eq(p, 1.0e-12, 1.0e-12)
+  // The third axis is not periodic, so z stays outside the cell.
+  assert c.wrap(Vec3.new(1.0, -0.5, 7.5), (true, true, false)).approx_eq(Vec3.new(-3.0, 2.5, 7.5), 1.0e-12, 1.0e-12)
+  assert UnitCell.new(Vec3.new(1.0, 0.0, 0.0), Vec3.new(2.0, 0.0, 0.0), Vec3.new(0.0, 0.0, 1.0)).is_err()
+  assert UnitCell.cubic(0.0).is_err() && UnitCell.from_array(c.to_array())? == c
+  Ok(())
+}
+
+@test fn minimum_image_matches_enumeration() -> Result[Unit, String] {
+  let c = skewed()?
+  let u = random.uniform(7, 90)?
+  for pbc in [(true, true, true), (true, false, true), (false, true, false), (false, false, false)] {
+    for n in 0..<10 {
+      let d = c.to_cartesian(Vec3.new(6.0 * u[3 * n] - 3.0, 6.0 * u[3 * n + 1] - 3.0, 6.0 * u[3 * n + 2] - 3.0))
+      let mut best = d.norm()
+      let span = fn(on: Bool) { if on { 7 } else { 0 } }
+      for i in -span(pbc.0)..=span(pbc.0) {
+        for j in -span(pbc.1)..=span(pbc.1) {
+          for k in -span(pbc.2)..=span(pbc.2) { best = best.min(d.add(c.translation((i, j, k))).norm()) }
+        }
+      }
+      let (image, shift) = c.minimum_image(d, pbc)
+      assert (image.norm() - best).abs() < 1.0e-10
+      assert image.approx_eq(d.add(c.translation(shift)), 1.0e-12, 1.0e-10)
+    }
+  }
+  Ok(())
+}
+
+@test fn editing_keeps_identity() -> Result[Unit, String] {
+  let s = AtomicSystem.molecule(["O", "H", "H"], [Vec3.zero(), Vec3.new(0.96, 0.0, 0.0), Vec3.new(-0.24, 0.93, 0.0)])?
+  let t = s.remove([1])?.insert("D", Vec3.new(0.0, 0.0, 1.0))?
+  assert t.ids == [0, 2, 3] && t.numbers == [8, 1, 1] && t.masses[2] > 2.0
+  // Removing the newest atom does not free its ID.
+  assert t.remove([2])?.insert("H", Vec3.zero())?.ids == [0, 2, 4]
+  assert t.select([2, 0])?.ids == [3, 0] && t.index_of_id(2) == Some(1) && t.index_of_id(1) == None
+  assert t.substitute(0, "S")?.symbols()? == ["S", "H", "H"]
+  assert s.indices_of("H")? == [1, 2]
+  assert s.select([0, 0]).is_err() && s.remove([3]).is_err() && s.position(-1).is_err()
+  assert s.with_coords([0.0]).is_err() && s.repeat(2, 1, 1).is_err()
+  assert s.with_cell(None, (true, false, false)).is_err()
+  assert AtomicSystem.molecule(["Qq"], [Vec3.zero()]).is_err()
+  assert AtomicSystem.molecule(["H"], [Vec3.new(1.0 / 0.0, 0.0, 0.0)]).is_err()
+  assert s.translate(Vec3.new(1.0, 2.0, 3.0))?.center_of_mass()?.sub(s.center_of_mass()?).approx_eq(Vec3.new(1.0, 2.0, 3.0), 1.0e-12, 1.0e-12)
+  Ok(())
+}
+
+@test fn repeats_and_deforms_a_rotated_cell() -> Result[Unit, String] {
+  let c = skewed()?
+  let s = AtomicSystem.build(["Li", "Cl"], [Vec3.zero(), Vec3.new(1.0, 1.0, 1.0)], Some(c), (true, true, false))?
+  let r = s.repeat(2, 3, 1)?
+  assert r.len() == 12 && r.ids == (0..<12).collect() && r.pbc == (true, true, false)
+  assert (r.cell.unwrap().volume() - 6.0 * c.volume()).abs() < 1.0e-9
+  assert (r.distance(0, 1)? - s.distance(0, 1)?).abs() < 1.0e-12
+  let m = Mat3.new(1.01, 0.02, 0.0, 0.0, 0.99, 0.0, 0.0, 0.0, 1.0)
+  let d = s.deform(m)?
+  assert d.cell.unwrap().to_fractional(d.position(1)?).approx_eq(c.to_fractional(s.position(1)?), 1.0e-12, 1.0e-12)
+  let w = s.translate(Vec3.new(40.0, -31.0, 17.0))?.wrapped()?
+  assert (w.distance(0, 1)? - s.distance(0, 1)?).abs() < 1.0e-10
+  Ok(())
+}
+
+@test fn expands_crystals() -> Result[Unit, String] {
+  let nacl = crystal.from_cif(NACL.replace("OCC", "1"))?
+  let s = AtomicSystem.from_structure(nacl, system.Ordered)?
+  assert s.len() == 8 && s.indices_of("Na")?.len() == 4 && s.pbc == (true, true, true)
+  let nearest = crystal.neighbors(nacl, "Na1", 3.0)?
+  let cl = s.indices_of("Cl")?
+  let mut shortest = 99.0
+  for j in cl { shortest = shortest.min(s.distance(s.indices_of("Na")?[0], j)?) }
+  assert nearest.len() == 6 && (shortest - nearest[0].distance).abs() < 1.0e-10
+  Ok(())
+}
+
+@test fn resolves_partial_occupancy_on_request() -> Result[Unit, String] {
+  let partial = crystal.from_cif(NACL.replace("OCC", "0.4"))?
+  assert AtomicSystem.from_structure(partial, system.Ordered).is_err()
+  assert AtomicSystem.from_structure(partial, system.Majority)?.len() == 4
+  let one = AtomicSystem.from_structure(partial, system.Sample(3))?
+  assert one == AtomicSystem.from_structure(partial, system.Sample(3))?
+  let mut kept = 0
+  for seed in 0..<200 { kept += AtomicSystem.from_structure(partial, system.Sample(seed * 7919))?.indices_of("Na")?.len() }
+  // 800 draws with p = 0.4: mean 320, standard deviation 13.9.
+  assert kept > 264 && kept < 376
+  Ok(())
+}

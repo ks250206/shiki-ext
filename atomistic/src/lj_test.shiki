@@ -1,0 +1,135 @@
+import std.geometry
+import std.geometry.{Vec3, Mat3}
+import std.math
+import std.random
+import cell.{UnitCell}
+import system.{AtomicSystem}
+import neighbor.{NeighborList}
+import calculator.{Calculator, CalculationError, Evaluation}
+import calculator
+import lj.{LennardJones}
+
+fn argon(cutoff: F64) -> Result[LennardJones, String] {
+  LennardJones.new(cutoff, false)?.with_pair("Ar", "Ar", 0.0104, 3.40)
+}
+fn run(c: dyn Calculator, s: AtomicSystem, stress: Bool) -> Result[Evaluation, String] {
+  c.evaluate(s, stress).map_err(fn(e: CalculationError) { e.message() })
+}
+fn fcc(a: F64) -> Result[AtomicSystem, String] {
+  let h = 0.5 * a
+  AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(a)?)
+}
+// Two species, scattered in a skewed, left-handed cell.
+fn mixture() -> Result[(LennardJones, AtomicSystem), String] {
+  let box = UnitCell.new(Vec3.new(0.5, 6.9, 0.0), Vec3.new(6.2, 1.5, 0.4), Vec3.new(-1.0, 0.8, 6.1))?
+  let u = random.uniform(4, 24)?
+  let mut p: Array[Vec3] = []
+  for i in 0..<8 { p = p.push(box.to_cartesian(Vec3.new(0.5 * (i % 2).to_f64() + 0.12 * u[3 * i], 0.5 * ((i / 2) % 2).to_f64() + 0.12 * u[3 * i + 1], 0.5 * (i / 4).to_f64() + 0.12 * u[3 * i + 2]))) }
+  let model = LennardJones.new(5.3, true)?.with_pair("Ar", "Ar", 0.0104, 3.0)?.with_pair("Kr", "Ar", 0.0120, 3.1)?.with_pair("Kr", "Kr", 0.0140, 3.2)?
+  Ok((model, AtomicSystem.periodic(["Ar", "Kr", "Ar", "Ar", "Kr", "Ar", "Kr", "Ar"], p, box)?))
+}
+
+@test fn pair_values() -> Result[Unit, String] {
+  let at = fn(r: F64) -> Result[AtomicSystem, String] { AtomicSystem.molecule(["Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, 0.0, r)]) }
+  let model = argon(10.0)?
+  // Minimum -ε at 2^(1/6) σ, zero at σ with a slope of -24 ε/σ.
+  let e = run(model, at(3.40 * 2.0.pow(1.0 / 6.0))?, false)?
+  assert (e.energy + 0.0104).abs() < 1.0e-15 && e.max_force() < 1.0e-14 && e.stress.is_none()
+  let z = run(model, at(3.40)?, false)?
+  assert z.energy.abs() < 1.0e-15 && (z.forces[5] - 24.0 * 0.0104 / 3.40).abs() < 1.0e-14 && z.forces[2] == -z.forces[5]
+  assert run(model, at(10.1)?, false)?.energy == 0.0
+  let shifted = LennardJones.new(5.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  assert run(shifted, at(5.0)?, false)?.energy.abs() < 1.0e-16
+  Ok(())
+}
+
+@test fn fcc_lattice_sum() -> Result[Unit, String] {
+  // Lattice sums over all neighbors, A12 = 12.13188 and A6 = 14.45392.
+  let a = 5.26
+  let rc = 20.4
+  let e = run(argon(rc)?, fcc(a)?, true)?
+  let q = (3.40 / (a / 2.0.sqrt())).powi(6)
+  let exact = 2.0 * 0.0104 * (12.13188 * q * q - 14.45392 * q)
+  // Mean-field energy beyond the cutoff.
+  let tail = 8.0 / 3.0 * math.pi() * 4.0 / a.powi(3) * 0.0104 * 3.40.powi(3) * ((3.40 / rc).powi(9) / 3.0 - (3.40 / rc).powi(3))
+  assert (e.energy / 4.0 + tail - exact).abs() < 2.0e-3 * exact.abs()
+  assert e.max_force() < 1.0e-12
+  Ok(())
+}
+
+@test fn forces_match_energy_differences() -> Result[Unit, String] {
+  let (model, s) = mixture()?
+  let e = run(model, s, false)?
+  let h = 1.0e-4
+  for k in [0, 4, 11, 14, 23] {
+    let mut up = s.coords
+    let mut down = s.coords
+    up[k] += h
+    down[k] -= h
+    let slope = (run(model, s.with_coords(up)?, false)?.energy - run(model, s.with_coords(down)?, false)?.energy) / (2.0 * h)
+    assert (slope + e.forces[k]).abs() < 1.0e-6 * e.max_force().max(1.0e-2)
+  }
+  for axis in 0..<3 {
+    let mut sum = 0.0
+    for i in 0..<s.len() { sum += e.forces[3 * i + axis] }
+    assert sum.abs() < 1.0e-13
+  }
+  Ok(())
+}
+
+@test fn stress_matches_strain_differences() -> Result[Unit, String] {
+  let (model, s) = mixture()?
+  let t = run(model, s, true)?.stress.unwrap()
+  let volume = s.cell.unwrap().volume()
+  let h = 1.0e-5
+  let strain = fn(i: Int, j: Int, d: F64) {
+    // Symmetric strain, so shear entries are shared by both components.
+    let v = (0..<9).map(fn(k: Int) { (if k % 4 == 0 { 1.0 } else { 0.0 }) + (if k == 3 * i + j { 0.5 * d } else { 0.0 }) + (if k == 3 * j + i { 0.5 * d } else { 0.0 }) }).collect()
+    Mat3.new(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8])
+  }
+  for (i, j) in [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)] {
+    let slope = (run(model, s.deform(strain(i, j, h))?, false)?.energy - run(model, s.deform(strain(i, j, -h))?, false)?.energy) / (2.0 * h)
+    let value = t.row(i).unwrap().to_array()[j]
+    assert (slope / volume - value).abs() < 1.0e-6 * t.frobenius_norm()
+  }
+  // Compression gives a positive pressure.
+  assert run(argon(8.0)?, fcc(4.9)?, true)?.pressure().unwrap() > 0.0
+  assert run(argon(8.0)?, fcc(5.6)?, true)?.pressure().unwrap() < 0.0
+  Ok(())
+}
+
+@test fn respects_symmetry() -> Result[Unit, String] {
+  let (model, s) = mixture()?
+  let e = run(model, s, true)?
+  let moved = run(model, s.translate(Vec3.new(17.3, -8.1, 3.3))?.wrapped()?, true)?
+  assert (moved.energy - e.energy).abs() < 1.0e-12
+  let rotation = geometry.rodrigues_rotation(Vec3.new(1.0, 2.0, -0.5), 0.9)?
+  let turned = run(model, s.deform(rotation)?, true)?
+  let expected = rotation.matmul(e.stress.unwrap()).matmul(rotation.transpose())
+  assert (turned.energy - e.energy).abs() < 1.0e-12 && turned.stress.unwrap().approx_eq(expected, 1.0e-9, 1.0e-12)
+  let f = rotation.mul_vec3(Vec3.new(e.forces[6], e.forces[7], e.forces[8]))
+  assert f.approx_eq(Vec3.new(turned.forces[6], turned.forces[7], turned.forces[8]), 1.0e-9, 1.0e-12)
+  let order = [3, 1, 7, 0, 2, 6, 5, 4]
+  let permuted = run(model, s.select(order)?, false)?
+  assert (permuted.energy - e.energy).abs() < 1.0e-12 && (permuted.forces[0] - e.forces[9]).abs() < 1.0e-12
+  let double = run(model, s.repeat(2, 1, 1)?, true)?
+  assert (double.energy - 2.0 * e.energy).abs() < 1.0e-12 && double.stress.unwrap().approx_eq(e.stress.unwrap(), 1.0e-9, 1.0e-12)
+  Ok(())
+}
+
+@test fn reports_unsupported_requests() -> Result[Unit, String] {
+  let model = argon(6.0)?
+  let pair = AtomicSystem.molecule(["Ar", "Ne"], [Vec3.zero(), Vec3.new(3.0, 0.0, 0.0)])?
+  assert model.evaluate(pair, false) == Err(calculator.UnsupportedElement(10))
+  let partial = model.with_pair("Ne", "Ne", 0.003, 2.8)?.evaluate(pair, false)
+  assert partial == Err(calculator.Unsupported("no Lennard-Jones parameters for elements 10 and 18"))
+  let one = pair.remove([1])?
+  assert model.evaluate(one, false).is_ok() && model.evaluate(one, true).is_err()
+  let list = NeighborList.build(fcc(5.3)?, 5.0, 0.0)?
+  assert model.evaluate_with(fcc(5.3)?, list, false).is_err()
+  let bad = Evaluation { energy: 0.0, forces: [0.0, 0.0, 0.0 / 0.0], stress: None }
+  assert calculator.checked(one, bad, false).is_err()
+  assert calculator.checked(one, Evaluation { forces: [0.0, 0.0, 0.0], ..bad }, true).is_err()
+  assert LennardJones.new(0.0, false).is_err() && model.with_pair("Ar", "Ar", 0.01, 0.0).is_err()
+  Ok(())
+}
