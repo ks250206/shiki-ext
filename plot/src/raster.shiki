@@ -220,6 +220,29 @@ pub fn cells(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops: A
   }
   return Ok(paths.join(""))
 }
+/// The same as one embedded image, for fields with many values. The first row
+/// is at the bottom, and `stops` are colors such as "0D0602".
+pub fn picture(nx: Int, ny: Int, data: Array[F64], box: journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String] {
+  if nx <= 0 || ny <= 0 || data.len() != nx * ny || stops.len() < 2 || !(hi > lo && (hi - lo).is_finite()) {
+    return Err("invalid field")
+  }
+  let mut palette: Array[Array[Int]] = []
+  for s in stops { palette = palette.push(bytes.from_hex(s)?) }
+  if palette.iter().any(fn(c: Array[Int]) { c.len() != 3 }) {
+    return Err("expected RGB")
+  }
+  let ramp = (0..<256).map(fn(i: Int) { rgb(palette, i.to_f64() / 255.0) }).collect()
+  let mut pixels: Array[Int] = []
+  for j in 0..<ny {
+    for i in 0..<nx {
+      let c = ramp[((data[(ny - 1 - j) * nx + i] - lo) / (hi - lo) * 255.0).round().to_int().ok_or("invalid value")?.max(0).min(255)]
+      pixels = pixels.push(c[0])
+      pixels = pixels.push(c[1])
+      pixels = pixels.push(c[2])
+    }
+  }
+  Ok("<image x='" + fmt(box.x) + "' y='" + fmt(box.y) + "' width='" + fmt(box.w) + "' height='" + fmt(box.h) + "' preserveAspectRatio='none' href='" + png(nx, ny, pixels)? + "'/>")
+}
 pub fn scale_bar(x: F64, y: F64, h: F64, stops: Array[String], low: String, high: String) -> Result[String, String] {
   let data = (0..<48).map(fn(i: Int) { (47 - i).to_f64() }).collect()
   let bar = cells(1, 48, data, journal.PlotRect { x: x, y: y, w: 6.5, h: h }, stops, 0.0, 47.0)?

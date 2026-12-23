@@ -1,0 +1,214 @@
+import plot.export
+import plot.journal
+import plot.plate
+import grid.plot as figures
+import std.stats
+import grid.{Grid}
+import separation.{Separation}
+import separation as sep
+import grains.{Boundaries}
+import grains as gr
+import solidification.{Four, Six, Solidification}
+import solidification as sol
+
+fn close(a: F64, b: F64, relative: F64) -> Bool { (a - b).abs() <= relative * b.abs().max(1.0e-300) }
+
+@test fn grid_operators() -> Result[Unit, String] {
+  let g = Grid.new(64, 32, 0.5)?
+  let k = 2.0 * F64.PI / 32.0
+  let u = g.sample(fn(x: F64, y: F64) { (2.0 * k * x).cos() * (2.0 * k * y).sin() })
+  let l = g.laplacian(u)
+  let (dx, _) = g.gradient(u)
+  let exact = g.sample(fn(x: F64, y: F64) { -2.0 * k * (2.0 * k * x).sin() * (2.0 * k * y).sin() })
+  for i in 0..<g.len() {
+    assert (l[i] + 8.0 * k * k * u[i]).abs() < 0.01 * 8.0 * k * k && (dx[i] - exact[i]).abs() < 0.007 * 2.0 * k
+  }
+  // One wave of the amplitude a carries N a² / 4 in each of its two peaks.
+  let wave = g.structure(g.sample(fn(x: F64, y: F64) { 3.0 + 0.2 * (4.0 * k * x).cos() + 0.0 * y }))?
+  assert close(wave.length()?, 2.0 * F64.PI / wave.wave_numbers[3], 1.0e-9) && close(wave.wave_numbers[3], 4.0 * k, 0.05)
+  let noise = g.noise(0.4, 0.01, 7)?
+  assert close(g.mean(noise), 0.4, 1.0e-14)
+  assert Grid.new(2, 64, 1.0).is_err() && Grid.new(64, 64, 0.0).is_err() && g.check([1.0]).is_err() && g.check(Array.filled(g.len(), F64.INFINITY)).is_err()
+  assert g.between((0.5, 0.5), (31.5, 15.5)) == (-1.0, -1.0)
+  Ok(())
+}
+
+@test fn separation_conserves_and_descends() -> Result[Unit, String] {
+  let g = Grid.new(32, 32, 1.0)?
+  let model = Separation.double_well(1.0, 2.0, 0.25, 0.1, 0.9)?
+  let mut s = sep.State.new(g, g.noise(0.45, 0.02, 1)?)?
+  let mean = g.mean(s.values)
+  let mut energy = model.total(s)
+  for _ in 0..<12 {
+    // Steps far beyond what an explicit scheme allows.
+    s = model.advance(s, 20.0, 2)?
+    let next = model.total(s)
+    assert next <= energy * (1.0 + 1.0e-12) && close(g.mean(s.values), mean, 1.0e-12)
+    energy = next
+  }
+  assert s.values.iter().fold(0.0, fn(m: F64, v: F64) { m.max(v) }) > 0.85 && close(s.time, 240.0, 1.0e-12)
+  let half = model.advance(sep.State.from_json(model.advance(s, 5.0, 5)?.to_json()?)?, 5.0, 5)?
+  let whole = model.advance(s, 10.0, 10)?
+  for i in 0..<g.len() {
+    assert (half.values[i] - whole.values[i]).abs() < 1.0e-13
+  }
+  assert model.advance(s, 0.0, 1).is_err() && Separation.double_well(1.0, 1.0, 1.0, 0.9, 0.1).is_err() && sep.State.from_json("{}").is_err()
+  Ok(())
+}
+
+@test fn flat_interface_of_two_phases() -> Result[Unit, String] {
+  // The well with the gap 1: σ = √(2 κ W) / 6 and u = (1 + tanh(2 x / l)) / 2.
+  let model = Separation.double_well(1.0, 0.5, 1.0 / 16.0, 0.0, 1.0)?
+  let e = model.interface(0.05, 0.93)?
+  assert close(e.energy, 1.0 / 6.0, 1.0e-6) && close(e.width, 4.0 * 0.5.sqrt() / 2.0.sqrt(), 1.0e-5) && e.low.abs() < 1.0e-9
+  let g = Grid.new(64, 4, 0.25)?
+  let s = model.advance(sep.State.new(g, g.sample(fn(x: F64, y: F64) { if (x - 8.0).abs() < 4.0 { 1.0 } else { 0.0 * y } }))?, 60.0, 300)?
+  // Two interfaces of the length of the short side.
+  assert close(model.total(s) / 2.0, e.energy, 2.0e-3)
+  let (dx, _) = g.gradient(s.values)
+  assert close(dx.iter().fold(0.0, fn(m: F64, v: F64) { m.max(v) }), 1.0 / e.width, 0.04)
+  // A slope of the energy over the composition changes nothing.
+  let tilted = Separation.new(1.0, 0.5, fn(u: F64) { (model.energy)(u) + 0.3 * u - 1.0 }, fn(u: F64) { (model.slope)(u) + 0.3 }, 3.0)?
+  assert close(tilted.interface(0.05, 0.93)?.energy, e.energy, 1.0e-6) && tilted.interface(0.4, 0.6).is_err()
+  Ok(())
+}
+
+@test fn early_growth_is_linear() -> Result[Unit, String] {
+  let model = Separation.double_well(1.0, 1.0, 1.0 / 16.0, 0.0, 1.0)?
+  let g = Grid.new(64, 4, 1.0)?
+  for (mode, composition) in [(3.0, 0.5), (6.0, 0.5), (9.0, 0.4), (16.0, 0.5)] {
+    let k = 2.0 * F64.PI * mode / 64.0
+    let wave = g.sample(fn(x: F64, y: F64) { (k * x).cos() + 0.0 * y })
+    let s = model.advance(sep.State.new(g, wave * 1.0e-6 + composition)?, 0.2, 400)?
+    let size = s.values.mul(wave).iter().sum() / wave.mul(wave).iter().sum()
+    assert (((size / 1.0e-6).ln()) - 0.2 * model.growth_rate(composition, k)).abs() < 0.002 * model.growth_rate(composition, k).abs().max(0.05)
+  }
+  // Fastest at √(−f''/2κ), and waves shorter than √2 below that decay.
+  let q = 0.5.sqrt()
+  assert close(model.growth_rate(0.5, q), 0.25, 1.0e-4) && model.growth_rate(0.5, 1.001) < 0.0
+  Ok(())
+}
+
+@test fn flat_boundary_of_grains() -> Result[Unit, String] {
+  let b = Boundaries.new(0.7, 1.3, 8.0)?
+  let g = Grid.new(96, 4, 1.0)?
+  let left = g.sample(fn(x: F64, y: F64) { if (x - 48.0).abs() < 24.0 { 1.0 } else { 0.0 * y } })
+  let s = b.advance(gr.State.new(g, [left, 1.0 - left])?, 100.0)?
+  assert close(b.total(s) / 8.0, 0.7, 0.01)
+  // Profiles are tanh with the slope 1 / width, and Σ η is 1 throughout.
+  let (dx, _) = g.gradient(s.fields[0])
+  assert close(dx.iter().fold(0.0, fn(m: F64, v: F64) { m.max(v) }), 1.0 / 8.0, 0.03)
+  assert s.fields[0].add(s.fields[1]).iter().all(fn(v: F64) { (v - 1.0).abs() < 1.0e-9 })
+  Ok(())
+}
+
+@test fn round_grain_shrinks_at_a_constant_rate() -> Result[Unit, String] {
+  let b = Boundaries.new(0.8, 1.25, 5.0)?
+  let g = Grid.new(72, 72, 1.0)?
+  let inside = g.sample(fn(x: F64, y: F64) { if (x - 36.0).pow(2.0) + (y - 36.0).pow(2.0) < 625.0 { 1.0 } else { 0.0 } })
+  let mut s = b.advance(gr.State.new(g, [inside, 1.0 - inside])?, 20.0)?
+  let mut t = [s.time]
+  let mut a = [s.fields[0].iter().sum()]
+  let mut energy = b.total(s)
+  for _ in 0..<8 {
+    s = b.advance(s, 20.0)?
+    t = t.push(s.time)
+    a = a.push(s.fields[0].iter().sum())
+    assert b.total(s) < energy
+    energy = b.total(s)
+  }
+  let f = stats.linregress(t, a)?
+  assert close(f.slope, -2.0 * F64.PI, 0.02) && f.r_squared > 0.9999
+  Ok(())
+}
+
+@test fn polycrystals_coarsen() -> Result[Unit, String] {
+  let g = Grid.new(64, 64, 1.0)?
+  let s = gr.State.voronoi(g, 30, 10, 5)?
+  let start = s.grains()
+  assert start.count() >= 30 && start.count() < 33 && close(start.areas.iter().sum(), g.area(), 1.0e-12) && s.density() == Array.filled(g.len(), 1.0)
+  let b = Boundaries.new(1.0, 1.0, 5.0)?
+  let step = b.longest_step(g)
+  let later = b.advance(s, 200.0 * step)?
+  let end = later.grains()
+  assert end.count() < 27 && end.count() > 3 && end.mean_area() > start.mean_area() && b.total(later) < b.total(s)
+  let half = b.advance(gr.State.from_json(b.advance(s, 100.0 * step)?.to_json()?)?, 100.0 * step)?
+  for i in 0..<g.len() {
+    assert (half.fields[2][i] - later.fields[2][i]).abs() < 1.0e-12
+  }
+  assert gr.State.voronoi(g, 30, 2, 5).is_err() && gr.State.voronoi(g, 1, 4, 5).is_err() && Boundaries.new(1.0, 0.0, 1.0).is_err()
+  Ok(())
+}
+
+@test fn flat_solidification_front() -> Result[Unit, String] {
+  for (folds, anisotropy, temperature) in [(Four, 0.0, 0.5), (Four, 0.05, 0.9), (Six, 0.03, 0.8)] {
+    let model = Solidification.new(0.3, 1.0, anisotropy, folds, 0.0)?
+    let g = Grid.new(160, 4, 0.4)?
+    let start = sol.State.new(g, g.sample(fn(x: F64, y: F64) { if (x - 32.0).abs() < 6.0 { 1.0 } else { 0.0 * y } }), Array.filled(g.len(), temperature), 1)?
+    let a = model.advance(start, 4.0)?
+    let b = model.advance(a, 1.0)?
+    // Two fronts move apart.
+    let speed = (b.solid_fraction() - a.solid_fraction()) * 64.0 / 2.0
+    assert close(speed, model.flat_speed(temperature, 0.0), 0.02)
+    // At the melting point nothing moves.
+    assert model.flat_speed(1.0, 0.3) == 0.0
+  }
+  Ok(())
+}
+
+@test fn crystals_keep_their_symmetry_and_heat() -> Result[Unit, String] {
+  let n = 80
+  let g = Grid.new(n, n, 0.03)?
+  let model = Solidification.new(0.0003, 0.01, 0.05, Four, 1.6)?
+  let start = sol.State.nucleus(g, 0.15, 1)?
+  let s = model.advance(start, 0.03)?
+  let heat = g.mean(s.temperature.add_scaled(-1.6, s.phase))
+  assert close(heat, -1.6 * g.mean(start.phase), 1.0e-10) && s.solid_fraction() > 2.0 * start.solid_fraction()
+  for j in 0..<n {
+    for i in 0..<n {
+      let v = s.phase[j * n + i]
+      assert (v - s.phase[i * n + j]).abs() < 1.0e-9 && (v - s.phase[j * n + n - 1 - i]).abs() < 1.0e-9
+    }
+  }
+  // The tips lie where the speed is largest: along the axes, or along the
+  // diagonals after a turn by 45 degrees.
+  let reach = fn(v: Array[F64], dx: Int, dy: Int) { (0..<n / 2).filter(fn(k: Int) { v[(n / 2 + k * dy) * n + n / 2 + k * dx] > 0.5 }).count().to_f64() * (dx * dx + dy * dy).to_f64().sqrt() }
+  assert reach(s.phase, 1, 0) > 1.15 * reach(s.phase, 1, 1)
+  let turned = Solidification { angle: 0.25 * F64.PI, ..model }.advance(start, 0.03)?
+  assert reach(turned.phase, 1, 1) > 1.15 * reach(turned.phase, 1, 0)
+  Ok(())
+}
+
+@test fn noise_continues_after_saving() -> Result[Unit, String] {
+  let g = Grid.new(32, 32, 0.03)?
+  let model = Solidification { noise: 0.02, ..Solidification.new(0.0003, 0.01, 0.04, Six, 1.6)? }
+  let start = sol.State.nucleus(g, 0.12, 9)?
+  let step = 0.99 * model.longest_step(g)
+  let mut a = start
+  let mut b = start
+  for k in 0..<20 {
+    a = model.advance(a, step)?
+    b = model.advance(b, step)?
+    if k == 9 { b = sol.State.from_json(b.to_json()?)? }
+  }
+  assert a.phase == b.phase && a.temperature == b.temperature
+  assert a.phase != Solidification { noise: 0.0, ..model }.advance(start, 20.0 * step)?.phase
+  assert Solidification.new(0.0003, 0.01, 1.0, Six, 1.6).is_err() && Solidification { drive: 1.0, ..model }.checked().is_err() && sol.State.nucleus(g, 1.0, 1).is_err()
+  Ok(())
+}
+
+@test fn maps_and_curves() -> Result[Unit, String] {
+  let g = Grid.new(24, 16, 0.5)?
+  let u = g.sample(fn(x: F64, y: F64) { 0.5 + 0.5 * (x + y).sin() })
+  let grains = gr.State.voronoi(g, 6, 6, 2)?
+  let structure = g.structure(u)?
+  let page = plate.compose(journal.Custom(183.0, 61.0), 3, [
+    fn(at: plate.Slot) { figures.map_panel(at, "Field", g, u, (0.0, 1.0), "*{c}", 1.0, "nm") },
+    fn(at: plate.Slot) { figures.grain_panel(at, "Grains", grains, 1.0, "nm") },
+    fn(at: plate.Slot) { figures.structure_panel(at, "Structure", [("now", structure)], "*{k} (nm^{−1})") },
+  ])?
+  assert export.export_pdf(page)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  let slot = plate.Slot.single(journal.PlotStyle.from_preset(journal.Custom(89.0, 60.0), None))
+  assert figures.map_panel(slot, "", g, u, (1.0, 1.0), "", 1.0, "nm").is_err() && figures.map_panel(slot, "", g, [1.0], (0.0, 1.0), "", 1.0, "nm").is_err()
+  Ok(())
+}

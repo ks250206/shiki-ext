@@ -1,0 +1,152 @@
+import std.random
+import std.random.{Rng}
+import grid.{Grid}
+
+/// Solidification of a pure substance with Kobayashi's model. The phase φ is 1
+/// in the solid and 0 in the liquid, and the temperature T is 0 far away in
+/// the undercooled liquid and 1 at the melting point:
+///
+///   τ ∂φ/∂t = −δ/δφ ∫ ε(θ)²/2 |∇φ|² dA + φ(1 − φ)(φ − 1/2 + m(T)),
+///   ∂T/∂t = ∇²T + K ∂φ/∂t,
+///
+/// with ε = ε₀ (1 + δ cos(j (θ − θ₀))) for the direction θ of ∇φ and
+/// m = α/π atan(γ (1 − T)). Lengths and times are scaled so that the thermal
+/// diffusivity is 1.
+pub struct Solidification {
+  pub relaxation: F64,
+  /// ε₀, δ, j and θ₀.
+  pub thickness: F64, pub anisotropy: F64, pub folds: Folds, pub angle: F64,
+  /// α below 1, and γ.
+  pub drive: F64, pub sharpness: F64,
+  /// K, the latent heat over the heat to warm the liquid to the melting point.
+  pub latent_heat: F64,
+  /// Amplitude of the noise at the interface, which starts side branches.
+  pub noise: F64,
+}
+pub enum Folds { Four, Six }
+
+pub struct State {
+  pub grid: Grid, pub phase: Array[F64], pub temperature: Array[F64], pub time: F64,
+  rng: Rng,
+}
+
+const FORMAT: String = "phasefield.solidification.1"
+struct Saved { format: String, nx: Int, ny: Int, spacing: F64, phase: Array[F64], temperature: Array[F64], time: F64, random: Int }
+
+impl State {
+  /// The seed is used where the model has noise.
+  pub fn new(grid: Grid, phase: Array[F64], temperature: Array[F64], seed: Int) -> Result[Self, String] {
+    grid.check(phase)?
+    grid.check(temperature)?
+    Ok(State { grid: grid, phase: phase, temperature: temperature, time: 0.0, rng: random.rng(seed) })
+  }
+  /// A round solid in the middle of undercooled liquid.
+  pub fn nucleus(grid: Grid, radius: F64, seed: Int) -> Result[Self, String] {
+    if !(radius > 0.0 && 2.0 * radius < grid.spacing * grid.nx.min(grid.ny).to_f64()) {
+      return Err("expected a radius that fits on the grid")
+    }
+    let (x0, y0) = (0.5 * grid.spacing * grid.nx.to_f64(), 0.5 * grid.spacing * grid.ny.to_f64())
+    State.new(grid, grid.sample(fn(x: F64, y: F64) { if (x - x0) * (x - x0) + (y - y0) * (y - y0) <= radius * radius { 1.0 } else { 0.0 } }), Array.filled(grid.len(), 0.0), seed)
+  }
+  pub fn solid_fraction(self: Self) -> F64 { self.grid.mean(self.phase) }
+  pub fn to_json(self: Self) -> Result[String, String] { Json.encode(Saved { format: FORMAT, nx: self.grid.nx, ny: self.grid.ny, spacing: self.grid.spacing, phase: self.phase, temperature: self.temperature, time: self.time, random: self.rng.state() }) }
+  pub fn from_json(text: String) -> Result[Self, String] {
+    let v: Saved = Json.decode(text)?
+    if v.format != FORMAT || !v.time.is_finite() {
+      return Err("not a solidification state of this version")
+    }
+    Ok(State { time: v.time, ..State.new(Grid.new(v.nx, v.ny, v.spacing)?, v.phase, v.temperature, v.random)? })
+  }
+}
+
+impl Solidification {
+  pub fn new(relaxation: F64, thickness: F64, anisotropy: F64, folds: Folds, latent_heat: F64) -> Result[Self, String] { Solidification { relaxation: relaxation, thickness: thickness, anisotropy: anisotropy, folds: folds, angle: 0.0, drive: 0.9, sharpness: 10.0, latent_heat: latent_heat, noise: 0.0 }.checked() }
+  pub fn checked(self: Self) -> Result[Self, String] {
+    if [self.relaxation, self.thickness, self.sharpness].iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) || !(self.drive > 0.0 && self.drive < 1.0 && self.latent_heat >= 0.0 && self.latent_heat.is_finite() && self.noise >= 0.0 && self.noise.is_finite() && self.angle.is_finite()) {
+      return Err("expected positive coefficients, and a drive below 1")
+    }
+    if !(self.anisotropy >= 0.0 && self.anisotropy < 1.0) {
+      return Err("expected an anisotropy of at least 0 and below 1")
+    }
+    Ok(self)
+  }
+  /// The speed of a flat interface at a constant temperature, normal to a
+  /// direction in rad from the x axis.
+  pub fn flat_speed(self: Self, temperature: F64, direction: F64) -> F64 {
+    let j = match self.folds { Four => 4.0, Six => 6.0 }
+    2.0.sqrt() * self.thickness * (1.0 + self.anisotropy * (j * (direction - self.angle)).cos()) * self.drive_at(temperature) / self.relaxation
+  }
+  fn drive_at(self: Self, t: F64) -> F64 { self.drive / F64.PI * (self.sharpness * (1.0 - t)).atan() }
+  /// About two thirds of the longest stable step.
+  pub fn longest_step(self: Self, grid: Grid) -> F64 {
+    let k = 16.0 / (3.0 * grid.spacing * grid.spacing)
+    let e = self.thickness * (1.0 + self.anisotropy)
+    // The stiffest direction of a strongly anisotropic interface.
+    let j = match self.folds { Four => 4.0, Six => 6.0 }
+    let stiff = e * e + self.thickness * self.thickness * j * j * self.anisotropy * (1.0 + 2.0 * self.anisotropy)
+    1.3 / (k * (stiff / self.relaxation).max(1.0) + 1.0 / self.relaxation)
+  }
+  /// The state after a duration, in steps no longer than `longest_step`.
+  /// ε should be about a third of the spacing or more.
+  pub fn advance(self: Self, state: State, duration: F64) -> Result[State, String] {
+    let model = self.checked()?
+    let g = state.grid
+    let count = duration / model.longest_step(g)
+    if !(duration > 0.0 && count < 1.0e7) {
+      return Err("expected a positive duration of at most ten million steps")
+    }
+    let steps = count.ceil().to_int().unwrap_or(1).max(1)
+    let dt = duration / steps.to_f64()
+    let (most, sharp) = (model.drive / F64.PI, model.sharpness)
+    let mut p = state.phase
+    let mut t = state.temperature
+    let mut rng = state.rng
+    for _ in 0..<steps {
+      let mut force = model.surface(g, p)
+      let barrier = p.mul(1.0 - p)
+      // The drive counts only at the interface, and the arctangent is slow.
+      let size = barrier.mul(barrier)
+      let mut near: Array[Int] = []
+      for i in 0..<size.len() { if size[i] > 1.0e-24 { near = near.push(i) } }
+      let mut drive = Array.filled(g.len(), 0.0)
+      for i in near { drive[i] = most * (sharp * (1.0 - t[i])).atan() }
+      force = force.add(barrier.mul(p.add(drive) - 0.5))
+      if model.noise > 0.0 {
+        let (r, next) = rng.fill_uniform(g.len())?
+        rng = next
+        force = force.add(barrier.mul((r - 0.5) * model.noise))
+      }
+      let change = force.scale(dt / model.relaxation)
+      t = t.add_scaled(dt, g.laplacian(t)).add_scaled(model.latent_heat, change)
+      p = p.add(change)
+    }
+    g.check(p)?
+    g.check(t)?
+    Ok(State { grid: g, phase: p, temperature: t, time: state.time + duration, rng: rng })
+  }
+  // ∇·(ε² ∇φ) − ∂x(ε ε' ∂yφ) + ∂y(ε ε' ∂xφ)
+  fn surface(self: Self, g: Grid, p: Array[F64]) -> Array[F64] {
+    let e0 = self.thickness * self.thickness
+    if self.anisotropy == 0.0 {
+      return g.laplacian(p).scale(e0)
+    }
+    let (px, py) = g.gradient(p)
+    let q = px.mul(px).add(py.mul(py)) + 1.0e-30
+    // cos and sin of 2θ, and from them of 4θ or 6θ.
+    let c = px.mul(px).sub(py.mul(py)).div(q)
+    let s = (px.mul(py) * 2.0).div(q)
+    let (cn, sn, j) = match self.folds {
+      Four => (c.mul(c).sub(s.mul(s)), c.mul(s) * 2.0, 4.0),
+      Six => (c.mul(c.mul(c) * 4.0 - 3.0), s.mul(3.0 - s.mul(s) * 4.0), 6.0),
+    }
+    let (a, b) = ((j * self.angle).cos(), (j * self.angle).sin())
+    let e = (cn * a).add_scaled(b, sn) * self.anisotropy + 1.0
+    let turn = (sn * a).add_scaled(-b, cn) * (-j * self.anisotropy)
+    let square = e.mul(e) * e0
+    let cross = e.mul(turn) * e0
+    let (sx, sy) = g.gradient(square)
+    let (ax, _) = g.gradient(cross.mul(py))
+    let (_, by) = g.gradient(cross.mul(px))
+    square.mul(g.laplacian(p)).add(sx.mul(px)).add(sy.mul(py)).sub(ax).add(by)
+  }
+}

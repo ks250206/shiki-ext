@@ -2749,6 +2749,482 @@ pub fn from_z(z: Int) -> Result[Self, String]
 pub fn from_symbol(symbol: String) -> Result[Self, String]
 ```
 
+## `matlib.kinetics`
+
+### `Arrhenius`
+
+A rate or diffusivity that follows an Arrhenius law. The energy is in
+J/mol, and the prefactor has the unit of the rate.
+
+```shiki
+pub struct Arrhenius { pub prefactor: F64, pub energy: F64 }
+```
+
+### `ArrheniusFit`
+
+A fitted law with standard errors of ln(prefactor) and of the energy.
+
+```shiki
+pub struct ArrheniusFit { pub law: Arrhenius, pub log_error: F64, pub energy_error: F64, pub r_squared: F64 }
+```
+
+## `matlib.kinetics.Arrhenius`
+
+### `new`
+
+```shiki
+pub fn new(prefactor: F64, energy: F64) -> Result[Self, String]
+```
+
+### `fit`
+
+Three or more values at temperatures in K. With two, use `new`.
+
+```shiki
+pub fn fit(temperatures: Array[F64], values: Array[F64]) -> Result[ArrheniusFit, String]
+```
+
+### `at`
+
+The value at a temperature in K.
+
+```shiki
+pub fn at(self: Self, t: F64) -> F64
+```
+
+### `exposure`
+
+The integral of the value over a temperature history that is linear
+between the points. Times in s, temperatures in K. For a diffusivity this
+is the Dt of the solutions in `kinetics.diffusion`.
+
+```shiki
+pub fn exposure(self: Self, times: Array[F64], temperatures: Array[F64]) -> Result[F64, String]
+```
+
+## `matlib.kinetics.diffusion`
+
+### `Shape`
+
+The shape of a body. The size of a plate is half its thickness; that of a
+cylinder or sphere is its radius.
+
+```shiki
+pub enum Shape { Plate, Cylinder, Sphere }
+```
+
+### `End`
+
+What happens at an end: nothing passes, the concentration is held, or a
+flux enters, in concentration times length per time.
+
+```shiki
+pub enum End { Closed, Held(F64), Flux(F64) }
+```
+
+### `Profile`
+
+Concentrations in the cells between the edges, at a time. In a cylinder or
+a sphere the edges are radii.
+
+```shiki
+pub struct Profile { pub shape: Shape, pub edges: Array[F64], pub values: Array[F64], pub time: F64 }
+```
+
+### `Matano`
+
+A diffusivity that depends on concentration, from the profile of a couple
+after a time.
+
+```shiki
+pub struct Matano { pub plane: F64, pub concentrations: Array[F64], pub diffusivities: Array[F64] }
+```
+
+### `half_space`
+
+Concentration at a depth below a surface that is held at a concentration.
+`dt` is the product of the diffusivity and the time, or its integral. Any
+consistent units.
+
+```shiki
+pub fn half_space(depth: F64, dt: F64, surface: F64, initial: F64) -> F64
+```
+
+### `couple`
+
+Concentration near the joint of two thick bodies, at x = 0.
+
+```shiki
+pub fn couple(x: F64, dt: F64, left: F64, right: F64) -> F64
+```
+
+### `thin_layer`
+
+Concentration around a thin layer inside a thick body. `amount` is the
+layer's amount per area. On a surface, where it spreads to one side, the
+concentration is twice this.
+
+```shiki
+pub fn thin_layer(x: F64, dt: F64, amount: F64) -> F64
+```
+
+### `uptake`
+
+How far a body with a fixed surface concentration has filled or emptied,
+from 0 to 1.
+
+```shiki
+pub fn uptake(shape: Shape, size: F64, dt: F64) -> Result[F64, String]
+```
+
+### `body`
+
+Concentration inside a body with a fixed surface concentration. The
+position is measured from the center.
+
+```shiki
+pub fn body(shape: Shape, position: F64, size: F64, dt: F64, surface: F64, initial: F64) -> Result[F64, String]
+```
+
+### `matano`
+
+Boltzmann-Matano analysis. The concentration must rise or fall all the way
+and be flat at both ends. Smooth measured data first: the result depends on
+the slope. Points where less than `margin` of the change is left on either
+side are left out, because both the slope and the area vanish there.
+
+```shiki
+pub fn matano(x: Array[F64], c: Array[F64], time: F64, margin: F64) -> Result[Matano, String]
+```
+
+## `matlib.kinetics.diffusion.Profile`
+
+### `new`
+
+```shiki
+pub fn new(shape: Shape, edges: Array[F64], values: Array[F64]) -> Result[Self, String]
+```
+
+### `uniform`
+
+Cells of equal width with concentrations from a function of the center.
+
+```shiki
+pub fn uniform(shape: Shape, from: F64, to: F64, cells: Int, value: fn(F64) -> F64) -> Result[Self, String]
+```
+
+### `centers`
+
+```shiki
+pub fn centers(self: Self) -> Array[F64]
+```
+
+### `amount`
+
+The total amount: per area of a plate, per length of a cylinder, or of
+the whole sphere.
+
+```shiki
+pub fn amount(self: Self) -> F64
+```
+
+### `advance`
+
+Advances by a time in equal steps. The diffusivity is a function of the
+concentration and the time. What leaves one cell enters the next, so the
+amount changes only through the ends. The error falls with the square of
+the step and of the cell width.
+
+```shiki
+pub fn advance(self: Self, diffusivity: fn(F64, F64) -> F64, inner: End, outer: End, duration: F64, steps: Int) -> Result[Self, String]
+```
+
+## `matlib.kinetics.plot`
+
+### `profile_panel`
+
+Concentrations over the position, one curve for each named profile.
+`length` is the unit of the axis in units of the profile, such as 1e-6 and
+"µm" for positions in m.
+
+```shiki
+pub fn profile_panel(slot: plot.plate.Slot, title: String, profiles: Array[(String, Profile)], length: F64, unit: String, y_label: String) -> Result[String, String]
+```
+
+### `transformation_panel`
+
+Times at which fractions have transformed at constant temperature, over
+the temperatures in K, with cooling curves and what they reach. `rates` are
+in K/s from the highest temperature.
+
+```shiki
+pub fn transformation_panel(slot: plot.plate.Slot, title: String, kinetics: Transformation, temperatures: (F64, F64), fractions: Array[F64], rates: Array[F64]) -> Result[String, String]
+```
+
+### `aging_panel`
+
+Mean radius, number and volume fraction of precipitates over the logarithm
+(base 10) of the time. States without precipitates are left out.
+
+```shiki
+pub fn aging_panel(slot: plot.plate.Slot, title: String, states: Array[State]) -> Result[String, String]
+```
+
+## `matlib.kinetics.precipitation`
+
+### `Alloy`
+
+A dilute solid solution that forms spherical precipitates. SI units, and
+mole fractions of the solute. The atoms of both phases have the same volume.
+
+```shiki
+pub struct Alloy {
+  pub solute: F64,
+  // In the precipitate, which has a fixed composition.
+  pub precipitate: F64,
+  // Volume of one atom in m³, and energy of the interface in J/m².
+  pub atom_volume: F64,
+  pub interface: F64,
+  // Sites for nuclei per m³, and the lattice parameter of the matrix in m.
+  pub sites: F64,
+  pub lattice: F64,
+  // Barrier relative to a sphere in the bulk: 1 without help from defects.
+  pub shape_factor: F64,
+  // Solubility at a flat interface and diffusivity in m²/s, over temperature.
+  pub solubility: fn(F64) -> F64,
+  pub diffusivity: fn(F64) -> F64,
+}
+```
+
+### `Nucleation`
+
+Classical nucleation at one moment.
+
+```shiki
+pub struct Nucleation {
+  // In J/m³ of precipitate, and in J.
+  pub driving_force: F64,
+  pub barrier: F64,
+  // In m.
+  pub radius: F64,
+  // Nuclei per m³ and s once steady, and the time to get there in s.
+  pub rate: F64,
+  pub incubation: F64,
+}
+```
+
+### `State`
+
+The precipitates at a time: classes of radius in m and number per m³, the
+largest first, and the solute fraction left in the matrix.
+
+```shiki
+pub struct State {
+  pub time: F64,
+  pub temperature: F64,
+  pub radii: Array[F64],
+  pub numbers: Array[F64],
+  pub matrix: F64,
+  // Exposure to nucleation in units of the incubation time.
+  pub warm: F64,
+}
+```
+
+### `lsw_distribution`
+
+The distribution of radii in steady coarsening, over the ratio of radius
+and mean radius. Its area is one, and it ends at 3/2.
+
+```shiki
+pub fn lsw_distribution(ratio: F64) -> F64
+```
+
+### `precipitate`
+
+Follows nucleation, growth and coarsening together through a temperature
+history, a function of the time in s that returns K, and returns the state
+at each time (numerical model of Kampmann and Wagner). Particles that
+nucleate in one step form a class, and growth is limited by diffusion.
+
+```shiki
+pub fn precipitate(alloy: Alloy, temperature: fn(F64) -> F64, times: Array[F64]) -> Result[Array[State], String]
+```
+
+### `precipitate_from`
+
+The same from a state with precipitates, such as the last one of another
+treatment.
+
+```shiki
+pub fn precipitate_from(alloy: Alloy, temperature: fn(F64) -> F64, start: State, times: Array[F64]) -> Result[Array[State], String]
+```
+
+## `matlib.kinetics.precipitation.Alloy`
+
+### `capillary`
+
+The capillary length in m: x(r) = x_e exp(length / r) in contact with a
+precipitate of radius r.
+
+```shiki
+pub fn capillary(self: Self, t: F64) -> F64
+```
+
+### `nucleation`
+
+Nucleation from a matrix with a solute fraction at a temperature. `None`
+if the matrix is not supersaturated.
+
+```shiki
+pub fn nucleation(self: Self, t: F64, matrix: F64) -> Result[Option[Nucleation], String]
+```
+
+### `coarsening`
+
+The rate of coarsening d(r³)/dt in m³/s after Lifshitz, Slyozov and
+Wagner, for the mean radius and a small volume of precipitate.
+
+```shiki
+pub fn coarsening(self: Self, t: F64) -> Result[F64, String]
+```
+
+## `matlib.kinetics.precipitation.State`
+
+### `of`
+
+A state with known classes of precipitates, for an alloy whose solute is
+the total of both phases.
+
+```shiki
+pub fn of(time: F64, temperature: F64, radii: Array[F64], numbers: Array[F64], alloy: Alloy) -> Result[Self, String]
+```
+
+### `number`
+
+```shiki
+pub fn number(self: Self) -> F64
+```
+
+### `fraction`
+
+Volume fraction of precipitate.
+
+```shiki
+pub fn fraction(self: Self) -> F64
+```
+
+### `mean_radius`
+
+```shiki
+pub fn mean_radius(self: Self) -> F64
+```
+
+### `solute`
+
+The solute in both phases, which does not change.
+
+```shiki
+pub fn solute(self: Self, precipitate: F64) -> F64
+```
+
+## `matlib.kinetics.transformation`
+
+### `Avrami`
+
+Johnson-Mehl-Avrami-Kolmogorov kinetics: X = 1 - exp(-(k t)^n), with k in
+1/s.
+
+```shiki
+pub struct Avrami { pub exponent: F64, pub rate: F64 }
+```
+
+### `AvramiFit`
+
+A fitted law with standard errors of the exponent and of ln k.
+
+```shiki
+pub struct AvramiFit { pub law: Avrami, pub exponent_error: F64, pub log_rate_error: F64, pub r_squared: F64 }
+```
+
+### `Transformation`
+
+A transformation whose rate depends on temperature and whose exponent does
+not, so that it is additive. The rate is a function of the temperature in K
+and returns 1/s, zero where nothing happens.
+
+```shiki
+pub struct Transformation { pub exponent: F64, pub rate: fn(F64) -> F64 }
+```
+
+## `matlib.kinetics.transformation.Avrami`
+
+### `new`
+
+```shiki
+pub fn new(exponent: F64, rate: F64) -> Result[Self, String]
+```
+
+### `fit`
+
+Fits the straight line of ln(-ln(1 - X)) over ln t to the points with a
+fraction between `low` and `high`. The ends of a measured curve have
+large errors on these axes.
+
+```shiki
+pub fn fit(times: Array[F64], fractions: Array[F64], low: F64, high: F64) -> Result[AvramiFit, String]
+```
+
+### `fraction`
+
+```shiki
+pub fn fraction(self: Self, time: F64) -> F64
+```
+
+### `time`
+
+The time at which a fraction between 0 and 1 has transformed.
+
+```shiki
+pub fn time(self: Self, fraction: F64) -> Result[F64, String]
+```
+
+## `matlib.kinetics.transformation.Transformation`
+
+### `new`
+
+```shiki
+pub fn new(exponent: F64, rate: fn(F64) -> F64) -> Result[Self, String]
+```
+
+### `follow`
+
+The fraction after each time of a temperature history that is linear
+between the points. By Scheil's rule of additivity the fraction depends
+only on the integral of the rate.
+
+```shiki
+pub fn follow(self: Self, times: Array[F64], temperatures: Array[F64]) -> Result[Array[F64], String]
+```
+
+### `isothermal`
+
+The time at which a fraction has transformed at each temperature. `None`
+where the rate is zero.
+
+```shiki
+pub fn isothermal(self: Self, temperatures: Array[F64], fraction: F64) -> Result[Array[Option[F64]], String]
+```
+
+### `cooling`
+
+The time and temperature at which a fraction has transformed when cooling
+from a temperature to another at a rate in K/s. `None` where the fraction
+is not reached.
+
+```shiki
+pub fn cooling(self: Self, from: F64, to: F64, rate: F64, fraction: F64) -> Result[Option[(F64, F64)], String]
+```
+
 ## `matlib`
 
 ### `version`
@@ -7241,6 +7717,7 @@ pub fn lookup_moka_anomalous(symbol: String) -> (F64, F64)
 - `matlib` ← `discovery` · `pareto`
 - `matlib` ← `eis` · `simulate`
 - `matlib` ← `electrochem` · `Tafel`, `tafel`
+- `matlib` ← `kinetics` · `Arrhenius`
 - `matlib` ← `mechanics` · `Tensile`, `Hollomon`, `engineering_to_true`, `hollomon`
 - `matlib` ← `optics` · `Transition`, `Tauc`, `tauc`, `photon_ev`, `kubelka_munk`
 - `matlib` ← `raman` · `Detector`, `temperature`

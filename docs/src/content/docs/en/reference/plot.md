@@ -160,6 +160,14 @@ pub fn coord(x: F64, y: F64) -> String
 pub fn draw_frame_and_ticks(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool) -> String
 ```
 
+### `framed`
+
+The same with the names of the axes in bold where asked for.
+
+```shiki
+pub fn framed(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool, bold: Bool) -> String
+```
+
 ### `build_polyline_path`
 
 ```shiki
@@ -473,6 +481,23 @@ Rows of curves one below the other on the same horizontal axis.
 pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> Result[String, String]
 ```
 
+### `field`
+
+Title and axes around some values, with a logarithmic scale where asked
+for. The map places curves with `trace` and names with `legend`.
+
+```shiki
+pub fn field(slot: Slot, name: String, x_label: String, y_label: String, x: Array[F64], y: Array[F64], log_x: Bool, log_y: Bool) -> Result[(plot.journal.AxisMap, String), String]
+```
+
+### `marks`
+
+Open circles at measured values.
+
+```shiki
+pub fn marks(m: plot.journal.AxisMap, x: Array[F64], y: Array[F64], color: String) -> Result[String, String]
+```
+
 ## `plot.plate.Profile`
 
 ### `scaled`
@@ -556,6 +581,15 @@ row is at the top. A vertical scale uses exactly the same lookup table.
 
 ```shiki
 pub fn cells(nx: Int, ny: Int, data: Array[F64], box: plot.journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String]
+```
+
+### `picture`
+
+The same as one embedded image, for fields with many values. The first row
+is at the bottom, and `stops` are colors such as "0D0602".
+
+```shiki
+pub fn picture(nx: Int, ny: Int, data: Array[F64], box: plot.journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String]
 ```
 
 ### `scale_bar`
