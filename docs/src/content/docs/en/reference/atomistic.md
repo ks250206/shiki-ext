@@ -361,6 +361,16 @@ gives a first candidate, and every vector no longer than it has
 pub fn minimum_image(self: Self, d: Vec3, pbc: (Bool, Bool, Bool)) -> (Vec3, (Int, Int, Int))
 ```
 
+### `shortest_images`
+
+All periodic images of a displacement within `tolerance` Å of the
+shortest length. Several are equally short on the boundary of the
+Wigner-Seitz cell.
+
+```shiki
+pub fn shortest_images(self: Self, d: Vec3, pbc: (Bool, Bool, Bool), tolerance: F64) -> Array[Vec3]
+```
+
 ### `deform`
 
 Multiply each cell vector by a 3x3 matrix, for example 1 + strain.
@@ -1054,6 +1064,123 @@ periodicity always needs a new list.
 
 ```shiki
 pub fn is_valid_for(self: Self, s: AtomicSystem) -> Bool
+```
+
+## `atomistic.phonon`
+
+### `ForceConstants`
+
+Harmonic force constants of a crystal, slab or molecule.
+
+```shiki
+pub struct ForceConstants {
+  pub system: AtomicSystem,
+  pub repeats: (Int, Int, Int),
+  pub asymmetry: F64,
+  pub drift: F64,
+  /* private fields */
+}
+```
+
+### `Spectrum`
+
+Frequencies on a mesh of wave vectors, for the modes of one cell.
+
+```shiki
+pub struct Spectrum {
+  // In THz, negative for imaginary ones.
+  pub frequencies: Array[F64],
+  // Of each frequency. The sum is the number of modes of the cell.
+  pub weights: Array[F64],
+}
+```
+
+### `Thermal`
+
+Harmonic vibrations of one cell at a temperature, with the zero-point
+motion: energies in eV, entropy and heat capacity in eV/K.
+
+```shiki
+pub struct Thermal {
+  pub free_energy: F64,
+  pub energy: F64,
+  pub entropy: F64,
+  pub heat_capacity: F64,
+}
+```
+
+### `displaced`
+
+The structures to evaluate for `fit`: a supercell with one atom of the
+first cell moved by +amount and -amount Å along x, y and z, six for each
+atom of `s`. Give the relaxed structure. The supercell needs to be about
+twice as wide as the range of the forces.
+
+```shiki
+pub fn displaced(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64) -> Result[Array[AtomicSystem], String]
+```
+
+### `fit`
+
+Force constants from the forces of the structures of `displaced`, in the
+same order, by central differences.
+
+```shiki
+pub fn fit(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64, evaluations: Array[Evaluation]) -> Result[ForceConstants, String]
+```
+
+### `compute`
+
+Force constants of a relaxed structure with a calculator.
+
+```shiki
+pub fn compute(c: dyn Calculator, s: AtomicSystem, repeats: (Int, Int, Int), amount: F64) -> Result[ForceConstants, CalculationError]
+```
+
+## `atomistic.phonon.ForceConstants`
+
+### `frequencies`
+
+Frequencies in THz in ascending order, three for each atom, at a wave
+vector in units of the reciprocal cell vectors: (0.5, 0, 0) is half of
+the first one. An imaginary frequency, of an unstable structure, is
+negative. They are exact for wave vectors that fit the supercell and
+interpolated between them. The splitting of longitudinal and transverse
+optical modes in polar crystals is not included.
+
+```shiki
+pub fn frequencies(self: Self, q: Vec3) -> Result[Array[F64], String]
+```
+
+### `mesh`
+
+Frequencies on a mesh of wave vectors, shifted by half a step so that it
+leaves out the zero frequencies at the zone center. Axes that are not
+periodic need one division.
+
+```shiki
+pub fn mesh(self: Self, na: Int, nb: Int, nc: Int) -> Result[Spectrum, String]
+```
+
+## `atomistic.phonon.Spectrum`
+
+### `density`
+
+Density of states in 1/THz at each given frequency, with a Gaussian of
+standard deviation `width` THz for each mode. The integral is the number
+of modes of the cell.
+
+```shiki
+pub fn density(self: Self, at: Array[F64], width: F64) -> Result[Array[F64], String]
+```
+
+### `thermal`
+
+Harmonic free energy and its derivatives at a temperature in K. Fails if
+a mode is imaginary, because the structure is not at a minimum.
+
+```shiki
+pub fn thermal(self: Self, kelvin: F64) -> Result[Thermal, String]
 ```
 
 ## `atomistic.poscar`

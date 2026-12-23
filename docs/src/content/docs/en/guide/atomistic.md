@@ -1,6 +1,6 @@
 ---
 title: Relax and move explicit atoms
-description: Build atomic systems, compute energies and forces, relax structures and cells, fit equations of state and elastic constants, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
+description: Build atomic systems, compute energies and forces, relax structures and cells, compute equations of state, elastic constants and phonons, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -140,6 +140,62 @@ B, G (1 GPa) = 9.23, 3.86 GPa
 - `asymmetry` is the largest difference between components that should be equal. If it is large, check the convergence of the forces, the size of the strain and the k point mesh.
 
 With an external program such as `pw.x`, write the structures of `eos.scaled` or `elastic.strained` with `qe.write_input`, and pass the results of `qe.read_output` to `eos.fit` or `elastic.fit`. For diamond-structure Si (PBE, 36 Ry) this gave a lattice parameter of 5.469 Å, a bulk modulus of 88.4 GPa, C11 = 152.7, C12 = 56.2 and C44 = 74.9 GPa. Without relaxing the atoms C44 is 99.7 GPa.
+
+## Phonons and the volume at finite temperature
+
+`phonon` moves one atom of a supercell at a time, obtains force constants from the forces, and computes phonon frequencies. This example adds the vibrational free energy to the static energy at each volume and fits an equation of state, which gives the volume at a temperature in the quasi-harmonic approximation.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import atomistic.eos
+import atomistic.phonon
+import atomistic.units
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let cell = UnitCell.new(Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0))?
+  let argon = AtomicSystem.periodic(["Ar"], [Vec3.zero()], cell)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let why = fn(e: CalculationError) { e.message() }
+  let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
+
+  let force = phonon.compute(model, argon, (4, 4, 4), 0.01).map_err(why)?
+  println("X: " + force.frequencies(Vec3.new(0.0, 0.5, 0.5))?.iter().map(show).collect().join(" ") + " THz")
+
+  let mut volumes: Array[F64] = []
+  let mut static: Array[F64] = []
+  let mut spectra: Array[phonon.Spectrum] = []
+  for s in eos.scaled(argon, [0.94, 0.97, 1.0, 1.03, 1.06, 1.09, 1.12])? {
+    volumes = volumes.push(s.cell.unwrap().volume())
+    static = static.push(model.evaluate(s, false).map_err(why)?.energy)
+    spectra = spectra.push(phonon.compute(model, s, (4, 4, 4), 0.01).map_err(why)?.mesh(6, 6, 6)?)
+  }
+  for kelvin in [0.0, 15.0, 30.0] {
+    let mut free: Array[F64] = []
+    for i in 0..<volumes.len() { free = free.push(static[i] + spectra[i].thermal(kelvin)?.free_energy) }
+    let curve = eos.fit(eos.Vinet, volumes, free)?.equation
+    println(kelvin.to_string() + " K: V = " + show(curve.volume) + " Å³, B = " + show(units.to_gpa(curve.bulk)) + " GPa")
+  }
+  Ok(())
+}
+```
+
+```text title="Output"
+X: 1.317 1.317 1.892 THz
+0 K: V = 39.886 Å³, B = 1.916 GPa
+15 K: V = 40.051 Å³, B = 1.809 GPa
+30 K: V = 40.885 Å³, B = 1.444 GPa
+```
+
+- Wave vectors are fractions of the reciprocal cell vectors, and frequencies are in THz. A negative value stands for an imaginary frequency: the structure is unstable against that displacement.
+- The supercell needs to be about twice as wide as the range of the forces. Frequencies are exact for the given forces at wave vectors that fit the supercell, and interpolated between them. Check that a larger supercell does not change them.
+- `asymmetry` and `drift` tell how far the force constants violate symmetry and invariance under translation before both are imposed. If they are not small against the force constants, check the convergence of the forces and the displacement.
+- `mesh` computes frequencies on a mesh of wave vectors. `density` gives the density of states. `thermal` gives the free energy with zero-point motion, the entropy and the heat capacity at constant volume, for all atoms of `system`. It fails if a frequency is imaginary.
+- For a molecule use `(1, 1, 1)` and `frequencies(Vec3.zero())`. Six values near zero, or five for a linear molecule, are translations and rotations.
+- Eigenvectors, fewer displacements by symmetry and the LO-TO splitting of polar crystals are not included.
+
+With `pw.x`, compute the structures of `phonon.displaced`, six for each atom, and pass the results in the same order to `phonon.fit`. For Si (PBE, 16 Ry, a 2×2×2 supercell, a displacement of 0.02 Å) the frequencies at Γ, X and L, which fit the supercell, agree with the linear response of `ph.x` within 0.005 THz: the optical modes at Γ are 15.373 and 15.375 THz. Halfway from Γ to X, where they are interpolated, they are off by up to 1 THz, so that point needs a larger supercell.
 
 ## Molecular dynamics
 

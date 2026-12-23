@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式と弾性定数、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
+description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -140,6 +140,62 @@ B, G (1 GPa) = 9.23, 3.86 GPa
 - `asymmetry` は、等しいはずの成分の差の最大値です。大きい場合は、力の収束、ひずみの大きさ、k 点の網を見直します。
 
 `pw.x` のような外部の計算では、`eos.scaled` や `elastic.strained` の構造を `qe.write_input` で書き、実行後に `qe.read_output` で読んだ結果を `eos.fit` や `elastic.fit` に渡します。ダイヤモンド構造の Si（PBE、36 Ry）では、この方法で格子定数 5.469 Å、体積弾性率 88.4 GPa、C11 = 152.7、C12 = 56.2、C44 = 74.9 GPa になりました。内部の原子を緩和しない C44 は 99.7 GPa です。
+
+## フォノンと有限温度の体積
+
+`phonon` は、超格子の原子を 1 つずつ少し動かしたときの力から力定数を求め、フォノンの振動数を計算します。次の例は、体積ごとの静的なエネルギーに振動の自由エネルギーを加え、状態方程式を当てはめて、有限温度の体積を求めます（準調和近似）。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import atomistic.eos
+import atomistic.phonon
+import atomistic.units
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let cell = UnitCell.new(Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0))?
+  let argon = AtomicSystem.periodic(["Ar"], [Vec3.zero()], cell)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  let why = fn(e: CalculationError) { e.message() }
+  let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
+
+  let force = phonon.compute(model, argon, (4, 4, 4), 0.01).map_err(why)?
+  println("X: " + force.frequencies(Vec3.new(0.0, 0.5, 0.5))?.iter().map(show).collect().join(" ") + " THz")
+
+  let mut volumes: Array[F64] = []
+  let mut static: Array[F64] = []
+  let mut spectra: Array[phonon.Spectrum] = []
+  for s in eos.scaled(argon, [0.94, 0.97, 1.0, 1.03, 1.06, 1.09, 1.12])? {
+    volumes = volumes.push(s.cell.unwrap().volume())
+    static = static.push(model.evaluate(s, false).map_err(why)?.energy)
+    spectra = spectra.push(phonon.compute(model, s, (4, 4, 4), 0.01).map_err(why)?.mesh(6, 6, 6)?)
+  }
+  for kelvin in [0.0, 15.0, 30.0] {
+    let mut free: Array[F64] = []
+    for i in 0..<volumes.len() { free = free.push(static[i] + spectra[i].thermal(kelvin)?.free_energy) }
+    let curve = eos.fit(eos.Vinet, volumes, free)?.equation
+    println(kelvin.to_string() + " K: V = " + show(curve.volume) + " Å³, B = " + show(units.to_gpa(curve.bulk)) + " GPa")
+  }
+  Ok(())
+}
+```
+
+```text title="実行結果"
+X: 1.317 1.317 1.892 THz
+0 K: V = 39.886 Å³, B = 1.916 GPa
+15 K: V = 40.051 Å³, B = 1.809 GPa
+30 K: V = 40.885 Å³, B = 1.444 GPa
+```
+
+- 波数は逆格子ベクトルを単位とする分率で指定します。振動数の単位は THz です。負の値は虚数の振動数で、構造がその変位に対して不安定なことを表します。
+- 超格子は、力の届く距離の 2 倍程度の幅が必要です。超格子に合う波数の振動数は、計算した力の範囲で厳密です。間の波数は補間なので、超格子を大きくして変化を確かめます。
+- `asymmetry` と `drift` は、補正する前の力定数が対称性と並進の不変性をどれだけ破るかを表します。力定数に比べて小さくない場合は、力の収束と変位の大きさを見直します。
+- `mesh` は波数の網で振動数を計算します。`density` は状態密度、`thermal` は零点振動を含む自由エネルギー、エントロピー、定積熱容量を、`system` の全原子について返します。虚数の振動数があると `thermal` はエラーです。
+- 分子は `(1, 1, 1)` で計算し、`frequencies(Vec3.zero())` で振動数を得ます。6 つ（直線分子は 5 つ）のほぼ 0 の値は、並進と回転です。
+- 固有ベクトル、対称性による計算の削減、極性結晶の LO-TO 分裂は含みません。
+
+`pw.x` で計算する場合は、`phonon.displaced` の構造（原子 1 つにつき 6 つ）を計算し、結果を同じ順序で `phonon.fit` に渡します。Si（PBE、16 Ry、2×2×2 の超格子、変位 0.02 Å）では、超格子に合う Γ、X、L の振動数が、線形応答で計算する `ph.x` の値と 0.005 THz 以内で一致しました（Γ の光学モードは 15.373 と 15.375 THz）。補間になる Γ と X の中点では、最大で 1 THz ずれます。この点の値には、より大きい超格子が必要です。
 
 ## 分子動力学
 

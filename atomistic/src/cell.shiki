@@ -106,6 +106,29 @@ impl UnitCell {
     (best, (shift.0.to_int().unwrap_or(0), shift.1.to_int().unwrap_or(0), shift.2.to_int().unwrap_or(0)))
   }
 
+  /// All periodic images of a displacement within `tolerance` Å of the
+  /// shortest length. Several are equally short on the boundary of the
+  /// Wigner-Seitz cell.
+  pub fn shortest_images(self: Self, d: Vec3, pbc: (Bool, Bool, Bool), tolerance: F64) -> Array[Vec3] {
+    let start = self.minimum_image(d, pbc).0
+    let limit = start.norm() + tolerance
+    let (wx, wy, wz) = self.widths()
+    let f = self.to_fractional(start)
+    let span = fn(on: Bool, t: F64, w: F64) {
+      if on { ((-t - limit / w).ceil().to_int().unwrap_or(0))..=((-t + limit / w).floor().to_int().unwrap_or(0)) } else { 0..=0 }
+    }
+    let mut out: Array[Vec3] = []
+    for i in span(pbc.0, f.x, wx) {
+      for j in span(pbc.1, f.y, wy) {
+        for k in span(pbc.2, f.z, wz) {
+          let r = start.add(self.translation((i, j, k)))
+          if r.norm() <= limit { out = out.push(r) }
+        }
+      }
+    }
+    out
+  }
+
   /// Multiply each cell vector by a 3x3 matrix, for example 1 + strain.
   pub fn deform(self: Self, m: Mat3) -> Result[Self, String] {
     UnitCell.new(m.mul_vec3(self.a), m.mul_vec3(self.b), m.mul_vec3(self.c))
