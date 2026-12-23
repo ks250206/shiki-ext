@@ -1,0 +1,251 @@
+import std.numeric
+import std.sparse
+import std.special
+
+/// The shape of a body. The size of a plate is half its thickness; that of a
+/// cylinder or sphere is its radius.
+pub enum Shape { Plate, Cylinder, Sphere }
+
+/// Concentration at a depth below a surface that is held at a concentration.
+/// `dt` is the product of the diffusivity and the time, or its integral. Any
+/// consistent units.
+pub fn half_space(depth: F64, dt: F64, surface: F64, initial: F64) -> F64 { surface + (initial - surface) * special.erf(depth / (2.0 * dt.sqrt())) }
+/// Concentration near the joint of two thick bodies, at x = 0.
+pub fn couple(x: F64, dt: F64, left: F64, right: F64) -> F64 { 0.5 * (left + right) + 0.5 * (right - left) * special.erf(x / (2.0 * dt.sqrt())) }
+/// Concentration around a thin layer inside a thick body. `amount` is the
+/// layer's amount per area. On a surface, where it spreads to one side, the
+/// concentration is twice this.
+pub fn thin_layer(x: F64, dt: F64, amount: F64) -> F64 { amount / (2.0 * (F64.PI * dt).sqrt()) * (-x * x / (4.0 * dt)).exp() }
+
+// Zeros of the Bessel function J0.
+fn zero(n: Int) -> F64 {
+  let b = (n.to_f64() - 0.25) * F64.PI
+  let mut x = b + 1.0 / (8.0 * b) - 124.0 / (3.0 * (8.0 * b).pow(3.0))
+  for _ in 0..<3 { x += special.bessel_j0(x) / special.bessel_j1(x) }
+  x
+}
+fn checked(size: F64, dt: F64) -> Result[F64, String] {
+  if !(size > 0.0 && dt >= 0.0 && (dt / (size * size)).is_finite()) {
+    return Err("expected a positive size and a Dt that is not negative")
+  }
+  Ok(dt / (size * size))
+}
+
+/// How far a body with a fixed surface concentration has filled or emptied,
+/// from 0 to 1.
+pub fn uptake(shape: Shape, size: F64, dt: F64) -> Result[F64, String] {
+  let fo = checked(size, dt)?
+  if fo < 1.0e-4 {
+    // The first terms for short times. The next ones are below 1e-9.
+    let s = (fo / F64.PI).sqrt()
+    return Ok(match shape { Plate => 2.0 * s, Cylinder => 4.0 * s - fo - fo * s / 3.0, Sphere => 6.0 * s - 3.0 * fo })
+  }
+  let mut left = 0.0
+  for n in 1..=2000 {
+    let k = n.to_f64()
+    let (weight, rate) = match shape {
+      Plate => {
+        let q = (k - 0.5) * F64.PI
+        (2.0 / (q * q), q * q)
+      },
+      Cylinder => {
+        let q = zero(n)
+        (4.0 / (q * q), q * q)
+      },
+      Sphere => {
+        let q = k * F64.PI
+        (6.0 / (q * q), q * q)
+      },
+    }
+    let term = weight * (-rate * fo).exp()
+    left += term
+    if term < 1.0e-16 { break }
+  }
+  Ok(1.0 - left)
+}
+/// Concentration inside a body with a fixed surface concentration. The
+/// position is measured from the center.
+pub fn body(shape: Shape, position: F64, size: F64, dt: F64, surface: F64, initial: F64) -> Result[F64, String] {
+  let fo = checked(size, dt)?
+  let u = position.abs() / size
+  if !(u <= 1.0) {
+    return Err("the position is outside the body")
+  }
+  if fo < 1.0e-4 {
+    return Err("the time is too short for this series; use half_space")
+  }
+  let mut left = 0.0
+  for n in 1..=2000 {
+    let k = n.to_f64()
+    let sign = if n % 2 == 1 { 1.0 } else { -1.0 }
+    let (weight, rate) = match shape {
+      Plate => {
+        let q = (k - 0.5) * F64.PI
+        (2.0 * sign / q * (q * u).cos(), q * q)
+      },
+      Cylinder => {
+        let q = zero(n)
+        (2.0 * special.bessel_j0(q * u) / (q * special.bessel_j1(q)), q * q)
+      },
+      Sphere => {
+        let q = k * F64.PI
+        (2.0 * sign * (if u < 1.0e-9 { 1.0 } else { (q * u).sin() / (q * u) }), q * q)
+      },
+    }
+    left += weight * (-rate * fo).exp()
+    if rate * fo > 40.0 { break }
+  }
+  Ok(surface + (initial - surface) * left)
+}
+
+/// What happens at an end: nothing passes, the concentration is held, or a
+/// flux enters, in concentration times length per time.
+pub enum End { Closed, Held(F64), Flux(F64) }
+
+/// Concentrations in the cells between the edges, at a time. In a cylinder or
+/// a sphere the edges are radii.
+pub struct Profile { pub shape: Shape, pub edges: Array[F64], pub values: Array[F64], pub time: F64 }
+
+impl Profile {
+  pub fn new(shape: Shape, edges: Array[F64], values: Array[F64]) -> Result[Self, String] {
+    let n = values.len()
+    if n < 2 || edges.len() != n + 1 || (1..=n).any(fn(i: Int) { !(edges[i] > edges[i - 1]) }) || values.iter().any(fn(v: F64) { !v.is_finite() }) || (shape != Plate && edges[0] < 0.0) {
+      return Err("expected increasing edges and one concentration between each two")
+    }
+    Ok(Profile { shape: shape, edges: edges, values: values, time: 0.0 })
+  }
+  /// Cells of equal width with concentrations from a function of the center.
+  pub fn uniform(shape: Shape, from: F64, to: F64, cells: Int, value: fn(F64) -> F64) -> Result[Self, String] {
+    if !(from < to) || cells < 2 {
+      return Err("expected a range and at least two cells")
+    }
+    let edges = (0..=cells).map(fn(i: Int) { from + (to - from) * i.to_f64() / cells.to_f64() }).collect()
+    Profile.new(shape, edges, (0..<cells).map(fn(i: Int) { value(0.5 * (edges[i] + edges[i + 1])) }).collect())
+  }
+  pub fn centers(self: Self) -> Array[F64] { (0..<self.values.len()).map(fn(i: Int) { 0.5 * (self.edges[i] + self.edges[i + 1]) }).collect() }
+  fn area(self: Self, r: F64) -> F64 { match self.shape { Plate => 1.0, Cylinder => 2.0 * F64.PI * r, Sphere => 4.0 * F64.PI * r * r } }
+  fn volumes(self: Self) -> Array[F64] {
+    let e = self.edges
+    (0..<self.values.len()).map(fn(i: Int) { match self.shape { Plate => e[i + 1] - e[i], Cylinder => F64.PI * (e[i + 1] * e[i + 1] - e[i] * e[i]), Sphere => 4.0 / 3.0 * F64.PI * (e[i + 1].pow(3.0) - e[i].pow(3.0)) } }).collect()
+  }
+  /// The total amount: per area of a plate, per length of a cylinder, or of
+  /// the whole sphere.
+  pub fn amount(self: Self) -> F64 {
+    let v = self.volumes()
+    (0..<v.len()).fold(0.0, fn(s: F64, i: Int) { s + v[i] * self.values[i] })
+  }
+
+  /// Advances by a time in equal steps. The diffusivity is a function of the
+  /// concentration and the time. What leaves one cell enters the next, so the
+  /// amount changes only through the ends. The error falls with the square of
+  /// the step and of the cell width.
+  pub fn advance(self: Self, diffusivity: fn(F64, F64) -> F64, inner: End, outer: End, duration: F64, steps: Int) -> Result[Self, String] {
+    if !(duration > 0.0 && duration.is_finite()) || steps < 1 {
+      return Err("expected a positive time and number of steps")
+    }
+    let dt = duration / steps.to_f64()
+    let mut now = self
+    for i in 0..<steps {
+      // Two implicit half steps at the start remove the waves that a sharp
+      // step in the concentration would leave.
+      if self.time == 0.0 && i < 2 {
+        now = now.step(diffusivity, inner, outer, 0.5 * dt, 1.0)?
+        now = now.step(diffusivity, inner, outer, 0.5 * dt, 1.0)?
+      } else {
+        now = now.step(diffusivity, inner, outer, dt, 0.5)?
+      }
+    }
+    Ok(Profile { time: self.time + duration, ..now })
+  }
+  // Coefficients of the change of each cell: below, on and above it, and a
+  // constant.
+  fn change(self: Self, c: Array[F64], d: fn(F64, F64) -> F64, t: F64, inner: End, outer: End) -> Result[(Array[F64], Array[F64], Array[F64], Array[F64]), String] {
+    let n = c.len()
+    let x = self.centers()
+    let v = self.volumes()
+    let mut low = Array.filled(n, 0.0)
+    let mut on = Array.filled(n, 0.0)
+    let mut high = Array.filled(n, 0.0)
+    let mut rest = Array.filled(n, 0.0)
+    let own = c.iter().map(fn(v: F64) { d(v, t) }).collect()
+    if own.iter().any(fn(v: F64) { !(v >= 0.0 && v.is_finite()) }) {
+      return Err("a diffusivity is negative or not finite")
+    }
+    for i in 0..<(n - 1) {
+      let g = self.area(self.edges[i + 1]) * 0.5 * (own[i] + own[i + 1]) / (x[i + 1] - x[i])
+      on[i] -= g / v[i]
+      high[i] += g / v[i]
+      on[i + 1] -= g / v[i + 1]
+      low[i + 1] += g / v[i + 1]
+    }
+    for (i, end, edge) in [(0, inner, self.edges[0]), (n - 1, outer, self.edges[n])] {
+      match end {
+        Closed => {},
+        Held(value) => {
+          let g = self.area(edge) * d(value, t) / (x[i] - edge).abs()
+          on[i] -= g / v[i]
+          rest[i] += g * value / v[i]
+        },
+        Flux(j) => { rest[i] += self.area(edge) * j / v[i] },
+      }
+    }
+    Ok((low, on, high, rest))
+  }
+  fn step(self: Self, d: fn(F64, F64) -> F64, inner: End, outer: End, dt: F64, implicit: F64) -> Result[Self, String] {
+    let c = self.values
+    let n = c.len()
+    let (l0, m0, h0, r0) = self.change(c, d, self.time, inner, outer)?
+    let known = (0..<n).map(fn(i: Int) { c[i] + (1.0 - implicit) * dt * (m0[i] * c[i] + r0[i] + (if i > 0 { l0[i] * c[i - 1] } else { 0.0 }) + (if i + 1 < n { h0[i] * c[i + 1] } else { 0.0 })) }).collect()
+    let size = c.iter().fold(1.0e-300, fn(a: F64, v: F64) { a.max(v.abs()) })
+    let mut next = c
+    for _ in 0..<50 {
+      let (l, m, h, r) = self.change(next, d, self.time + dt, inner, outer)?
+      let w = -implicit * dt
+      let solved = sparse.tridiagonal((1..<n).map(fn(i: Int) { w * l[i] }).collect(), m.iter().map(fn(v: F64) { 1.0 + w * v }).collect(), (0..<(n - 1)).map(fn(i: Int) { w * h[i] }).collect(), (0..<n).map(fn(i: Int) { known[i] - w * r[i] }).collect())?
+      let moved = (0..<n).fold(0.0, fn(a: F64, i: Int) { a.max((solved[i] - next[i]).abs()) })
+      next = solved
+      if moved <= 1.0e-10 * size {
+        return Ok(Profile { values: next, time: self.time + dt, ..self })
+      }
+    }
+    Err("the step does not converge; use more steps")
+  }
+}
+
+/// A diffusivity that depends on concentration, from the profile of a couple
+/// after a time.
+pub struct Matano { pub plane: F64, pub concentrations: Array[F64], pub diffusivities: Array[F64] }
+
+/// Boltzmann-Matano analysis. The concentration must rise or fall all the way
+/// and be flat at both ends. Smooth measured data first: the result depends on
+/// the slope. Points where less than `margin` of the change is left on either
+/// side are left out, because both the slope and the area vanish there.
+pub fn matano(x: Array[F64], c: Array[F64], time: F64, margin: F64) -> Result[Matano, String] {
+  let n = x.len()
+  if n < 5 || c.len() != n || !(time > 0.0) || !(margin > 0.0 && margin < 0.5) || (1..<n).any(fn(i: Int) { !(x[i] > x[i - 1]) }) {
+    return Err("expected increasing positions, a time and a margin below one half")
+  }
+  let (a, b) = (c[0], c[n - 1])
+  if a == b || (1..<n).any(fn(i: Int) { (c[i] - c[i - 1]) * (b - a) < 0.0 }) {
+    return Err("expected a concentration that only rises or only falls")
+  }
+  // The amount that has crossed the plane is the same on both sides.
+  let area = numeric.trapezoid(x, c.iter().map(fn(v: F64) { (v - a) / (b - a) }).collect())?
+  let plane = x[n - 1] - area
+  let slope = numeric.gradient(x, c)?
+  let mut below = 0.0
+  let mut concentrations: Array[F64] = []
+  let mut diffusivities: Array[F64] = []
+  for i in 1..<n {
+    below += 0.5 * (x[i] + x[i - 1] - 2.0 * plane) * (c[i] - c[i - 1])
+    let u = (c[i] - a) / (b - a)
+    if u > margin && u < 1.0 - margin && slope[i] != 0.0 {
+      concentrations = concentrations.push(c[i])
+      diffusivities = diffusivities.push(-below / (2.0 * time * slope[i]))
+    }
+  }
+  if concentrations.is_empty() {
+    return Err("no points between the margins")
+  }
+  Ok(Matano { plane: plane, concentrations: concentrations, diffusivities: diffusivities })
+}

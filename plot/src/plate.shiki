@@ -242,6 +242,22 @@ fn side(slot: Slot, label: String, y: F64, height: F64) -> String {
   out + "</g>"
 }
 
+// Whether the names cover no more of the curves on the right than on the left.
+fn clear(slot: Slot, m: j.AxisMap, curves: Array[Curve]) -> Bool {
+  let named = curves.iter().filter(fn(c: Curve) { !c.name.is_empty() }).collect()
+  let depth = m.top + 5.0 + named.len().to_f64() * (slot.style.legend_font_pt + 2.6)
+  let width = 26.0 + named.iter().fold(0.0, fn(w: F64, c: Curve) { w.max(wide(c.name, slot.style.legend_font_pt)) })
+  let covered = fn(right: Bool) {
+    let mut n = 0.0
+    for c in curves {
+      let inside = (0..<c.x.len()).filter(fn(i: Int) { m.sy(c.y[i]) < depth && (if right { m.sx(c.x[i]) > m.left + m.width - width } else { m.sx(c.x[i]) < m.left + width }) }).count()
+      n += inside.to_f64() / c.x.len().to_f64()
+    }
+    n
+  }
+  covered(true) <= covered(false)
+}
+
 /// Rows of curves one below the other on the same horizontal axis.
 pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> Result[String, String] {
   if rows.is_empty() || rows.iter().any(fn(r: Row) { r.curves.is_empty() }) {
@@ -273,7 +289,25 @@ pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> R
     if split { out = out + side(slot, r.label, y + 0.5 * height, height) }
     if m.y.low < 0.0 && m.y.high > 0.0 { out = out + line(m.left, m.sy(0.0), m.left + m.width, m.sy(0.0), "#C9D3DF", 0.55, "3 3") }
     for c in r.curves { out = out + trace(m, c.x, c.y, c.color, 1.05, c.dash)? }
-    out = out + legend(slot, m, r.curves, true)
+    out = out + legend(slot, m, r.curves, clear(slot, m, r.curves))
   }
   Ok(out)
 }
+
+/// Title and axes around some values, with a logarithmic scale where asked
+/// for. The map places curves with `trace` and names with `legend`.
+pub fn field(slot: Slot, name: String, x_label: String, y_label: String, x: Array[F64], y: Array[F64], log_x: Bool, log_y: Bool) -> Result[(j.AxisMap, String), String] {
+  let range = fn(v: Array[F64], log: Bool) -> Result[chart.Axis, String] {
+    let (lo, hi) = extent(v)?
+    if log && !(lo > 0.0) {
+      return Err("a logarithmic axis needs positive values")
+    }
+    let (a, b) = if log { (lo.ln() / 10.0.ln(), hi.ln() / 10.0.ln()) } else { (lo, hi) }
+    let pad = if b > a { 0.05 * (b - a) } else { (0.05 * b.abs()).max(1.0e-12) }
+    Ok(chart.Axis { low: a - pad, high: b + pad, label: "", intervals: 4 })
+  }
+  let m = j.AxisMap { x: range(x, log_x)?, y: range(y, log_y)?, log_x: log_x, log_y: log_y, left: 38.0, top: 18.0, width: slot.width - 48.0, height: slot.height - 46.0 }
+  Ok((m, title(slot, name) + j.framed(m, slot.style, x_label, y_label, true, true)))
+}
+/// Open circles at measured values.
+pub fn marks(m: j.AxisMap, x: Array[F64], y: Array[F64], color: String) -> Result[String, String] { j.draw_open_circles(m, x, y, 1.7, color) }

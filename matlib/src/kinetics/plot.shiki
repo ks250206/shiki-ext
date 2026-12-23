@@ -1,0 +1,74 @@
+import plot.journal as j
+import plot.plate as p
+import plot.plate.{Curve, Row}
+import kinetics.diffusion.{Profile}
+import kinetics.precipitation.{State}
+import kinetics.transformation.{Transformation}
+
+/// Concentrations over the position, one curve for each named profile.
+/// `length` is the unit of the axis in units of the profile, such as 1e-6 and
+/// "µm" for positions in m.
+pub fn profile_panel(slot: p.Slot, title: String, profiles: Array[(String, Profile)], length: F64, unit: String, y_label: String) -> Result[String, String] {
+  let curves = (0..<profiles.len()).map(fn(k: Int) { Curve { name: profiles[k].0, x: profiles[k].1.centers().iter().map(fn(x: F64) { x / length }).collect(), y: profiles[k].1.values, color: slot.style.palette.series_color(k), dash: "" } }).collect()
+  p.stacked(slot, title, "Position (" + unit + ")", [Row { label: y_label, curves: curves, floor: None }])
+}
+
+/// Times at which fractions have transformed at constant temperature, over
+/// the temperatures in K, with cooling curves and what they reach. `rates` are
+/// in K/s from the highest temperature.
+pub fn transformation_panel(slot: p.Slot, title: String, kinetics: Transformation, temperatures: (F64, F64), fractions: Array[F64], rates: Array[F64]) -> Result[String, String] {
+  let (low, high) = temperatures
+  if !(low > 0.0 && low < high) || fractions.is_empty() {
+    return Err("expected a range of temperature and at least one fraction")
+  }
+  let grid = (0..=160).map(fn(i: Int) { low + (high - low) * i.to_f64() / 160.0 }).collect()
+  let mut curves: Array[Curve] = []
+  let mut fastest = 1.0e300
+  for f in fractions {
+    let t = kinetics.isothermal(grid, f)?
+    let known = (0..<grid.len()).filter(fn(i: Int) { t[i] != None }).collect()
+    let x = known.iter().map(fn(i: Int) { t[i].unwrap() }).collect()
+    for v in x { fastest = fastest.min(v) }
+    curves = curves.push(Curve { name: j.fmt_fixed(100.0 * f, if f < 0.1 { 1 } else { 0 }) + "%", x: x, y: known.iter().map(fn(i: Int) { grid[i] }).collect(), color: slot.style.palette.series_color(curves.len()), dash: "" })
+  }
+  if fastest > 1.0e299 {
+    return Err("nothing transforms in this range")
+  }
+  // Four decades from the nose, and the cooling curves.
+  let first = rates.iter().fold(0.2 * fastest, fn(a: F64, r: F64) { a.min(0.05 * (high - low) / r) })
+  let last = 1.0e4 * fastest
+  let (m, mut out) = p.field(slot, title, "Time (s)", "Temperature (K)", [first, last], [low, high + 0.14 * fractions.len().to_f64().min(4.0) * (high - low)], true, false)?
+  for c in curves {
+    let near = (0..<c.x.len()).filter(fn(i: Int) { c.x[i] <= last }).collect()
+    if near.len() > 1 { out = out + p.trace(m, near.iter().map(fn(i: Int) { c.x[i] }).collect(), near.iter().map(fn(i: Int) { c.y[i] }).collect(), c.color, 1.05, "")? }
+  }
+  let mut reached: Array[(F64, F64, String)] = []
+  for r in rates {
+    if !(r > 0.0) {
+      return Err("expected positive cooling rates")
+    }
+    let t = (0..=200).map(fn(i: Int) { first * ((high - low) / (r * first)).pow(i.to_f64() / 200.0) }).filter(fn(v: F64) { v <= last }).collect()
+    out = out + p.trace(m, t, t.iter().map(fn(v: F64) { high - r * v }).collect(), slot.style.palette.text, 0.55, "3 2")?
+    for k in 0..<fractions.len() {
+      if let Some((time, at)) = kinetics.cooling(high, low, r, fractions[k])? { if time <= last { reached = reached.push((time, at, curves[k].color)) } }
+    }
+  }
+  for q in reached { out = out + p.marks(m, [q.0], [q.1], q.2)? }
+  Ok(out + p.legend(slot, m, curves, true))
+}
+
+/// Mean radius, number and volume fraction of precipitates over the logarithm
+/// (base 10) of the time. States without precipitates are left out.
+pub fn aging_panel(slot: p.Slot, title: String, states: Array[State]) -> Result[String, String] {
+  let used = states.iter().filter(fn(s: State) { s.time > 0.0 && !s.radii.is_empty() }).collect()
+  if used.len() < 2 {
+    return Err("expected at least two states with precipitates")
+  }
+  let x = used.iter().map(fn(s: State) { s.time.ln() / 10.0.ln() }).collect()
+  let row = fn(label: String, k: Int, y: Array[F64], floor: Option[F64]) { Row { label: label, curves: [Curve { name: "", x: x, y: y, color: slot.style.palette.series_color(k), dash: "" }], floor: floor } }
+  p.stacked(slot, title, "log (time / s)", [
+    row("Mean radius (nm)", 0, used.iter().map(fn(s: State) { 1.0e9 * s.mean_radius() }).collect(), Some(0.0)),
+    row("log *{N} (m^{−3})", 1, used.iter().map(fn(s: State) { s.number().ln() / 10.0.ln() }).collect(), None),
+    row("Volume (%)", 2, used.iter().map(fn(s: State) { 100.0 * s.fraction() }).collect(), Some(0.0)),
+  ])
+}

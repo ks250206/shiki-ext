@@ -181,7 +181,7 @@ fn axis_ticks(axis: chart.Axis, log: Bool, target: Int) -> AxisTicks {
   }
   AxisTicks { major: major, minor: minor, step: step }
 }
-fn axis_labels(map: AxisMap, s: PlotStyle, horizontal: Bool, show: Bool, name: String) -> String {
+fn axis_labels(map: AxisMap, s: PlotStyle, horizontal: Bool, show: Bool, name: String, bold: Bool) -> String {
   let a = if horizontal { map.x } else { map.y }
   let log = if horizontal { map.log_x } else { map.log_y }
   let length = if horizontal { map.width } else { map.height }
@@ -213,22 +213,28 @@ fn axis_labels(map: AxisMap, s: PlotStyle, horizontal: Bool, show: Bool, name: S
       if horizontal { out = out + label(x, bottom + size + 2.4, size, "middle", value) }
       else { out = out + label(left - 4.0, y + size * 0.35, size, "end", value) }
     }
-    out = out + path(lines, s.palette.frame, if is_major { 0.65 } else { 0.45 }, "")
+    if lines != "" { out = out + path(lines, s.palette.frame, if is_major { 0.65 } else { 0.45 }, "") }
   }
   if !show {
     return out
   }
   let title = if exponent == 0 { name } else { name + " (×10^{" + exponent.to_string().replace("-", "−") + "})" }
+  let named = fn(x: F64, y: F64) {
+    let text = label(x, y, s.label_font_pt, "middle", title)
+    if bold { "<g font-weight='700'>" + text + "</g>" } else { text }
+  }
   if horizontal {
-    return out + label(left + 0.5 * map.width, bottom + size + s.label_font_pt + 7.0, s.label_font_pt, "middle", title)
+    return out + named(left + 0.5 * map.width, bottom + size + s.label_font_pt + 7.0)
   }
   let x = left - 4.25 * size
   let y = top + 0.5 * map.height
-  out + "<g transform='translate(" + coord(x, y) + ") rotate(-90)'>" + label(0.0, 0.0, s.label_font_pt, "middle", title) + "</g>"
+  out + "<g transform='translate(" + coord(x, y) + ") rotate(-90)'>" + named(0.0, 0.0) + "</g>"
 }
-pub fn draw_frame_and_ticks(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool) -> String {
+pub fn draw_frame_and_ticks(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool) -> String { framed(map, s, x_name, y_name, show_x, false) }
+/// The same with the names of the axes in bold where asked for.
+pub fn framed(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool, bold: Bool) -> String {
   let frame = "M" + coord(map.left, map.top) + "h" + f(map.width) + "v" + f(map.height) + "h-" + f(map.width) + "Z"
-  path(frame, s.palette.frame, s.frame_stroke_pt, "") + axis_labels(map, s, true, show_x, x_name) + axis_labels(map, s, false, true, y_name)
+  path(frame, s.palette.frame, s.frame_stroke_pt, "") + axis_labels(map, s, true, show_x, x_name, bold) + axis_labels(map, s, false, true, y_name, bold)
 }
 pub fn build_polyline_path(map: AxisMap, x: Array[F64], y: Array[F64]) -> Result[String, String] {
   if x.is_empty() || x.len() != y.len() {
