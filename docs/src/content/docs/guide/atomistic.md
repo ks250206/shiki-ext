@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系と表面・界面の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、移動の障壁、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力、作図を行います。
+description: 原子系と表面・界面の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、移動の障壁、クラスター展開とモンテカルロ、分子動力学と軌跡の解析、バンドと状態密度、extxyz と Quantum ESPRESSO の入出力、作図を行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -297,6 +297,69 @@ Ar3Kr: formation -2.08, above hull 0.00 meV/atom
 - 例の凸包は、0 GPa の静的なエネルギーを比べたもので、有限温度・圧力の相図ではありません。圧力のもとではエンタルピー（`r.state.enthalpy`）、有限温度では `phonon` の自由エネルギーを加えた値を渡します。
 - 凸包は、渡した相の中での安定性だけを表します。
 
+## 固溶体の有限温度の安定性
+
+`alloy` は、固溶体のエネルギーを隣り合う原子の組の寄与に分け（クラスター展開）、モンテカルロ法で温度と組成の影響を調べます。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{UnitCell}
+import atomistic.alloy
+import atomistic.alloy.{Interactions, Parent, Sample, Supercell}
+import atomistic.alloy.monte_carlo
+import atomistic.alloy.monte_carlo.{Canonical, Model}
+import atomistic.alloy.sqs
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let show = fn(x: F64, digits: Int) { x.to_fixed(digits).unwrap_or("?") }
+  let fcc = Parent.new(UnitCell.new(Vec3.new(0.0, 1.9, 1.9), Vec3.new(1.9, 0.0, 1.9), Vec3.new(1.9, 1.9, 0.0))?, [(Vec3.zero(), ["Cu", "Au"])])?
+  // Pairs up to 4 Å and triplets up to 3 Å.
+  let space = alloy.clusters(fcc, [4.0, 3.0])?
+
+  // Calculate `supercell.system(arrangement)` with a calculator or QE. Here the
+  // energies come from known interactions.
+  let known = Interactions.new(space, [-3.5, 0.02, 0.015, -0.004, 0.001])?
+  let mut samples: Array[Sample] = []
+  for cells in 1..=4 {
+    for box in fcc.supercells(cells)? {
+      for a in space.distinct(box)? { samples = samples.push(Sample { supercell: box, arrangement: a, energy: known.energy(box, a)? }) }
+    }
+  }
+  let fit = alloy.fit(space, samples, 0.0)?
+  println(samples.len().to_string() + " structures, first pair " + show(1000.0 * fit.values[2], 3) + " meV")
+
+  let box = Supercell.repeat(fcc, 6, 6, 6)?
+  let model = Model.new(fit, box)?
+  let mut state = model.start(box.mix(box.blank(), [0], [("Cu", 162), ("Au", 54)], 1)?, 2)?
+  for kelvin in [1000.0, 300.0] {
+    let (next, history) = model.run(state, kelvin, Canonical, 300)?
+    state = next
+    let mean = history.averages(100)?
+    println(show(kelvin, 0) + " K: " + show(1000.0 * (mean.energy + 3.5), 1) + " meV, first pair " + show(space.correlations(box, state.arrangement)?[2], 2))
+  }
+
+  let small = Supercell.repeat(fcc, 2, 4, 4)?
+  let random = sqs.search(space, small, small.mix(small.blank(), [0], [("Cu", 24), ("Au", 8)], 1)?, [], 100, 1)?
+  println("quasirandom: first pair " + show(random.correlations[2], 3) + ", disorder " + show(random.targets[2], 3))
+  Ok(())
+}
+```
+
+```text title="実行結果"
+61 structures, first pair 15.000 meV
+1000 K: 3.1 meV, first pair 0.17
+300 K: -16.8 meV, first pair 0.01
+quasirandom: first pair 0.250, disorder 0.250
+```
+
+- `clusters` の上限の距離は、対、三体、四体の順に渡します。含める種類が多いほど残差は減りますが、`cross_validation` が増えたら、当てはめすぎです。
+- 計算した構造は、緩和した後でも `alloy.assign` で格子上の配置に戻せます。原子が元の席から大きく動いた構造は、展開に含めないでください。
+- 空孔は元素名 `X` で表します。副格子ごとに異なる元素を割り当てられます。
+- `Canonical` は組成を、`SemiGrand` は化学ポテンシャルの差を一定にします。`averages` の標準誤差は、系の記憶より十分に長い計算でだけ正しくなります。転移の近くでは長く計算し、異なる初期配置から同じ値になることを確かめます。
+- 得られるのは配置のエネルギーとエントロピーだけです。格子振動と電子の寄与は含みません。
+- `sqs.search` は、無秩序な固溶体に近い小さな構造（SQS）を探します。最良とは限らないので、複数の種とセルの形で `deviation` を比べます。
+- `State.to_json` と `Model.from_json` で保存した状態から続けると、続けて実行した結果と一致します。
+
 ## 分子動力学
 
 `Nve` は速度 Verlet、`Langevin((温度, 摩擦))` は BAOAB 分割の Langevin 動力学です。時間は fs、摩擦は 1/fs、温度は K で指定します。次の例は 50 ステップごとに構造を軌跡に加えます。
@@ -429,6 +492,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 | `eos.plot.energy_panel`、`volume_panel`、`enthalpy_panel` | エネルギーと体積、圧力による体積、相の間のエンタルピー差 |
 | `neb.plot.barrier_panel` | 経路に沿うエネルギーと障壁 |
 | `analysis.plot.rdf_panel`、`msd_panel`、`vacf_panel` | 動径分布関数と配位数、平均二乗変位と拡散係数、速度の自己相関 |
+| `electronic.plot.bands_panel`、`dos_panel` | バンドと状態密度 |
+| `alloy.plot.formation_panel`、`interactions_panel`、`temperature_panel` | 形成エネルギーと安定な相、クラスターの相互作用、温度に対するエネルギーと比熱 |
 | `md.plot.history_panel` | 温度、保存量のずれ、圧力、体積の時間変化 |
 
 次の図は、LJ のアルゴンをその場で計算して描いたものです。[コード](https://github.com/ks250206/shiki-ext/blob/main/manual/src/simulation.shiki)は `shiki run manual -- atomistic_suite` で実行できます。
@@ -524,6 +589,54 @@ K_POINTS automatic
 
 `pw.x` の実行と、非同期の緩和や動力学への直接の接続は、まだ含みません。読み取りは `pw.x` 6.7 の出力で確認しています。
 
+## バンドと状態密度
+
+`electronic.qe.read_bands` は `pw.x` のテキスト出力から固有値を読みます。`electronic` は、バンドギャップ、状態密度、有効質量を求めます。
+
+```shiki
+import std.geometry.{Vec3}
+import std.math
+import atomistic.{UnitCell}
+import atomistic.electronic
+import atomistic.electronic.{Bands}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
+  // Two bands of a model crystal in eV. `electronic.qe.read_bands` gives the
+  // same type from the output of pw.x.
+  let cell = UnitCell.cubic(4.0)?
+  let wave = fn(k: Vec3) { 3.0 - (math.tau() * k.x).cos() - (math.tau() * k.y).cos() - (math.tau() * k.z).cos() }
+  let model = fn(points: Array[Vec3]) { Bands.new(cell, points, Array.filled(points.len(), 1.0), [points.iter().map(fn(k: Vec3) { [-0.5 * wave(k), 1.2 + wave(k)] }).collect()], 2.0, 2.0) }
+
+  let at = fn(i: Int) { (i % 12).to_f64() / 12.0 }
+  let bands = model((0..<1728).map(fn(i: Int) { Vec3.new(at(i / 144), at(i / 12), at(i)) }).collect())?
+  let gap = bands.gap()?.ok_or("a metal")?
+  println("gap " + show(gap.width()) + " eV, direct: " + gap.direct().to_string())
+
+  let mesh = bands.mesh((12, 12, 12), (false, false, false))?
+  println("electrons " + show(mesh.electrons_below(gap.middle())) + ", up to 2 eV " + show(mesh.electrons_below(2.0)))
+
+  // ħ²/m = E a² for the bottom of a band E (3 - cos - cos - cos).
+  let near = electronic.around(cell, gap.conduction.point, 0.03)?
+  let fit = electronic.mass(cell, near, near.iter().map(fn(k: Vec3) { 1.2 + wave(k) }).collect())?
+  println("mass " + show(fit.density()) + ", exact " + show(electronic.HBAR2_PER_MASS / 16.0))
+  Ok(())
+}
+```
+
+```text title="実行結果"
+gap 1.200 eV, direct: true
+electrons 2.000, up to 2 eV 2.070
+mass 0.477, exact 0.476
+```
+
+- `qe.input` の `calculation` には `nscf` と `bands` も指定できます。経路の k 点は `electronic.path` で作り、`qe.List` で渡します。k 点が 100 以上のときは、`verbosity = 'high'` がないと固有値が出力されません。
+- `gap` は計算した k 点の中での値です。帯の端が網や経路から外れていれば、実際より大きくなります。半局所的な汎関数は、ギャップを実験より小さく見積もります。
+- `mesh` は対称性で減らした k 点を元の網に戻し、四面体法で積分します。`dos.x` とは四面体の分け方が違うので、粗い網では数 % ずれます。
+- `mass` は帯の端の近くの 19 点（`around`）に 2 次式を当てはめます。`pw.x` の固有値は小数 4 桁なので、半径が小さすぎると誤差が増えます。`residual` を見て、0.02〜0.04 Å⁻¹ 程度で比べます。Si の価電子帯の上端のように縮退した所では使えません。
+- `bands.x`、`dos.x`、`projwfc.x` の出力は `read_filband`、`read_dos`、`read_projected` で読みます。
+- `electronic.plot` の `bands_panel` と `dos_panel` で図にします。
+
 ## 欠陥、表面、界面を作る
 
 空孔、置換、格子間原子は、`AtomicSystem` の `remove`、`substitute`、`insert` で作ります。`build` は、表面スラブ、界面、固溶体を作ります。
@@ -571,7 +684,7 @@ short-range order -0.028
 - `matches` は、面積の小さい順に、ひずみがより小さくなる組み合わせだけを返します。`stack` は上のスラブを面内で回転させ、ひずませて下に合わせます。間隔 `gap` とずれ `shift` は、緩和や比較で決めます。
 - `short_range_order` は Warren–Cowley のパラメータです。無秩序なら 0 に近く、異なる元素が隣り合いやすいと負になります。小さいセルでは、乱数の種によるばらつきを確かめます。
 - `build.primitive` は、向きと掌性を変えずに基本単位胞を返します。原子が減るので、フォノンの計算が速くなります。
-- 表面の再構成、極性面の電荷の補償、SQS の探索は含みません。
+- 表面の再構成、極性面の電荷の補償は含みません。SQS は `alloy.sqs` で探します。
 
 ## ファイルを読み書きする
 

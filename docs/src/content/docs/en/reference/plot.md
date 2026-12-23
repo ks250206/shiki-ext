@@ -592,6 +592,15 @@ is at the bottom, and `stops` are colors such as "0D0602".
 pub fn picture(nx: Int, ny: Int, data: Array[F64], box: plot.journal.PlotRect, stops: Array[String], lo: F64, hi: F64) -> Result[String, String]
 ```
 
+### `painted`
+
+An embedded image from the red, green and blue of its points, 0 to 255,
+row by row. The first row is at the top.
+
+```shiki
+pub fn painted(nx: Int, ny: Int, pixels: Array[Int], box: plot.journal.PlotRect) -> Result[String, String]
+```
+
 ### `scale_bar`
 
 ```shiki

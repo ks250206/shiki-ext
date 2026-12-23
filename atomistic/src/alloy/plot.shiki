@@ -1,6 +1,6 @@
 import plot.journal as j
 import plot.plate as p
-import alloy.{Cluster, Interactions}
+import alloy.{Interactions}
 import alloy.monte_carlo.{Averages}
 
 /// A structure for `formation_panel`: the fraction of one species, the
@@ -54,7 +54,6 @@ pub fn interactions_panel(slot: p.Slot, title: String, fit: Interactions) -> Res
     return Err("no clusters of two or more sites")
   }
   let y = shown.iter().map(fn(k: Int) { 1000.0 * fit.values[k] * fit.space.clusters[k].multiplicity.to_f64() }).collect()
-  let n = shown.len().to_f64()
   let names = ["", "", "Pairs", "Triplets", "4 sites", "5 sites", "6 sites"]
   let (m, mut out) = p.field(slot, title, "Diameter (Å)", "Interaction (meV)", shown.iter().map(fn(k: Int) { fit.space.clusters[k].diameter }).collect(), y.push(0.0), false, false)?
   let pal = slot.style.palette

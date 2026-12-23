@@ -8,3 +8,5 @@ license = "MIT"
 atomistic = { path = "../atomistic" }
 plot = { path = "../plot" }
 matlib = { path = "../matlib" }
+calphad = { path = "../calphad" }
+phasefield = { path = "../phasefield" }

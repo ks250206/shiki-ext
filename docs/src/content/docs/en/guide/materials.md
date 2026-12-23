@@ -297,3 +297,33 @@ POSCAR, extended XYZ and QE export require an ordered cell with unit occupancies
 - `refine_lebail` extracts integrated intensities from the lattice and space group alone. Each doublet shares one squared structure amplitude. The Shiki implementation fixes the lattice, background, profile and zero point. Use `compat.xrd.refine_lebail_with` for the outer refinement cycles.
 - `refine_structure` adjusts a single phase. Select variables in `RefinementFlags.vary`. `Refine.Lattice` varies independent metric components and `Refine.Position(0)` respects the first site's stabilizer. Site numbering starts at zero. Refining a mixed occupancy keeps the species ratio fixed. Allow margin in the angular window because candidates are enumerated on the initial cell.
 - Check `result.fit.converged`, `result.metrics.r_wp` and the difference plot. An apparent agreement with a powder trace alone does not validate a crystal model.
+
+## Search structure databases
+
+`optimade` finds crystal structures in databases that follow the OPTIMADE specification, such as the Materials Project and Alexandria.
+
+```shiki
+import matlib.crystal.{Structure}
+import matlib.optimade
+import matlib.optimade.{AtMost, Database, Entry, Filter}
+
+async fn stable(database: Database) -> Result[Array[Structure], String] effects { Async, Network } {
+  let filter = Filter.elements(["Mg", "O"])?.and(Filter.number("nsites", AtMost, 8.0)?)
+  let found = await optimade.search(database, filter, 20, 100)?
+  found.entries.iter().map(fn(e: Entry) { e.structure() }).try_collect()
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  println(Filter.elements(["Mg", "O"])?.and(Filter.number("nsites", AtMost, 8.0)?).to_string())
+  Ok(())
+}
+```
+
+```text title="Output"
+((elements HAS ALL "Mg", "O") AND (nelements=2)) AND (nsites<=8)
+```
+
+- `Database` takes the host name, the address to connect to and the path with the version, such as `/v1`. The connection needs a network policy.
+- The last argument of `search` is the largest number of entries. `Search` tells whether it stopped there.
+- `structure()` returns an error for entries without positions and for disorder that it cannot represent. The result has no symmetry; find the space group if you need it.
+- Databases may hold both calculated and measured structures. Keep `id`, `provider` and `license` of each `Entry` with your results.

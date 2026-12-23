@@ -20,6 +20,8 @@ hero:
 
 - [材料分析](./guide/materials/) で単位、モデルの仮定、解析区間を確認する
 - [原子シミュレーション](./guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
+- [状態図と凝固](./guide/calphad/)、[組織の形成](./guide/phasefield/)、[拡散と析出](./guide/kinetics/) で合金と熱処理を検討する
+- [強度と寿命](./guide/reliability/)、[EBSD と集合組織](./guide/texture/)、[高圧実験の圧力](./guide/pressure/) で測定結果を解析する
 - [作図](./guide/plot/) で測定点とモデルを重ね、残差を SVG に保存する
 
-[式の言語ガイド](https://ks250206.github.io/shiki-lang/) · [matlib](./reference/matlib/) · [atomistic](./reference/atomistic/) · [plot](./reference/plot/)
+[式の言語ガイド](https://ks250206.github.io/shiki-lang/) · [matlib](./reference/matlib/) · [atomistic](./reference/atomistic/) · [calphad](./reference/calphad/) · [phasefield](./reference/phasefield/) · [plot](./reference/plot/)

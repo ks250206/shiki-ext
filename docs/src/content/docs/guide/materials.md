@@ -306,3 +306,33 @@ POSCAR、拡張 XYZ、QE への出力には占有率 1 の秩序構造が必要�
 - `refine_lebail` は原子位置が未知でも格子と空間群から積分強度を抽出します。二重線では構造因子の絶対値の二乗を共有します。式版は格子・背景・ピーク形状・ゼロ点を固定します。これらを外側の反復で精密化する場合は `compat.xrd.refine_lebail_with` を使います。
 - 単相の `refine_structure` では `RefinementFlags.vary` に精密化する変数を指定します。`Refine.Lattice` は独立な計量テンソル成分、`Refine.Position(0)` は最初のサイトの対称性が許す方向を動かします。添字は 0 始まりです。混合サイトは各成分の比を保って占有率を調整します。初期格子で反射候補を列挙するため、計算角度範囲には余裕を持たせてください。
 - 収束判定 `result.fit.converged`、`result.metrics.r_wp`、残差図を確認します。回折パターンへの適合だけで構造の妥当性は保証されません。
+
+## 構造データベースを検索する
+
+`optimade` は、共通規格 OPTIMADE に対応するデータベース（Materials Project、Alexandria など）から結晶構造を取得します。
+
+```shiki
+import matlib.crystal.{Structure}
+import matlib.optimade
+import matlib.optimade.{AtMost, Database, Entry, Filter}
+
+async fn stable(database: Database) -> Result[Array[Structure], String] effects { Async, Network } {
+  let filter = Filter.elements(["Mg", "O"])?.and(Filter.number("nsites", AtMost, 8.0)?)
+  let found = await optimade.search(database, filter, 20, 100)?
+  found.entries.iter().map(fn(e: Entry) { e.structure() }).try_collect()
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  println(Filter.elements(["Mg", "O"])?.and(Filter.number("nsites", AtMost, 8.0)?).to_string())
+  Ok(())
+}
+```
+
+```text title="実行結果"
+((elements HAS ALL "Mg", "O") AND (nelements=2)) AND (nsites<=8)
+```
+
+- `Database` に、ホスト名、接続先のアドレス、版を含むパス（`/v1` など）を指定します。通信にはネットワークの許可設定が必要です。
+- `search` の最後の引数は取得する件数の上限です。上限で止まったかどうかは `Search` で確認できます。
+- `structure()` は、座標のない項目や、対応できない無秩序な構造をエラーにします。対称性は付かないので、必要なら空間群を調べます。
+- 計算された構造と測定された構造が混在することがあります。`Entry` の `id`、`provider`、`license` を結果と一緒に残してください。

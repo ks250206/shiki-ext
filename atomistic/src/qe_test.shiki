@@ -225,9 +225,12 @@ fn iron(hand: F64) -> Result[AtomicSystem, String] {
   let s = iron(1.0)?
   let o = qe.input([kind("Fe", None)], 60.0, qe.Gamma)
   assert qe.write_input(s, o).is_ok()
+  for name in ["nscf", "bands"] {
+    assert qe.write_input(s, qe.Input { calculation: name, ..o })?.contains("calculation = '" + name + "'")
+  }
   let entry = fn(list: String, name: String, value: qe.Value) { qe.Input { extra: [(list, name, value)], ..o } }
   for bad in [
-    qe.Input { calculation: "bands", ..o },
+    qe.Input { calculation: "neb", ..o },
     qe.Input { ecutwfc: 0.0, ..o },
     qe.Input { ecutrho: Some(10.0), ..o },
     qe.Input { species: [], ..o },

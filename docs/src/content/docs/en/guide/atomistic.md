@@ -1,6 +1,6 @@
 ---
 title: Relax and move explicit atoms
-description: Build atomic systems, surfaces and interfaces, compute energies and forces, relax structures and cells, compute equations of state, elastic constants, phonons and barriers, run molecular dynamics, analyze trajectories, draw the results, and exchange extended XYZ and Quantum ESPRESSO files.
+description: Build atomic systems, surfaces and interfaces, compute energies and forces, relax structures and cells, compute equations of state, elastic constants, phonons and barriers, expand solid solutions in clusters, run Monte Carlo and molecular dynamics, find bands and densities of states, analyze trajectories, draw the results, and exchange extended XYZ and Quantum ESPRESSO files.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -297,6 +297,69 @@ Ar3Kr: formation -2.08, above hull 0.00 meV/atom
 - The hull in this example compares static energies at 0 GPa. It is not a phase diagram at a temperature or pressure. Under pressure pass the enthalpy, `r.state.enthalpy`, and at a temperature add the free energy of `phonon`.
 - The hull shows stability only among the phases you pass.
 
+## Solid solutions at finite temperature
+
+`alloy` divides the energy of a solid solution into the parts of small groups of atoms (a cluster expansion), and studies temperature and composition by Monte Carlo simulation.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{UnitCell}
+import atomistic.alloy
+import atomistic.alloy.{Interactions, Parent, Sample, Supercell}
+import atomistic.alloy.monte_carlo
+import atomistic.alloy.monte_carlo.{Canonical, Model}
+import atomistic.alloy.sqs
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let show = fn(x: F64, digits: Int) { x.to_fixed(digits).unwrap_or("?") }
+  let fcc = Parent.new(UnitCell.new(Vec3.new(0.0, 1.9, 1.9), Vec3.new(1.9, 0.0, 1.9), Vec3.new(1.9, 1.9, 0.0))?, [(Vec3.zero(), ["Cu", "Au"])])?
+  // Pairs up to 4 Å and triplets up to 3 Å.
+  let space = alloy.clusters(fcc, [4.0, 3.0])?
+
+  // Calculate `supercell.system(arrangement)` with a calculator or QE. Here the
+  // energies come from known interactions.
+  let known = Interactions.new(space, [-3.5, 0.02, 0.015, -0.004, 0.001])?
+  let mut samples: Array[Sample] = []
+  for cells in 1..=4 {
+    for box in fcc.supercells(cells)? {
+      for a in space.distinct(box)? { samples = samples.push(Sample { supercell: box, arrangement: a, energy: known.energy(box, a)? }) }
+    }
+  }
+  let fit = alloy.fit(space, samples, 0.0)?
+  println(samples.len().to_string() + " structures, first pair " + show(1000.0 * fit.values[2], 3) + " meV")
+
+  let box = Supercell.repeat(fcc, 6, 6, 6)?
+  let model = Model.new(fit, box)?
+  let mut state = model.start(box.mix(box.blank(), [0], [("Cu", 162), ("Au", 54)], 1)?, 2)?
+  for kelvin in [1000.0, 300.0] {
+    let (next, history) = model.run(state, kelvin, Canonical, 300)?
+    state = next
+    let mean = history.averages(100)?
+    println(show(kelvin, 0) + " K: " + show(1000.0 * (mean.energy + 3.5), 1) + " meV, first pair " + show(space.correlations(box, state.arrangement)?[2], 2))
+  }
+
+  let small = Supercell.repeat(fcc, 2, 4, 4)?
+  let random = sqs.search(space, small, small.mix(small.blank(), [0], [("Cu", 24), ("Au", 8)], 1)?, [], 100, 1)?
+  println("quasirandom: first pair " + show(random.correlations[2], 3) + ", disorder " + show(random.targets[2], 3))
+  Ok(())
+}
+```
+
+```text title="Output"
+61 structures, first pair 15.000 meV
+1000 K: 3.1 meV, first pair 0.17
+300 K: -16.8 meV, first pair 0.01
+quasirandom: first pair 0.250, disorder 0.250
+```
+
+- The cutoffs of `clusters` are those of pairs, triplets, groups of four and so on. More clusters lower the residual, but a rising `cross_validation` means that the fit goes too far.
+- `alloy.assign` finds the arrangement of a calculated structure on the lattice, also after relaxation. Do not include structures whose atoms have moved far from their sites.
+- The species `X` is a vacancy. Each sublattice can have its own species.
+- `Canonical` keeps the composition and `SemiGrand` the differences of the chemical potentials. The standard errors of `averages` are right only for runs much longer than the memory of the system. Run longer near a transition, and check that different starts give the same values.
+- The result has the energy and entropy of the arrangement only, without vibrations and electrons.
+- `sqs.search` looks for a small structure that resembles the disordered alloy (SQS). It may not be the best one, so compare `deviation` for several seeds and shapes of the cell.
+- A run continued from `State.to_json` and `Model.from_json` gives the same numbers as one that was not stopped.
+
 ## Molecular dynamics
 
 `Nve` is velocity Verlet and `Langevin((temperature, friction))` is Langevin dynamics with the BAOAB splitting. Times are in fs, friction in 1/fs and temperatures in K. This example adds a frame to a trajectory every 50 steps.
@@ -429,6 +492,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 | `eos.plot.energy_panel`, `volume_panel`, `enthalpy_panel` | Energy over volume, volume over pressure, and enthalpy differences between phases |
 | `neb.plot.barrier_panel` | Energy along a path and its barrier |
 | `analysis.plot.rdf_panel`, `msd_panel`, `vacf_panel` | Radial distribution and coordination, mean squared displacement with the diffusion coefficient, and velocity autocorrelation |
+| `electronic.plot.bands_panel`, `dos_panel` | Bands and densities of states |
+| `alloy.plot.formation_panel`, `interactions_panel`, `temperature_panel` | Formation energies with the ground states, interactions of clusters, energy and heat capacity against temperature |
 | `md.plot.history_panel` | Temperature, drift of the conserved energy, pressure and volume over time |
 
 This figure is computed from Lennard-Jones argon as it is drawn. Run its [code](https://github.com/ks250206/shiki-ext/blob/main/manual/src/simulation.shiki) with `shiki run manual -- atomistic_suite`.
@@ -524,6 +589,54 @@ K_POINTS automatic
 
 Running `pw.x`, and connecting it to the asynchronous relaxation and dynamics, are not included yet. Reading was checked with outputs of `pw.x` 6.7.
 
+## Bands and densities of states
+
+`electronic.qe.read_bands` reads eigenvalues from the text output of `pw.x`, and `electronic` finds band gaps, densities of states and effective masses.
+
+```shiki
+import std.geometry.{Vec3}
+import std.math
+import atomistic.{UnitCell}
+import atomistic.electronic
+import atomistic.electronic.{Bands}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
+  // Two bands of a model crystal in eV. `electronic.qe.read_bands` gives the
+  // same type from the output of pw.x.
+  let cell = UnitCell.cubic(4.0)?
+  let wave = fn(k: Vec3) { 3.0 - (math.tau() * k.x).cos() - (math.tau() * k.y).cos() - (math.tau() * k.z).cos() }
+  let model = fn(points: Array[Vec3]) { Bands.new(cell, points, Array.filled(points.len(), 1.0), [points.iter().map(fn(k: Vec3) { [-0.5 * wave(k), 1.2 + wave(k)] }).collect()], 2.0, 2.0) }
+
+  let at = fn(i: Int) { (i % 12).to_f64() / 12.0 }
+  let bands = model((0..<1728).map(fn(i: Int) { Vec3.new(at(i / 144), at(i / 12), at(i)) }).collect())?
+  let gap = bands.gap()?.ok_or("a metal")?
+  println("gap " + show(gap.width()) + " eV, direct: " + gap.direct().to_string())
+
+  let mesh = bands.mesh((12, 12, 12), (false, false, false))?
+  println("electrons " + show(mesh.electrons_below(gap.middle())) + ", up to 2 eV " + show(mesh.electrons_below(2.0)))
+
+  // ħ²/m = E a² for the bottom of a band E (3 - cos - cos - cos).
+  let near = electronic.around(cell, gap.conduction.point, 0.03)?
+  let fit = electronic.mass(cell, near, near.iter().map(fn(k: Vec3) { 1.2 + wave(k) }).collect())?
+  println("mass " + show(fit.density()) + ", exact " + show(electronic.HBAR2_PER_MASS / 16.0))
+  Ok(())
+}
+```
+
+```text title="Output"
+gap 1.200 eV, direct: true
+electrons 2.000, up to 2 eV 2.070
+mass 0.477, exact 0.476
+```
+
+- `calculation` of `qe.input` can also be `nscf` or `bands`. Make the wave vectors of a path with `electronic.path` and pass them as `qe.List`. With 100 or more of them `pw.x` prints eigenvalues only with `verbosity = 'high'`.
+- `gap` holds for the calculated wave vectors. It is too large if a mesh or path misses the band edges. Semilocal functionals give smaller gaps than experiments.
+- `mesh` restores the wave vectors that symmetry removed and integrates with tetrahedra. `dos.x` divides the cells in another way, so coarse meshes differ by some percent.
+- `mass` fits a quadratic function to 19 points (`around`) near a band edge. `pw.x` prints four decimals, so a radius that is too small adds error. Look at `residual` and compare radii of about 0.02 to 0.04 Å⁻¹. It does not work where bands touch, as at the top of the valence band of Si.
+- `read_filband`, `read_dos` and `read_projected` read files of `bands.x`, `dos.x` and `projwfc.x`.
+- Draw them with `bands_panel` and `dos_panel` of `electronic.plot`.
+
 ## Build defects, surfaces and interfaces
 
 Make vacancies, substitutions and interstitials with `remove`, `substitute` and `insert` of `AtomicSystem`. `build` makes slabs, interfaces and solid solutions.
@@ -571,7 +684,7 @@ short-range order -0.028
 - `matches` goes from small to large areas and lists a cell only if its strain is smaller. `stack` rotates the upper slab in the plane and strains it onto the lower one. Find `gap` and `shift` by relaxing or comparing structures.
 - `short_range_order` is the Warren–Cowley parameter: near 0 in a random solution, negative if different elements prefer to be neighbors. In small cells check the scatter between seeds.
 - `build.primitive` returns the smallest cell with the same orientation and handedness. Fewer atoms make phonons faster.
-- Surface reconstructions, charge compensation of polar faces and a search for special quasirandom structures are not included.
+- Surface reconstructions and charge compensation of polar faces are not included. Search for special quasirandom structures with `alloy.sqs`.
 
 ## Read and write files
 
