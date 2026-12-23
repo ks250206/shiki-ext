@@ -1,0 +1,557 @@
+import std.geometry.{Mat3, Vec3}
+import std.linalg as la
+import std.math
+import cell.{UnitCell}
+
+/// ħ²/mₑ in eV Å² (CODATA 2018).
+pub const HBAR2_PER_MASS: F64 = 7.619964231
+
+/// Band energies in eV. Wave vectors are in units of the reciprocal vectors
+/// of `cell`.
+pub struct Bands {
+  pub cell: UnitCell,
+  pub points: Array[Vec3],
+  // Weight of each point; the sum is 1.
+  pub weights: Array[F64],
+  // Energies in ascending order for each spin, point and band. There is one
+  // entry without spin polarization, and with noncollinear spins.
+  pub energies: Array[Array[Array[F64]]],
+  // Electrons that a band holds: 2 without spin, otherwise 1.
+  pub capacity: F64,
+  // Electrons in the cell.
+  pub electrons: F64,
+  // Fermi level of the calculation, if it printed one: for metals and with
+  // tetrahedra, and one for each spin where the moment was fixed.
+  pub fermi: Array[F64],
+  // Symmetry operations on the wave vectors, for `mesh`. The opposite of each
+  // is used as well.
+  pub operations: Array[Mat3],
+  invariant points.len() == weights.len()
+}
+
+/// A band edge.
+pub struct Edge {
+  pub energy: F64,
+  // 0 for up or no spin, 1 for down.
+  pub spin: Int,
+  pub band: Int,
+  pub point: Vec3,
+}
+
+/// The gap of a semiconductor in eV, among the calculated wave vectors. A mesh
+/// may miss the band edges, and so may a path.
+pub struct Gap {
+  pub valence: Edge,
+  pub conduction: Edge,
+  // Smallest vertical distance, between equal spins.
+  pub vertical: F64,
+}
+
+impl Gap {
+  pub fn width(self: Self) -> F64 { self.conduction.energy - self.valence.energy }
+  pub fn direct(self: Self) -> Bool { self.vertical - self.width() < 1.0e-6 }
+  pub fn middle(self: Self) -> F64 { 0.5 * (self.conduction.energy + self.valence.energy) }
+}
+
+/// Density of states in 1/eV per cell for each spin. Without spin the one
+/// entry counts both.
+pub struct Dos {
+  pub energies: Array[F64],
+  pub states: Array[Array[F64]],
+}
+
+/// Wave vectors along a path, for a figure of the bands.
+pub struct Route {
+  // Length in 1/Å, with the factor 2π.
+  pub distances: Array[F64],
+  // Index of the first point of each connected part.
+  pub starts: Array[Int],
+  // Distance and name; where two parts meet, a bar joins the names.
+  pub marks: Array[(F64, String)],
+}
+
+fn cartesian(cell: UnitCell, k: Vec3) -> Vec3 {
+  let (u, v, w) = cell.reciprocal()
+  u.scale(k.x).add(v.scale(k.y)).add(w.scale(k.z)).scale(math.tau())
+}
+
+/// Wave vectors at most `step` 1/Å apart along routes of named points, in units
+/// of the reciprocal vectors.
+pub fn path(cell: UnitCell, routes: Array[Array[(String, Vec3)]], step: F64) -> Result[Array[Vec3], String] {
+  if routes.is_empty() || routes.iter().any(fn(r: Array[(String, Vec3)]) { r.len() < 2 }) || !(step > 0.0 && step.is_finite()) {
+    return Err("expected routes of at least two points and a positive step")
+  }
+  let mut out: Array[Vec3] = []
+  for r in routes {
+    out = out.push(r[0].1)
+    for i in 1..<r.len() {
+      let from = r[i - 1].1
+      let d = r[i].1.sub(from)
+      let length = cartesian(cell, d).norm()
+      if !(length > 0.0 && length / step < 10000.0) {
+        return Err("expected different neighboring points and a longer step")
+      }
+      // At least one point between, which tells a line from a jump.
+      let n = (length / step).ceil().to_int().unwrap_or(2).max(2)
+      for t in 1..=n { out = out.push(if t == n { r[i].1 } else { from.add(d.scale(t.to_f64() / n.to_f64())) }) }
+    }
+  }
+  Ok(out)
+}
+
+fn whole(v: Vec3) -> Bool { v.to_array().iter().all(fn(x: F64) { (x - x.round()).abs() < 2.0e-4 }) }
+
+impl Bands {
+  pub fn new(cell: UnitCell, points: Array[Vec3], weights: Array[F64], energies: Array[Array[Array[F64]]], capacity: F64, electrons: F64) -> Result[Self, String] {
+    let n = points.len()
+    if n == 0 || weights.len() != n || energies.is_empty() || energies.len() > 2 || energies.iter().any(fn(s: Array[Array[F64]]) { s.len() != n }) {
+      return Err("expected a weight and energies for each wave vector, and one or two spins")
+    }
+    let m = energies[0][0].len()
+    let mut sorted: Array[Array[Array[F64]]] = []
+    for s in energies {
+      if m == 0 || s.iter().any(fn(e: Array[F64]) { e.len() != m || !e.iter().all(fn(x: F64) { x.is_finite() }) }) {
+        return Err("expected equal numbers of finite energies")
+      }
+      sorted = sorted.push(s.iter().map(fn(e: Array[F64]) { e.sorted() }).collect())
+    }
+    let total = weights.iter().sum()
+    if !(total > 0.0 && total.is_finite()) || weights.iter().any(fn(w: F64) { !(w >= 0.0) }) || !points.iter().all(fn(k: Vec3) { k.norm().is_finite() }) {
+      return Err("expected finite wave vectors and weights that are not negative")
+    }
+    if !(capacity == 1.0 || (capacity == 2.0 && energies.len() == 1)) || !(electrons > 0.0 && electrons <= capacity * (m * energies.len()).to_f64()) {
+      return Err("the bands do not hold the electrons")
+    }
+    Ok(Bands { cell: cell, points: points, weights: weights.iter().map(fn(w: F64) { w / total }).collect(), energies: sorted, capacity: capacity, electrons: electrons, fermi: [], operations: [Mat3.identity()] })
+  }
+
+  /// The gap, or None for a metal: with electrons in the lowest states, the
+  /// bands overlap or come closer than 1 meV. An error if there are no empty
+  /// bands.
+  pub fn gap(self: Self) -> Result[Option[Gap], String] {
+    let bands = self.energies[0][0].len()
+    let filled = self.electrons / self.capacity
+    let n = filled.round().to_int().unwrap_or(0)
+    if (filled - filled.round()).abs() > 1.0e-3 {
+      return Ok(None)
+    }
+    // An insulator fills whole bands: `first` with spin up and the others with
+    // spin down, all below the empty ones.
+    let spins = self.energies.len()
+    if n >= spins * bands {
+      return Err("the calculation has no empty bands; raise nbnd")
+    }
+    for first in (if spins == 1 { [n] } else { (0..=n).collect() }) {
+      let counts = if spins == 1 { [n] } else { [first, n - first] }
+      if counts.iter().any(fn(c: Int) { c > bands }) { continue }
+      let mut top: Option[Edge] = None
+      let mut bottom: Option[Edge] = None
+      let mut vertical = 1.0e300
+      for s in 0..<spins {
+        for i in 0..<self.points.len() {
+          let e = self.energies[s][i]
+          let c = counts[s]
+          if c > 0 && top.map(fn(t: Edge) { e[c - 1] > t.energy }).unwrap_or(true) { top = Some(Edge { energy: e[c - 1], spin: s, band: c - 1, point: self.points[i] }) }
+          if c < bands && bottom.map(fn(b: Edge) { e[c] < b.energy }).unwrap_or(true) { bottom = Some(Edge { energy: e[c], spin: s, band: c, point: self.points[i] }) }
+          if c > 0 && c < bands { vertical = vertical.min(e[c] - e[c - 1]) }
+        }
+      }
+      if let (Some(t), Some(b)) = (top, bottom) {
+        if b.energy > t.energy {
+          return Ok(Some(Gap { valence: t, conduction: b, vertical: vertical }))
+        }
+      }
+    }
+    Ok(None)
+  }
+
+  /// Place the points along a path. A point with a name is a corner; where two
+  /// corners follow each other without a point between, a new part starts.
+  pub fn route(self: Self, names: Array[(String, Vec3)]) -> Result[Route, String] {
+    let mut distances: Array[F64] = []
+    let mut starts = [0]
+    let mut marks: Array[(F64, String)] = []
+    let mut at = 0.0
+    let mut before = false
+    for i in 0..<self.points.len() {
+      let k = self.points[i]
+      let name = names.iter().find(fn(e: (String, Vec3)) { whole(e.1.sub(k)) }).map(fn(e: (String, Vec3)) { e.0 })
+      if i > 0 {
+        let d = cartesian(self.cell, k.sub(self.points[i - 1])).norm()
+        if before && name.is_some() {
+          if d > 1.0e-6 { starts = starts.push(i) }
+        } else { at += d }
+      }
+      distances = distances.push(at)
+      if let Some(text) = name {
+        let last = marks.len() - 1
+        if last >= 0 && marks[last].0 == at { if marks[last].1 != text { marks[last] = (at, marks[last].1 + "|" + text) } } else { marks = marks.push((at, text)) }
+      }
+      before = name.is_some()
+    }
+    if distances.len() < 2 || marks.is_empty() || !(at > 0.0) {
+      return Err("expected bands along a path with named points")
+    }
+    Ok(Route { distances: distances, starts: starts, marks: marks })
+  }
+
+  /// Density of states with a Gaussian of standard deviation `width` eV for
+  /// each state. The points must sample the whole zone.
+  pub fn smeared(self: Self, at: Array[F64], width: F64) -> Result[Dos, String] {
+    if !(width > 0.0 && width.is_finite()) || at.is_empty() || !at.iter().all(fn(e: F64) { e.is_finite() }) {
+      return Err("expected energies and a positive width")
+    }
+    let scale = self.capacity / (width * math.tau().sqrt())
+    let mut states: Array[Array[F64]] = []
+    for s in self.energies {
+      let mut g = Array.filled(at.len(), 0.0)
+      for i in 0..<s.len() {
+        for e in s[i] {
+          let w = scale * self.weights[i]
+          for k in 0..<at.len() {
+            let x = (at[k] - e) / width
+            if x.abs() < 8.0 { g[k] = g[k] + w * (-0.5 * x * x).exp() }
+          }
+        }
+      }
+      states = states.push(g)
+    }
+    Ok(Dos { energies: at, states: states })
+  }
+
+  /// Arrange the points on a mesh for the tetrahedron method. `half` tells
+  /// which divisions are shifted by half a step, as in K_POINTS automatic. The
+  /// points may be those left by symmetry; an output of pw.x with
+  /// verbosity = 'high' has the operations.
+  pub fn mesh(self: Self, divisions: (Int, Int, Int), half: (Bool, Bool, Bool)) -> Result[Mesh, String] {
+    let (a, b, c) = divisions
+    if a < 1 || b < 1 || c < 1 || a > 1000 || b > 1000 || c > 1000 {
+      return Err("expected divisions from 1 to 1000")
+    }
+    let shift = fn(on: Bool) { if on { 0.5 } else { 0.0 } }
+    let (x0, y0, z0) = (shift(half.0), shift(half.1), shift(half.2))
+    let slot = fn(k: Vec3) -> Option[Int] {
+      let (x, y, z) = (k.x * a.to_f64() - x0, k.y * b.to_f64() - y0, k.z * c.to_f64() - z0)
+      let off = (x - x.round()).abs().max((y - y.round()).abs()).max((z - z.round()).abs())
+      if off > 2.0e-3 {
+        return None
+      }
+      let (i, j, l) = (x.round().to_int()?, y.round().to_int()?, z.round().to_int()?)
+      Some((((i % a + a) % a) * b + (j % b + b) % b) * c + (l % c + c) % c)
+    }
+    let mut place = Array.filled(a * b * c, -1)
+    // Listed points first: with magnetism only they are known to be right.
+    for i in 0..<self.points.len() {
+      let at = slot(self.points[i]).ok_or("wave vector " + (i + 1).to_string() + " is not on this mesh")?
+      if place[at] >= 0 {
+        return Err("a wave vector is listed twice")
+      }
+      place[at] = i
+    }
+    for i in 0..<self.points.len() {
+      for m in self.operations {
+        for sign in [1.0, -1.0] {
+          if let Some(at) = slot(m.mul_vec3(self.points[i]).scale(sign)) { if place[at] < 0 { place[at] = i } }
+        }
+      }
+    }
+    let missing = place.iter().filter(fn(i: Int) { i < 0 }).count()
+    if missing > 0 {
+      return Err(missing.to_string() + " points of the mesh are missing; use verbosity = 'high' for the symmetry, or nosym and noinv")
+    }
+    let mut members = Array.filled(self.points.len(), 0)
+    for i in place { members[i] = members[i] + 1 }
+    for i in 0..<members.len() {
+      if (members[i].to_f64() / place.len().to_f64() - self.weights[i]).abs() > 1.0e-3 * self.weights[i] + 1.0e-6 {
+        return Err("the weights do not belong to this mesh")
+      }
+    }
+    // Six tetrahedra share the shortest diagonal of each small cell. dos.x
+    // takes another one, so the two differ until the mesh is fine.
+    let edge = fn(x: F64, y: F64, z: F64) { cartesian(self.cell, Vec3.new(x / a.to_f64(), y / b.to_f64(), z / c.to_f64())).norm() }
+    let long = [edge(1.0, 1.0, 1.0), edge(-1.0, 1.0, 1.0), edge(1.0, -1.0, 1.0), edge(1.0, 1.0, -1.0)]
+    let flip = (0..<4).fold(0, fn(best: Int, k: Int) { if long[k] < long[best] - 1.0e-9 { k } else { best } })
+    let turn = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)][flip]
+    let count = self.points.len()
+    let mut keys: Array[Int] = []
+    for i in 0..<a {
+      for j in 0..<b {
+        for l in 0..<c {
+          let corner = fn(x: Int, y: Int, z: Int) { place[(((i + (x + turn.0) % 2) % a) * b + (j + (y + turn.1) % 2) % b) * c + (l + (z + turn.2) % 2) % c] }
+          let (o, e) = (corner(0, 0, 0), corner(1, 1, 1))
+          let (x, y, z) = (corner(1, 0, 0), corner(0, 1, 0), corner(0, 0, 1))
+          let (xy, yz, zx) = (corner(1, 1, 0), corner(0, 1, 1), corner(1, 0, 1))
+          for (p, q) in [(x, xy), (y, xy), (y, yz), (z, yz), (z, zx), (x, zx)] {
+            // Equal sets of points give equal tetrahedra.
+            let v = [o, p, q, e].sorted()
+            keys = keys.push(((v[0] * count + v[1]) * count + v[2]) * count + v[3])
+          }
+        }
+      }
+    }
+    let mut corners: Array[(Int, Int, Int, Int)] = []
+    let mut shares: Array[F64] = []
+    let one = 1.0 / keys.len().to_f64()
+    let mut before = -1
+    for key in keys.sorted() {
+      if key == before { shares[shares.len() - 1] = shares[shares.len() - 1] + one } else {
+        corners = corners.push((key / count / count / count, key / count / count % count, key / count % count, key % count))
+        shares = shares.push(one)
+        before = key
+      }
+    }
+    Ok(Mesh { bands: self, corners: corners, shares: shares })
+  }
+}
+
+/// Bands on a mesh, for integrals over the zone with linear interpolation in
+/// tetrahedra.
+pub struct Mesh {
+  pub bands: Bands,
+  corners: Array[(Int, Int, Int, Int)],
+  // Part of the zone of each tetrahedron.
+  shares: Array[F64],
+}
+
+// Occupied part of a tetrahedron up to e, and its derivative.
+fn part(v: Array[F64], e: F64) -> (F64, F64) {
+  let (a, b, c, d) = (v[0], v[1], v[2], v[3])
+  if e <= a {
+    return (0.0, 0.0)
+  }
+  if e >= d {
+    return (1.0, 0.0)
+  }
+  if e < b {
+    let x = e - a
+    let f = x * x / ((b - a) * (c - a) * (d - a))
+    return (f * x, 3.0 * f)
+  }
+  if e >= c {
+    let x = d - e
+    let f = x * x / ((d - a) * (d - b) * (d - c))
+    return (1.0 - f * x, 3.0 * f)
+  }
+  let x = e - b
+  let f = 1.0 / ((c - a) * (d - a))
+  let k = ((c - a) + (d - b)) / ((c - b) * (d - b))
+  (f * ((b - a) * (b - a) + 3.0 * (b - a) * x + 3.0 * x * x - k * x * x * x), f * (3.0 * (b - a) + 6.0 * x - 3.0 * k * x * x))
+}
+
+impl Mesh {
+  fn sorted_corners(self: Self, spin: Int, t: Int, band: Int) -> Array[F64] {
+    let e = self.bands.energies[spin]
+    let (a, b, c, d) = self.corners[t]
+    [e[a][band], e[b][band], e[c][band], e[d][band]].sorted()
+  }
+
+  /// Density of states at ascending energies.
+  pub fn dos(self: Self, at: Array[F64]) -> Result[Dos, String] {
+    if at.is_empty() || !at.iter().all(fn(e: F64) { e.is_finite() }) || (1..<at.len()).any(fn(i: Int) { at[i] <= at[i - 1] }) {
+      return Err("expected ascending energies")
+    }
+    let mut states: Array[Array[F64]] = []
+    for s in 0..<self.bands.energies.len() {
+      let mut g = Array.filled(at.len(), 0.0)
+      for t in 0..<self.corners.len() {
+        for m in 0..<self.bands.energies[s][0].len() {
+          let v = self.sorted_corners(s, t, m)
+          let w = self.bands.capacity * self.shares[t]
+          // The first energy above the lowest corner.
+          let mut low = 0
+          let mut high = at.len()
+          while low < high {
+            let k = (low + high) / 2
+            if at[k] <= v[0] { low = k + 1 } else { high = k }
+          }
+          while low < at.len() && at[low] < v[3] {
+            g[low] = g[low] + w * part(v, at[low]).1
+            low += 1
+          }
+        }
+      }
+      states = states.push(g)
+    }
+    Ok(Dos { energies: at, states: states })
+  }
+
+  /// Electrons per cell in the states up to `energy`.
+  pub fn electrons_below(self: Self, energy: F64) -> F64 {
+    let mut out = 0.0
+    for s in 0..<self.bands.energies.len() {
+      for t in 0..<self.corners.len() {
+        let mut sum = 0.0
+        for m in 0..<self.bands.energies[s][0].len() { sum += part(self.sorted_corners(s, t, m), energy).0 }
+        out += self.shares[t] * sum
+      }
+    }
+    self.bands.capacity * out
+  }
+
+  /// Fermi level in eV, or the middle of the gap.
+  pub fn fermi(self: Self) -> Result[F64, String] {
+    if let Ok(Some(gap)) = self.bands.gap() {
+      return Ok(gap.middle())
+    }
+    let all = self.bands.energies.flatten().flatten()
+    let mut low = all.iter().fold(all[0], fn(a: F64, e: F64) { a.min(e) })
+    let mut high = all.iter().fold(all[0], fn(a: F64, e: F64) { a.max(e) })
+    // Tetrahedra that the level may cut, with those surely filled counted in
+    // `full`.
+    let mut open: Array[(F64, Array[F64])] = []
+    for s in 0..<self.bands.energies.len() {
+      for t in 0..<self.corners.len() {
+        for m in 0..<self.bands.energies[s][0].len() {
+          open = open.push((self.bands.capacity * self.shares[t], self.sorted_corners(s, t, m)))
+        }
+      }
+    }
+    let mut full = 0.0
+    for _ in 0..<60 {
+      let middle = 0.5 * (low + high)
+      if open.iter().fold(full, fn(sum: F64, t: (F64, Array[F64])) { sum + t.0 * part(t.1, middle).0 }) < self.bands.electrons { low = middle } else { high = middle }
+      let mut rest: Array[(F64, Array[F64])] = []
+      for t in open {
+        if t.1[3] <= low { full += t.0 } else { if t.1[0] < high { rest = rest.push(t) } }
+      }
+      open = rest
+    }
+    Ok(0.5 * (low + high))
+  }
+}
+
+impl Dos {
+  /// The sum of densities at the same energies, such as those of atoms.
+  pub fn sum(parts: Array[Dos]) -> Result[Self, String] {
+    if parts.is_empty() {
+      return Err("no density of states")
+    }
+    let mut out = parts[0]
+    for d in parts.iter().skip(1).collect() {
+      if d.energies != out.energies || d.states.len() != out.states.len() {
+        return Err("the densities have different energies or spins")
+      }
+      out = Dos { energies: out.energies, states: (0..<out.states.len()).map(fn(s: Int) { out.states[s].add(d.states[s]) }).collect() }
+    }
+    Ok(out)
+  }
+
+  /// Integral up to an energy, by the trapezoidal rule.
+  pub fn electrons_below(self: Self, energy: F64) -> F64 {
+    let mut out = 0.0
+    for g in self.states {
+      for i in 1..<g.len() {
+        let (a, b) = (self.energies[i - 1], self.energies[i])
+        let t = ((energy - a) / (b - a)).max(0.0).min(1.0)
+        out += (b - a) * t * (g[i - 1] + 0.5 * t * (g[i] - g[i - 1]))
+      }
+    }
+    out
+  }
+}
+
+/// A band near an extremum: E = energy + ħ² k·inverse·k / 2 with k from
+/// `point`. Masses are in units of the electron mass, negative for a maximum.
+pub struct Mass {
+  pub energy: F64,
+  // The extremum, in units of the reciprocal vectors.
+  pub point: Vec3,
+  // Inverse mass tensor in Cartesian axes.
+  pub inverse: Mat3,
+  // Principal masses, with directions of unit length in the same order.
+  pub principal: (F64, F64, F64),
+  pub axes: (Vec3, Vec3, Vec3),
+  // Root mean square deviation of the energies from the fit in eV. The band
+  // is not parabolic over this range where it is not small compared with the
+  // energies above the extremum.
+  pub residual: F64,
+}
+
+impl Mass {
+  /// Mass along a Cartesian direction.
+  pub fn along(self: Self, direction: Vec3) -> Result[F64, String] {
+    let n = direction.normalize()?
+    Ok(1.0 / n.dot(self.inverse.mul_vec3(n)))
+  }
+  /// The mass that gives the same density of states as an isotropic band, for
+  /// one valley: |m₁m₂m₃|^⅓.
+  pub fn density(self: Self) -> F64 { (self.principal.0 * self.principal.1 * self.principal.2).abs().cbrt() }
+}
+
+/// 19 wave vectors within `radius` 1/Å around a point, for `mass`: the point,
+/// 6 along the Cartesian axes and 12 between them.
+pub fn around(cell: UnitCell, point: Vec3, radius: F64) -> Result[Array[Vec3], String] {
+  if !(radius > 0.0 && radius.is_finite()) {
+    return Err("expected a positive radius")
+  }
+  let mut out = [point]
+  let r = radius / math.tau()
+  for x in [-1.0, 0.0, 1.0] {
+    for y in [-1.0, 0.0, 1.0] {
+      for z in [-1.0, 0.0, 1.0] {
+        let d = Vec3.new(x, y, z)
+        let n = d.dot(d)
+        if n == 0.0 || n == 3.0 { continue }
+        let q = d.scale(r / n.sqrt())
+        // The rows of the cell turn a Cartesian vector into parts.
+        out = out.push(point.add(Vec3.new(cell.a.dot(q), cell.b.dot(q), cell.c.dot(q))))
+      }
+    }
+  }
+  Ok(out)
+}
+
+/// Fit a quadratic function to the energies of one band around an extremum.
+/// The band must not touch another one there: the top of the valence band of
+/// silicon, for example, has no mass tensor.
+pub fn mass(cell: UnitCell, points: Array[Vec3], energies: Array[F64]) -> Result[Mass, String] {
+  let n = points.len()
+  if n < 10 || energies.len() != n || !energies.iter().all(fn(e: F64) { e.is_finite() }) {
+    return Err("expected at least ten wave vectors with energies")
+  }
+  let middle = points.iter().fold(Vec3.zero(), fn(s: Vec3, k: Vec3) { s.add(k) }).scale(1.0 / n.to_f64())
+  let place = points.iter().map(fn(k: Vec3) { cartesian(cell, k.sub(middle)) }).collect()
+  let size = place.iter().fold(0.0, fn(m: F64, k: Vec3) { m.max(k.norm()) })
+  let base = energies.iter().sum() / n.to_f64()
+  if !(size > 0.0) {
+    return Err("the wave vectors are equal")
+  }
+  let mut rows: Array[Array[F64]] = []
+  for k in place {
+    let (x, y, z) = (k.x / size, k.y / size, k.z / size)
+    rows = rows.push([1.0, x, y, z, 0.5 * x * x, 0.5 * y * y, 0.5 * z * z, y * z, z * x, x * y])
+  }
+  let shifted = energies.iter().map(fn(e: F64) { e - base }).collect()
+  let v = solve(rows, shifted)?
+  let residual = ((0..<n).map(fn(i: Int) {
+    let d = shifted[i] - rows[i].mul(v).iter().sum()
+    d * d
+  }).sum() / n.to_f64()).sqrt()
+  let k2 = 1.0 / (size * size)
+  let h = Mat3.from_rows(Vec3.new(v[4], v[9], v[8]), Vec3.new(v[9], v[5], v[7]), Vec3.new(v[8], v[7], v[6])).scale(k2)
+  let g = Vec3.new(v[1], v[2], v[3]).scale(1.0 / size)
+  let e = la.jacobi_eigen(la.from_flat(3, 3, h.a.to_array().concat(h.b.to_array()).concat(h.c.to_array()))?, 1000, 1.0e-15 * (h.a.norm() + h.b.norm() + h.c.norm()))?
+  if e.values.iter().any(fn(x: F64) { !(x.abs() * size * size > 1.0e-9) }) {
+    return Err("the band is flat in one direction")
+  }
+  let shift = h.inv()?.mul_vec3(g).scale(-1.0)
+  if shift.norm() > 2.0 * size {
+    return Err("the extremum lies outside the wave vectors")
+  }
+  let axes = e.vectors.to_rows()
+  let column = fn(j: Int) { Vec3.new(axes[0][j], axes[1][j], axes[2][j]) }
+  let order = [0, 1, 2].iter().map(fn(i: Int) { (HBAR2_PER_MASS / e.values[i], i) }).collect().sort_by_key(fn(p: (F64, Int)) { p.0 })
+  let q = shift.scale(1.0 / math.tau())
+  Ok(Mass {
+    energy: base + v[0] + 0.5 * g.dot(shift),
+    point: middle.add(Vec3.new(cell.a.dot(q), cell.b.dot(q), cell.c.dot(q))),
+    inverse: h.scale(1.0 / HBAR2_PER_MASS),
+    principal: (order[0].0, order[1].0, order[2].0),
+    axes: (column(order[0].1), column(order[1].1), column(order[2].1)),
+    residual: residual,
+  })
+}
+
+fn solve(rows: Array[Array[F64]], y: Array[F64]) -> Result[Array[F64], String] {
+  la.least_squares(la.from_rows(rows)?, y).map_err(fn(e: String) { "the wave vectors do not determine a mass tensor: " + e })
+}

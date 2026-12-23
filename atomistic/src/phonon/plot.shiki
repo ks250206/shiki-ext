@@ -11,8 +11,9 @@ fn letter(x: F64, y: F64, size: F64, anchor: String, name: String, color: String
   let at = fn(u: F64, v: F64) { j.coord(left + u * size, y - v * size) }
   "<path d='M" + [at(0.08, 0.0), at(0.08, 0.716), at(0.53, 0.716), at(0.53, 0.63), at(0.175, 0.63), at(0.175, 0.0)].join("L") + "Z' fill='" + j.xml_escape(color) + "'/>"
 }
-// Two names at the end of one route and the start of the next.
-fn point_name(x: F64, y: F64, size: F64, name: String, color: String) -> String {
+/// The name of a wave vector below an axis. Two names joined by a bar are the
+/// end of one route and the start of the next.
+pub fn point_name(x: F64, y: F64, size: F64, name: String, color: String) -> String {
   let parts = name.split("|")
   if parts.len() != 2 {
     return letter(x, y, size, "middle", name, color)

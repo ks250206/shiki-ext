@@ -40,7 +40,7 @@ impl Output {
 }
 
 // Fixed columns of Fortran may leave no space before a minus sign.
-fn columns(text: String) -> Array[String] {
+pub fn columns(text: String) -> Array[String] {
   let mut out: Array[String] = []
   for word in text.split_whitespace() {
     if !word.substring(1, word.len()).unwrap_or("").contains("-") {
@@ -64,7 +64,7 @@ fn columns(text: String) -> Array[String] {
   out
 }
 
-fn numbers(text: String, count: Int) -> Result[Array[F64], String] {
+pub fn numbers(text: String, count: Int) -> Result[Array[F64], String] {
   let words = columns(text)
   if words.len() < count {
     return Err("expected " + count.to_string() + " numbers in: " + text.trim())
@@ -83,7 +83,7 @@ fn vector(text: String) -> Result[Vec3, String] {
   let v = numbers(text, 3)?
   Ok(Vec3.new(v[0], v[1], v[2]))
 }
-fn after(line: String, mark: String) -> String {
+pub fn after(line: String, mark: String) -> String {
   match line.find(mark) {
     Some(i) => line.substring(i + mark.len(), line.len()).unwrap_or(""),
     None => "",
@@ -308,12 +308,15 @@ pub enum KPoints {
   Gamma,
   // Divisions, and whether to shift the mesh by half a division.
   Mesh(((Int, Int, Int), (Bool, Bool, Bool))),
+  // Points in units of the reciprocal vectors, with equal weights, for
+  // example from `electronic.path` or `electronic.around`.
+  List(Array[Vec3]),
 }
 
 /// Settings for `pw.x`. There are no defaults for physical choices: cutoffs
 /// in Ry, k points and pseudopotentials need a convergence test.
 pub struct Input {
-  // scf, relax, vc-relax, md or vc-md.
+  // scf, nscf, bands, relax, vc-relax, md or vc-md.
   pub calculation: String,
   pub species: Array[Species],
   // Species label of each atom, or empty to use the element symbols.
@@ -350,7 +353,8 @@ fn coordinates(p: Vec3) -> String { p.to_array().iter().map(fn(x: F64) { x.to_st
 /// stress are requested unless `extra` says otherwise. A left-handed cell is
 /// written with all three vectors reversed, which is the same crystal.
 pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
-  if !["scf", "relax", "vc-relax", "md", "vc-md"].contains(o.calculation) {
+  let fixed = ["scf", "nscf", "bands"].contains(o.calculation)
+  if !fixed && !["relax", "vc-relax", "md", "vc-md"].contains(o.calculation) {
     return Err("unsupported calculation " + o.calculation)
   }
   let box = s.cell.ok_or("pw.x needs a cell")?
@@ -397,7 +401,7 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
       if let Some(m) = used[k].0.magnetization { entries = entries.push(("SYSTEM", "starting_magnetization(" + (k + 1).to_string() + ")", Number(m))) }
     }
   }
-  let moves = o.calculation != "scf"
+  let moves = !fixed
   let strains = o.calculation.starts_with("vc-")
   let lists = ["CONTROL", "SYSTEM", "ELECTRONS"].concat(if moves { ["IONS"] } else { [] }).concat(if strains { ["CELL"] } else { [] })
   for (list, name, value) in o.extra {
@@ -409,8 +413,11 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
     }
     entries = entries.push((list, name.to_lower(), value))
   }
-  for name in ["tprnfor", "tstress"] {
-    if !entries.iter().any(fn(e: (String, String, Value)) { e.1 == name }) { entries = entries.push(("CONTROL", name, Flag(true))) }
+  // Calculations at a fixed potential have no forces, and print many bands
+  // only when asked to.
+  let more = if fixed && o.calculation != "scf" { [("verbosity", Text("high"))] } else { [("tprnfor", Flag(true)), ("tstress", Flag(true))] }
+  for (name, value) in more {
+    if !entries.iter().any(fn(e: (String, String, Value)) { e.1 == name }) { entries = entries.push(("CONTROL", name, value)) }
   }
   let mut out: Array[String] = []
   for list in lists {
@@ -434,6 +441,14 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
       let half = fn(on: Bool) { if on { "1" } else { "0" } }
       out = out.push("K_POINTS automatic")
       out = out.push([a.to_string(), b.to_string(), c.to_string(), half(x), half(y), half(z)].join(" "))
+    },
+    List(points) => {
+      if points.is_empty() || points.iter().any(fn(k: Vec3) { !k.norm().is_finite() }) {
+        return Err("expected finite k points")
+      }
+      out = out.push("K_POINTS crystal").push(points.len().to_string())
+      // The reversed vectors have reversed reciprocal ones.
+      for k in points { out = out.push(coordinates(k.scale(hand)) + " 1") }
     },
   }
   Ok(out.join("\n") + "\n")
