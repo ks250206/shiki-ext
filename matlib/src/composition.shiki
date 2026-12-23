@@ -3,7 +3,6 @@ import std.math
 pub import elements.{ElementProperty, lookup_element_property, lookup_element_property_by_z, shannon_ionic_radius}
 import elements
 import std.constants
-import science
 
 pub struct Component {
   pub element: String,
@@ -49,11 +48,11 @@ pub fn composition(parts: Array[Component]) -> Result[Composition, String] {
     amounts = amounts.push(part.amount)
     masses = masses.push(part.amount * mass)
   }
-  let n = science.compensated_sum(amounts)?
-  let total = science.compensated_sum(masses)?
+  let n = math.compensated_sum(amounts)?
+  let total = math.compensated_sum(masses)?
   let x = amounts.iter().map(fn(v: F64) { v / n }).collect()
   let w = masses.iter().map(fn(v: F64) { v / total }).collect()
-  let entropy = -constants.R().value() * science.compensated_sum(x.iter().map(fn(v: F64) { v * v.ln() }).collect())?
+  let entropy = -constants.R().value() * math.compensated_sum(x.iter().map(fn(v: F64) { v * v.ln() }).collect())?
   Ok(Composition { amounts: amounts, count: n, elements: names, atomic_fractions: x, mass_fractions: w, molar_mass_g_mol: total, mixing_entropy_j_mol_k: entropy })
 }
 
@@ -459,9 +458,9 @@ pub fn balance_precursors(target: Composition, precursors: Array[PrecursorSpec],
   let solution = optimize.simplex_eq(cost, [], [], matrix, rhs)?
   let mut residual = 0.0
   for i in 0..<rhs.len() {
-    residual = residual.hypot(science.dot(matrix[i], solution.x)? - rhs[i])
+    residual = residual.hypot(math.compensated_dot(matrix[i], solution.x)? - rhs[i])
   }
-  if residual > 1.0e-6 * (1.0 + science.dot(rhs, rhs)?.sqrt()) {
+  if residual > 1.0e-6 * (1.0 + math.compensated_dot(rhs, rhs)?.sqrt()) {
     return Err("unbalanced composition")
   }
   let n = mass_g / target.molar_mass_g_mol
@@ -510,7 +509,7 @@ pub fn magpie_features(c: Composition) -> Result[MagpieFeatures, String] {
       for _ in 0..<6 { values = values.push(None) }
       continue
     }
-    let mean = science.dot(column, w)?
+    let mean = math.compensated_dot(column, w)?
     let mut dev = 0.0
     let mut variance = 0.0
     let mut min = column[0]
@@ -526,7 +525,7 @@ pub fn magpie_features(c: Composition) -> Result[MagpieFeatures, String] {
   }
   let w2 = w.iter().map(fn(x: F64) { x * x }).collect()
   names = names.push("num_elements").push("stoich_l2_norm").push("stoich_l3_norm")
-  values = values.push(Some(w.len().to_f64())).push(Some(science.dot(w, w)?.sqrt())).push(Some(science.dot(w, w2)?.pow(1.0 / 3.0)))
+  values = values.push(Some(w.len().to_f64())).push(Some(math.compensated_dot(w, w)?.sqrt())).push(Some(math.compensated_dot(w, w2)?.pow(1.0 / 3.0)))
   Ok(MagpieFeatures { names: names, values: values, missing_properties: missing })
 }
 

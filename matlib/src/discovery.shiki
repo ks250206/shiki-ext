@@ -1,6 +1,6 @@
-import science.stats as st
-import science.matrix as mat
-import science.bayes as bayes
+import std.learn
+import std.gp
+import std.optimize
 import std.stats
 import std.ml
 import std.math
@@ -9,13 +9,13 @@ import crystal
 import elements
 
 /// Stable input indices. Ties are retained.
-pub fn pareto(objectives: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String] { bayes.pareto_indices(objectives, maximize) }
+pub fn pareto(objectives: Array[Array[F64]], maximize: Array[Bool]) -> Result[Array[Int], String] { optimize.pareto_indices(objectives, maximize) }
 
-pub struct StandardScaler { model: st.Scaler, pub means: Array[F64], pub stds: Array[F64] }
+pub struct StandardScaler { model: ml.FeatureScaler, pub means: Array[F64], pub stds: Array[F64] }
 impl StandardScaler {
   pub fn fit(x: Array[Array[F64]]) -> Result[Self, String] {
-    let s = st.Scaler.fit(mat.from_rows(x)?, st.Scaling.Standard)?
-    Ok(StandardScaler { model: s, means: s.center, stds: s.scale })
+    let s = ml.fit_scaler(x, ml.Scaling.Standard)?
+    Ok(StandardScaler { model: s, means: s.centers(), stds: s.scales() })
   }
   pub fn transform_one(self: Self, x: Array[F64]) -> Result[Array[F64], String] { self.model.transform_row(x) }
   pub fn transform(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], String] {
@@ -26,12 +26,13 @@ impl StandardScaler {
 }
 pub struct PcaResult {
   pub scaler: StandardScaler, pub components: Array[Array[F64]], pub explained_variance: Array[F64],
-  pub explained_variance_ratio: Array[F64], pub transformed: Array[Array[F64]], model: st.PcaResult,
+  pub explained_variance_ratio: Array[F64], pub transformed: Array[Array[F64]], model: learn.Pca,
 }
 pub fn fit_pca(x: Array[Array[F64]], n_components: Int) -> Result[PcaResult, String] {
   let scaler = StandardScaler.fit(x)?
-  let p = st.pca(mat.from_rows(scaler.transform(x)?)?, n_components)?
-  Ok(PcaResult { scaler: scaler, components: p.components.to_rows(), explained_variance: p.explained_variance, explained_variance_ratio: p.explained_variance_ratio, transformed: p.transformed.to_rows(), model: p })
+  let rows = scaler.transform(x)?
+  let p = learn.pca(rows, n_components)?
+  Ok(PcaResult { scaler: scaler, components: p.components, explained_variance: p.explained_variance, explained_variance_ratio: p.explained_variance_ratio, transformed: p.transform_rows(rows)?, model: p })
 }
 impl PcaResult {
   pub fn project(self: Self, x: Array[Array[F64]]) -> Result[Array[Array[F64]], String] {
@@ -69,7 +70,7 @@ pub fn extract_pareto_front(values: Array[Array[F64]], labels: Array[String], ma
   if let Some(point) = reference {
     let mut rows: Array[Array[F64]] = []
     for row in front { rows = rows.push(orient(row, maximize)?) }
-    hv = Some(bayes.hypervolume_2d(rows, orient(point, maximize)?)?)
+    hv = Some(optimize.hypervolume_2d(rows, orient(point, maximize)?)?)
   }
   Ok(ParetoResult { front_indices: ids, front_labels: ids.iter().map(fn(i: Int) { labels[i] }).collect(), front_objectives: front, hypervolume: hv })
 }
@@ -93,10 +94,10 @@ fn predict(x: Array[Array[F64]], y: Array[F64], test: Array[Array[F64]], noise: 
   }
   let scaler = StandardScaler.fit(x)?
   let (center, scale, z) = target(y)?
-  let model = bayes.fit(scaler.transform(x)?, z, bayes.matern52(scaler.means.len().to_f64().sqrt(), 1.0)?, noise / (scale * scale))?
+  let model = gp.fit(scaler.transform(x)?, z, gp.matern52(scaler.means.len().to_f64().sqrt(), 1.0)?, noise / (scale * scale))?
   let mut out: Array[(F64, F64)] = []
   for row in test {
-    let (m, v) = bayes.predict(model, scaler.transform_one(row)?)?
+    let (m, v) = gp.predict(model, scaler.transform_one(row)?)?
     out = out.push((center + scale * m, scale * v.max(0.0).sqrt()))
   }
   Ok(out)
@@ -114,9 +115,9 @@ pub fn suggest_next_candidate(x: Array[Array[F64]], y: Array[F64], candidates: A
   for i in 0..<predictions.len() {
     let (m, s) = predictions[i]
     let score = match acquisition {
-      ExpectedImprovement(xi) => bayes.expected_improvement(sign * m, s * s, best, xi)?,
-      ProbabilityOfImprovement(xi) => bayes.probability_of_improvement(sign * m, s * s, best, xi)?,
-      UpperConfidenceBound(kappa) => bayes.upper_confidence_bound(sign * m, s * s, kappa)?,
+      ExpectedImprovement(xi) => gp.expected_improvement(sign * m, s * s, best, xi)?,
+      ProbabilityOfImprovement(xi) => gp.probability_of_improvement(sign * m, s * s, best, xi)?,
+      UpperConfidenceBound(kappa) => gp.upper_confidence_bound(sign * m, s * s, kappa)?,
     }
     rows = rows.push(SurrogatePrediction { label: labels[i], mean: m, std: s, acquisition_score: score })
     if score > rows[id].acquisition_score { id = i }
@@ -169,12 +170,14 @@ pub fn cross_validate_gp(x: Array[Array[F64]], y: Array[F64], folds: Int, noise:
   Ok(CvValidationResult { n_folds: folds, rmse: ml.rmse(y, estimates)?, mae: ml.mae(y, estimates)?, r_squared: ml.r2(y, estimates)?, y_true: y, y_pred: estimates, y_std: sigma })
 }
 pub struct SparseSurrogate {
-  pub scaler: StandardScaler, pub n_train: Int, pub n_inducing: Int, center: F64, scale: F64, model: bayes.SparseGaussianProcess,
+  pub scaler: StandardScaler, pub n_train: Int, pub n_inducing: Int, center: F64, scale: F64, model: gp.SparseGaussianProcess,
 }
 pub fn fit_sparse_gp_surrogate(x: Array[Array[F64]], y: Array[F64], m: Int, noise: F64, seed: Int) -> Result[SparseSurrogate, String] {
   let scaler = StandardScaler.fit(x)?
   let (center, scale, z) = target(y)?
-  let model = bayes.SparseGaussianProcess.fit_kmeans(scaler.transform(x)?, z, m, bayes.matern52(scaler.means.len().to_f64().sqrt(), 1.0)?, noise / (scale * scale), seed)?
+  let rows = scaler.transform(x)?
+  let inducing = learn.kmeans(rows, learn.KMeansOptions { k: m, seed: seed, max_iter: 100, tolerance: 1.0e-8, restarts: 4 })?.centroids
+  let model = gp.fit_sparse(rows, z, inducing, gp.matern52(scaler.means.len().to_f64().sqrt(), 1.0)?, noise / (scale * scale))?
   Ok(SparseSurrogate { scaler: scaler, n_train: x.len(), n_inducing: m, center: center, scale: scale, model: model })
 }
 impl SparseSurrogate {
@@ -275,7 +278,7 @@ fn simplex_points(d: Int, count: Int, seed: Int) -> Result[Array[Array[F64]], St
   }
   let bounds = (0..<d).map(fn(i: Int) { (0.0, 1.0) }).collect()
   let mut points: Array[Array[F64]] = []
-  for x in bayes.latin_hypercube(count, bounds, seed)? {
+  for x in gp.latin_hypercube(count, bounds, seed)? {
     let u = x.iter().map(fn(a: F64) { -a.max(1e-15).ln() }).collect()
     let total = stats.mean(u)? * d.to_f64()
     points = points.push(u.iter().map(fn(a: F64) { a / total }).collect())
@@ -346,7 +349,7 @@ pub fn optimize_composition_constrained(endmembers: Array[chem.Composition], obj
       let mut top = -1.0
       for j in 0..<pool.len() {
         let (m, s) = predictions[j]
-        let score = if violation > 0.0 { probability[j] } else { probability[j] * bayes.expected_improvement(sign * m, s * s, sign * y[best], 0.0)? }
+        let score = if violation > 0.0 { probability[j] } else { probability[j] * gp.expected_improvement(sign * m, s * s, sign * y[best], 0.0)? }
         if score > top { w = pool[j]
           top = score
         }

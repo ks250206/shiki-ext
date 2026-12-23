@@ -1,8 +1,7 @@
-import science.interpolate as spl
+import std.interp as spl
+import std.special
 import std.math
 import std.linalg as la
-import science.special
-import science.optimize
 import elements
 import std.numeric
 
@@ -546,22 +545,22 @@ pub fn fit_xanes_lcf(energy: Array[F64], mu: Array[F64], standards: Array[XanesS
   }
   }
   let n = if constrain_sum_one { m - 1 } else { m }
-  let mut params: Array[optimize.Parameter] = []
+  let mut params: Array[numeric.Parameter] = []
   for _ in 0..<n {
-    let p = if constrain_sum_one { optimize.Parameter.try_from(0.0, -20.0, 20.0)? } else { optimize.Parameter.try_from(1.0 / m.to_f64(), 0.0, 2.0)? }
+    let p = if constrain_sum_one { numeric.Parameter.try_from(0.0, -20.0, 20.0)? } else { numeric.Parameter.try_from(1.0 / m.to_f64(), 0.0, 2.0)? }
     params = params.push(p)
   }
-  if fit_energy_shift { params = params.push(optimize.Parameter.try_from(0.0, -5.0, 5.0)?) }
+  if fit_energy_shift { params = params.push(numeric.Parameter.try_from(0.0, -5.0, 5.0)?) }
   if x.len() <= params.len() || dot(y, y) <= 0.0 {
     return Err("insufficient XANES signal")
   }
   let mut v: Array[F64] = []
   let mut converged = true
   if !params.is_empty() {
-    let fit = optimize.levenberg_marquardt(fn(p: Array[F64]) {
+    let fit = numeric.levenberg_marquardt(fn(p: Array[F64]) {
       let z = combine(x, standards, fractions(p, m, constrain_sum_one), if fit_energy_shift { p[n] } else { 0.0 })
       Ok((0..<x.len()).map(fn(i: Int) { z[i] - y[i] }).collect())
-    }, params, 150, 10000)?
+    }, params, numeric.LmOptions { max_iterations: 150, max_evaluations: 10000, tolerance: 1.0e-10 })?
     v = fit.values
     converged = fit.converged
   }
@@ -602,7 +601,7 @@ fn refine(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], lo: F64, h
   }
   let vary = [flags.refine_coord_number, flags.refine_distance_r, flags.refine_sigma2, flags.refine_delta_e0, flags.refine_c3]
   let keys = ["N", "R", "sigma2", "delta_e0", "C3"]
-  let mut params: Array[optimize.Parameter] = []
+  let mut params: Array[numeric.Parameter] = []
   let mut names: Array[String] = []
   let mut indices: Array[Array[Int]] = []
   for i in 0..<initial.len() {
@@ -617,7 +616,7 @@ fn refine(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], lo: F64, h
       else {
         ids = ids.push(params.len())
         names = names.push(sh.label + "_" + i.to_string() + "_" + keys[j])
-        params = params.push(optimize.Parameter.try_from(values[j], lower[j], upper[j])?)
+        params = params.push(numeric.Parameter.try_from(values[j], lower[j], upper[j])?)
       }
     }
     indices = indices.push(ids)
@@ -649,7 +648,7 @@ fn refine(k: Array[F64], chi: Array[F64], initial: Array[ExafsShell], lo: F64, h
   let mut esd: Option[Array[F64]] = None
   let mut converged = true
   if !params.is_empty() {
-    let fit = optimize.levenberg_marquardt(residual, params, 150, 10000)?
+    let fit = numeric.levenberg_marquardt(residual, params, numeric.LmOptions { max_iterations: 150, max_evaluations: 10000, tolerance: 1.0e-10 })?
     values = fit.values
     let correction = ((target.len() - params.len()).to_f64() / dof).sqrt()
     esd = fit.standard_errors.map(fn(e: Array[F64]) { e.iter().map(fn(v: F64) { v * correction }).collect() })

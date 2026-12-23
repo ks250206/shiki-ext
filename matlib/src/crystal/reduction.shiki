@@ -1,5 +1,4 @@
-import science.matrix as mat
-import science.vector as vec
+import std.geometry as mat
 import spectroscopy as spec
 
 fn multiply(p: Array[Int], r: Array[Int]) -> Array[Int] {
@@ -132,13 +131,13 @@ pub fn find_lattice_point_group(lattice: spec.Lattice, tol: F64) -> Result[Array
   let a = reduced.a_vec()
   let b = reduced.b_vec()
   let c = reduced.c_vec()
-  let mut axes: Array[Array[(vec.Vec3, vec.Vec3)]] = []
+  let mut axes: Array[Array[(mat.Vec3, mat.Vec3)]] = []
   for length in [reduced.a, reduced.b, reduced.c] {
-    let mut matches: Array[(vec.Vec3, vec.Vec3)] = []
+    let mut matches: Array[(mat.Vec3, mat.Vec3)] = []
     for i in -1..=1 {
       for j in -1..=1 {
         for k in -1..=1 {
-          let v = vec.Vec3.new(i.to_f64(), j.to_f64(), k.to_f64())
+          let v = mat.Vec3.new(i.to_f64(), j.to_f64(), k.to_f64())
           let u = basis.mul_vec3(v)
           if (u.norm() - length).abs() <= tol { matches = matches.push((v, u)) }
         }

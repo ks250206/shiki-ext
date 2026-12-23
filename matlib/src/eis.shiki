@@ -1,8 +1,6 @@
 // Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
+import std.numeric
 import std.math
-import science.complex as cx
-import science.optimize
-import science.matrix
 import std.linalg
 
 pub struct Row { pub frequency_hz: F64, pub real_ohm: F64, pub imag_ohm: F64 }
@@ -261,10 +259,10 @@ fn response(p: Plan, hz: F64) -> Result[Response, String] {
       }
       let u = (0.5 * omega * tau).sqrt()
       let w = Complex(u, u)
-      let t = if u > 20.0 { cx.one() } else { cx.tanh(w) }
-      let f = if op == 7 { t } else { cx.inv(t) }
-      z = cx.scale(f / w, r)
-      let slope = cx.scale(cx.scale(cx.one() - f * f, r) - z, 0.5)
+      let t = if u > 20.0 { Complex.one() } else { w.tanh() }
+      let f = if op == 7 { t } else { t.inv() }
+      z = (f / w).scale(r)
+      let slope = ((Complex.one() - f * f).scale(r) - z).scale(0.5)
       dz = [z, slope]
       index += 2
     } else if op <= 4 {
@@ -638,7 +636,7 @@ fn relaxation(s: Spectrum, count: Int, lambda: F64, cap: Bool, ind: Bool) -> Res
     }
   }
   let solution = if drt {
-    optimize.nnls(matrix.from_rows(rows)?, rhs, [0])?.x
+    numeric.nnls(linalg.from_rows(rows)?, rhs, [0])?.x
   } else { linalg.least_squares(linalg.from_rows(rows)?, rhs)? }
   let calc = linalg.from_rows(rows)?.mul_vec(solution)?
   let mut real: Array[F64] = []

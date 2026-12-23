@@ -1,7 +1,7 @@
+import std.geometry as mat
 import crystal.reduction as reduction
 pub import crystal.reduction.{niggli_reduce, find_lattice_point_group}
 import crystal.tables as tables
-import science.matrix as mat
 import std.linalg as la
 import composition as chem
 pub import elements.{Element}
@@ -14,10 +14,9 @@ pub import elements.{Element}
 
 import std.math
 import std.constants
-import science
 import spectroscopy as spec
 
-pub import science.vector.{Vec3}
+pub import std.geometry.{Vec3}
 pub import spectroscopy.{Lattice, CrystalSystem}
 
 fn add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
@@ -1417,7 +1416,7 @@ pub fn density_g_cm3(s: Structure) -> Result[F64, String] {
     let mass = atom.species.element.atomic_weight
     masses = masses.push(mass * atom.occupancy)
   }
-  let density = science.compensated_sum(masses)? / (s.volume() * (constants.N_A().value() * 1.0e-24))
+  let density = math.compensated_sum(masses)? / (s.volume() * (constants.N_A().value() * 1.0e-24))
   if !(density.is_finite() && density > 0.0) {
     return Err("invalid crystal density")
   }

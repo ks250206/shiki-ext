@@ -1,5 +1,5 @@
+import std.geometry as v
 import crystal as c
-import science.vector as v
 
 @test fn ordered_cell_formats() -> Result[Unit, String] {
   let text = "rotated\n-64\n0 1 0\n-1 0 0\n0 0 1\nFe O\n1 1\nSelective dynamics\nCartesian\n0 0 0 F F F\n-0.25 0.5 0.75 T T T"

@@ -38,6 +38,7 @@ import xps
 }
 
 @test fn optics_stack() -> Result[Unit, String] {
+  assert (optics.ev_to_wavelength_nm(1.0)? - 1239.841984).abs() < 1.0e-6 && optics.ev_to_wavelength_nm(0.0).is_err()
   let bare = optics.simulate_tmm_single(500.0, 0.0, 1.0, [], 1.5, 0.0)?
   assert (bare.r_unpol - 0.04).abs() < 1.0e-12
   assert (bare.t_unpol - 0.96).abs() < 1.0e-12

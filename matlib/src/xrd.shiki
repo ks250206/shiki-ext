@@ -1,8 +1,8 @@
-import science
+import regression
+import std.csv
+import std.numeric
+import std.signal
 import std.xml
-import science.signal
-import science.io
-import science.optimize
 import crystal
 pub import crystal.{FormFactorCoeffs, lookup_form_factor, structure_factor, reflections, DiffractionOptions, PatternPeak}
 import std.math
@@ -57,7 +57,7 @@ pub fn scherrer_nm(p: Peak, r: Radiation) -> Result[F64, String] {
 pub struct WilliamsonHall {
   pub size_nm: F64,
   pub microstrain: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 
 /// Fit β cos θ against 4 sin θ. Return size in nm and signed strain.
@@ -69,7 +69,7 @@ pub fn williamson_hall(peaks: Array[Peak], r: Radiation) -> Result[WilliamsonHal
     xs = xs.push(x)
     ys = ys.push(y)
   }
-  let fit = science.line(xs, ys)?
+  let fit = regression.line(xs, ys)?
   Ok(WilliamsonHall { size_nm: size_nm(r, fit.intercept)?, microstrain: fit.slope, fit: fit })
 }
 
@@ -124,7 +124,7 @@ pub fn two_theta_grid(start: F64, stop: F64, step: F64) -> Result[Array[F64], St
 
 pub struct ObservedPattern { pub two_theta: Array[F64], pub intensity: Array[F64], pub sigma: Option[Array[F64]], pub radiation: Option[Source] }
 pub fn parse_xrd_xy(text: String) -> Result[ObservedPattern, String] {
-  let cols = io.parse_numeric_columns(text, 2)?
+  let cols = csv.parse_numeric_columns(text, 2)?
   if cols[0].len() < 2 {
     return Err("expected at least two samples")
   }
@@ -340,7 +340,7 @@ pub fn compute_rietveld_metrics(observed: Array[F64], predicted: Array[F64], wei
 pub struct RietveldResult {
   pub phases: Array[PhaseSpec], pub background: BackgroundParams, pub zero_shift: F64,
   pub two_theta: Array[F64], pub observed: Array[F64], pub calculated: Array[F64],
-  pub metrics: RietveldMetrics, pub fit: optimize.LeastSquaresResult,
+  pub metrics: RietveldMetrics, pub fit: numeric.LeastSquaresResult,
 }
 fn refined(phases: Array[PhaseSpec], values: Array[F64], terms: Int) -> (Array[PhaseSpec], BackgroundParams, F64) {
   let mut out = phases
@@ -356,13 +356,13 @@ fn refined(phases: Array[PhaseSpec], values: Array[F64], terms: Int) -> (Array[P
 /// coefficients and an optional common zero shift. Lattice parameters,
 /// atomic positions and peak profiles stay fixed. Weights are inverse variances.
 pub fn refine_multiphase_rietveld(phases: Array[PhaseSpec], x: Array[F64], observed: Array[F64], weights: Array[F64], bg: BackgroundParams, shift_bound: F64) -> Result[RietveldResult, String] {
-  let mut params: Array[optimize.Parameter] = []
-  for phase in phases { params = params.push(optimize.Parameter.try_from(phase.scale, 0.0, 1.0e15)?) }
-  for c in bg.coeffs { params = params.push(optimize.Parameter.try_from(c, -1.0e15, 1.0e15)?) }
+  let mut params: Array[numeric.Parameter] = []
+  for phase in phases { params = params.push(numeric.Parameter.try_from(phase.scale, 0.0, 1.0e15)?) }
+  for c in bg.coeffs { params = params.push(numeric.Parameter.try_from(c, -1.0e15, 1.0e15)?) }
   if !(shift_bound.is_finite() && shift_bound >= 0.0) {
     return Err("invalid shift bound")
   }
-  if shift_bound > 0.0 { params = params.push(optimize.Parameter.try_from(0.0, -shift_bound, shift_bound)?) }
+  if shift_bound > 0.0 { params = params.push(numeric.Parameter.try_from(0.0, -shift_bound, shift_bound)?) }
   if x.len() != observed.len() || x.len() != weights.len() || x.len() <= params.len() {
     return Err("insufficient data")
   }
@@ -375,7 +375,7 @@ pub fn refine_multiphase_rietveld(phases: Array[PhaseSpec], x: Array[F64], obser
     let (calc, _) = simulate_multiphase(model, x, baseline, zero)?
     Ok((0..<x.len()).map(fn(i: Int) { (observed[i] - calc[i]) * weights[i].sqrt() }).collect())
   }
-  let fit = optimize.levenberg_marquardt(residual, params, 100, 2000)?
+  let fit = numeric.levenberg_marquardt(residual, params, numeric.LmOptions { max_iterations: 100, max_evaluations: 2000, tolerance: 1.0e-10 })?
   let (model, baseline, zero) = refined(phases, fit.values, bg.coeffs.len())
   let (calc, _) = simulate_multiphase(model, x, baseline, zero)?
   let metrics = compute_rietveld_metrics(observed, calc, weights, params.len())?
@@ -388,7 +388,7 @@ pub fn refine_rietveld(phase: PhaseSpec, x: Array[F64], observed: Array[F64], we
 }
 
 fn normalize(values: Array[F64], total: F64) -> Result[Array[F64], String] {
-  let sum = science.compensated_sum(values)?
+  let sum = math.compensated_sum(values)?
   if sum <= 0.0 || !(total > 0.0 && total.is_finite()) {
     return Err("expected a positive total")
   }
@@ -776,7 +776,7 @@ pub fn estimate_background_snip(x: Array[F64], y: Array[F64], half_window: Int, 
   if x.len() != y.len() || (count_transform && y.iter().any(fn(v: F64) { v < 0.0 })) {
     return Err("invalid XRD counts")
   }
-  Ok(signal.snip_with(y, half_window, decreasing, count_transform)?.background)
+  Ok(signal.snip_with(y, half_window, signal.SnipOptions { decreasing: decreasing, lls: count_transform })?.background)
 }
 
 /// Characteristic radiation or a custom source in angstroms. The third
@@ -1199,9 +1199,9 @@ pub struct RefinedPhase {
 }
 pub struct StructureFit { pub phase: RefinedPhase, pub result: RietveldResult }
 
-struct Variation { kind: Refine, param: optimize.Parameter, direction: Array[F64] }
+struct Variation { kind: Refine, param: numeric.Parameter, direction: Array[F64] }
 fn shift_param(kind: Refine, bound: F64, direction: Array[F64]) -> Result[Variation, String] {
-  Ok(Variation { kind: kind, param: optimize.Parameter.try_from(0.0, -bound, bound)?, direction: direction })
+  Ok(Variation { kind: kind, param: numeric.Parameter.try_from(0.0, -bound, bound)?, direction: direction })
 }
 fn variables(p: RefinedPhase, flags: RefinementFlags) -> Result[Array[Variation], String] {
   let s = p.structure
@@ -1240,13 +1240,13 @@ fn variables(p: RefinedPhase, flags: RefinementFlags) -> Result[Array[Variation]
       _ => None,
     }
     if let Some(b) = bounds {
-      out = out.push(Variation { kind: item, param: optimize.Parameter.try_from(b.0, b.1, b.2)?, direction: [] })
+      out = out.push(Variation { kind: item, param: numeric.Parameter.try_from(b.0, b.1, b.2)?, direction: [] })
       continue
     }
     match item {
       Refine.Background => {
         for c in p.background.coeffs {
-          out = out.push(Variation { kind: item, param: optimize.Parameter.try_from(c, -1.0e15, 1.0e15)?, direction: [] })
+          out = out.push(Variation { kind: item, param: numeric.Parameter.try_from(c, -1.0e15, 1.0e15)?, direction: [] })
         }
       },
       Refine.Lattice => {
@@ -1358,7 +1358,7 @@ pub fn refine_structure(initial: RefinedPhase, cfg: DiffractionConfig, x: Array[
     Ok((0..<x.len()).map(fn(i: Int) { weights[i].sqrt() * (observed[i] - y[i]) }).collect())
   }
   let params = vars.iter().map(fn(v: Variation) { v.param }).collect()
-  let fit = optimize.levenberg_marquardt(residual, params, options.max_iterations, options.max_evaluations)?
+  let fit = numeric.levenberg_marquardt(residual, params, numeric.LmOptions { max_iterations: options.max_iterations, max_evaluations: options.max_evaluations, tolerance: 1.0e-10 })?
   let p = updated_phase(initial, vars, fit.values)?
   let phase = model(p)?
   let y = simulate_pattern(phase, x, p.background, p.zero_shift)?

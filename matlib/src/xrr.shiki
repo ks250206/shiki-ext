@@ -1,7 +1,5 @@
-import science.optimize
-import science
+import std.numeric
 import crystal
-import science.complex as cx
 import xrr.scattering
 pub import xrr.scattering.{lookup_neutron_scattering_length_fm}
 import std.math
@@ -85,13 +83,13 @@ pub fn xray_sld_from_structure(s: crystal.Structure, wavelength: F64) -> Result[
   if !wavelength.is_finite() || wavelength <= 0.0 {
     return Err("invalid wavelength")
   }
-  let mut sum = cx.zero()
+  let mut sum = Complex.zero()
   for atom in crystal.expand(s, crystal.expand_options())? {
     let el = crystal.Element.from_symbol(atom.element)?
     let (fp, fpp) = lookup_xray_anomalous(el.symbol, wavelength)
-    sum = sum + cx.scale(Complex(el.z.to_f64() + fp, fpp), atom.occupancy)
+    sum = sum + Complex(el.z.to_f64() + fp, fpp).scale(atom.occupancy)
   }
-  Ok(cx.scale(sum, 28.179403262 / s.volume()))
+  Ok(sum.scale(28.179403262 / s.volume()))
 }
 
 pub enum ReflectivityProbe { XRay(F64), Neutron }
@@ -120,7 +118,7 @@ impl Layer {
   pub fn from_structure(name: String, thickness: F64, s: crystal.Structure, probe: ReflectivityProbe, sigma: F64) -> Result[Self, String] {
     let rho = match probe {
       XRay(wavelength) => xray_sld_from_structure(s, wavelength)?,
-      Neutron => cx.from_real(neutron_sld_from_structure(s)?),
+      Neutron => Complex.from_real(neutron_sld_from_structure(s)?),
     }
     Layer.try_from(name, thickness, rho.real(), rho.imag(), sigma)
   }
@@ -142,29 +140,29 @@ fn media(stack: Stack) -> Array[Layer] {
 fn parratt(q: F64, layers: Array[Layer]) -> Result[F64, String] {
   let k0 = 0.5 * q
   let scale = 4.0e-6 * math.pi()
-  let mut wave = [cx.from_real(k0)]
+  let mut wave = [Complex.from_real(k0)]
   for i in 1..<layers.len() {
     let rho = layers[i].sld_real - layers[0].sld_real
-    wave = wave.push(cx.sqrt(Complex(k0 * k0 - scale * rho, scale * (layers[i].sld_imag - layers[0].sld_imag))))
+    wave = wave.push(Complex(k0 * k0 - scale * rho, scale * (layers[i].sld_imag - layers[0].sld_imag)).sqrt())
   }
-  let mut r = cx.zero()
+  let mut r = Complex.zero()
   for step in 1..<layers.len() {
     let i = layers.len() - 1 - step
     let a = wave[i]
     let b = wave[i + 1]
     let sigma = layers[i + 1].roughness_angstrom
-    let damping = cx.exp(cx.scale(a * b, -2.0 * sigma * sigma))
-    let reflection = if (a + b).abs() == 0.0 { cx.zero() } else { (a - b) / (a + b) * damping }
-    let den = cx.one() + reflection * r
+    let damping = (a * b).scale(-2.0 * sigma * sigma).exp()
+    let reflection = if (a + b).abs() == 0.0 { Complex.zero() } else { (a - b) / (a + b) * damping }
+    let den = Complex.one() + reflection * r
     if den.abs() == 0.0 {
       return Err("singular Parratt recursion")
     }
     r = (reflection + r) / den
     if i > 0 {
-      r = r * cx.exp(a * cx.from_imag(2.0 * layers[i].thickness_angstrom))
+      r = r * (a * Complex.from_imag(2.0 * layers[i].thickness_angstrom)).exp()
     }
   }
-  let intensity = cx.norm_sq(r)
+  let intensity = r.norm_sq()
   if !intensity.is_finite() {
     return Err("non-finite reflectivity")
   }
@@ -274,7 +272,7 @@ pub struct ReflectivityFitResult {
   pub residuals: Array[F64],
   pub rms_log_residual: F64,
   pub variables: Array[Variable],
-  pub fit: optimize.LeastSquaresResult,
+  pub fit: numeric.LeastSquaresResult,
 }
 fn film_index(v: Variable) -> Option[Int] {
   match v {
@@ -285,8 +283,8 @@ fn film_index(v: Variable) -> Option[Int] {
     _ => None,
   }
 }
-fn parameters(input: ReflectivityModel, vars: Array[Variable]) -> Result[Array[optimize.Parameter], String] {
-  let mut params: Array[optimize.Parameter] = []
+fn parameters(input: ReflectivityModel, vars: Array[Variable]) -> Result[Array[numeric.Parameter], String] {
+  let mut params: Array[numeric.Parameter] = []
   let mut seen: Array[Variable] = []
   for v in vars {
     if seen.contains(v) {
@@ -309,7 +307,7 @@ fn parameters(input: ReflectivityModel, vars: Array[Variable]) -> Result[Array[o
       Variable.Background => input.background,
     }
     let low = match v { Variable.RealSld(_) => -1.0e12, _ => 0.0 }
-    params = params.push(optimize.Parameter.try_from(x, low, 1.0e12)?)
+    params = params.push(numeric.Parameter.try_from(x, low, 1.0e12)?)
   }
   Ok(params)
 }
@@ -355,10 +353,10 @@ pub fn fit_reflectivity(grid: Array[F64], observed: Array[F64], initial: Reflect
     let r = simulate_reflectivity(grid, p.stack, p.scale, p.background, p.dq_over_q)?
     Ok((0..<grid.len()).map(fn(i: Int) { if log_fit { log_ratio(observed[i], r[i]) } else { observed[i] - r[i] } }).collect())
   }
-  let fit = optimize.levenberg_marquardt(residual, params, max_iter, max_eval)?
+  let fit = numeric.levenberg_marquardt(residual, params, numeric.LmOptions { max_iterations: max_iter, max_evaluations: max_eval, tolerance: 1.0e-10 })?
   let p = update(initial, vars, fit.values)?
   let r = simulate_reflectivity(grid, p.stack, p.scale, p.background, p.dq_over_q)?
   let diff = (0..<grid.len()).map(fn(i: Int) { observed[i] - r[i] }).collect()
   let log_diff = (0..<grid.len()).map(fn(i: Int) { log_ratio(observed[i], r[i]) }).collect()
-  Ok(ReflectivityFitResult { model: p, qz: grid, r_obs: observed, r_calc: r, residuals: diff, rms_log_residual: science.rms(log_diff)?, variables: vars, fit: fit })
+  Ok(ReflectivityFitResult { model: p, qz: grid, r_obs: observed, r_calc: r, residuals: diff, rms_log_residual: math.rms(log_diff)?, variables: vars, fit: fit })
 }

@@ -1,15 +1,15 @@
-import science.io
-import science.optimize
+import regression
+import std.csv
+import std.numeric
 import std.ml
 import std.math
-import science
 import std.constants
 
 pub struct Bet {
   pub monolayer_mmol_g: F64,
   pub c: F64,
   pub area_m2_g: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 
 /// Supply a single, preselected adsorption branch. No automatic range selection.
@@ -26,7 +26,7 @@ pub fn bet(relative_pressure: Array[F64], uptake_mmol_g: Array[F64], cross_secti
     }
     y = y.push(x[i] / (n * (1.0 - x[i])))
   }
-  let fit = science.line(x, y)?
+  let fit = regression.line(x, y)?
   if fit.intercept <= 0.0 || fit.slope + fit.intercept <= 0.0 {
     return Err("invalid BET fit")
   }
@@ -98,7 +98,7 @@ impl Isotherm {
   }
 }
 pub fn parse_isotherm_xy(text: String, gas: Adsorbate, stp: Bool, branch: IsothermBranch, tol: F64) -> Result[Isotherm, String] {
-  let (p, q) = io.parse_xy_columns(text, 0, 1)?
+  let (p, q) = csv.parse_xy_columns(text, 0, 1)?
   if stp { Isotherm.from_cm3_stp_g(p, q, gas, branch, tol) } else { Isotherm.new(p, q, gas, branch, tol) }
 }
 pub fn split_isotherm_branches(p: Array[F64], q: Array[F64], gas: Adsorbate, tol: F64) -> Result[(Isotherm, Isotherm), String] {
@@ -142,7 +142,7 @@ fn interpolate_at(x: Array[F64], y: Array[F64], target: F64) -> Option[F64] {
 
 pub struct BetResult {
   pub surface_area_m2_g: F64, pub monolayer_mmol_g: F64, pub c_constant: F64, pub p_min: F64, pub p_max: F64,
-  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: science.Line,
+  pub r_squared: F64, pub rouquerol_passed: Bool, pub p_nm: Option[F64], pub fit: regression.Line,
 }
 fn evaluate_bet(x: Array[F64], y: Array[F64], gas: Adsorbate) -> Result[BetResult, String] {
   let b = bet(x, y, gas.cross_section_nm2())?
@@ -181,7 +181,7 @@ pub struct LangmuirResult { pub surface_area_m2_g: F64, pub monolayer_mmol_g: F6
 pub fn fit_langmuir(iso: Isotherm, p_min: F64, p_max: F64) -> Result[LangmuirResult, String] {
   let (x, q) = select(iso, p_min, p_max)?
   let y = (0..<x.len()).map(fn(i: Int) { x[i] / q[i] }).collect()
-  let f = science.line(x, y)?
+  let f = regression.line(x, y)?
   if !(f.slope > 0.0 && f.intercept > 0.0) {
     return Err("nonphysical Langmuir coefficients")
   }
@@ -193,7 +193,7 @@ pub fn fit_freundlich(iso: Isotherm, p_min: F64, p_max: F64) -> Result[Freundlic
   let (p, q) = select(iso, p_min, p_max)?
   let x = p.iter().map(fn(v: F64) { v.ln() }).collect()
   let y = q.iter().map(fn(v: F64) { v.ln() }).collect()
-  let f = science.line(x, y)?
+  let f = regression.line(x, y)?
   Ok(FreundlichResult { k_f: f.intercept.exp(), n_inv: f.slope, r_squared: ml.r2(y, f.predicted)? })
 }
 pub struct DrResult { pub micropore_volume_cm3_g: F64, pub characteristic_energy_kj_mol: F64, pub r_squared: F64 }
@@ -202,7 +202,7 @@ pub fn fit_dubinin_radushkevich(iso: Isotherm, p_min: F64, p_max: F64, beta: F64
   let x = p.iter().map(fn(v: F64) { v.ln() * v.ln() }).collect()
   let factor = iso.adsorbate.liquid_molar_vol_cm3_mol() / 1000.0
   let y = q.iter().map(fn(v: F64) { (v * factor).ln() }).collect()
-  let f = science.line(x, y)?
+  let f = regression.line(x, y)?
   if !(beta > 0.0 && beta.is_finite() && f.slope < 0.0) {
     return Err("invalid adsorption energy")
   }
@@ -220,12 +220,12 @@ pub fn fit_sips(iso: Isotherm, p_min: F64, p_max: F64) -> Result[SipsResult, Str
   if let Ok(l) = fit_langmuir(iso, p_min, p_max) { guess = l.monolayer_mmol_g
     k = l.b_constant
   }
-  let params = [optimize.Parameter.try_from(guess.max(0.0).min(peak * 1e6), 0.0, peak * 1e6)?, optimize.Parameter.try_from(k.max(1e-12).min(1e15), 1e-12, 1e15)?, optimize.Parameter.try_from(1.0, 0.01, 100.0)?]
+  let params = [numeric.Parameter.try_from(guess.max(0.0).min(peak * 1e6), 0.0, peak * 1e6)?, numeric.Parameter.try_from(k.max(1e-12).min(1e15), 1e-12, 1e15)?, numeric.Parameter.try_from(1.0, 0.01, 100.0)?]
   let model = fn(a: Array[F64]) { p.iter().map(fn(v: F64) { a[0] * math.sigmoid(a[2] * (a[1].ln() + v.ln())) }).collect() }
-  let fit = optimize.levenberg_marquardt(fn(a: Array[F64]) {
+  let fit = numeric.levenberg_marquardt(fn(a: Array[F64]) {
     let y = model(a)
     Ok((0..<p.len()).map(fn(i: Int) { q[i] - y[i] }).collect())
-  }, params, 150, 1500)?
+  }, params, numeric.LmOptions { max_iterations: 150, max_evaluations: 1500, tolerance: 1.0e-10 })?
   let a = fit.values
   Ok(SipsResult { q_max_mmol_g: a[0], k_s: a[1], n_s: a[2], r_squared: ml.r2(q, model(a))?, converged: fit.converged })
 }
@@ -269,7 +269,7 @@ pub fn analyze_t_plot(iso: Isotherm, t_min_nm: F64, t_max_nm: F64, model: Thickn
       y = y.push(v[i])
     }
   }
-  let f = science.line(x, y)?
+  let f = regression.line(x, y)?
   Ok(TPlotResult { t_nm: t, liquid_vol_cm3_g: v, micropore_volume_cm3_g: f.intercept, external_surface_area_m2_g: 1000.0 * f.slope, r_squared: ml.r2(y, f.predicted)? })
 }
 

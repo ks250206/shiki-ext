@@ -1,0 +1,45 @@
+import std.math
+import std.stats
+
+/// Straight line with the fitted coordinates, predictions and residuals
+/// (observed minus predicted). `rms` is the unweighted RMS residual.
+pub struct Line {
+  pub slope: F64,
+  pub intercept: F64,
+  pub x: Array[F64],
+  pub y: Array[F64],
+  pub predicted: Array[F64],
+  pub residuals: Array[F64],
+  pub rms: F64,
+}
+
+fn report(x: Array[F64], y: Array[F64], slope: F64, mx: F64, my: F64) -> Result[Line, String] {
+  let intercept = my - slope * mx
+  if !slope.is_finite() || !intercept.is_finite() {
+    return Err("non-finite intercept")
+  }
+  let predicted = x.iter().map(fn(v: F64) { my + slope * (v - mx) }).collect()
+  if !predicted.iter().all(fn(v: F64) { v.is_finite() }) {
+    return Err("prediction overflow")
+  }
+  let errors = (0..<x.len()).map(fn(i: Int) { (y[i] - my) - slope * (x[i] - mx) }).collect()
+  Ok(Line { slope: slope, intercept: intercept, x: x, y: y, predicted: predicted, residuals: errors, rms: math.rms(errors)? })
+}
+
+/// Fit y = slope × x + intercept by ordinary least squares. Two distinct points suffice.
+pub fn line(x: Array[F64], y: Array[F64]) -> Result[Line, String] {
+  if x.len() >= 2 && x.len() == y.len() && y.iter().all(fn(v: F64) { v == y[0] }) {
+    if x.iter().all(fn(v: F64) { v == x[0] }) {
+      return Err("invalid coordinate range")
+    }
+    return report(x, y, 0.0, stats.mean(x)?, y[0])
+  }
+  if x.len() == 2 && y.len() == 2 {
+    if !(x[1] - x[0]).is_finite() || x[1] == x[0] {
+      return Err("invalid coordinate range")
+    }
+    return report(x, y, (y[1] - y[0]) / (x[1] - x[0]), x[0], y[0])
+  }
+  let regression = stats.linregress(x, y)?
+  report(x, y, regression.slope, stats.mean(x)?, stats.mean(y)?)
+}

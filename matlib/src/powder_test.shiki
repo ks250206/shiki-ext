@@ -1,6 +1,6 @@
+import std.geometry as vec
 import xrd
 import crystal as cell
-import science.vector as vec
 
 @test fn xrdml_scan() -> Result[Unit, String] {
   let doc = "<xrdMeasurements><usedWavelength intended='K-Alpha 1'><kAlpha1>1.5406</kAlpha1><kAlpha2>1.5444</kAlpha2></usedWavelength><dataPoints><positions axis='Omega'><startPosition>1</startPosition></positions><positions axis='2Theta'><startPosition>24</startPosition><endPosition>20</endPosition></positions><commonCountingTime>2.5</commonCountingTime><intensities unit='cps'>2 4 3</intensities><beamAttenuationFactors>2 2 4</beamAttenuationFactors></dataPoints></xrdMeasurements>"

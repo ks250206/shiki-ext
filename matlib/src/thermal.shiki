@@ -1,13 +1,13 @@
+import regression
+import std.csv
+import std.integrate
+import std.signal
 import std.ml
-import science.io
-import science.signal
-import science.integrate
-import science
 import std.constants
 
 pub struct Kissinger {
   pub activation_kj_mol: F64,
-  pub fit: science.Line,
+  pub fit: regression.Line,
 }
 
 /// Fit ln(β/T²) against 1/T from three or more runs. Rates in K/min, peaks in K.
@@ -26,7 +26,7 @@ pub fn kissinger(rate_k_min: Array[F64], peak_k: Array[Quantity[F64, Kelvin]]) -
     x = x.push(1.0 / t)
     y = y.push(rate.ln() - 2.0 * t.ln())
   }
-  let fit = science.line(x, y)?
+  let fit = regression.line(x, y)?
   let ea = -fit.slope * (constants.R().value() / 1000.0)
   if ea <= 0.0 {
     return Err("expected positive activation energy")
@@ -74,11 +74,11 @@ impl DscCurve {
   pub fn length(self: Self) -> Int { self.temp_c.len() }
 }
 pub fn parse_dsc_xy(text: String, rate: F64, endo_up: Bool) -> Result[DscCurve, String] {
-  let (x, y) = io.parse_xy_columns(text, 0, 1)?
+  let (x, y) = csv.parse_xy_columns(text, 0, 1)?
   DscCurve.new(x, y, rate, endo_up)
 }
 pub fn parse_tga_xy(text: String, rate: F64, is_mass_mg: Bool) -> Result[TgaCurve, String] {
-  let (x, y) = io.parse_xy_columns(text, 0, 1)?
+  let (x, y) = csv.parse_xy_columns(text, 0, 1)?
   if is_mass_mg { TgaCurve.from_mass_mg(x, y, rate, None) } else { TgaCurve.new(x, y, rate) }
 }
 pub fn crystallinity_percent(fusion: F64, reference: F64, cold_crystallization: F64) -> Result[F64, String] {
@@ -111,7 +111,7 @@ pub fn compute_specific_heat_cp(sample: Array[F64], blank: Array[F64], sapphire:
 /// Positive DTG denotes mass loss per degree Celsius.
 pub fn compute_dtg(c: TgaCurve, window: Int, degree: Int) -> Result[Array[F64], String] {
   validate(c.temp_c, c.mass_pct, c.heating_rate_k_min)?
-  let dydt = signal.savgol_filter_xy(c.temp_c, c.mass_pct, window, degree, 1)?
+  let dydt = signal.savgol_filter_xy(c.temp_c, c.mass_pct, signal.SavgolXyOptions { window: window, degree: degree, order: 1 })?
   Ok(dydt.iter().map(fn(v: F64) { -v }).collect())
 }
 
@@ -189,8 +189,8 @@ pub fn isoconversional_analysis(curves: Array[TgaCurve], alphas: Array[F64]) -> 
       y = y.push(log_rate)
       z = z.push(log_rate - 2.0 * kelvin.ln())
     }
-    let a = science.line(x, y)?
-    let b = science.line(x, z)?
+    let a = regression.line(x, y)?
+    let b = regression.line(x, z)?
     if a.slope >= 0.0 || b.slope >= 0.0 {
       return Err("nonpositive activation energy")
     }
@@ -229,20 +229,20 @@ fn region(c: DscCurve, lo: F64, hi: F64) -> Result[(Int, Array[F64], Array[F64])
   }
   Ok((start, x, y))
 }
-fn end_fit(x: Array[F64], y: Array[F64], right: Bool) -> Result[science.Line, String] {
+fn end_fit(x: Array[F64], y: Array[F64], right: Bool) -> Result[regression.Line, String] {
   let n = x.len()
   let k = (n / 6).max(2)
   let i = if right { n - k } else { 0 }
-  science.line(x.slice(i, i + k).unwrap_or([]), y.slice(i, i + k).unwrap_or([]))
+  regression.line(x.slice(i, i + k).unwrap_or([]), y.slice(i, i + k).unwrap_or([]))
 }
-fn eval_line(f: science.Line, x: F64) -> F64 { f.slope * x + f.intercept }
+fn eval_line(f: regression.Line, x: F64) -> F64 { f.slope * x + f.intercept }
 
 pub fn analyze_glass_transition(curve: DscCurve, lo: F64, hi: F64) -> Result[GlassTransitionResult, String] {
   let (_, x, q) = region(curve, lo, hi)?
   let a = end_fit(x, q, false)?
   let b = end_fit(x, q, true)?
   let n = x.len()
-  let derivative = signal.savgol_filter_xy(x, q, 5, 2, 1)?
+  let derivative = signal.savgol_filter_xy(x, q, signal.SavgolXyOptions { window: 5, degree: 2, order: 1 })?
   let mut peak = 1
   let mid = x[n / 2]
   let sign = if eval_line(b, mid) > eval_line(a, mid) { 1.0 } else { -1.0 }
@@ -316,7 +316,7 @@ pub fn analyze_dsc_peak(curve: DscCurve, lo: F64, hi: F64, sigmoidal: Bool) -> R
     y = y.push(q[i] - base[i])
     baseline[i + start] = if curve.endo_up { base[i] } else { -base[i] }
   }
-  let area = integrate.simpson(y, t)? * 60.0 / curve.heating_rate_k_min
+  let area = integrate.simpson_samples(t, y)? * 60.0 / curve.heating_rate_k_min
   if area == 0.0 || !area.is_finite() {
     return Err("invalid peak area")
   }
@@ -327,7 +327,7 @@ pub fn analyze_dsc_peak(curve: DscCurve, lo: F64, hi: F64, sigmoidal: Bool) -> R
   if peak == 0 || peak == last {
     return Err("peak outside the DSC region")
   }
-  let d = signal.savgol_filter_xy(t, y, 5, 2, 1)?
+  let d = signal.savgol_filter_xy(t, y, signal.SavgolXyOptions { window: 5, degree: 2, order: 1 })?
   let mut a = 0
   let mut b = last
   for i in 0..<peak { if sign * d[i] > sign * d[a] { a = i } }

@@ -1,8 +1,8 @@
+import std.csv
 import xps.profiles
 pub import xps.profiles.{Lineshape, PeakSpec, add_spin_orbit_doublet, eval_lineshape, gaussian, lorentzian, gl_profile, sgl_profile, asymmetric_gl_profile, faddeeva, erf, erfc, erfcx, doniach_sunjic_raw, doniach_sunjic_voigt, voigt_profile, voigt_fwhm}
 pub import xps.orbitals.{XpsSource, OrbitalRef, lookup_orbital, lookup_orbital_rsf, QuantificationInput, QuantificationResult, quantify_atomic_percent}
 import xps.orbitals
-import science.io
 import std.signal
 // Adapted from ks250206/shiki-lang 915f2b5, MIT (see LICENSE).
 // X-ray photoelectron spectra on a binding-energy axis (ADR 0070): reading
@@ -742,7 +742,7 @@ pub fn binding_energy_grid(low: F64, high: F64, step: F64) -> Result[Array[F64],
   Ok((0..=n).map(fn(i: Int) { low + i.to_f64() * step }).collect())
 }
 pub fn parse_xps_xy(text: String, label: String) -> Result[Spectrum, String] {
-  let (x, y) = io.parse_xy_columns(text, 0, 1)?
+  let (x, y) = csv.parse_xy_columns(text, 0, 1)?
   Spectrum.try_from(x, y, label)
 }
 impl Spectrum {

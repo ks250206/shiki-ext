@@ -1,12 +1,11 @@
+import std.geometry
 import std.bytes
 import plot.plate as plate
-import science.spatial
 import std.stats
 import std.math
 import plot as graph
 import plot.journal as j
 import crystal
-import science.vector as vec
 
 pub struct FractionalBounds {
   pub x_min: F64, pub x_max: F64, pub y_min: F64, pub y_max: F64, pub z_min: F64, pub z_max: F64,
@@ -29,7 +28,7 @@ impl PolyhedronSpec {
 }
 /// Orthographic projections of the three principal sections and the silhouette.
 /// The chi-square quantile is three-dimensional even for the projected outline.
-fn ellipsoid(axes: Array[(F64, vec.Vec3)], right: vec.Vec3, up: vec.Vec3, x: F64, y: F64, scale: F64, color: String, paint: String, occ: F64) -> String {
+fn ellipsoid(axes: Array[(F64, geometry.Vec3)], right: geometry.Vec3, up: geometry.Vec3, x: F64, y: F64, scale: F64, color: String, paint: String, occ: F64) -> String {
   let mut xx = 0.0
   let mut xy = 0.0
   let mut yy = 0.0
@@ -75,24 +74,24 @@ pub struct CrystalPlotConfig {
   pub show_ellipsoids: Bool, pub ellipsoid_probability: F64,
   pub colors: Array[(String, String)],
   pub polyhedra: Array[PolyhedronSpec],
-  pub preset: graph.JournalPreset, pub bounds: FractionalBounds, pub view_along: vec.Vec3, pub up_along: vec.Vec3,
+  pub preset: graph.JournalPreset, pub bounds: FractionalBounds, pub view_along: geometry.Vec3, pub up_along: geometry.Vec3,
   pub bond_cutoff: F64, pub hetero_bonds_only: Bool, pub atom_radius_scale: F64, pub show_unit_cell: Bool, pub show_legend: Bool,
 }
 impl CrystalPlotConfig {
   pub fn default() -> Self {
-    CrystalPlotConfig { title: "", unit_cell_box: SingleUnitCell, show_axes_triad: false, show_ellipsoids: false, ellipsoid_probability: 0.5, colors: [], polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: vec.Vec3.new(3.0, 2.0, 1.5), up_along: vec.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 0.36, show_unit_cell: true, show_legend: true }
+    CrystalPlotConfig { title: "", unit_cell_box: SingleUnitCell, show_axes_triad: false, show_ellipsoids: false, ellipsoid_probability: 0.5, colors: [], polyhedra: [], preset: graph.JournalPreset.NatureSingle, bounds: FractionalBounds.uniform(0.0, 1.0), view_along: geometry.Vec3.new(3.0, 2.0, 1.5), up_along: geometry.Vec3.unit_z(), bond_cutoff: 0.0, hetero_bonds_only: true, atom_radius_scale: 0.36, show_unit_cell: true, show_legend: true }
   }
 }
 /// Convert an azimuth/elevation in the laboratory frame to a lattice direction and up vector.
-pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(vec.Vec3, vec.Vec3), String] {
+pub fn camera(s: crystal.Structure, azimuth_deg: F64, elevation_deg: F64) -> Result[(geometry.Vec3, geometry.Vec3), String] {
   let a = math.deg_to_rad(azimuth_deg)
   let e = math.deg_to_rad(elevation_deg)
-  let v = vec.Vec3.new(e.cos() * a.cos(), e.cos() * a.sin(), e.sin())
-  let u = vec.Vec3.new(-e.sin() * a.cos(), -e.sin() * a.sin(), e.cos())
+  let v = geometry.Vec3.new(e.cos() * a.cos(), e.cos() * a.sin(), e.sin())
+  let u = geometry.Vec3.new(-e.sin() * a.cos(), -e.sin() * a.sin(), e.cos())
   Ok((s.lattice.cart_to_frac(v)?, s.lattice.cart_to_frac(u)?))
 }
-struct Face { shade: F64, points: Array[vec.Vec3], color: String, opacity: F64, z: F64 }
-fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], String] {
+struct Face { shade: F64, points: Array[geometry.Vec3], color: String, opacity: F64, z: F64 }
+fn faces(points: Array[geometry.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], String] {
   if points.len() < 3 {
     return Ok([])
   }
@@ -100,9 +99,9 @@ fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], S
     return Err("narrow the polyhedron cutoff")
   }
   let mut out: Array[Face] = []
-  match spatial.convex_hull_3d(points) {
+  match geometry.convex_hull_3d(points) {
     Ok(hull) => {
-      let light = vec.Vec3.new(-0.42, 0.52, 0.74).normalize()?
+      let light = geometry.Vec3.new(-0.42, 0.52, 0.74).normalize()?
       for f in hull.faces {
         let a = points[f.0]
         let b = points[f.1]
@@ -115,7 +114,7 @@ fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], S
     },
     Err(_) => {
       // Planar coordination, e.g. a square-planar metal complex.
-      let hull = spatial.convex_hull_2d(points.iter().map(fn(v: vec.Vec3) { vec.Vec2.new(v.x, v.y) }).collect())
+      let hull = geometry.convex_hull_2d(points.iter().map(fn(v: geometry.Vec3) { geometry.Vec2.new(v.x, v.y) }).collect())
       if hull.len() >= 3 {
         let poly = hull.iter().map(fn(i: Int) { points[i] }).collect()
         out = out.push(Face { shade: 1.0, points: poly, color: spec.color, opacity: spec.opacity, z: poly[0].z })
@@ -124,7 +123,7 @@ fn faces(points: Array[vec.Vec3], spec: PolyhedronSpec) -> Result[Array[Face], S
   }
   Ok(out)
 }
-struct Projected { index: Int, axes: Array[(F64, vec.Vec3)], position: vec.Vec3, element: String, occupancy: F64 }
+struct Projected { index: Int, axes: Array[(F64, geometry.Vec3)], position: geometry.Vec3, element: String, occupancy: F64 }
 fn valid(a: F64, b: F64) -> Bool { a >= -20.0 && b <= 20.0 && a < b && b - a <= 12.0 }
 fn radius(symbol: String) -> F64 {
   match symbol {
@@ -245,20 +244,20 @@ pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate
   let normal = s.lattice.frac_to_cart(cfg.view_along).normalize()?
   let right = s.lattice.frac_to_cart(cfg.up_along).cross(normal).normalize()?
   let up = normal.cross(right)
-  let project = fn(v: vec.Vec3) {
+  let project = fn(v: geometry.Vec3) {
     let p = s.lattice.frac_to_cart(v)
-    vec.Vec3.new(p.dot(right), p.dot(up), p.dot(normal))
+    geometry.Vec3.new(p.dot(right), p.dot(up), p.dot(normal))
   }
-  let mut vertices: Array[vec.Vec3] = []
+  let mut vertices: Array[geometry.Vec3] = []
   for x in [b.x_min, b.x_max] {
     for y in [b.y_min, b.y_max] {
-      for z in [b.z_min, b.z_max] { vertices = vertices.push(project(vec.Vec3.new(x, y, z))) }
+      for z in [b.z_min, b.z_max] { vertices = vertices.push(project(geometry.Vec3.new(x, y, z))) }
     }
   }
-  let mut unit: Array[vec.Vec3] = []
+  let mut unit: Array[geometry.Vec3] = []
   for x in [0.0, 1.0] {
     for y in [0.0, 1.0] {
-      for z in [0.0, 1.0] { unit = unit.push(project(vec.Vec3.new(x, y, z))) }
+      for z in [0.0, 1.0] { unit = unit.push(project(geometry.Vec3.new(x, y, z))) }
     }
   }
   let mut x0 = vertices[0].x
@@ -294,7 +293,7 @@ pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate
           if atoms.len() >= 4096 {
             return Err("crop structure to at most 4096 atoms")
           }
-          let v = project(vec.Vec3.new(x, y, z))
+          let v = project(geometry.Vec3.new(x, y, z))
           x0 = x0.min(v.x - pad)
           x1 = x1.max(v.x + pad)
           y0 = y0.min(v.y - pad)
@@ -314,11 +313,11 @@ pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate
   for spec in cfg.polyhedra {
     for center in atoms {
       if center.element != spec.center { continue }
-      let mut points: Array[vec.Vec3] = []
+      let mut points: Array[geometry.Vec3] = []
       for nb in crystal.neighbors_by_index(s, center.index, spec.cutoff)? {
         if nb.element != spec.ligand { continue }
         let v = nb.displacement_cart
-        let p = center.position.add(vec.Vec3.new(v.dot(right), v.dot(up), v.dot(normal)))
+        let p = center.position.add(geometry.Vec3.new(v.dot(right), v.dot(up), v.dot(normal)))
         points = points.push(p)
         x0 = x0.min(p.x - 0.25)
         x1 = x1.max(p.x + 0.25)
@@ -342,12 +341,12 @@ pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate
   if !(scale > 0.0 && scale.is_finite()) {
     return Err("invalid projection")
   }
-  let sx = fn(p: vec.Vec3) { 0.5 * slot.width + scale * (p.x - 0.5 * (x0 + x1)) }
-  let sy = fn(p: vec.Vec3) { 0.5 * (slot.height + top - bot) - scale * (p.y - 0.5 * (y0 + y1)) }
-  let line = fn(p: vec.Vec3, q: vec.Vec3) { "M" + j.coord(sx(p), sy(p)) + "L" + j.coord(sx(q), sy(q)) }
+  let sx = fn(p: geometry.Vec3) { 0.5 * slot.width + scale * (p.x - 0.5 * (x0 + x1)) }
+  let sy = fn(p: geometry.Vec3) { 0.5 * (slot.height + top - bot) - scale * (p.y - 0.5 * (y0 + y1)) }
+  let line = fn(p: geometry.Vec3, q: geometry.Vec3) { "M" + j.coord(sx(p), sy(p)) + "L" + j.coord(sx(q), sy(q)) }
   // A cell edge can have a higher mean depth than its far endpoint.
   // Trim it to the projected sphere instead of drawing through the atom.
-  let trim = fn(p: vec.Vec3, q: vec.Vec3) {
+  let trim = fn(p: geometry.Vec3, q: geometry.Vec3) {
     let d = q.sub(p)
     let length = d.x.hypot(d.y)
     let mut offset = 0.0
@@ -364,7 +363,7 @@ pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate
   if !cfg.title.is_empty() { svg = svg + plate.title(slot, cfg.title) }
   let mut layers: Array[(F64, String)] = []
   for facet in surfaces {
-    let coords = facet.points.iter().map(fn(p: vec.Vec3) { j.coord(sx(p), sy(p)) }).collect()
+    let coords = facet.points.iter().map(fn(p: geometry.Vec3) { j.coord(sx(p), sy(p)) }).collect()
     let ink = tint(facet.color, facet.shade)
     layers = layers.push((facet.z, "<path class='facet' data-color='" + j.xml_escape(facet.color) + "' d='M" + coords.join("L") + "Z' stroke='" + tint(facet.color, 0.48) + "' stroke-width='0.42' fill='" + ink + "' fill-opacity='" + plate.num(facet.opacity) + "'/>"))
   }
@@ -416,7 +415,7 @@ pub fn structure_panel(s: crystal.Structure, cfg: CrystalPlotConfig, slot: plate
       // A face terminates at the ligand. Its outline must not cut
       // through the interior of that ligand's probability surface.
       for face in surfaces {
-        if face.points.iter().any(fn(v: vec.Vec3) { p.distance(v) < 1e-6 }) { depth = depth.max(face.z + 1e-6) }
+        if face.points.iter().any(fn(v: geometry.Vec3) { p.distance(v) < 1e-6 }) { depth = depth.max(face.z + 1e-6) }
       }
     }
     layers = layers.push((depth, node))

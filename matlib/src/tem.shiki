@@ -1,5 +1,5 @@
+import std.geometry as vec
 import crystal
-import science.vector as vec
 import std.math
 import std.constants
 
