@@ -1,0 +1,507 @@
+import std.geometry.{Vec3, Mat3}
+import std.random
+import matlib.elements.{Element}
+import cell.{UnitCell}
+import neighbor.{NeighborList}
+import system.{AtomicSystem}
+
+// Atoms closer than this in Å to a translated copy, or to one plane, count as
+// equal.
+const NEAR: F64 = 0.01
+
+/// Atoms at one height above a lattice plane, in Å along the normal.
+pub struct Plane {
+  pub height: F64,
+  pub symbols: Array[String],
+}
+
+/// The atomic planes in one period of a crystal along a normal, from the
+/// lowest. `spacing` in Å is the length of the period.
+pub struct Planes {
+  pub spacing: F64,
+  pub planes: Array[Plane],
+}
+
+/// Two surface cells that nearly coincide. Each row gives an in-plane vector
+/// of the common cell in terms of the vectors a and b of a slab.
+pub struct Match {
+  pub lower: ((Int, Int), (Int, Int)),
+  pub upper: ((Int, Int), (Int, Int)),
+  // Largest change of length within the upper slab when it takes the common
+  // cell: 0.01 is 1 %.
+  pub strain: F64,
+  // Of the common cell in Å².
+  pub area: F64,
+}
+
+// Euclid's algorithm on whole rows until at most the row `from` has a nonzero
+// entry in this column, among the rows from there on. The rows span the same
+// lattice as before.
+fn eliminate(rows: Array[Array[Int]], from: Int, column: Int) -> Array[Array[Int]] {
+  let mut r = rows
+  while true {
+    let mut p = -1
+    for i in from..<r.len() { if r[i][column] != 0 && (p < 0 || r[i][column].abs() < r[p][column].abs()) { p = i } }
+    if p < 0 { break }
+    let pivot = r[p]
+    r[p] = r[from]
+    r[from] = pivot
+    let mut done = true
+    for i in (from + 1)..<r.len() {
+      let q = r[i][column] / pivot[column]
+      if q != 0 { r[i] = (0..<pivot.len()).map(fn(k: Int) { r[i][k] - q * pivot[k] }).collect() }
+      if r[i][column] != 0 { done = false }
+    }
+    if done { break }
+  }
+  r
+}
+
+fn combine(m: Array[Int], a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+  a.scale(m[0].to_f64()).add(b.scale(m[1].to_f64())).add(c.scale(m[2].to_f64()))
+}
+
+// The smallest cell of a crystal: its vectors as rows of integers over
+// `order` in units of the given ones, and one atom of each kind.
+struct Smallest {
+  order: Int,
+  rows: Array[Array[Int]],
+  box: UnitCell,
+  atoms: Array[Int],
+}
+
+fn smallest(s: AtomicSystem) -> Result[Smallest, String] {
+  let box = s.cell.ok_or("expected a crystal with a cell")?
+  if s.pbc != (true, true, true) || s.is_empty() {
+    return Err("expected atoms and three periodic axes")
+  }
+  let n = s.len()
+  let x = s.positions()
+  let same = fn(i: Int, j: Int) { s.numbers[i] == s.numbers[j] && s.masses[i] == s.masses[j] }
+  let meets = fn(i: Int, t: Vec3) { (0..<n).any(fn(j: Int) { same(i, j) && box.minimum_image(x[i].add(t).sub(x[j]), s.pbc).0.norm() < NEAR }) }
+  // The rarest kind has the fewest candidates.
+  let count = fn(i: Int) { (0..<n).filter(fn(j: Int) { same(i, j) }).count() }
+  let mut origin = 0
+  let mut fewest = count(0)
+  for i in 1..<n {
+    if !same(i, origin) {
+      let c = count(i)
+      if c < fewest {
+        fewest = c
+        origin = i
+      }
+    }
+  }
+  let mut shifts: Array[Vec3] = []
+  for j in 0..<n {
+    if same(origin, j) {
+      let t = x[j].sub(x[origin])
+      if (0..<n).all(fn(i: Int) { meets(i, t) }) { shifts = shifts.push(box.to_fractional(t)) }
+    }
+  }
+  // In a group of this order every translation is a multiple of 1/order.
+  let order = shifts.len()
+  let whole = fn(t: F64) { (t * order.to_f64()).round().to_int().unwrap_or(0) }
+  let mut rows = [[order, 0, 0], [0, order, 0], [0, 0, order]]
+  for f in shifts { rows = rows.push([whole(f.x), whole(f.y), whole(f.z)]) }
+  for k in 0..<3 { rows = eliminate(rows, k, k) }
+  let mut basis = [rows[0], rows[1], rows[2]]
+  if (basis[0][0] * basis[1][1] * basis[2][2]).abs() != order * order {
+    return Err("the translations of the crystal are not consistent")
+  }
+  // Shorten the vectors.
+  let cartesian = fn(m: Array[Int]) { combine(m, box.a, box.b, box.c).scale(1.0 / order.to_f64()) }
+  let mut moving = true
+  while moving {
+    moving = false
+    for i in 0..<3 {
+      let (u, v) = (basis[(i + 1) % 3], basis[(i + 2) % 3])
+      let mut best = basis[i]
+      for p in -1..=1 {
+        for q in -1..=1 {
+          let trial = (0..<3).map(fn(k: Int) { basis[i][k] + p * u[k] + q * v[k] }).collect()
+          if cartesian(trial).norm() < cartesian(best).norm() - 1.0e-9 { best = trial }
+        }
+      }
+      if best != basis[i] {
+        basis[i] = best
+        moving = true
+      }
+    }
+  }
+  let make = fn(b: Array[Array[Int]]) { UnitCell.new(cartesian(b[0]), cartesian(b[1]), cartesian(b[2])) }
+  if make(basis)?.is_left_handed() != box.is_left_handed() { basis = basis.iter().map(fn(r: Array[Int]) { r.iter().map(fn(v: Int) { -v }).collect() }).collect() }
+  let small = make(basis)?
+  let mut atoms: Array[Int] = []
+  for i in 0..<n {
+    if !atoms.iter().any(fn(j: Int) { same(i, j) && small.minimum_image(x[i].sub(x[j]), s.pbc).0.norm() < NEAR }) { atoms = atoms.push(i) }
+  }
+  if atoms.len() * order != n {
+    return Err("the translations of the crystal are not consistent")
+  }
+  Ok(Smallest { order: order, rows: basis, box: small, atoms: atoms })
+}
+
+/// The crystal in its smallest cell, in the same orientation and of the same
+/// handedness. Copies within 0.01 Å count as equal.
+pub fn primitive(s: AtomicSystem) -> Result[AtomicSystem, String] {
+  let p = smallest(s)?
+  s.select(p.atoms)?.with_cell(Some(p.box), s.pbc)?.wrapped()
+}
+
+// A crystal cut along a lattice plane: u and v span the plane, w leads to the
+// next period, and u × v points along the unit normal n.
+struct Cut {
+  u: Vec3,
+  v: Vec3,
+  w: Vec3,
+  n: Vec3,
+  spacing: F64,
+  // Atoms of one period by height, and the plane of each.
+  atoms: Array[(Int, Vec3)],
+  plane: Array[Int],
+  heights: Array[F64],
+}
+
+fn cut(s: AtomicSystem, miller: (Int, Int, Int)) -> Result[Cut, String] {
+  if miller == (0, 0, 0) || miller.0.abs().max(miller.1.abs()).max(miller.2.abs()) > 100 {
+    return Err("expected Miller indices from -100 to 100, not all zero")
+  }
+  let p = smallest(s)?
+  let box = s.cell.ok_or("expected a cell")?
+  let (g1, g2, g3) = box.reciprocal()
+  let n = combine([miller.0, miller.1, miller.2], g1, g2, g3)
+  let n = n.scale(1.0 / n.norm())
+  // The indices on the smallest cell, with the unit matrix beside them: the
+  // rows without an index left span the plane.
+  let rows = eliminate((0..<3).map(fn(i: Int) {
+    let r = p.rows[i]
+    [miller.0 * r[0] + miller.1 * r[1] + miller.2 * r[2], if i == 0 { 1 } else { 0 }, if i == 1 { 1 } else { 0 }, if i == 2 { 1 } else { 0 }]
+  }).collect(), 0, 0)
+  let vector = fn(r: Array[Int]) { combine([r[1], r[2], r[3]], p.box.a, p.box.b, p.box.c) }
+  let up = vector(rows[0])
+  let w = if up.dot(n) < 0.0 { up.scale(-1.0) } else { up }
+  // Gauss reduction to the shortest vectors.
+  let mut u = vector(rows[1])
+  let mut v = vector(rows[2])
+  while true {
+    if v.norm_sq() < u.norm_sq() {
+      let t = u
+      u = v
+      v = t
+    }
+    let k = (u.dot(v) / u.norm_sq()).round()
+    if k == 0.0 || v.sub(u.scale(k)).norm_sq() > v.norm_sq() * (1.0 - 1.0e-9) { break }
+    v = v.sub(u.scale(k))
+  }
+  if u.cross(v).dot(n) < 0.0 { v = v.scale(-1.0) }
+  let spacing = w.dot(n)
+  let mut atoms: Array[(Int, Vec3)] = []
+  for i in p.atoms {
+    let r = s.position(i)?
+    atoms = atoms.push((i, r.sub(w.scale(((r.dot(n) + NEAR) / spacing).floor()))))
+  }
+  atoms = atoms.sort_by(fn(a: (Int, Vec3), b: (Int, Vec3)) { if a.1.dot(n) < b.1.dot(n) { -1 } else if a.1.dot(n) > b.1.dot(n) { 1 } else { 0 } })
+  let mut heights: Array[F64] = []
+  let mut plane: Array[Int] = []
+  for a in atoms {
+    let z = a.1.dot(n)
+    if heights.is_empty() || z - heights[heights.len() - 1] > NEAR { heights = heights.push(z) }
+    plane = plane.push(heights.len() - 1)
+  }
+  Ok(Cut { u: u, v: v, w: w, n: n, spacing: spacing, atoms: atoms, plane: plane, heights: heights })
+}
+
+/// The atomic planes parallel to a lattice plane. Miller indices refer to the
+/// given cell, for example the cubic one, and the normal points to the side of
+/// positive indices. Atoms within 0.01 Å in height form one plane.
+pub fn planes(crystal: AtomicSystem, miller: (Int, Int, Int)) -> Result[Planes, String] {
+  let c = cut(crystal, miller)?
+  let mut out: Array[Plane] = []
+  for k in 0..<c.heights.len() {
+    let mut symbols: Array[String] = []
+    for i in 0..<c.atoms.len() { if c.plane[i] == k { symbols = symbols.push(Element.from_z(crystal.numbers[c.atoms[i].0])?.symbol) } }
+    out = out.push(Plane { height: c.heights[k], symbols: symbols })
+  }
+  Ok(Planes { spacing: c.spacing, planes: out })
+}
+
+/// A slab with the smallest surface cell. It is turned so that a lies along x
+/// and the normal of the Miller plane along z; it repeats along a and b only.
+/// `periods` counts repeats of `planes`, the plane number `bottom` of which
+/// comes first. `vacuum` in Å separates the top plane from the next slab when
+/// the cell repeats along c as well. Atoms are ordered from bottom to top and
+/// keep the bulk positions.
+pub fn slab(crystal: AtomicSystem, miller: (Int, Int, Int), periods: Int, bottom: Int, vacuum: F64) -> Result[AtomicSystem, String] {
+  let c = cut(crystal, miller)?
+  let count = c.heights.len()
+  if periods < 1 || bottom < 0 || bottom >= count || !(vacuum >= 0.0 && vacuum.is_finite()) {
+    return Err("expected a period, a plane of the crystal and a nonnegative vacuum")
+  }
+  let x = c.u.scale(1.0 / c.u.norm())
+  let turn = Mat3.from_rows(x, c.n.cross(x), c.n)
+  let mut indices: Array[Int] = []
+  let mut points: Array[Vec3] = []
+  for layer in 0..<periods {
+    for raised in 0..<2 {
+      for i in 0..<c.atoms.len() {
+        if (c.plane[i] < bottom) == (raised == 1) {
+          indices = indices.push(c.atoms[i].0)
+          points = points.push(turn.mul_vec3(c.atoms[i].1.add(c.w.scale((layer + raised).to_f64()))))
+        }
+      }
+    }
+  }
+  place(crystal, indices, points, turn.mul_vec3(c.u), turn.mul_vec3(c.v), vacuum)
+}
+
+// Atoms of `source` at new points in a cell with c along z, the vacuum split
+// between both sides.
+fn place(source: AtomicSystem, indices: Array[Int], points: Array[Vec3], a: Vec3, b: Vec3, vacuum: F64) -> Result[AtomicSystem, String] {
+  let (low, high) = extent(points)
+  if !(high - low + vacuum > NEAR) {
+    return Err("a single plane needs a vacuum")
+  }
+  let box = UnitCell.new(Vec3.new(a.x, a.y, 0.0), Vec3.new(b.x, b.y, 0.0), Vec3.new(0.0, 0.0, high - low + vacuum))?
+  let mut coords: Array[F64] = []
+  for r in points {
+    let f = box.to_fractional(r)
+    // Keep atoms on the edge of the cell at its near side.
+    let q = r.sub(box.to_cartesian(Vec3.new((f.x + 1.0e-9).floor(), (f.y + 1.0e-9).floor(), 0.0)))
+    coords = coords.push(q.x).push(q.y).push(q.z - low + 0.5 * vacuum)
+  }
+  AtomicSystem.from_arrays((0..<indices.len()).collect(), indices.iter().map(fn(i: Int) { source.numbers[i] }).collect(), indices.iter().map(fn(i: Int) { source.masses[i] }).collect(), coords, Some(box), (true, true, false))
+}
+fn extent(points: Array[Vec3]) -> (F64, F64) {
+  points.iter().map(fn(p: Vec3) { (p.z, p.z) }).fold((F64.INFINITY, F64.NEG_INFINITY), fn(a: (F64, F64), b: (F64, F64)) { (a.0.min(b.0), a.1.max(b.1)) })
+}
+
+// The in-plane vectors of a slab as built above.
+fn face(s: AtomicSystem) -> Result[(Vec3, Vec3), String] {
+  let box = s.cell.ok_or("expected a slab with a cell")?
+  if s.is_empty() || !s.pbc.0 || !s.pbc.1 || box.a.z != 0.0 || box.b.z != 0.0 || box.c.x != 0.0 || box.c.y != 0.0 || !(box.a.cross(box.b).z > 0.0 && box.c.z > 0.0) {
+    return Err("expected a slab with a and b in the xy plane, c along z and a right-handed cell")
+  }
+  Ok((box.a, box.b))
+}
+
+type Pair = (Int, Int)
+fn along(m: Pair, a: Vec3, b: Vec3) -> Vec3 { a.scale(m.0.to_f64()).add(b.scale(m.1.to_f64())) }
+
+// Every surface cell of n unit cells once, with the shortest vectors.
+fn faces(a: Vec3, b: Vec3, n: Int) -> Array[(Pair, Pair)] {
+  let mut out: Array[(Pair, Pair)] = []
+  for i in 1..=n {
+    if n % i != 0 { continue }
+    for k in 0..<(n / i) {
+      let mut p = (i, k)
+      let mut q = (0, n / i)
+      while true {
+        let (u, v) = (along(p, a, b), along(q, a, b))
+        let t = (u.dot(v) / u.norm_sq()).round().to_int().unwrap_or(0)
+        let r = (q.0 - t * p.0, q.1 - t * p.1)
+        // Turning by (p, q) -> (q, -p) keeps the orientation.
+        if along(r, a, b).norm_sq() < u.norm_sq() * (1.0 - 1.0e-9) {
+          q = (-p.0, -p.1)
+          p = r
+        } else {
+          q = r
+          break
+        }
+      }
+      out = out.push((p, q))
+    }
+  }
+  out
+}
+
+// The 2x2 matrix that takes the vectors p and q to a and b, by rows.
+fn mapping(p: Vec3, q: Vec3, a: Vec3, b: Vec3) -> (F64, F64, F64, F64) {
+  let k = 1.0 / (p.x * q.y - p.y * q.x)
+  (k * (a.x * q.y - b.x * p.y), k * (b.x * p.x - a.x * q.x), k * (a.y * q.y - b.y * p.y), k * (b.y * p.x - a.y * q.x))
+}
+// Largest deviation of its two stretches from 1.
+fn stretch(m: (F64, F64, F64, F64)) -> F64 {
+  let s = (m.0 + m.3).hypot(m.2 - m.1)
+  let d = (m.0 - m.3).hypot(m.1 + m.2)
+  (0.5 * (s + d) - 1.0).abs().max((0.5 * (s - d) - 1.0).abs())
+}
+
+/// Common surface cells of two slabs up to `max_area` Å² in which the upper
+/// slab is strained by at most `max_strain`, up to 0.2. From the smallest
+/// area on, a larger cell is listed only if its strain is smaller (compare
+/// Zur and McGill, J. Appl. Phys. 55, 378, 1984). The upper slab may be
+/// rotated about z.
+pub fn matches(lower: AtomicSystem, upper: AtomicSystem, max_area: F64, max_strain: F64) -> Result[Array[Match], String] {
+  let (a, b) = face(lower)?
+  let (c, d) = face(upper)?
+  let (one, other) = (a.cross(b).z, c.cross(d).z)
+  if !(max_strain > 0.0 && max_strain <= 0.2) || !(max_area > 0.0 && max_area <= 400.0 * one.min(other)) {
+    return Err("expected a strain up to 0.2 and an area up to 400 surface cells")
+  }
+  // The shorter vector of a reduced cell is at most this long. Vectors of the
+  // upper slab in the half plane are enough, since -u, -v give the same cell.
+  let reach = (max_area * 2.0 / 3.0.sqrt()).sqrt() / (1.0 - max_strain) * (1.0 + 1.0e-9)
+  let (wide, deep) = ((reach * d.norm() / other).floor().to_int().unwrap_or(0), (reach * c.norm() / other).floor().to_int().unwrap_or(0))
+  let mut short: Array[(Pair, F64)] = []
+  for i in 0..=wide {
+    for j in (-deep)..=deep {
+      let r = along((i, j), c, d).norm()
+      if (i > 0 || j > 0) && r <= reach { short = short.push(((i, j), r)) }
+    }
+  }
+  short = short.sort_by(fn(x: (Pair, F64), y: (Pair, F64)) { if x.1 < y.1 { -1 } else if x.1 > y.1 { 1 } else { 0 } })
+  let mut out: Array[Match] = []
+  let mut best = max_strain + 2.0e-9
+  let mut n = 1
+  while n.to_f64() * one <= max_area * (1.0 + 1.0e-9) && best > 1.0e-9 {
+    let mut found: Option[Match] = None
+    for ours in faces(a, b, n) {
+      let (p, q) = (along(ours.0, a, b), along(ours.1, a, b))
+      let (lp, lq) = (p.norm(), q.norm())
+      for t in short {
+        if t.1 * (1.0 + best) < lp { continue }
+        if t.1 * (1.0 - best) > lp { break }
+        // Turned so that p falls on u, q lies near its counterpart: within
+        // best / (1 - best) of its length by the stretch and about as much by
+        // the turn.
+        let u = along(t.0, c, d)
+        let (co, si) = ((p.x * u.x + p.y * u.y) / (lp * t.1), (p.x * u.y - p.y * u.x) / (lp * t.1))
+        let aim = Vec3.new(co * q.x - si * q.y, si * q.x + co * q.y, 0.0)
+        let r = 2.1 * best / (1.0 - best) * lq
+        let (x, y) = ((aim.x * d.y - aim.y * d.x) / other, (aim.y * c.x - aim.x * c.y) / other)
+        let (rx, ry) = (r * d.norm() / other, r * c.norm() / other)
+        for i in ((x - rx).ceil().to_int().unwrap_or(0))..=((x + rx).floor().to_int().unwrap_or(-1)) {
+          for j in ((y - ry).ceil().to_int().unwrap_or(0))..=((y + ry).floor().to_int().unwrap_or(-1)) {
+            if t.0.0 * j - t.0.1 * i < 1 { continue }
+            let e = stretch(mapping(u, along((i, j), c, d), p, q))
+            if e < best - 1.0e-9 {
+              best = e
+              found = Some(Match { lower: ours, upper: (t.0, (i, j)), strain: e, area: n.to_f64() * one })
+            }
+          }
+        }
+      }
+    }
+    if let Some(m) = found { out = out.push(m) }
+    n += 1
+  }
+  Ok(out)
+}
+
+/// Put the upper slab on the lower one in their common cell. The upper slab
+/// is rotated and strained in the plane; the lower one keeps its positions.
+/// `gap` in Å separates their facing planes, and `shift` moves the upper slab
+/// by fractions of the common vectors. With a vacuum equal to the gap and
+/// periodicity along c the slabs alternate. Atoms of the lower slab come
+/// first.
+pub fn stack(lower: AtomicSystem, upper: AtomicSystem, common: Match, gap: F64, vacuum: F64, shift: (F64, F64)) -> Result[AtomicSystem, String] {
+  let (a, b) = face(lower)?
+  let (c, d) = face(upper)?
+  let turns = fn(m: (Pair, Pair)) { m.0.0 * m.1.1 - m.0.1 * m.1.0 }
+  if turns(common.lower) < 1 || turns(common.upper) < 1 || !(gap > 0.0 && gap.is_finite() && vacuum >= 0.0 && vacuum.is_finite()) || !(shift.0.is_finite() && shift.1.is_finite()) {
+    return Err("expected right-handed common cells, a positive gap and a nonnegative vacuum")
+  }
+  let (p, q) = (along(common.lower.0, a, b), along(common.lower.1, a, b))
+  let m = mapping(along(common.upper.0, c, d), along(common.upper.1, c, d), p, q)
+  let below = lower.positions()
+  let above = upper.positions()
+  let lift = extent(below).1 + gap - extent(above).0
+  let offset = p.scale(shift.0).add(q.scale(shift.1))
+  let mut indices: Array[Int] = []
+  let mut points: Array[Vec3] = []
+  for t in tiles(common.lower) {
+    let d = along(t, a, b)
+    for i in 0..<lower.len() {
+      indices = indices.push(i)
+      points = points.push(below[i].add(d))
+    }
+  }
+  for t in tiles(common.upper) {
+    let r = along(t, c, d)
+    for i in 0..<upper.len() {
+      let u = above[i].add(r)
+      indices = indices.push(lower.len() + i)
+      points = points.push(Vec3.new(m.0 * u.x + m.1 * u.y, m.2 * u.x + m.3 * u.y, u.z + lift).add(offset))
+    }
+  }
+  let n = lower.len() + upper.len()
+  let both = AtomicSystem.from_arrays((0..<n).collect(), lower.numbers.concat(upper.numbers), lower.masses.concat(upper.masses), lower.coords.concat(upper.coords), None, (false, false, false))?
+  place(both, indices, points, p, q, vacuum)
+}
+
+// The lattice points in one common cell.
+fn tiles(m: (Pair, Pair)) -> Array[Pair] {
+  let ((a, b), (c, d)) = m
+  let n = a * d - b * c
+  let mut out: Array[Pair] = []
+  for x in (0.min(a).min(c).min(a + c))..=(0.max(a).max(c).max(a + c)) {
+    for y in (0.min(b).min(d).min(b + d))..=(0.max(b).max(d).max(b + d)) {
+      let (s, t) = (x * d - y * c, y * a - x * b)
+      if s >= 0 && s < n && t >= 0 && t < n { out = out.push((x, y)) }
+    }
+  }
+  out
+}
+
+/// A random solid solution: exactly these numbers of atoms of `symbol`, drawn
+/// without replacement with this seed, become other elements.
+pub fn substitute_random(s: AtomicSystem, symbol: String, parts: Array[(String, Int)], seed: Int) -> Result[AtomicSystem, String] {
+  let sites = s.indices_of(symbol)?
+  let total = parts.iter().map(fn(p: (String, Int)) { p.1 }).fold(0, fn(a: Int, b: Int) { a + b })
+  if parts.iter().any(fn(p: (String, Int)) { p.1 < 0 }) || total > sites.len() {
+    return Err("expected nonnegative numbers, together at most " + sites.len().to_string())
+  }
+  let chosen = random.sample_indices(seed, sites.len(), total)?
+  let mut out = s
+  let mut at = 0
+  for part in parts {
+    for _ in 0..<part.1 {
+      out = out.substitute(sites[chosen[at]], part.0)?
+      at += 1
+    }
+  }
+  Ok(out)
+}
+
+/// Warren-Cowley parameter 1 - P(b | a) / c_b for neighbors between `inner`
+/// and `outer` Å: 0 in a random solution, positive if a and b avoid each other
+/// and negative if they attract. Only atoms of the elements `mixed` count as
+/// neighbors and in the concentration c_b.
+pub fn short_range_order(s: AtomicSystem, mixed: Array[String], a: String, b: String, inner: F64, outer: F64) -> Result[F64, String] {
+  if !(inner >= 0.0 && outer > inner && outer.is_finite()) || !mixed.contains(a) || !mixed.contains(b) {
+    return Err("expected a shell and two of the mixed elements")
+  }
+  let symbols = s.symbols()?
+  let counts = fn(i: Int) { mixed.contains(symbols[i]) }
+  let list = NeighborList.build(s, outer, 0.0)?
+  let mut all = 0
+  let mut hits = 0
+  for i in 0..<s.len() {
+    if !counts(i) { continue }
+    for p in list.first[i]..<list.first[i + 1] {
+      let j = list.partner[p]
+      if !counts(j) { continue }
+      let r = list.separation(s, i, p)?.norm()
+      if r < inner || r > outer { continue }
+      // Each pair is listed once and seen from both ends.
+      if symbols[i] == a {
+        all += 1
+        if symbols[j] == b { hits += 1 }
+      }
+      if symbols[j] == a {
+        all += 1
+        if symbols[i] == b { hits += 1 }
+      }
+    }
+  }
+  if all == 0 {
+    return Err("no neighbors of " + a + " in this shell")
+  }
+  let sites = (0..<s.len()).filter(counts).count()
+  let share = symbols.iter().filter(fn(t: String) { t == b }).count().to_f64() / sites.to_f64()
+  if share == 0.0 {
+    return Err("no atoms of " + b)
+  }
+  Ok(1.0 - hits.to_f64() / all.to_f64() / share)
+}

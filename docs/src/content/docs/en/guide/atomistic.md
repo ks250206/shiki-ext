@@ -1,6 +1,6 @@
 ---
 title: Relax and move explicit atoms
-description: Build atomic systems, compute energies and forces, relax structures and cells, compute equations of state, elastic constants and phonons, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
+description: Build atomic systems, surfaces and interfaces, compute energies and forces, relax structures and cells, compute equations of state, elastic constants, phonons and barriers, run molecular dynamics, analyze trajectories, and exchange extended XYZ and Quantum ESPRESSO files.
 ---
 
 `atomistic` works with explicit atoms. Read crystal structures with symmetry and occupancies through `matlib.crystal`, then expand them with `AtomicSystem.from_structure`.
@@ -197,6 +197,106 @@ X: 1.317 1.317 1.892 THz
 
 With `pw.x`, compute the structures of `phonon.displaced`, six for each atom, and pass the results in the same order to `phonon.fit`. For Si (PBE, 16 Ry, a 2×2×2 supercell, a displacement of 0.02 Å) the frequencies at Γ, X and L, which fit the supercell, agree with the linear response of `ph.x` within 0.005 THz: the optical modes at Γ are 15.373 and 15.375 THz. Halfway from Γ to X, where they are interpolated, they are off by up to 1 THz, so that point needs a larger supercell.
 
+## Barriers
+
+`neb` finds the minimum energy path between two stable structures with the nudged elastic band method. This example computes the barrier for a neighbor to jump into a vacancy of an fcc crystal.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.neb
+import atomistic.relax
+
+fn relaxed(model: LennardJones, s: AtomicSystem) -> Result[(AtomicSystem, F64), String] {
+  let options = relax.Options { method: relax.Lbfgs(10), fmax: 0.0001, ..relax.options() }
+  let r = relax.minimize(model, relax.start(s), options, 300).map_err(fn(stopped: relax.Interrupted) { stopped.error.message() })?
+  if !r.converged {
+    return Err("not relaxed")
+  }
+  Ok((r.system, r.evaluation.energy))
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?.repeat(2, 2, 2)?
+  let model = LennardJones.new(5.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+
+  // Atom 1 moves to the vacancy left by atom 0.
+  let (before, start) = relaxed(model, fcc.remove([0])?)?
+  let (after, end) = relaxed(model, fcc.set_position(1, Vec3.zero())?.remove([0])?)?
+  let band = neb.start(neb.interpolate(before, after, 3)?, start, end)?
+  let options = neb.Options { relax: relax.Options { fmax: 0.001, ..relax.options() }, spring: 0.1, climb_below: 0.01 }
+  match neb.minimize(model, band, options, 300) {
+    Ok(path) => {
+      println(path.converged)
+      println(path.energies.iter().map(fn(e: F64) { ((e - start) * 1000.0).to_fixed(1).unwrap_or("?") }).collect().join(" ") + " meV")
+      println("barrier " + (path.barrier() * 1000.0).to_fixed(1).unwrap_or("?") + " meV")
+    },
+    Err(stopped) => println(stopped.error.message()),
+  }
+  Ok(())
+}
+```
+
+```text title="Output"
+true
+0.0 32.6 66.2 32.6 0.0 meV
+barrier 66.2 meV
+```
+
+- Relax both ends first and pass their energies. They need the same order of atoms and the same cell.
+- `interpolate` moves every atom on a straight line, the shortest way over periodic images. If atoms come too close on the way, build the images yourself and pass them with both ends to `neb.start`.
+- Once the forces fall below `climb_below` in eV/Å, the highest image leaves its springs and climbs to the saddle point. With 0 it does not, and the barrier comes out too low.
+- With a climbing image `fmax` sets the error of the barrier. Check that a smaller value does not change it. The path between the images is approximate, so use more of them where it bends strongly.
+- `band.fix_atoms` keeps atoms in place. `path.band.to_json()` and `Band.from_json` save and resume.
+- For external programs `minimize_async` passes all inner images at once, so that they can run at the same time. To go step by step, evaluate `band.inner_images()` and call `neb.advance`.
+- The cell does not change. Zero-point motion and entropy are not included.
+
+## Stability of phases
+
+`phase.entry` makes a `PhaseEntry` of `matlib.thermo` from atoms and their total energy. The attraction between Ar and Kr in this example is made up so that compounds are stable.
+
+```shiki
+import std.geometry.{Vec3}
+import matlib.thermo
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.phase
+import atomistic.relax
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.7
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let model = LennardJones.new(8.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?.with_pair("Kr", "Kr", 0.0140, 3.65)?.with_pair("Ar", "Kr", 0.0130, 3.52)?
+  let options = relax.Options { method: relax.Lbfgs(10), fmax: 0.0001, smax: 1.0e-6, ..relax.options() }
+  let mut entries: Array[thermo.PhaseEntry] = []
+  for (name, symbols) in [("Ar", ["Ar", "Ar", "Ar", "Ar"]), ("Kr", ["Kr", "Kr", "Kr", "Kr"]), ("ArKr", ["Ar", "Kr", "Kr", "Ar"]), ("Ar3Kr", ["Kr", "Ar", "Ar", "Ar"])] {
+    let s = AtomicSystem.periodic(symbols, sites, UnitCell.cubic(2.0 * h)?)?
+    let start = relax.start(s).with_variable_cell(relax.Vectors((true, true, true)), 0.0)?
+    let r = relax.minimize(model, start, options, 300).map_err(fn(stopped: relax.Interrupted) { stopped.error.message() })?
+    if !r.converged {
+      return Err(name + " is not relaxed")
+    }
+    entries = entries.push(phase.entry(name, r.system, r.evaluation.energy)?)
+  }
+  for s in thermo.PhaseDiagram.build(entries)?.all_stabilities(1.0e-6)? {
+    println(s.entry_name + ": formation " + (1000.0 * s.formation_energy_ev_atom).to_fixed(2).unwrap_or("?") + ", above hull " + (1000.0 * s.e_above_hull_ev_atom).to_fixed(2).unwrap_or("?") + " meV/atom")
+  }
+  Ok(())
+}
+```
+
+```text title="Output"
+Ar: formation 0.00, above hull 0.00 meV/atom
+Kr: formation 0.00, above hull 0.00 meV/atom
+ArKr: formation -2.83, above hull 0.00 meV/atom
+Ar3Kr: formation -2.08, above hull 0.00 meV/atom
+```
+
+- Compute all phases and elements with the same method.
+- The hull in this example compares static energies at 0 GPa. It is not a phase diagram at a temperature or pressure. Under pressure pass the enthalpy, `r.state.enthalpy`, and at a temperature add the free energy of `phonon`.
+- The hull shows stability only among the phases you pass.
+
 ## Molecular dynamics
 
 `Nve` is velocity Verlet and `Langevin((temperature, friction))` is Langevin dynamics with the BAOAB splitting. Times are in fs, friction in 1/fs and temperatures in K. This example adds a frame to a trajectory every 50 steps.
@@ -369,6 +469,55 @@ K_POINTS automatic
 - The output rounds the first positions to about 10⁻⁷ and the cell vectors to about 10⁻⁶ of the lattice parameter. Use the structure that made the input where this matters.
 
 Running `pw.x`, and connecting it to the asynchronous relaxation and dynamics, are not included yet. Reading was checked with outputs of `pw.x` 6.7.
+
+## Build defects, surfaces and interfaces
+
+Make vacancies, substitutions and interstitials with `remove`, `substitute` and `insert` of `AtomicSystem`. `build` makes slabs, interfaces and solid solutions.
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, UnitCell}
+import atomistic.build
+
+fn fcc(symbol: String, a: F64) -> Result[AtomicSystem, String] {
+  let h = 0.5 * a
+  AtomicSystem.periodic([symbol, symbol, symbol, symbol], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(a)?)
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
+  let p = build.planes(fcc("Cu", 3.61)?, (1, 1, 1))?
+  println("Cu(111): " + p.planes.len().to_string() + " plane every " + show(p.spacing) + " Å")
+
+  let copper = build.slab(fcc("Cu", 3.61)?, (1, 1, 1), 4, 0, 10.0)?
+  let silver = build.slab(fcc("Ag", 4.09)?, (1, 1, 1), 3, 0, 10.0)?
+  let common = build.matches(copper, silver, 400.0, 0.05)?
+  for m in common { println("strain " + show(100.0 * m.strain) + " % in " + show(m.area) + " Å²") }
+
+  let joined = build.stack(copper, silver, common[0], 2.2, 15.0, (0.0, 0.0))?
+  println(joined.indices_of("Cu")?.len().to_string() + " Cu, " + joined.indices_of("Ag")?.len().to_string() + " Ag")
+
+  let alloy = build.substitute_random(fcc("Cu", 3.7)?.repeat(4, 4, 4)?, "Cu", [("Ag", 64)], 1)?
+  println("short-range order " + show(build.short_range_order(alloy, ["Cu", "Ag"], "Ag", "Cu", 0.0, 3.0)?))
+  Ok(())
+}
+```
+
+```text title="Output"
+Cu(111): 1 plane every 2.084 Å
+strain 1.919 % in 22.572 Å²
+strain 0.082 % in 50.788 Å²
+16 Cu, 9 Ag
+short-range order -0.028
+```
+
+- Miller indices refer to the cell you pass, here the cubic one. `slab` picks the smallest surface cell and turns a along x and the normal along z. Use `repeat(2, 2, 1)` for a wider face.
+- `planes` lists the height and the elements of the atomic planes in one period. `bottom` of `slab` chooses the plane to start from, the termination. Heights within 0.01 Å count as one plane.
+- The results of `slab` and `stack` do not repeat along c. Programs such as QE need three periodic axes: `s.with_cell(s.cell, (true, true, true))`. `vacuum` is the distance between the atomic planes of adjacent slabs.
+- `matches` goes from small to large areas and lists a cell only if its strain is smaller. `stack` rotates the upper slab in the plane and strains it onto the lower one. Find `gap` and `shift` by relaxing or comparing structures.
+- `short_range_order` is the Warren–Cowley parameter: near 0 in a random solution, negative if different elements prefer to be neighbors. In small cells check the scatter between seeds.
+- `build.primitive` returns the smallest cell with the same orientation and handedness. Fewer atoms make phonons faster.
+- Surface reconstructions, charge compensation of polar faces and a search for special quasirandom structures are not included.
 
 ## Read and write files
 

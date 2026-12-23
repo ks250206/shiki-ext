@@ -144,6 +144,125 @@ linear in this range, since the error does not cover a wrong range.
 pub fn diffusion(self: Self, element: Option[String], from: F64, to: F64, blocks: Int) -> Result[Diffusion, String]
 ```
 
+## `atomistic.build`
+
+### `Plane`
+
+Atoms at one height above a lattice plane, in Å along the normal.
+
+```shiki
+pub struct Plane {
+  pub height: F64,
+  pub symbols: Array[String],
+}
+```
+
+### `Planes`
+
+The atomic planes in one period of a crystal along a normal, from the
+lowest. `spacing` in Å is the length of the period.
+
+```shiki
+pub struct Planes {
+  pub spacing: F64,
+  pub planes: Array[Plane],
+}
+```
+
+### `Match`
+
+Two surface cells that nearly coincide. Each row gives an in-plane vector
+of the common cell in terms of the vectors a and b of a slab.
+
+```shiki
+pub struct Match {
+  pub lower: ((Int, Int), (Int, Int)),
+  pub upper: ((Int, Int), (Int, Int)),
+  // Largest change of length within the upper slab when it takes the common
+  // cell: 0.01 is 1 %.
+  pub strain: F64,
+  // Of the common cell in Å².
+  pub area: F64,
+}
+```
+
+### `primitive`
+
+The crystal in its smallest cell, in the same orientation and of the same
+handedness. Copies within 0.01 Å count as equal.
+
+```shiki
+pub fn primitive(s: AtomicSystem) -> Result[AtomicSystem, String]
+```
+
+### `planes`
+
+The atomic planes parallel to a lattice plane. Miller indices refer to the
+given cell, for example the cubic one, and the normal points to the side of
+positive indices. Atoms within 0.01 Å in height form one plane.
+
+```shiki
+pub fn planes(crystal: AtomicSystem, miller: (Int, Int, Int)) -> Result[Planes, String]
+```
+
+### `slab`
+
+A slab with the smallest surface cell. It is turned so that a lies along x
+and the normal of the Miller plane along z; it repeats along a and b only.
+`periods` counts repeats of `planes`, the plane number `bottom` of which
+comes first. `vacuum` in Å separates the top plane from the next slab when
+the cell repeats along c as well. Atoms are ordered from bottom to top and
+keep the bulk positions.
+
+```shiki
+pub fn slab(crystal: AtomicSystem, miller: (Int, Int, Int), periods: Int, bottom: Int, vacuum: F64) -> Result[AtomicSystem, String]
+```
+
+### `matches`
+
+Common surface cells of two slabs up to `max_area` Å² in which the upper
+slab is strained by at most `max_strain`, up to 0.2. From the smallest
+area on, a larger cell is listed only if its strain is smaller (compare
+Zur and McGill, J. Appl. Phys. 55, 378, 1984). The upper slab may be
+rotated about z.
+
+```shiki
+pub fn matches(lower: AtomicSystem, upper: AtomicSystem, max_area: F64, max_strain: F64) -> Result[Array[Match], String]
+```
+
+### `stack`
+
+Put the upper slab on the lower one in their common cell. The upper slab
+is rotated and strained in the plane; the lower one keeps its positions.
+`gap` in Å separates their facing planes, and `shift` moves the upper slab
+by fractions of the common vectors. With a vacuum equal to the gap and
+periodicity along c the slabs alternate. Atoms of the lower slab come
+first.
+
+```shiki
+pub fn stack(lower: AtomicSystem, upper: AtomicSystem, common: Match, gap: F64, vacuum: F64, shift: (F64, F64)) -> Result[AtomicSystem, String]
+```
+
+### `substitute_random`
+
+A random solid solution: exactly these numbers of atoms of `symbol`, drawn
+without replacement with this seed, become other elements.
+
+```shiki
+pub fn substitute_random(s: AtomicSystem, symbol: String, parts: Array[(String, Int)], seed: Int) -> Result[AtomicSystem, String]
+```
+
+### `short_range_order`
+
+Warren-Cowley parameter 1 - P(b | a) / c_b for neighbors between `inner`
+and `outer` Å: 0 in a random solution, positive if a and b avoid each other
+and negative if they attract. Only atoms of the elements `mixed` count as
+neighbors and in the concentration c_b.
+
+```shiki
+pub fn short_range_order(s: AtomicSystem, mixed: Array[String], a: String, b: String, inner: F64, outer: F64) -> Result[F64, String]
+```
+
 ## `atomistic.calculator`
 
 ### `CalculationError`
@@ -984,6 +1103,204 @@ pub fn frame(self: Self) -> Frame
 pub fn to_json(self: Self) -> Result[String, String]
 ```
 
+## `atomistic.neb`
+
+### `Options`
+
+`relax.fmax` applies to the force on an atom of any image, across the path
+and along the springs. `spring` in eV/Å² spaces the images. Once that force
+falls below `climb_below` eV/Å, the highest image leaves its springs and
+climbs to the saddle point; 0 turns this off.
+
+```shiki
+pub struct Options {
+  pub relax: relax.Options,
+  pub spring: F64,
+  pub climb_below: F64,
+  invariant spring > 0.0 && spring.is_finite() && climb_below >= 0.0 && climb_below.is_finite()
+}
+```
+
+### `Band`
+
+Images between two fixed structures, and the optimizer memory. `to_json`
+and `from_json` save and restore it without rounding.
+
+```shiki
+pub struct Band {
+  pub first: AtomicSystem,
+  pub last: AtomicSystem,
+  pub first_energy: F64,
+  pub last_energy: F64,
+  pub climbing: Bool,
+  /* private fields */
+}
+```
+
+### `Progress`
+
+The outcome of one evaluation of the inner images.
+
+```shiki
+pub enum Progress {
+  // The evaluated images meet the force criterion.
+  Converged,
+  // Evaluate the inner images of this band next.
+  Continue(Band),
+}
+```
+
+### `Path`
+
+The last evaluated path, converged or not, with both ends. Pass `band` to
+`minimize` to continue.
+
+```shiki
+pub struct Path {
+  pub images: Array[AtomicSystem],
+  // In eV for each std.image.
+  pub energies: Array[F64],
+  // Distance in Å along the path in the space of all coordinates.
+  pub distances: Array[F64],
+  // Of the inner images.
+  pub evaluations: Array[Evaluation],
+  pub fmax: F64,
+  pub converged: Bool,
+  pub band: Band,
+}
+```
+
+### `Interrupted`
+
+A failed evaluation and the band it was meant for.
+
+```shiki
+pub struct Interrupted {
+  pub error: CalculationError,
+  pub band: Band,
+}
+```
+
+### `options`
+
+The default options of `relax`, 1 eV/Å² and climbing below 0.1 eV/Å.
+
+```shiki
+pub fn options() -> Options
+```
+
+### `interpolate`
+
+`count` images on straight lines between two structures, and both ends.
+Atoms take the shortest way over periodic images, so they must be in the
+same order. If atoms come too close on the way, build the images yourself.
+
+```shiki
+pub fn interpolate(first: AtomicSystem, last: AtomicSystem, count: Int) -> Result[Array[AtomicSystem], String]
+```
+
+### `start`
+
+Start from images that include both ends. The ends stay in place, so relax
+them first and give their energies in eV.
+
+```shiki
+pub fn start(images: Array[AtomicSystem], first_energy: F64, last_energy: F64) -> Result[Band, String]
+```
+
+### `advance`
+
+Take one step from the evaluations of `inner_images`, in the same order.
+This function runs no calculator, so energies and forces may come from any
+source.
+
+```shiki
+pub fn advance(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[Progress, CalculationError]
+```
+
+### `minimize`
+
+Find the path with a calculator in at most `max_steps` further steps.
+
+```shiki
+pub fn minimize(c: dyn Calculator, from: Band, o: Options, max_steps: Int) -> Result[Path, Interrupted]
+```
+
+### `minimize_async`
+
+Find the path with an asynchronous evaluation. It receives all inner
+images at once and may compute them at the same time.
+
+```shiki
+pub async fn minimize_async(evaluate: async fn(Array[AtomicSystem]) -> Result[Array[Evaluation], CalculationError] effects { Async | e }, from: Band, o: Options, max_steps: Int) -> Result[Path, Interrupted] effects { Async | e }
+```
+
+## `atomistic.neb.Band`
+
+### `from_json`
+
+```shiki
+pub fn from_json(text: String) -> Result[Self, String]
+```
+
+### `fix_atoms`
+
+Keep these atoms in place in every image. They must not move along the
+path.
+
+```shiki
+pub fn fix_atoms(self: Self, indices: Array[Int]) -> Result[Self, String]
+```
+
+### `inner_images`
+
+The structures to evaluate: every image except the ends.
+
+```shiki
+pub fn inner_images(self: Self) -> Result[Array[AtomicSystem], String]
+```
+
+### `steps`
+
+Steps taken so far.
+
+```shiki
+pub fn steps(self: Self) -> Int
+```
+
+### `to_json`
+
+```shiki
+pub fn to_json(self: Self) -> Result[String, String]
+```
+
+## `atomistic.neb.Path`
+
+### `highest`
+
+Index of the image with the highest energy, ends included.
+
+```shiki
+pub fn highest(self: Self) -> Int
+```
+
+### `barrier`
+
+Energy of the highest image above the first structure in eV. With the
+climbing image of a converged path it is the saddle point.
+
+```shiki
+pub fn barrier(self: Self) -> F64
+```
+
+### `reverse_barrier`
+
+The same from the last structure.
+
+```shiki
+pub fn reverse_barrier(self: Self) -> F64
+```
+
 ## `atomistic.neighbor`
 
 ### `NeighborList`
@@ -1064,6 +1381,28 @@ periodicity always needs a new list.
 
 ```shiki
 pub fn is_valid_for(self: Self, s: AtomicSystem) -> Bool
+```
+
+## `atomistic.phase`
+
+### `composition`
+
+Composition of all atoms, reduced to the smallest whole numbers.
+
+```shiki
+pub fn composition(s: AtomicSystem) -> Result[Composition, String]
+```
+
+### `entry`
+
+An entry for `matlib.thermo.PhaseDiagram` from the energy in eV of the
+whole system. The hull compares like with like: compute every phase and
+element with the same method. For a pressure pass the enthalpy, and for a
+temperature the free energy with the vibrations of `phonon`. Without them
+the hull holds for static atoms at zero pressure.
+
+```shiki
+pub fn entry(name: String, s: AtomicSystem, energy: F64) -> Result[thermo.PhaseEntry, String]
 ```
 
 ## `atomistic.phonon`

@@ -1,6 +1,6 @@
 ---
 title: 原子の並びを緩和し、動かす
-description: 原子系の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
+description: 原子系と表面・界面の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、移動の障壁、分子動力学と軌跡の解析、extxyz と Quantum ESPRESSO の入出力を行います。
 ---
 
 `atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
@@ -197,6 +197,106 @@ X: 1.317 1.317 1.892 THz
 
 `pw.x` で計算する場合は、`phonon.displaced` の構造（原子 1 つにつき 6 つ）を計算し、結果を同じ順序で `phonon.fit` に渡します。Si（PBE、16 Ry、2×2×2 の超格子、変位 0.02 Å）では、超格子に合う Γ、X、L の振動数が、線形応答で計算する `ph.x` の値と 0.005 THz 以内で一致しました（Γ の光学モードは 15.373 と 15.375 THz）。補間になる Γ と X の中点では、最大で 1 THz ずれます。この点の値には、より大きい超格子が必要です。
 
+## 移動の障壁
+
+`neb` は、2 つの安定な構造を結ぶ最小エネルギー経路を NEB 法で求めます。次の例は、fcc の空孔に隣の原子が移る障壁を計算します。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.neb
+import atomistic.relax
+
+fn relaxed(model: LennardJones, s: AtomicSystem) -> Result[(AtomicSystem, F64), String] {
+  let options = relax.Options { method: relax.Lbfgs(10), fmax: 0.0001, ..relax.options() }
+  let r = relax.minimize(model, relax.start(s), options, 300).map_err(fn(stopped: relax.Interrupted) { stopped.error.message() })?
+  if !r.converged {
+    return Err("not relaxed")
+  }
+  Ok((r.system, r.evaluation.energy))
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let fcc = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?.repeat(2, 2, 2)?
+  let model = LennardJones.new(5.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+
+  // Atom 1 moves to the vacancy left by atom 0.
+  let (before, start) = relaxed(model, fcc.remove([0])?)?
+  let (after, end) = relaxed(model, fcc.set_position(1, Vec3.zero())?.remove([0])?)?
+  let band = neb.start(neb.interpolate(before, after, 3)?, start, end)?
+  let options = neb.Options { relax: relax.Options { fmax: 0.001, ..relax.options() }, spring: 0.1, climb_below: 0.01 }
+  match neb.minimize(model, band, options, 300) {
+    Ok(path) => {
+      println(path.converged)
+      println(path.energies.iter().map(fn(e: F64) { ((e - start) * 1000.0).to_fixed(1).unwrap_or("?") }).collect().join(" ") + " meV")
+      println("barrier " + (path.barrier() * 1000.0).to_fixed(1).unwrap_or("?") + " meV")
+    },
+    Err(stopped) => println(stopped.error.message()),
+  }
+  Ok(())
+}
+```
+
+```text title="実行結果"
+true
+0.0 32.6 66.2 32.6 0.0 meV
+barrier 66.2 meV
+```
+
+- 両端の構造は、先に緩和してエネルギーとともに渡します。原子の順序とセルは両端で同じにします。
+- `interpolate` は、周期境界を考慮した最短の移動を直線で内挿します。途中で原子が近づきすぎる場合は、途中の構造を自分で作り、両端を含む配列を `neb.start` に渡します。
+- 力が `climb_below`（eV/Å）を下回ると、最もエネルギーの高い像がばねから離れて鞍点まで登ります。0 にすると登らず、障壁は低めに出ます。
+- 登る像があっても、障壁の誤差は `fmax` で決まります。`fmax` を小さくして変化を確かめます。像の間の経路は近似なので、曲がりが強いときは像を増やします。
+- `band.fix_atoms` は原子を固定します。`path.band.to_json()` と `Band.from_json` で保存と再開ができます。
+- 外部の計算では、`minimize_async` が途中の像をまとめて渡すので、同時に計算できます。1 段階ずつ進めるときは、`band.inner_images()` を計算して `neb.advance` に渡します。
+- セルは変わりません。零点振動とエントロピーは含みません。
+
+## 相の安定性
+
+`phase.entry` は、原子系と全エネルギーから `matlib.thermo` の `PhaseEntry` を作ります。次の例の Ar と Kr の間の引力は、化合物が安定になるように選んだ架空の値です。
+
+```shiki
+import std.geometry.{Vec3}
+import matlib.thermo
+import atomistic.{AtomicSystem, LennardJones, UnitCell}
+import atomistic.phase
+import atomistic.relax
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.7
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let model = LennardJones.new(8.0, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?.with_pair("Kr", "Kr", 0.0140, 3.65)?.with_pair("Ar", "Kr", 0.0130, 3.52)?
+  let options = relax.Options { method: relax.Lbfgs(10), fmax: 0.0001, smax: 1.0e-6, ..relax.options() }
+  let mut entries: Array[thermo.PhaseEntry] = []
+  for (name, symbols) in [("Ar", ["Ar", "Ar", "Ar", "Ar"]), ("Kr", ["Kr", "Kr", "Kr", "Kr"]), ("ArKr", ["Ar", "Kr", "Kr", "Ar"]), ("Ar3Kr", ["Kr", "Ar", "Ar", "Ar"])] {
+    let s = AtomicSystem.periodic(symbols, sites, UnitCell.cubic(2.0 * h)?)?
+    let start = relax.start(s).with_variable_cell(relax.Vectors((true, true, true)), 0.0)?
+    let r = relax.minimize(model, start, options, 300).map_err(fn(stopped: relax.Interrupted) { stopped.error.message() })?
+    if !r.converged {
+      return Err(name + " is not relaxed")
+    }
+    entries = entries.push(phase.entry(name, r.system, r.evaluation.energy)?)
+  }
+  for s in thermo.PhaseDiagram.build(entries)?.all_stabilities(1.0e-6)? {
+    println(s.entry_name + ": formation " + (1000.0 * s.formation_energy_ev_atom).to_fixed(2).unwrap_or("?") + ", above hull " + (1000.0 * s.e_above_hull_ev_atom).to_fixed(2).unwrap_or("?") + " meV/atom")
+  }
+  Ok(())
+}
+```
+
+```text title="実行結果"
+Ar: formation 0.00, above hull 0.00 meV/atom
+Kr: formation 0.00, above hull 0.00 meV/atom
+ArKr: formation -2.83, above hull 0.00 meV/atom
+Ar3Kr: formation -2.08, above hull 0.00 meV/atom
+```
+
+- すべての相と単体を、同じ計算方法で計算してください。
+- 例の凸包は、0 GPa の静的なエネルギーを比べたもので、有限温度・圧力の相図ではありません。圧力のもとではエンタルピー（`r.state.enthalpy`）、有限温度では `phonon` の自由エネルギーを加えた値を渡します。
+- 凸包は、渡した相の中での安定性だけを表します。
+
 ## 分子動力学
 
 `Nve` は速度 Verlet、`Langevin((温度, 摩擦))` は BAOAB 分割の Langevin 動力学です。時間は fs、摩擦は 1/fs、温度は K で指定します。次の例は 50 ステップごとに構造を軌跡に加えます。
@@ -369,6 +469,55 @@ K_POINTS automatic
 - 最初の構造の座標は、出力では格子定数の 10⁻⁷ 程度、格子ベクトルは 10⁻⁶ 程度に丸められています。精度が必要なら、入力に使った構造を使います。
 
 `pw.x` の実行と、非同期の緩和や動力学への直接の接続は、まだ含みません。読み取りは `pw.x` 6.7 の出力で確認しています。
+
+## 欠陥、表面、界面を作る
+
+空孔、置換、格子間原子は、`AtomicSystem` の `remove`、`substitute`、`insert` で作ります。`build` は、表面スラブ、界面、固溶体を作ります。
+
+```shiki
+import std.geometry.{Vec3}
+import atomistic.{AtomicSystem, UnitCell}
+import atomistic.build
+
+fn fcc(symbol: String, a: F64) -> Result[AtomicSystem, String] {
+  let h = 0.5 * a
+  AtomicSystem.periodic([symbol, symbol, symbol, symbol], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(a)?)
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
+  let p = build.planes(fcc("Cu", 3.61)?, (1, 1, 1))?
+  println("Cu(111): " + p.planes.len().to_string() + " plane every " + show(p.spacing) + " Å")
+
+  let copper = build.slab(fcc("Cu", 3.61)?, (1, 1, 1), 4, 0, 10.0)?
+  let silver = build.slab(fcc("Ag", 4.09)?, (1, 1, 1), 3, 0, 10.0)?
+  let common = build.matches(copper, silver, 400.0, 0.05)?
+  for m in common { println("strain " + show(100.0 * m.strain) + " % in " + show(m.area) + " Å²") }
+
+  let joined = build.stack(copper, silver, common[0], 2.2, 15.0, (0.0, 0.0))?
+  println(joined.indices_of("Cu")?.len().to_string() + " Cu, " + joined.indices_of("Ag")?.len().to_string() + " Ag")
+
+  let alloy = build.substitute_random(fcc("Cu", 3.7)?.repeat(4, 4, 4)?, "Cu", [("Ag", 64)], 1)?
+  println("short-range order " + show(build.short_range_order(alloy, ["Cu", "Ag"], "Ag", "Cu", 0.0, 3.0)?))
+  Ok(())
+}
+```
+
+```text title="実行結果"
+Cu(111): 1 plane every 2.084 Å
+strain 1.919 % in 22.572 Å²
+strain 0.082 % in 50.788 Å²
+16 Cu, 9 Ag
+short-range order -0.028
+```
+
+- ミラー指数は、渡したセル（例では立方晶のセル）に対する値です。`slab` は最小の面内セルを選び、a を x 軸、法線を z 軸に向けます。広い面は `repeat(2, 2, 1)` で作ります。
+- `planes` は、1 周期に含まれる原子面の高さと元素を返します。`slab` の `bottom` で、どの面から始めるか（終端）を選びます。0.01 Å 以内の高さの差は同じ面とみなします。
+- `slab` と `stack` の結果は、c 方向に周期性がありません。QE のように 3 軸の周期性が必要な計算では、`s.with_cell(s.cell, (true, true, true))` とします。`vacuum` は、隣のスラブとの原子面の間隔です。
+- `matches` は、面積の小さい順に、ひずみがより小さくなる組み合わせだけを返します。`stack` は上のスラブを面内で回転させ、ひずませて下に合わせます。間隔 `gap` とずれ `shift` は、緩和や比較で決めます。
+- `short_range_order` は Warren–Cowley のパラメータです。無秩序なら 0 に近く、異なる元素が隣り合いやすいと負になります。小さいセルでは、乱数の種によるばらつきを確かめます。
+- `build.primitive` は、向きと掌性を変えずに基本単位胞を返します。原子が減るので、フォノンの計算が速くなります。
+- 表面の再構成、極性面の電荷の補償、SQS の探索は含みません。
 
 ## ファイルを読み書きする
 
