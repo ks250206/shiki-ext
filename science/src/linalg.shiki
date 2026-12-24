@@ -1,2 +1,0 @@
-pub import std.linalg.{Matrix, LuFactor, QrFactor, Eigen, from_flat, from_rows, zeros, identity, diagonal, lu, lu_solve, solve, det, inv, cholesky, solve_lower, solve_upper, cholesky_solve, qr, least_squares, jacobi_eigen, ComplexEigen, eigvals, eig, SvdFactor, SvdTolerance, rcond, atol, svd, pinv, pinv_with, rank, rank_with, cond, cond_with}
-pub import std.linalg.{solve_matrix, expm, polar, solve_complex_matrix, solve_complex, inv_complex, pinv_complex, lstsq_complex, polar_complex, cholesky_complex, det_complex}

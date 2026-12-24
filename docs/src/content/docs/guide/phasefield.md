@@ -3,10 +3,10 @@ title: 組織の形成をシミュレーションする
 description: スピノーダル分解、粒成長、凝固のフェーズフィールド計算を 2 次元の周期的な格子で行います。
 ---
 
-`phasefield` は、2 次元の周期的な格子で組織の時間変化を計算します。長さ、時間、エネルギーの単位は、そろっていれば自由に選べます。
+`matlib.phasefield` は、2 次元の周期的な格子で組織の時間変化を計算します。長さ、時間、エネルギーの単位は、そろっていれば自由に選べます。
 
 ```sh
-shiki add phasefield --path ../shiki-ext/phasefield
+shiki add matlib --path ../shiki-ext/matlib
 ```
 
 ## 相分離
@@ -14,8 +14,8 @@ shiki add phasefield --path ../shiki-ext/phasefield
 `Separation` は保存される組成の場を扱います（Cahn–Hilliard 方程式）。
 
 ```shiki
-import phasefield.{Grid, Separation}
-import phasefield.separation
+import matlib.phasefield.{Grid, Separation}
+import matlib.phasefield.separation
 
 fn main() -> Result[Unit, String] effects { Console } {
   let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
@@ -46,7 +46,7 @@ t = 1000.000: mean 0.500, energy 104.293, wavelength 29.520
 ```
 
 - 平均の組成は変わらず、全エネルギーは減り続けます。`total` で確かめ、増えるようなら `Separation.new` の `stabilizer` を大きくするか、刻みを細かくします。
-- 自由エネルギーは `Separation.new` に関数で渡せます。[calphad](../calphad/) などから求めたモルあたりの値は、体積あたりに換算してから使います。
+- 自由エネルギーは `Separation.new` に関数で渡せます。[matlib.calphad](../calphad/) などから求めたモルあたりの値は、体積あたりに換算してから使います。
 - 界面の幅に格子点が 5 点以上入るように間隔を選びます。`interface` が、平らな界面のエネルギーと幅を返します。
 - 刻みを粗くすると、安定に進んでも変化が遅く見積もられます。`steps` を 2 倍にして、結果が変わらないことを確かめます。
 

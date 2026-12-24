@@ -79,12 +79,12 @@ Redirect `println(svg)` via `shiki run > figure.svg` to save a vector SVG ready 
 
 For general numerical work alone, import the Shiki standard library directly (`std.stats`, `std.numeric`, `std.linalg`). For domain analysis, simulation or plotting, install the package you need with `shiki add`:
 
-| Goal | Package | Guide | API reference |
+| Goal | Package / Module | Guide | API reference |
 | --- | --- | --- | --- |
-| XRD, XPS, EIS, Raman, optics, crystals, thermo, mechanics, microscopy | `matlib` | [Materials analysis](../materials/) | [matlib](../../reference/matlib/) |
-| Relaxation, MD, EOS, elasticity, phonons, NEB, alloy CE/MC | `atomistic` | [Atomistic simulation](../atomistic/) | [atomistic](../../reference/atomistic/) |
-| TDB equilibrium, binary/ternary phase diagrams, Scheil solidification | `calphad` | [Phase diagrams](../calphad/) | [calphad](../../reference/calphad/) |
-| 2D spinodal decomposition, grain growth, dendritic solidification | `phasefield` | [Phase-field](../phasefield/) | [phasefield](../../reference/phasefield/) |
+| XRD, XPS, EIS, Raman, optics, crystals, thermo, mechanics, microscopy, batteries | `matlib` | [Materials analysis](../materials/) · [Batteries](../battery/) | [matlib](../../reference/matlib/) |
+| Relaxation, MD, EOS, elasticity, phonons, NEB, alloy CE/MC | `matlib.atomistic` | [Atomistic simulation](../atomistic/) | [matlib.atomistic](../../reference/matlib/#matlibatomistic) |
+| TDB equilibrium, binary/ternary phase diagrams, Scheil solidification | `matlib.calphad` | [Phase diagrams](../calphad/) | [matlib.calphad](../../reference/matlib/#matlibcalphad) |
+| 2D spinodal decomposition, grain growth, dendritic solidification | `matlib.phasefield` | [Phase-field](../phasefield/) | [matlib.phasefield](../../reference/matlib/#matlibphasefield) |
 | Publication figures, general 1D/2D charts, PDF/EPS/PNG export | `plot` | [Plotting](../plot/) | [plot](../../reference/plot/) |
 
 Keep the sibling directories inside `shiki-ext` intact because `matlib` references `plot` via a relative path.

@@ -1,0 +1,80 @@
+import plot.plate as p
+import plot.plate.{Curve, Row}
+import plot.journal as j
+import atomistic.eos.{Equation, Fit}
+import atomistic.units
+
+fn spaced(from: F64, to: F64) -> Array[F64] { (0..=96).map(fn(i: Int) { from + (to - from) * i.to_f64() / 96.0 }).collect() }
+
+/// The fitted energies, given again by their volumes in the order of the fit,
+/// and the equation of state, relative to the energy at the minimum.
+pub fn energy_panel(slot: p.Slot, title: String, volumes: Array[F64], fit: Fit) -> Result[String, String] {
+  let q = fit.equation
+  if volumes.len() != fit.residuals.len() || p.extent(volumes)? != fit.range {
+    return Err("expected the volumes of the fit")
+  }
+  let (a, b) = fit.range
+  let pad = 0.03 * (b - a)
+  let relative = (0..<volumes.len()).map(fn(i: Int) { q.energy_at(volumes[i]) + fit.residuals[i] - q.energy }).collect()
+  let x = spaced(a - pad, b + pad)
+  let y = x.iter().map(fn(v: F64) { q.energy_at(v) - q.energy }).collect()
+  let (lo, hi) = p.extent(relative.concat(y))?
+  let (unit, name) = if hi - lo < 1.0 { (1000.0, "meV") } else { (1.0, "eV") }
+  let scaled = fn(v: Array[F64]) { v.iter().map(fn(e: F64) { unit * e }).collect() }
+  let m = p.frame(38.0, 18.0, slot.width - 10.0, slot.height - 26.0, a - pad, b + pad, unit * (lo - 0.06 * (hi - lo)), unit * (hi + 0.08 * (hi - lo)))
+  let pal = slot.style.palette
+  let mut out = p.title(slot, title) + p.axes(slot, m, j.compute_nice_ticks(m.x.low, m.x.high, 4, 4).step, j.compute_nice_ticks(m.y.low, m.y.high, 5, 4).step, "Volume (Å^{3})", "*{E} − *{E}_{0} (" + name + ")") + p.trace(m, x, scaled(y), pal.calc, 1.05, "")?
+  let marks = scaled(relative)
+  for i in 0..<marks.len() { out = out + "<circle cx='" + p.num(m.sx(volumes[i])) + "' cy='" + p.num(m.sy(marks[i])) + "' r='1.7' fill='none' stroke='" + j.xml_escape(pal.obs) + "' stroke-width='0.7'/>" }
+  let notes = ["*{V}_{0} = " + j.fmt_fixed(q.volume, 2) + " Å^{3}", "*{B}_{0} = " + j.fmt_fixed(units.to_gpa(q.bulk), 2) + " GPa", "*{B}_{0}′ = " + j.fmt_fixed(q.derivative, 2)]
+  for i in 0..<notes.len() { out = out + p.text(m.left + 0.5 * m.width, m.top + 11.0 + i.to_f64() * (slot.style.annotation_font_pt + 3.0), slot.style.annotation_font_pt, "middle", notes[i], pal.text, false) }
+  Ok(out)
+}
+
+/// A phase in the figures over pressure. `atoms` is the number of atoms in the
+/// energy and volume of the equation.
+pub struct Phase { pub name: String, pub equation: Equation, pub atoms: Int }
+
+// A quantity per atom at pressures in GPa, one array for each phase.
+fn sampled(phases: Array[Phase], x: Array[F64], value: fn(Equation, F64) -> Result[F64, String]) -> Result[Array[Array[F64]], String] {
+  let mut out: Array[Array[F64]] = []
+  for f in phases {
+    if f.atoms < 1 {
+      return Err("expected atoms in every phase")
+    }
+    let mut y: Array[F64] = []
+    for gpa in x { y = y.push(value(f.equation, units.from_gpa(gpa))? / f.atoms.to_f64()) }
+    out = out.push(y)
+  }
+  Ok(out)
+}
+fn over_pressure(slot: p.Slot, title: String, label: String, phases: Array[Phase], x: Array[F64], y: Array[Array[F64]]) -> Result[String, String] {
+  let curves = (0..<phases.len()).map(fn(k: Int) { Curve { name: phases[k].name, x: x, y: y[k], color: slot.style.palette.series_color(k), dash: "" } }).collect()
+  p.stacked(slot, title, "Pressure (GPa)", [Row { label: label, curves: curves, floor: None }])
+}
+fn pressures(from: F64, to: F64) -> Result[Array[F64], String] {
+  if !(from < to && (to - from).is_finite()) {
+    return Err("expected a range of pressures")
+  }
+  Ok(spaced(from, to))
+}
+
+/// Volume per atom from a lowest to a highest pressure in GPa.
+pub fn volume_panel(slot: p.Slot, title: String, phases: Array[Phase], from: F64, to: F64) -> Result[String, String] {
+  let x = pressures(from, to)?
+  over_pressure(slot, title, "Volume (Å^{3}/atom)", phases, x, sampled(phases, x, fn(q: Equation, v: F64) { q.volume_at(v) })?)
+}
+
+/// Enthalpy per atom relative to the first phase, from a lowest to a highest
+/// pressure in GPa. The lowest curve is the stable phase; crossings are
+/// transitions. Thermal and zero-point motion are included only if they are in
+/// the energies.
+pub fn enthalpy_panel(slot: p.Slot, title: String, phases: Array[Phase], from: F64, to: F64) -> Result[String, String] {
+  if phases.len() < 2 {
+    return Err("expected at least two phases")
+  }
+  let x = pressures(from, to)?
+  let h = sampled(phases, x, fn(q: Equation, v: F64) { q.enthalpy_at(v) })?
+  let relative = h.iter().map(fn(y: Array[F64]) { (0..<x.len()).map(fn(i: Int) { 1000.0 * (y[i] - h[0][i]) }).collect() }).collect()
+  over_pressure(slot, title, "Δ*{H} (meV/atom)", phases, x, relative)
+}

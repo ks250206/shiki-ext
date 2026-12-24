@@ -1,5 +1,0 @@
-pub import std.geometry.{Vec2, Vec3, Quaternion, BBox2, BBox3, vec2, vec3, bbox2, bbox3, quaternion_from_axis_angle, polygon_area, point_in_polygon, segments_intersect, convex_hull, SpatialGrid3D, spatial_grid3d, nearest_point}
-pub import std.geometry.{spherical_to_cartesian, cartesian_to_spherical, cylindrical_to_cartesian, cartesian_to_cylindrical, quaternion, from_euler_zyx, to_rotation_matrix, from_rotation_matrix, rodrigues_rotation, slerp, transform3d, Transform3D}
-import std.geometry as geom
-pub fn identity() -> geom.Quaternion { geom.identity_quaternion() }
-pub fn inv(q: geom.Quaternion) -> Result[geom.Quaternion, String] { geom.inverse_quaternion(q) }

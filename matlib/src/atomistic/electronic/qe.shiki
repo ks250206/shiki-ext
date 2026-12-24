@@ -1,0 +1,244 @@
+import std.geometry.{Mat3, Vec3}
+import atomistic.cell.{UnitCell}
+import atomistic.electronic.{Bands, Dos}
+import atomistic.qe.{after, columns, numbers}
+
+const BOHR: F64 = 0.529177210903
+
+fn row(line: String) -> Result[Vec3, String] {
+  let v = numbers(after(line, "= (").replace(")", " "), 3)?
+  Ok(Vec3.new(v[0], v[1], v[2]))
+}
+
+// "cryst.   s( 2) = ( 0 1 -1 )" and the two lines below it.
+fn column(line: String) -> Result[Vec3, String] {
+  let v = numbers((if line.contains("=") { after(line, "= (") } else { after(line, "(") }).replace(")", " "), 3)?
+  Ok(Vec3.new(v[0], v[1], v[2]))
+}
+
+/// Read the last band energies in the text output of `pw.x`. With 100 or more
+/// wave vectors it prints them only with verbosity = 'high', which also gives
+/// the symmetry for `Bands.mesh`. The cell is the one at the start, so read
+/// a calculation at the final structure after a vc-relax.
+pub fn read_bands(text: String) -> Result[Bands, String] {
+  let lines = text.lines().iter().map(fn(line: String) { line.trim() }).collect()
+  if !text.contains("Program PWSCF") {
+    return Err("this is not an output of pw.x")
+  }
+  let mut alat = 0.0
+  let mut axes: Option[Mat3] = None
+  let mut electrons = 0.0
+  let mut capacity = 2.0
+  let mut done = false
+  let mut fermi: Array[F64] = []
+  let mut operations: Array[Mat3] = []
+  let mut turned = false
+  // The list of points, first Cartesian and then in crystal coordinates.
+  let mut count = 0
+  let mut crystal = false
+  let mut points: Array[Vec3] = []
+  let mut weights: Array[F64] = []
+  // The current block of energies, for one or two spins.
+  let mut spins = 0
+  let mut energies: Array[Array[Array[F64]]] = []
+  let mut places: Array[Vec3] = []
+  let mut i = 0
+  while i < lines.len() {
+    let line = lines[i]
+    let at = i
+    i += 1
+    if line.is_empty() { continue }
+    if line.starts_with("Error in routine") || line.contains("convergence NOT achieved") {
+      return Err("pw.x failed: " + line + " " + lines.get(i).unwrap_or(""))
+    }
+    if line.starts_with("lattice parameter (alat)") || line.starts_with("celldm(1)=") { alat = numbers(after(line, "="), 1)?[0] * BOHR }
+    if line.starts_with("number of electrons") { electrons = numbers(after(line, "=").replace("(", " "), 1)?[0] }
+    if line.starts_with("Noncollinear calculation") || line.starts_with("Non magnetic calculation with spin-orbit") { capacity = 1.0 }
+    if line.starts_with("crystal axes:") && axes.is_none() {
+      if at + 3 >= lines.len() {
+        return Err("incomplete cell")
+      }
+      axes = Some(Mat3.from_rows(row(lines[at + 1])?, row(lines[at + 2])?, row(lines[at + 3])?))
+    }
+    // With magnetism some operations hold only together with time reversal.
+    if line.starts_with("Time Reversal") { turned = columns(line).get(2) == Some("1") }
+    if line.starts_with("cryst.   s(") {
+      if at + 2 >= lines.len() {
+        return Err("incomplete symmetry operation")
+      }
+      // Row i has the image of cell vector i, so the matrix acts on the parts of wave vectors.
+      operations = operations.push(Mat3.from_rows(column(lines[at])?, column(lines[at + 1])?, column(lines[at + 2])?).scale(if turned { -1.0 } else { 1.0 }))
+    }
+    if line.starts_with("number of k points=") {
+      count = numbers(after(line, "="), 1)?[0].to_int().unwrap_or(0)
+      points = []
+      weights = []
+      crystal = false
+    }
+    if line == "cryst. coord." {
+      crystal = true
+      points = []
+      weights = []
+    }
+    if line.starts_with("k(") && line.contains("wk =") {
+      points = points.push(row(line)?)
+      weights = weights.push(numbers(after(line, "wk ="), 1)?[0])
+    }
+    if line.contains("SPIN UP") {
+      spins = 2
+      energies = [[]]
+      places = []
+    }
+    if line.contains("SPIN DOWN") { energies = energies.push([]) }
+    if line.starts_with("k =") && (line.contains("bands (ev):") || line.contains("band energies (ev):")) {
+      // The first point again: a new block.
+      if spins != 2 && (energies.is_empty() || energies[0].len() >= count) {
+        spins = 1
+        energies = [[]]
+        places = []
+      }
+      let k = numbers(after(line, "=").replace("(", " "), 3)?
+      let mut e: Array[F64] = []
+      while i < lines.len() && lines[i].is_empty() { i += 1 }
+      while i < lines.len() && !lines[i].is_empty() {
+        let words = columns(lines[i])
+        e = e.concat(numbers(lines[i], words.len())?)
+        i += 1
+      }
+      let s = energies.len() - 1
+      if s < 0 {
+        return Err("energies before the spin")
+      }
+      if s == 0 { places = places.push(Vec3.new(k[0], k[1], k[2])) }
+      energies[s] = energies[s].push(e)
+    }
+    if line.starts_with("the Fermi energy is") { fermi = numbers(after(line, "energy is"), 1)? }
+    if line.starts_with("the spin up/dw Fermi energies are") { fermi = numbers(after(line, "energies are"), 2)? }
+    if line.starts_with("JOB DONE") { done = true }
+  }
+  if !done {
+    return Err("the output ends before pw.x finished")
+  }
+  let a = axes.ok_or("no crystal axes")?
+  if !(alat > 0.0) {
+    return Err("no lattice parameter")
+  }
+  let box = UnitCell.new(a.a.scale(alat), a.b.scale(alat), a.c.scale(alat))?
+  if spins == 0 {
+    return Err("the output has no band energies; set verbosity = 'high'")
+  }
+  if energies.len() != spins || energies.iter().any(fn(s: Array[Array[F64]]) { s.len() != count }) {
+    return Err("expected energies at " + count.to_string() + " wave vectors for each spin")
+  }
+  // Without a list, the headings have four decimals and no weights.
+  let listed = points.len() == count
+  let k = if listed && crystal { points } else { (if listed { points } else { places }).iter().map(fn(v: Vec3) { a.mul_vec3(v) }).collect() }
+  let w = if listed && weights.iter().sum() > 0.0 { weights } else { Array.filled(count, 1.0) }
+  if spins == 2 { capacity = 1.0 }
+  let b = Bands.new(box, k, w, energies, capacity, electrons)?
+  Ok(Bands { fermi: fermi, operations: if operations.is_empty() { b.operations } else { operations }, ..b })
+}
+
+/// Read files `filband` of `bands.x`: one, or those of spin up and down. They
+/// lack the cell and the electrons, which come from `like`, such as the
+/// output of the scf calculation. Their wave vectors are in units of
+/// 2π / `alat`, the lattice parameter of the output in Å.
+pub fn read_filband(files: Array[String], like: Bands, alat: F64) -> Result[Bands, String] {
+  if files.len() != like.energies.len() || !(alat > 0.0 && alat.is_finite()) {
+    return Err("expected one file for each spin and a positive lattice parameter")
+  }
+  let mut points: Array[Vec3] = []
+  let mut energies: Array[Array[Array[F64]]] = []
+  let to_parts = Mat3.from_rows(like.cell.a, like.cell.b, like.cell.c).scale(1.0 / alat)
+  for text in files {
+    let lines = text.lines()
+    let head = lines.get(0).unwrap_or("")
+    if !head.trim().starts_with("&plot") {
+      return Err("this is not a file of bands.x")
+    }
+    let field = fn(name: String) { after(head, name).replace("=", " ").replace(",", " ").split_whitespace().get(0).and_then(fn(w: String) { w.to_int() }).ok_or("no " + name + " in the file of bands.x") }
+    let (bands, count) = (field("nbnd")?, field("nks")?)
+    let body = lines.iter().skip(1).collect().join(" ")
+    let total = columns(body).len()
+    if bands < 1 || count < 1 || total != count * (bands + 3) {
+      return Err("expected " + bands.to_string() + " energies at " + count.to_string() + " wave vectors")
+    }
+    let v = numbers(body, total)?
+    let at = (0..<count).map(fn(i: Int) {
+      let k = i * (bands + 3);
+      to_parts.mul_vec3(Vec3.new(v[k], v[k + 1], v[k + 2]))
+    }).collect()
+    if !points.is_empty() && points != at {
+      return Err("the files have different wave vectors")
+    }
+    points = at
+    energies = energies.push((0..<count).map(fn(i: Int) { v.slice(i * (bands + 3) + 3, (i + 1) * (bands + 3)).unwrap_or([]) }).collect())
+  }
+  let b = Bands.new(like.cell, points, Array.filled(points.len(), 1.0), energies, like.capacity, like.electrons)?
+  Ok(Bands { fermi: like.fermi, ..b })
+}
+
+// A table of numbers below a heading. Fortran drops the letter of exponents
+// with three digits.
+fn table(text: String) -> Result[(String, Array[Array[F64]]), String] {
+  let lines = text.lines()
+  let head = lines.get(0).unwrap_or("").trim()
+  if !head.starts_with("#") {
+    return Err("expected a heading that starts with #")
+  }
+  let mut out: Array[Array[F64]] = []
+  for line in lines.iter().skip(1).collect() {
+    let mut values: Array[F64] = []
+    for word in line.split_whitespace() {
+      let v = match word.to_f64() {
+        Some(v) => v,
+        None => {
+          let n = word.len()
+          let tail = word.substring(n - 4, n).unwrap_or("")
+          let base = word.substring(0, n - 4).unwrap_or("")
+          if !(tail.starts_with("-") || tail.starts_with("+")) {
+            return Err("invalid number " + word)
+          }
+          (base + "E" + tail).to_f64().ok_or("invalid number " + word)?
+        },
+      }
+      if !v.is_finite() {
+        return Err("invalid number " + word)
+      }
+      values = values.push(v)
+    }
+    if values.is_empty() { continue }
+    if !out.is_empty() && values.len() != out[0].len() {
+      return Err("the rows have different lengths")
+    }
+    out = out.push(values)
+  }
+  if out.len() < 2 || (1..<out.len()).any(fn(i: Int) { out[i][0] <= out[i - 1][0] }) {
+    return Err("expected ascending energies")
+  }
+  Ok((head, out))
+}
+
+/// Read the output `fildos` of `dos.x`.
+pub fn read_dos(text: String) -> Result[Dos, String] { density(text, "dos") }
+
+/// Read a file of `projwfc.x` for one kind of orbital of one atom, such as
+/// `si.pdos_atm#1(Si)_wfc#2(p)`: the sum over its orbitals. Add atoms with
+/// `Dos.sum`.
+pub fn read_projected(text: String) -> Result[Dos, String] { density(text, "ldos") }
+
+fn density(text: String, name: String) -> Result[Dos, String] {
+  let (head, rows) = table(text)?
+  // "# E (eV) dosup(E) dosdw(E) Int dos(E)", where "E (eV)" is one column.
+  let names = head.replace("#", " ").replace("E (eV)", " energy ").split_whitespace()
+  if names.get(0) != Some("energy") {
+    return Err("expected energies in the first column")
+  }
+  let wanted = if names.get(1) == Some(name + "(E)") { 1 } else if names.get(1) == Some(name + "up(E)") && names.get(2) == Some(name + "dw(E)") { 2 } else {
+    return Err("expected the column " + name + "(E)")
+  }
+  if rows[0].len() <= wanted {
+    return Err("missing columns")
+  }
+  Ok(Dos { energies: rows.iter().map(fn(r: Array[F64]) { r[0] }).collect(), states: (1..=wanted).map(fn(k: Int) { rows.iter().map(fn(r: Array[F64]) { r[k] }).collect() }).collect() })
+}

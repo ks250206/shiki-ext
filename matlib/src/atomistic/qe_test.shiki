@@ -1,0 +1,259 @@
+import std.geometry.{Vec3, Mat3}
+import atomistic.qe
+import atomistic.units
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator.{CalculationError}
+
+// Parts of an output of pw.x 6.7 for a vc-relax of distorted SiC, made for
+// this test from an input of write_input: the first step and the move after
+// it, then the last step and the final scf.
+fn first_part() -> String {
+  [
+    "     Program PWSCF v.6.7MaX starts",
+    "     lattice parameter (alat)  =       5.7458  a.u.",
+    "     number of atoms/cell      =            2",
+    "     celldm(1)=   5.745824  celldm(2)=   0.000000  celldm(3)=   0.000000",
+    "     crystal axes: (cart. coord. in units of alat)",
+    "               a(1) = (   0.000000   0.707107   0.707107 )",
+    "               a(2) = (   0.707107   0.000000   0.707107 )",
+    "               a(3) = (   0.707107   0.707107   0.000000 )",
+    "     site n.     atom                  positions (alat units)",
+    "         1           Si  tau(   1) = (   0.0000000   0.0000000   0.0000000  )",
+    "         2           C   tau(   2) = (   0.3946642   0.3453312   0.3288869  )",
+    "!    total energy              =     -19.89614438 Ry",
+    "     estimated scf accuracy    <          6.7E-12 Ry",
+    "     convergence has been achieved in  13 iterations",
+    "",
+    "     Forces acting on atoms (cartesian axes, Ry/au):",
+    "",
+    "     atom    1 type  1   force =     0.08833879   -0.00892848   -0.07349869",
+    "     atom    2 type  2   force =    -0.08833879    0.00892848    0.07349869",
+    "     Total force =     0.163006     Total SCF correction =     0.000000",
+    "          total   stress  (Ry/bohr**3)                   (kbar)     P=       44.03",
+    "   0.00018392  -0.00025489  -0.00073119           27.06      -37.50     -107.56",
+    "  -0.00025489   0.00040237  -0.00136218          -37.50       59.19     -200.38",
+    "  -0.00073119  -0.00136218   0.00031165         -107.56     -200.38       45.85",
+    "",
+    "CELL_PARAMETERS (angstrom)",
+    "  -0.053001799   2.098410578   2.093534471",
+    "   2.120584589  -0.086917446   2.127450118",
+    "   2.146185322   2.157926959  -0.112518179",
+    "",
+    "ATOMIC_POSITIONS (angstrom)",
+    "Si            0.0477028930       -0.0037456589       -0.0398904854",
+    "C             1.1328441768        1.0226067349        0.9899891391",
+    "",
+  ].join("\n") + "\n"
+}
+fn last_part() -> String {
+  [
+    "!    total energy              =     -19.91922292 Ry",
+    "     convergence has been achieved in   7 iterations",
+    "     Forces acting on atoms (cartesian axes, Ry/au):",
+    "",
+    "     atom    1 type  1   force =     0.00005844   -0.00000900   -0.00002736",
+    "     atom    2 type  2   force =    -0.00005844    0.00000900    0.00002736",
+    "",
+    "          total   stress  (Ry/bohr**3)                   (kbar)     P=       -0.13",
+    "  -0.00000063  -0.00000039   0.00000059           -0.09       -0.06        0.09",
+    "  -0.00000039  -0.00000154  -0.00000013           -0.06       -0.23       -0.02",
+    "   0.00000059  -0.00000013  -0.00000050            0.09       -0.02       -0.07",
+    "",
+    "     bfgs converged in   7 scf cycles and   6 bfgs steps",
+    "Begin final coordinates",
+    "CELL_PARAMETERS (angstrom)",
+    "  -0.088958361   2.107341162   2.107683643",
+    "   2.106889511  -0.088298813   2.107992596",
+    "   2.107380914   2.107806310  -0.087476577",
+    "",
+    "ATOMIC_POSITIONS (angstrom)",
+    "Si            0.0444619780       -0.0321071766       -0.0576153482",
+    "C             1.1140344113        1.0377942089        1.0125867111",
+    "End final coordinates",
+    "",
+    "     lattice parameter (alat)  =       5.7458  a.u.",
+    "     celldm(1)=   5.745824  celldm(2)=   0.000000  celldm(3)=   0.000000",
+    "     crystal axes: (cart. coord. in units of alat)",
+    "               a(1) = (  -0.029257   0.693077   0.693189 )",
+    "               a(2) = (   0.692928  -0.029040   0.693291 )",
+    "               a(3) = (   0.693090   0.693230  -0.028770 )",
+    "     site n.     atom                  positions (alat units)",
+    "         1           Si  tau(   1) = (   0.0146230  -0.0105596  -0.0189489  )",
+    "         2           C   tau(   2) = (   0.3663913   0.3413169   0.3330265  )",
+    "!    total energy              =     -19.91981279 Ry",
+    "     convergence has been achieved in  16 iterations",
+    "     Forces acting on atoms (cartesian axes, Ry/au):",
+    "",
+    "     atom    1 type  1   force =     0.00004610   -0.00002152   -0.00003967",
+    "     atom    2 type  2   force =    -0.00004610    0.00002152    0.00003967",
+    "",
+    "          total   stress  (Ry/bohr**3)                   (kbar)     P=        1.80",
+    "   0.00001252  -0.00003122  -0.00003026            1.84       -4.59       -4.45",
+    "  -0.00003122   0.00001158  -0.00003099           -4.59        1.70       -4.56",
+    "  -0.00003026  -0.00003099   0.00001260           -4.45       -4.56        1.85",
+    "",
+    "=------------------------------------------------------------------------------=",
+    "   JOB DONE.",
+    "=------------------------------------------------------------------------------=",
+  ].join("\n") + "\n"
+}
+
+fn problem(o: qe.Output) -> String { o.problem.map(fn(e: CalculationError) { e.message() }).unwrap_or("") }
+
+@test fn output_of_a_variable_cell_relaxation() -> Result[Unit, String] {
+  let o = qe.read_output(first_part() + last_part())
+  assert problem(o) == "" && o.relaxed && o.steps.len() == 3
+  // The first step is in the axes and positions of the input.
+  let first = o.steps[0]
+  assert first.system.symbols()? == ["Si", "C"] && first.system.pbc == (true, true, true)
+  assert first.system.position(1)?.distance(Vec3.new(1.2, 1.05, 1.0)) < 1.0e-6
+  let box = first.system.cell.unwrap()
+  assert box.a.distance(Vec3.new(0.0, 2.15, 2.15)) < 3.0e-6 && box.c.distance(Vec3.new(2.15, 2.15, 0.0)) < 3.0e-6
+  // Values of the output times 13.605693 eV and 0.52917721 Å.
+  let e = first.evaluation
+  assert (e.energy + 270.7008349).abs() < 1.0e-6
+  // From energies of atoms displaced by 0.005 Å: -2.2701 eV/Å.
+  assert (e.forces[3] + 2.27128161).abs() < 1.0e-7 && (e.forces[2] + 1.88972730).abs() < 1.0e-7
+  // P = 44.03 kbar in the output, positive in compression. The xy component
+  // follows from energies of sheared cells: 0.023403 eV/Å³.
+  assert (units.to_gpa(e.pressure().unwrap()) - 4.403).abs() < 1.0e-3
+  assert (e.stress.unwrap().a.y - 0.0234029).abs() < 1.0e-6
+  // The second energy belongs to the last positions before it, and the final
+  // scf to the final coordinates with all their digits.
+  let last = o.last().map_err(fn(x: CalculationError) { x.message() })?
+  assert last.system.position(1)? == Vec3.new(1.1140344113, 1.0377942089, 1.0125867111)
+  assert last.system.cell.unwrap().a == Vec3.new(-0.088958361, 2.107341162, 2.107683643)
+  assert (last.evaluation.energy + 19.91981279 * 13.605693122994).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn a_failed_run_keeps_its_finished_steps() -> Result[Unit, String] {
+  let one = first_part()
+  // The run stopped after a complete step.
+  let cut = qe.read_output(one)
+  assert cut.steps.len() == 1 && cut.last().is_err() && problem(cut).contains("before pw.x finished")
+  // Cut inside the last force: 0.07349869 must not become 0.0734.
+  let at = one.find("0.07349869\n     Total").unwrap()
+  let inside = qe.read_output(one.substring(0, at + 6).unwrap())
+  assert inside.steps.is_empty() && problem(inside).contains("before pw.x finished")
+  let failed = fn(text: String) { qe.read_output(one + text + "\n     Program ends\n   JOB DONE.\n") }
+  let scf = failed("     convergence NOT achieved after 100 iterations: stopping")
+  assert scf.steps.len() == 1 && problem(scf).starts_with("not converged")
+  assert problem(failed("     Maximum CPU time exceeded")).starts_with("timed out")
+  let crash = failed("     Error in routine cdiaghg (12):\n     problems computing cholesky")
+  assert problem(crash).contains("cdiaghg") && problem(crash).contains("cholesky")
+  assert problem(qe.read_output("hello\nJOB DONE.")).contains("not an output")
+  Ok(())
+}
+
+@test fn incomplete_outputs_are_refused() -> Result[Unit, String] {
+  let whole = first_part() + "   JOB DONE.\n"
+  assert qe.read_output(whole).last().is_ok()
+  let atoms = problem(qe.read_output(whole.replace("atoms/cell      =            2", "atoms/cell      =            3")))
+  assert atoms.starts_with("invalid result") && atoms.contains("expected 3 atoms, found 2")
+  let forces = whole.lines().iter().filter(fn(line: String) { !line.contains("atom    2 type") }).collect().join("\n")
+  assert problem(qe.read_output(forces)).contains("expected forces on 2 atoms, found 1")
+  let none = whole.lines().iter().filter(fn(line: String) { !line.contains("orce") }).collect().join("\n")
+  assert problem(qe.read_output(none)).contains("tprnfor")
+  assert problem(qe.read_output(whole.replace("0.08833879", "**********"))).contains("invalid number")
+  Ok(())
+}
+
+@test fn numbers_in_fixed_columns() -> Result[Unit, String] {
+  let whole = first_part() + "   JOB DONE.\n"
+  // A large negative component fills its column, and another one follows.
+  let tight = qe.read_output(whole.replace("0.08833879   -0.00892848   -0.07349869", "0.08833879-1000.12345678-2000.12345678"))
+  assert problem(tight) == ""
+  let f = tight.steps[0].evaluation.forces
+  let unit = 13.605693122994 / 0.529177210903
+  assert (f[1] / unit + 1000.12345678).abs() < 1.0e-9 && (f[2] / unit + 2000.12345678).abs() < 1.0e-9
+  // Exponents of double precision in the coordinates.
+  let forces = "!    total energy              =     -19.9 Ry\n     Forces acting on atoms (cartesian axes, Ry/au):\n\n     atom    1 type  1   force =     0.0  0.0  0.0\n     atom    2 type  2   force =     0.0  0.0  0.0\n\n   JOB DONE.\n"
+  let double = qe.read_output(first_part().replace("0.0477028930       -0.0037456589       -0.0398904854", "0.477028930D-01-0.374565890d-02 -0.398904854E-01") + forces)
+  assert problem(double) == "" && double.steps.len() == 2
+  assert double.steps[1].system.position(0)?.distance(Vec3.new(0.0477028930, -0.0037456589, -0.0398904854)) < 1.0e-12
+  // Another marked line does not start a new step.
+  let marked = qe.read_output(first_part() + "!    a note\n" + "   JOB DONE.\n")
+  assert problem(marked) == "" && marked.steps.len() == 1
+  let inside = qe.read_output(whole.replace("          total   stress", "!    a note\n          total   stress"))
+  assert problem(inside) == "" && inside.steps.len() == 1 && inside.steps[0].evaluation.stress.is_some()
+  Ok(())
+}
+
+@test fn species_labels() -> Result[Unit, String] {
+  for (label, symbol) in [("Fe", "Fe"), ("fe2", "Fe"), ("O_h", "O"), ("C-core", "C"), ("Si1", "Si"), ("H", "H"), ("CO", "Co")] {
+    assert qe.element_of(label)? == symbol
+  }
+  assert qe.element_of("1H").is_err() && qe.element_of("Xx").is_err()
+  Ok(())
+}
+
+fn kind(label: String, magnetization: Option[F64]) -> qe.Species { qe.Species { label: label, file: label + ".UPF", magnetization: magnetization } }
+
+fn iron(hand: F64) -> Result[AtomicSystem, String] {
+  let m = Mat3.diag(2.8, 2.8, 2.8).scale(hand)
+  AtomicSystem.build(["Fe", "Fe"], [Vec3.zero(), Vec3.new(1.4, 1.4, 1.5)], Some(UnitCell.new(m.a, m.b, m.c)?), (true, true, true))
+}
+
+@test fn input_with_spin_and_smearing() -> Result[Unit, String] {
+  let o = qe.Input {
+    calculation: "relax",
+    labels: ["Fe1", "Fe2"],
+    ecutrho: Some(480.0),
+    extra: [("SYSTEM", "occupations", qe.Text("smearing")), ("SYSTEM", "degauss", qe.Number(0.02)), ("CONTROL", "tstress", qe.Flag(false)), ("CONTROL", "title", qe.Text("it's"))],
+    ..qe.input([kind("Fe1", Some(0.5)), kind("Fe2", Some(-0.5)), kind("O", None)], 60.0, qe.Mesh(((4, 4, 4), (true, true, true)))),
+  }
+  let text = qe.write_input(iron(1.0)?, o)?
+  for line in ["calculation = 'relax'", "title = 'it''s'", "tprnfor = .true.", "tstress = .false.", "ntyp = 2", "nspin = 2", "starting_magnetization(2) = -0.5", "degauss = 0.02", "ecutrho = 480", "&IONS", "Fe2 1.4 1.4 1.5", "4 4 4 1 1 1"] {
+    assert text.contains(line)
+  }
+  // Names do not depend on case, and only noncollinear magnetism excludes nspin.
+  let spin = fn(extra: Array[(String, String, qe.Value)]) -> Result[String, String] { qe.write_input(iron(1.0)?, qe.Input { extra: extra, ..o }) }
+  assert !spin([("SYSTEM", "NONCOLIN", qe.Flag(true))])?.contains("nspin")
+  assert spin([("SYSTEM", "noncolin", qe.Flag(false))])?.contains("nspin = 2")
+  let own = spin([("SYSTEM", "NSPIN", qe.Whole(2))])?
+  assert own.split("nspin").len() == 2
+  // The unused species is left out, and tstress appears once.
+  assert !text.contains("O.UPF") && text.split("tstress").len() == 2 && !text.contains("&CELL")
+  // The same crystal, although Quantum ESPRESSO wants right-handed axes.
+  assert qe.write_input(iron(-1.0)?, o)? == text
+  Ok(())
+}
+
+@test fn invalid_inputs() -> Result[Unit, String] {
+  let s = iron(1.0)?
+  let o = qe.input([kind("Fe", None)], 60.0, qe.Gamma)
+  assert qe.write_input(s, o).is_ok()
+  for name in ["nscf", "bands"] {
+    assert qe.write_input(s, qe.Input { calculation: name, ..o })?.contains("calculation = '" + name + "'")
+  }
+  let entry = fn(list: String, name: String, value: qe.Value) { qe.Input { extra: [(list, name, value)], ..o } }
+  for bad in [
+    qe.Input { calculation: "neb", ..o },
+    qe.Input { ecutwfc: 0.0, ..o },
+    qe.Input { ecutrho: Some(10.0), ..o },
+    qe.Input { species: [], ..o },
+    qe.Input { species: [kind("Fe", None), kind("Fe", None)], ..o },
+    qe.Input { species: [kind("Fe", Some(2.0))], ..o },
+    qe.Input { labels: ["Fe"], ..o },
+    qe.Input { labels: ["Fe", "Ni"], ..o },
+    qe.Input { species: [kind("O", None)], labels: ["O", "O"], ..o },
+    qe.Input { kpoints: qe.Mesh(((0, 1, 1), (false, false, false))), ..o },
+    entry("IONS", "ion_dynamics", qe.Text("bfgs")),
+    qe.Input { species: [kind("Fe", None), kind("O", None), kind("O", None)], ..o },
+    qe.Input { species: [kind("Fe", None), kind("Qq", None)], ..o },
+    entry("SYSTEM", "nat", qe.Whole(3)),
+    entry("SYSTEM", "&nosym", qe.Flag(true)),
+    entry("SYSTEM", "no$sym", qe.Flag(true)),
+    entry("SYSTEM", "\"nosym\"", qe.Flag(true)),
+    entry("SYSTEM", "celldm(1)", qe.Number(5.0)),
+    entry("SYSTEM", "a = 1 /", qe.Number(5.0)),
+    entry("SYSTEM", "degauss", qe.Number(1.0 / 0.0)),
+    entry("CONTROL", "title", qe.Text("a\n/")),
+  ] {
+    assert qe.write_input(s, bad).is_err()
+  }
+  assert qe.write_input(AtomicSystem.molecule(["Fe"], [Vec3.zero()])?, o).is_err()
+  Ok(())
+}

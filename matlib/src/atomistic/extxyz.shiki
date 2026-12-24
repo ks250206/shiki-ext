@@ -1,0 +1,374 @@
+import std.geometry.{Mat3}
+import elements.{Element}
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+
+/// A per-atom property that this module does not interpret, kept as text.
+/// `kind` is S, R, I or L and `values` has `width` entries per atom.
+pub struct Column {
+  pub name: String,
+  pub kind: String,
+  pub width: Int,
+  pub values: Array[String],
+}
+
+/// One extended XYZ frame. Energy in eV, forces in eV/Å, velocities in Å/fs
+/// and stress in eV/Å³, positive in tension. Other header entries go to
+/// `info` and other per-atom properties to `columns`.
+pub struct Frame {
+  pub system: AtomicSystem,
+  pub energy: Option[F64],
+  pub forces: Option[Array[F64]],
+  pub velocities: Option[Array[F64]],
+  pub stress: Option[Mat3],
+  pub info: Array[(String, String)],
+  pub columns: Array[Column],
+}
+
+impl Frame {
+  pub fn new(system: AtomicSystem) -> Self {
+    Frame { system: system, energy: None, forces: None, velocities: None, stress: None, info: [], columns: [] }
+  }
+}
+
+// The format has no standard velocity unit, so files state it here. Velocity
+// columns without this entry stay uninterpreted.
+const VELOCITY_KEY: String = "velocity_unit"
+const VELOCITY_UNIT: String = "A/fs"
+
+fn number(text: String) -> Result[F64, String] {
+  let v = text.to_f64().ok_or("invalid number " + text)?
+  if !v.is_finite() {
+    return Err("non-finite number " + text)
+  }
+  Ok(v)
+}
+fn numbers(text: String) -> Result[Array[F64], String] {
+  let mut out: Array[F64] = []
+  for part in text.replace(",", " ").split_whitespace() { out = out.push(number(part)?) }
+  Ok(out)
+}
+fn logical(text: String) -> Result[Bool, String] {
+  match text.to_lower() {
+    "t" | "true" | "1" => Ok(true),
+    "f" | "false" | "0" => Ok(false),
+    _ => Err("invalid logical value " + text),
+  }
+}
+
+fn header(line: String) -> Result[Array[(String, String)], String] {
+  let chars = line.chars().collect()
+  let blank = fn(c: Char) { c == ' ' || c == '\t' }
+  let mut out: Array[(String, String)] = []
+  let mut i = 0
+  while i < chars.len() {
+    if blank(chars[i]) {
+      i += 1
+      continue
+    }
+    let mut key = ""
+    while i < chars.len() && chars[i] != '=' && !blank(chars[i]) {
+      key += chars[i].to_string()
+      i += 1
+    }
+    if i >= chars.len() || chars[i] != '=' {
+      // A bare word is a flag.
+      out = out.push((key, "T"))
+      continue
+    }
+    i += 1
+    let mut value = ""
+    let open = chars.get(i).unwrap_or(' ')
+    if open == '"' {
+      i += 1
+      while i < chars.len() && chars[i] != '"' {
+        // A backslash protects a quote or another backslash.
+        if chars[i] == '\\' && i + 1 < chars.len() && (chars[i + 1] == '"' || chars[i + 1] == '\\') { i += 1 }
+        value += chars[i].to_string()
+        i += 1
+      }
+      if i >= chars.len() {
+        return Err("unterminated quote in the XYZ header")
+      }
+      i += 1
+    } else if open == '{' || open == '[' {
+      // Arrays: {1 2 3} is another way to quote, [[1, 2], [3, 4]] stays text.
+      let close = if open == '{' { '}' } else { ']' }
+      let mut depth = 0
+      while i < chars.len() {
+        if chars[i] == open { depth += 1 }
+        if chars[i] == close { depth -= 1 }
+        value += chars[i].to_string()
+        i += 1
+        if depth == 0 { break }
+      }
+      if depth != 0 {
+        return Err("unterminated bracket in the XYZ header")
+      }
+      if open == '{' { value = value.substring(1, value.len() - 1).unwrap_or("") }
+    } else {
+      while i < chars.len() && !blank(chars[i]) {
+        value += chars[i].to_string()
+        i += 1
+      }
+    }
+    if key.is_empty() {
+      return Err("empty key in the XYZ header")
+    }
+    out = out.push((key, value))
+  }
+  Ok(out)
+}
+
+fn stress_tensor(v: Array[F64]) -> Result[Mat3, String] {
+  // Nine entries are the full tensor, six are xx yy zz yz xz xy.
+  if v.len() == 6 {
+    return Ok(Mat3.new(v[0], v[5], v[4], v[5], v[1], v[3], v[4], v[3], v[2]))
+  }
+  if v.len() != 9 {
+    return Err("expected six or nine stress components")
+  }
+  Ok(Mat3.new(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]))
+}
+
+fn reals(c: Column) -> Result[Array[F64], String] {
+  let mut out: Array[F64] = []
+  for text in c.values { out = out.push(number(text)?) }
+  Ok(out)
+}
+
+fn read_frame(lines: Array[String], start: Int, n: Int) -> Result[Frame, String] {
+  // Plain XYZ has a free comment here, so only trust extended headers. An
+  // energy alone does not make one: its unit would be a guess.
+  let title = lines[start + 1]
+  let extended = title.contains("Properties=") || title.contains("Lattice=") || title.starts_with("pbc=") || title.contains(" pbc=")
+  let entries = if extended { header(title)? } else { [] }
+  let mut layout = "species:S:1:pos:R:3"
+  let mut box: Option[UnitCell] = None
+  let mut pbc: Option[(Bool, Bool, Bool)] = None
+  let mut energy: Option[F64] = None
+  let mut stress: Option[Mat3] = None
+  let mut in_angstrom_fs = false
+  let mut info: Array[(String, String)] = []
+  if extended {
+    for (key, value) in entries {
+      match key {
+        "Properties" => { layout = value },
+        "Lattice" => { box = Some(UnitCell.from_array(numbers(value)?)?) },
+        "pbc" => {
+          let f = value.split_whitespace()
+          if f.len() != 3 {
+            return Err("expected three pbc flags")
+          }
+          pbc = Some((logical(f[0])?, logical(f[1])?, logical(f[2])?))
+        },
+        "energy" => { energy = Some(number(value)?) },
+        "stress" => { stress = Some(stress_tensor(numbers(value)?)?) },
+        _ => {
+          if key == VELOCITY_KEY && value == VELOCITY_UNIT { in_angstrom_fs = true } else { info = info.push((key, value)) }
+        },
+      }
+    }
+  } else if !title.trim().is_empty() {
+    info = [("comment", title.trim())]
+  }
+  let f = layout.split(":")
+  if f.len() % 3 != 0 {
+    return Err("invalid XYZ Properties")
+  }
+  let mut columns: Array[Column] = []
+  let mut total = 0
+  for k in 0..<(f.len() / 3) {
+    let width = f[3 * k + 2].to_int().ok_or("invalid XYZ property width")?
+    if width < 1 || width > 1024 || !["S", "R", "I", "L"].contains(f[3 * k + 1]) {
+      return Err("invalid XYZ property " + f[3 * k])
+    }
+    columns = columns.push(Column { name: f[3 * k], kind: f[3 * k + 1], width: width, values: [] })
+    total += width
+  }
+  let mut table: Array[Array[String]] = []
+  for i in 0..<n {
+    let row = lines[start + 2 + i].split_whitespace()
+    if row.len() < total || (extended && row.len() != total) {
+      return Err("wrong number of columns for atom " + (i + 1).to_string())
+    }
+    table = table.push(row)
+  }
+  let mut offset = 0
+  let mut symbols: Option[Array[String]] = None
+  let mut z: Option[Array[Int]] = None
+  let mut coords: Option[Array[F64]] = None
+  let mut masses: Option[Array[F64]] = None
+  let mut ids: Option[Array[Int]] = None
+  let mut forces: Option[Array[F64]] = None
+  let mut velocities: Option[Array[F64]] = None
+  let mut rest: Array[Column] = []
+  for c in columns {
+    let at = offset
+    let mut values: Array[String] = []
+    for row in table {
+      for k in 0..<c.width { values = values.push(row[at + k]) }
+    }
+    offset += c.width
+    let full = Column { values: values, ..c }
+    match (c.name, c.width) {
+      ("species", 1) => { symbols = Some(values) },
+      ("pos", 3) => { coords = Some(reals(full)?) },
+      ("masses", 1) => { masses = Some(reals(full)?) },
+      ("forces", 3) | ("force", 3) => { forces = Some(reals(full)?) },
+      ("Z", 1) | ("id", 1) => {
+        let mut whole: Array[Int] = []
+        for text in values { whole = whole.push(text.to_int().ok_or("invalid integer " + text)?) }
+        if c.name == "Z" { z = Some(whole) } else { ids = Some(whole) }
+      },
+      ("velocities", 3) => {
+        if in_angstrom_fs { velocities = Some(reals(full)?) } else { rest = rest.push(full) }
+      },
+      _ => { rest = rest.push(full) },
+    }
+  }
+  let mut atomic: Array[Int] = []
+  let mut weights: Array[F64] = []
+  let mut known: Map[String, Element] = Map.new()
+  let names = match (symbols, z) {
+    (Some(s), Some(list)) => {
+      for i in 0..<n {
+        if Element.from_symbol(s[i])?.z != list[i] {
+          return Err("species and Z of atom " + (i + 1).to_string() + " are different elements")
+        }
+      }
+      s
+    },
+    (Some(s), None) => s,
+    (None, Some(list)) => {
+      let mut s: Array[String] = []
+      for v in list { s = s.push(Element.from_z(v)?.symbol) }
+      s
+    },
+    _ => return Err("expected a species or Z property"),
+  }
+  for name in names {
+    if known.get(name).is_none() { known = known.insert(name, Element.from_symbol(name)?) }
+    let e = known.get(name).ok_or("unknown element")?
+    atomic = atomic.push(e.z)
+    weights = weights.push(e.atomic_weight)
+  }
+  let periodic = pbc.unwrap_or((box.is_some(), box.is_some(), box.is_some()))
+  let atoms = AtomicSystem.from_arrays(ids.unwrap_or((0..<n).collect()), atomic, masses.unwrap_or(weights), coords.ok_or("expected a pos property")?, box, periodic)?
+  Ok(Frame { system: atoms, energy: energy, forces: forces, velocities: velocities, stress: stress, info: info, columns: rest })
+}
+
+/// Read every frame. Without `pbc`, a file with a `Lattice` is periodic along
+/// all axes and one without is not periodic.
+pub fn read(text: String) -> Result[Array[Frame], String] {
+  let lines = text.lines()
+  let mut frames: Array[Frame] = []
+  let mut i = 0
+  while i < lines.len() {
+    if lines[i].trim().is_empty() {
+      i += 1
+      continue
+    }
+    let n = lines[i].trim().to_int().ok_or("invalid XYZ atom count on line " + (i + 1).to_string())?
+    if n < 0 || n > lines.len() - i - 2 {
+      return Err("incomplete XYZ frame on line " + (i + 1).to_string())
+    }
+    frames = frames.push(read_frame(lines, i, n)?)
+    i += n + 2
+  }
+  Ok(frames)
+}
+
+/// Read a file with exactly one frame.
+pub fn read_one(text: String) -> Result[Frame, String] {
+  let frames = read(text)?
+  if frames.len() != 1 {
+    return Err("expected one XYZ frame, found " + frames.len().to_string())
+  }
+  Ok(frames[0])
+}
+
+fn entry(key: String, value: String) -> Result[String, String] {
+  if key.is_empty() || ["\n", "\r"].iter().any(fn(s: String) { key.contains(s) || value.contains(s) }) || ["=", " ", "\t", "\""].iter().any(fn(s: String) { key.contains(s) }) {
+    return Err("cannot write XYZ header entry " + key)
+  }
+  let quoted = value.is_empty() || [" ", "\t", "=", "\"", "\\", "{", "["].iter().any(fn(s: String) { value.contains(s) })
+  Ok(key + "=" + if quoted { "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" } else { value })
+}
+// Properties that `read` puts into fields of the frame.
+fn standard(name: String, width: Int) -> Bool {
+  match (name, width) {
+    ("species", 1) | ("pos", 3) | ("masses", 1) | ("forces", 3) | ("force", 3) | ("Z", 1) | ("id", 1) => true,
+    _ => false,
+  }
+}
+fn joined(v: Array[F64]) -> Result[String, String] {
+  if v.iter().any(fn(x: F64) { !x.is_finite() }) {
+    return Err("cannot write a non-finite number")
+  }
+  Ok(v.iter().map(fn(x: F64) { x.to_string() }).collect().join(" "))
+}
+
+/// Write one frame. Appending the text of successive frames gives a
+/// trajectory. Numbers survive a round trip without rounding.
+pub fn write(frame: Frame) -> Result[String, String] {
+  let s = frame.system
+  let n = s.len()
+  let symbols = s.symbols()?
+  let flag = fn(on: Bool) { if on { "T" } else { "F" } }
+  let mut head: Array[String] = []
+  if let Some(box) = s.cell { head = head.push("Lattice=\"" + joined(box.to_array())? + "\"") }
+  let mut layout = "species:S:1:pos:R:3"
+  let plain = AtomicSystem.build(symbols, s.positions(), s.cell, s.pbc)?
+  let with_ids = s.ids != plain.ids
+  let with_masses = s.masses != plain.masses
+  if with_ids { layout += ":id:I:1" }
+  if with_masses { layout += ":masses:R:1" }
+  for (name, block) in [("velocities", frame.velocities), ("forces", frame.forces)] {
+    if let Some(v) = block {
+      if v.len() != 3 * n || v.iter().any(fn(x: F64) { !x.is_finite() }) {
+        return Err("expected three finite " + name + " per atom")
+      }
+      layout += ":" + name + ":R:3"
+    }
+  }
+  let mut names = ["species", "pos"]
+  for (name, on) in [("id", with_ids), ("masses", with_masses), ("velocities", frame.velocities.is_some()), ("forces", frame.forces.is_some())] { if on { names = names.push(name) } }
+  for c in frame.columns {
+    if standard(c.name, c.width) || names.contains(c.name) || !["S", "R", "I", "L"].contains(c.kind) || c.width < 1 || c.width > 1024 || [" ", "\t", "\n", "\r"].iter().any(fn(t: String) { c.name.contains(t) }) {
+      return Err("invalid, repeated or reserved XYZ property " + c.name)
+    }
+    names = names.push(c.name)
+    if c.values.len() != c.width * n || c.values.iter().any(fn(t: String) { t.is_empty() || t.split_whitespace() != [t] }) || c.name.is_empty() || c.name.contains(":") {
+      return Err("invalid XYZ property " + c.name)
+    }
+    layout += ":" + c.name + ":" + c.kind + ":" + c.width.to_string()
+  }
+  head = head.push(entry("Properties", layout)?)
+  if frame.velocities.is_some() { head = head.push(entry(VELOCITY_KEY, VELOCITY_UNIT)?) }
+  if let Some(e) = frame.energy { head = head.push("energy=" + joined([e])?) }
+  if let Some(t) = frame.stress {
+    head = head.push("stress=\"" + joined([t.a.x, t.a.y, t.a.z, t.b.x, t.b.y, t.b.z, t.c.x, t.c.y, t.c.z])? + "\"")
+  }
+  for (key, value) in frame.info {
+    // Another velocity unit may stand here, with velocities among the columns.
+    if ["Lattice", "Properties", "pbc", "energy", "stress"].contains(key) || (key == VELOCITY_KEY && (frame.velocities.is_some() || value == VELOCITY_UNIT)) {
+      return Err("reserved XYZ header entry " + key)
+    }
+    head = head.push(entry(key, value)?)
+  }
+  head = head.push("pbc=\"" + flag(s.pbc.0) + " " + flag(s.pbc.1) + " " + flag(s.pbc.2) + "\"")
+  let mut lines = [n.to_string(), head.join(" ")]
+  for i in 0..<n {
+    let mut row = [symbols[i], joined([s.coords[3 * i], s.coords[3 * i + 1], s.coords[3 * i + 2]])?]
+    if with_ids { row = row.push(s.ids[i].to_string()) }
+    if with_masses { row = row.push(s.masses[i].to_string()) }
+    if let Some(v) = frame.velocities { row = row.push(joined([v[3 * i], v[3 * i + 1], v[3 * i + 2]])?) }
+    if let Some(v) = frame.forces { row = row.push(joined([v[3 * i], v[3 * i + 1], v[3 * i + 2]])?) }
+    for c in frame.columns {
+      for k in 0..<c.width { row = row.push(c.values[c.width * i + k]) }
+    }
+    lines = lines.push(row.join(" "))
+  }
+  Ok(lines.join("\n") + "\n")
+}

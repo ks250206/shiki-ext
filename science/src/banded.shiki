@@ -1,1 +1,0 @@
-pub import std.sparse.{solve_pentadiagonal}

@@ -1,0 +1,281 @@
+import std.geometry.{Mat3}
+import std.linalg as la
+import std.math
+import atomistic.system.{AtomicSystem}
+
+/// Energy of a static crystal as a function of volume.
+pub enum Form {
+  // Third order in the Eulerian strain (Birch, Phys. Rev. 71, 809, 1947).
+  BirchMurnaghan,
+  // Better at strong compression (Vinet et al., J. Phys. Condens. Matter 1,
+  // 1941, 1989).
+  Vinet,
+}
+
+/// Energies in eV, volumes in Å³ and pressures in eV/Å³, for as many atoms as
+/// the energies that were fitted. No thermal or zero-point motion.
+pub struct Equation {
+  pub form: Form,
+  // At zero pressure: energy, volume, bulk modulus and its pressure derivative.
+  pub energy: F64,
+  pub volume: F64,
+  pub bulk: F64,
+  pub derivative: F64,
+  invariant energy.is_finite() && volume > 0.0 && volume.is_finite() && bulk > 0.0 && bulk.is_finite() && derivative > 1.0 && derivative.is_finite()
+}
+
+pub struct Fit {
+  pub equation: Equation,
+  // Given minus fitted energies in eV.
+  pub residuals: Array[F64],
+  pub rms: F64,
+  // Smallest and largest fitted volume. Pressures beyond them extrapolate.
+  pub range: (F64, F64),
+}
+
+// (1 - (1 - u) exp(u)) / u², by its series 1/2 + u/3 + u²/8 + ... where the
+// difference would cancel.
+fn bend(u: F64) -> F64 {
+  if u.abs() > 0.5 {
+    return (1.0 - (1.0 - u) * u.exp()) / (u * u)
+  }
+  let mut power = 0.5
+  let mut sum = 0.0
+  // power = u^(k-2) / k!
+  for k in 2..=18 {
+    sum += (k - 1).to_f64() * power
+    power *= u / (k + 1).to_f64()
+  }
+  sum
+}
+
+impl Equation {
+  pub fn energy_at(self: Self, volume: F64) -> F64 {
+    match self.form {
+      BirchMurnaghan => {
+        let x = (self.volume / volume).pow(2.0 / 3.0) - 1.0
+        self.energy + 9.0 / 16.0 * self.volume * self.bulk * x * x * (2.0 + (self.derivative - 4.0) * x)
+      },
+      Vinet => {
+        let shrink = 1.0 - (volume / self.volume).pow(1.0 / 3.0)
+        self.energy + 9.0 * self.bulk * self.volume * shrink * shrink * bend(1.5 * (self.derivative - 1.0) * shrink)
+      },
+    }
+  }
+  /// Minus the volume derivative of the energy.
+  pub fn pressure_at(self: Self, volume: F64) -> F64 {
+    match self.form {
+      BirchMurnaghan => {
+        let x = (self.volume / volume).pow(2.0 / 3.0)
+        1.5 * self.bulk * x.pow(2.5) * (x - 1.0) * (1.0 + 0.75 * (self.derivative - 4.0) * (x - 1.0))
+      },
+      Vinet => {
+        let y = (volume / self.volume).pow(1.0 / 3.0)
+        3.0 * self.bulk * (1.0 - y) / (y * y) * (1.5 * (self.derivative - 1.0) * (1.0 - y)).exp()
+      },
+    }
+  }
+  /// Bulk modulus -V dP/dV at a volume.
+  pub fn bulk_at(self: Self, volume: F64) -> F64 {
+    match self.form {
+      BirchMurnaghan => {
+        let x = (self.volume / volume).pow(2.0 / 3.0)
+        let k = 0.75 * (self.derivative - 4.0)
+        self.bulk * x.pow(2.5) * ((3.5 * x - 2.5) * (1.0 + k * (x - 1.0)) + k * x * (x - 1.0))
+      },
+      Vinet => {
+        let y = (volume / self.volume).pow(1.0 / 3.0)
+        let eta = 1.5 * (self.derivative - 1.0)
+        self.bulk * (eta * (1.0 - y)).exp() / (y * y) * (2.0 - y + eta * y * (1.0 - y))
+      },
+    }
+  }
+  /// The volume at a pressure, on the branch that contains zero pressure.
+  /// Fails under more tension than the equation can hold, or where it turns
+  /// over at strong compression.
+  pub fn volume_at(self: Self, pressure: F64) -> Result[F64, String] {
+    if !pressure.is_finite() {
+      return Err("expected a finite pressure")
+    }
+    if pressure == 0.0 {
+      return Ok(self.volume)
+    }
+    // Walk away from zero pressure, then bisect. The bulk modulus is positive
+    // along the way, so the pressure is monotonic.
+    let sign = if pressure > 0.0 { 1.0 } else { -1.0 }
+    let factor = if pressure > 0.0 { 0.99 } else { 1.0 / 0.99 }
+    let mut near = self.volume
+    let mut far = near * factor
+    let mut steps = 0
+    while sign * (self.pressure_at(far) - pressure) < 0.0 {
+      if !(self.bulk_at(far) > 0.0) || steps == 1000 {
+        // The largest pressure or tension may lie within the last step.
+        let mut inside = near
+        for _ in 0..<60 {
+          let mid = 0.5 * (inside + far)
+          if self.bulk_at(mid) > 0.0 { inside = mid } else { far = mid }
+        }
+        if !(sign * (self.pressure_at(inside) - pressure) >= 0.0) {
+          return Err("the equation of state does not reach this pressure")
+        }
+        far = inside
+        break
+      }
+      near = far
+      far = near * factor
+      steps += 1
+    }
+    for _ in 0..<60 {
+      let mid = 0.5 * (near + far)
+      if sign * (self.pressure_at(mid) - pressure) < 0.0 { near = mid } else { far = mid }
+    }
+    Ok(0.5 * (near + far))
+  }
+  /// Enthalpy E + PV at a pressure, the lowest for the stable phase. Compare
+  /// phases per atom.
+  pub fn enthalpy_at(self: Self, pressure: F64) -> Result[F64, String] {
+    let v = self.volume_at(pressure)?
+    Ok(self.energy_at(v) + pressure * v)
+  }
+}
+
+/// The same crystal at each volume, given as fractions of the present one.
+/// The shape of the cell and the fractional coordinates stay. Unless symmetry
+/// fixes them, relax each structure with `relax.ConstantVolume`.
+pub fn scaled(s: AtomicSystem, fractions: Array[F64]) -> Result[Array[AtomicSystem], String] {
+  if s.cell.is_none() || s.pbc != (true, true, true) {
+    return Err("expected three periodic axes")
+  }
+  let mut out: Array[AtomicSystem] = []
+  for f in fractions {
+    if !(f > 0.0 && f.is_finite()) {
+      return Err("expected positive volume fractions")
+    }
+    let k = f.pow(1.0 / 3.0)
+    out = out.push(s.deform(Mat3.diag(k, k, k))?)
+  }
+  Ok(out)
+}
+
+// The third-order form is a cubic in v^(-2/3), so it needs no iteration.
+fn birch(volumes: Array[F64], energies: Array[F64], middle: F64) -> Result[Equation, String] {
+  let x = volumes.iter().map(fn(v: F64) { (middle / v).pow(2.0 / 3.0) - 1.0 }).collect()
+  let width = x.iter().fold(0.0, fn(top: F64, v: F64) { top.max(v.abs()) })
+  let zero = energies[0]
+  let design = la.from_rows(x.iter().map(fn(v: F64) { [1.0, v / width, (v / width).powi(2), (v / width).powi(3)] }).collect())?
+  let c = la.least_squares(design, energies.iter().map(fn(e: F64) { e - zero }).collect())?
+  let (c1, c2, c3) = (c[1] / width, c[2] / width.powi(2), c[3] / width.powi(3))
+  let root = c2 * c2 - 3.0 * c1 * c3
+  if !(root > 0.0) || (c2 < 0.0 && c3 == 0.0) {
+    return Err("the energies have no minimum")
+  }
+  // The stationary point with a positive curvature 2 root^(1/2), without a
+  // difference of close numbers.
+  let at = if c2 >= 0.0 { -c1 / (c2 + root.sqrt()) } else { (root.sqrt() - c2) / (3.0 * c3) }
+  if !(at > -1.0) {
+    return Err("the energies have no minimum")
+  }
+  let v0 = middle * (1.0 + at).pow(-1.5)
+  let second = (c2 + 3.0 * c3 * at) * (1.0 + at).powi(2)
+  let third = c3 * (1.0 + at).powi(3)
+  let bottom = zero + c[0] + at * (c1 + at * (c2 + at * c3))
+  Equation.try_from(BirchMurnaghan, bottom, v0, 8.0 * second / (9.0 * v0), 4.0 + 2.0 * third / second)
+}
+
+// Gauss-Newton from the Birch-Murnaghan result, with shorter steps where a
+// full one does not lower the residual.
+fn vinet(volumes: Array[F64], energies: Array[F64], start: Equation, middle: F64) -> Result[Equation, String] {
+  // Dimensionless parameters near one. Energies count from the first fit:
+  // large totals would hide small differences in their rounding.
+  let unit = start.bulk * middle
+  let build = fn(p: Array[F64]) { Equation.try_from(Vinet, p[0] * unit, p[1] * middle, p[2] * start.bulk, p[3]) }
+  let misfit = fn(p: Array[F64]) -> Result[Array[F64], String] {
+    let q = build(p)?
+    let out = (0..<volumes.len()).map(fn(i: Int) { (energies[i] - start.energy) / unit - q.energy_at(volumes[i]) / unit }).collect()
+    if out.iter().all(fn(v: F64) { v.is_finite() }) { Ok(out) } else { Err("the Vinet equation overflows") }
+  }
+  let size = fn(v: Array[F64]) { v.iter().fold(0.0, fn(s: F64, x: F64) { s + x * x }) }
+  let mut p = [0.0, start.volume / middle, 1.0, start.derivative.max(1.5).min(12.0)]
+  let mut here = misfit(p)?
+  for _ in 0..<200 {
+    let mut slopes: Array[Array[F64]] = []
+    for k in 0..<4 {
+      let mut up = p
+      let mut down = p
+      up[k] += 1.0e-5
+      // The derivative stays above one.
+      down[k] -= if k == 3 { (1.0e-5).min(0.5 * (p[3] - 1.0)) } else { 1.0e-5 }
+      let (a, b, width) = (misfit(up)?, misfit(down)?, up[k] - down[k])
+      slopes = slopes.push((0..<volumes.len()).map(fn(i: Int) { (b[i] - a[i]) / width }).collect())
+    }
+    let design = la.from_rows((0..<volumes.len()).map(fn(i: Int) { slopes.iter().map(fn(c: Array[F64]) { c[i] }).collect() }).collect())?
+    let step = la.least_squares(design, here)?
+    if step.iter().all(fn(d: F64) { d.abs() < 1.0e-8 }) {
+      let last = (0..<4).map(fn(k: Int) { p[k] + step[k] }).collect()
+      let q = build(last).or_else(fn(_e: String) { build(p) })?
+      return Ok(Equation { energy: start.energy + q.energy, ..q })
+    }
+    let mut t = 1.0
+    let mut moved = false
+    while !moved && t > 1.0e-6 {
+      let trial = (0..<4).map(fn(k: Int) { p[k] + t * step[k] }).collect()
+      // Close to the end the residual only changes by rounding.
+      let limit = size(here) * (1.0 + 1.0e-9) + 1.0e-26
+      if let Ok(next) = misfit(trial) {
+        if size(next) <= limit {
+          p = trial
+          here = next
+          moved = true
+        }
+      }
+      t *= 0.5
+    }
+    if !moved { break }
+  }
+  Err("the Vinet fit did not converge")
+}
+
+// A start for data far from the third-order form: a parabola through the
+// lowest energy and its neighbors.
+fn parabola(volumes: Array[F64], energies: Array[F64]) -> Result[Equation, String] {
+  let order = (0..<volumes.len()).collect().sort_by(fn(i: Int, j: Int) { if volumes[i] < volumes[j] { -1 } else { 1 } })
+  let mut k = 0
+  for i in 1..<order.len() { if energies[order[i]] < energies[order[k]] { k = i } }
+  if k == 0 || k == order.len() - 1 {
+    return Err("the energies have no minimum")
+  }
+  let (a, b, c) = (order[k - 1], order[k], order[k + 1])
+  let left = (energies[b] - energies[a]) / (volumes[b] - volumes[a])
+  let right = (energies[c] - energies[b]) / (volumes[c] - volumes[b])
+  Equation.try_from(Vinet, energies[b], volumes[b], 2.0 * volumes[b] * (right - left) / (volumes[c] - volumes[a]), 4.0)
+}
+
+/// Fit total energies in eV to volumes in Å³. At least five volumes around
+/// the minimum are needed, for four parameters. The minimum must lie between
+/// them; this function does not extrapolate to find it. All energies need the
+/// same settings, for example the same cutoff and k point density.
+pub fn fit(form: Form, volumes: Array[F64], energies: Array[F64]) -> Result[Fit, String] {
+  let n = volumes.len()
+  if n < 5 || energies.len() != n {
+    return Err("expected at least five volumes with one energy each")
+  }
+  if volumes.iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) || energies.iter().any(fn(e: F64) { !e.is_finite() }) {
+    return Err("expected positive volumes and finite energies")
+  }
+  let order = volumes.sorted()
+  if (1..<n).any(fn(i: Int) { order[i] - order[i - 1] <= 1.0e-9 * order[i] }) {
+    return Err("expected different volumes")
+  }
+  let (low, high) = (order[0], order[n - 1])
+  let middle = 0.5 * (low + high)
+  let start = birch(volumes, energies, middle)
+  let equation = match form {
+    BirchMurnaghan => start?,
+    Vinet => start.and_then(fn(q: Equation) { vinet(volumes, energies, q, middle) }).or_else(fn(_e: String) { vinet(volumes, energies, parabola(volumes, energies)?, middle) })?,
+  }
+  if !(equation.volume >= low && equation.volume <= high) {
+    return Err("the lowest energy lies outside the given volumes; add volumes on that side")
+  }
+  let residuals = (0..<n).map(fn(i: Int) { energies[i] - equation.energy_at(volumes[i]) }).collect()
+  Ok(Fit { equation: equation, residuals: residuals, rms: math.rms(residuals)?, range: (low, high) })
+}

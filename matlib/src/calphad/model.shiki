@@ -1,0 +1,333 @@
+import calphad.tdb
+import calphad.tdb.{Database, GAS, Magnetism, Parameter, Phase}
+import calphad.expression.{Jet}
+
+// coefficient · Π y[v] · (base + Σ c y)^power. Reference energies,
+// Redlich-Kister and ternary interactions all have this form.
+struct Term { coefficient: Jet, vars: Array[Int], form: Array[(Int, F64)], base: F64, power: Int }
+
+/// Energy and derivatives by the site fractions at one point. `second` is
+/// row-major. All are in J for one mole of formula units.
+pub struct Local { pub value: F64, pub first: Array[F64], pub second: Array[F64] }
+
+/// The Gibbs energy of a phase at one temperature as a function of its site
+/// fractions, by the compound energy formalism.
+pub struct Model {
+  pub name: String,
+  pub temperature: F64,
+  pub components: Array[String],
+  pub sites: Array[F64],
+  // What occupies each sublattice, and the first site fraction of each.
+  pub constituents: Array[Array[String]],
+  pub starts: Array[Int],
+  // Moles of each component in a formula per site fraction.
+  pub moles: Array[Array[F64]],
+  // End members without a reference energy; the format sets them to zero.
+  pub missing: Array[String],
+  energy: Array[Term],
+  curie: Array[Term],
+  moment: Array[Term],
+  magnetism: Option[Magnetism],
+}
+
+fn increasing(names: Array[String]) -> Bool { (1..<names.len()).all(fn(i: Int) { names[i - 1] < names[i] }) }
+
+// The terms of one parameter for the constituents present, if they all are.
+fn term(p: Parameter, constituents: Array[Array[String]], starts: Array[Int], symmetric: Bool, value: Jet) -> Result[Option[Term], String] {
+  let mut vars: Array[Int] = []
+  let mut form: Array[(Int, F64)] = []
+  let mut base = 1.0
+  let mut power = 0
+  let mut mixing = 0
+  for s in 0..<constituents.len() {
+    let own = p.constituents[s]
+    // Any constituent: the site fractions add up to one.
+    if own == ["*"] { continue }
+    let mut at: Array[Int] = []
+    for name in own {
+      match constituents[s].iter().position(fn(c: String) { c == name }) {
+        Some(i) => { at = at.push(starts[s] + i) },
+        None => return Ok(None),
+      }
+    }
+    vars = vars.concat(at)
+    if own.len() < 2 { continue }
+    mixing += 1
+    if own.len() == 2 && p.order > 0 {
+      if p.order % 2 == 1 && !increasing(own) {
+        return Err("the sign of an odd order is ambiguous unless the constituents are in alphabetical order")
+      }
+      form = [(at[0], 1.0), (at[1], -1.0)]
+      base = 0.0
+      power = p.order
+    } else if own.len() == 3 && !symmetric {
+      if p.order > 2 {
+        return Err("a ternary interaction has the orders 0 to 2")
+      }
+      if !increasing(own) {
+        return Err("the order of a ternary interaction is ambiguous unless the constituents are in alphabetical order")
+      }
+      // v = y + (1 - y1 - y2 - y3) / 3 for one of the three.
+      form = (0..<3).map(fn(k: Int) { (at[k], if k == p.order { 2.0 / 3.0 } else { -1.0 / 3.0 }) }).collect()
+      base = 1.0 / 3.0
+      power = 1
+    } else if own.len() > 3 && p.order > 0 {
+      return Err("an interaction of more than three constituents has only the order 0")
+    }
+  }
+  if mixing > 1 && p.order > 0 {
+    return Err("an interaction on two sublattices has only the order 0")
+  }
+  if mixing == 0 && p.order > 0 {
+    return Err("an end member has only the order 0")
+  }
+  Ok(Some(Term { coefficient: value, vars: vars, form: form, base: base, power: power }))
+}
+
+fn dot(a: Array[F64], b: Array[F64]) -> F64 {
+  let mut out = 0.0
+  for i in 0..<a.len() { out += a[i] * b[i] }
+  out
+}
+fn whole(x: F64, n: Int) -> F64 {
+  let mut out = 1.0
+  for _ in 0..<n { out *= x }
+  out
+}
+
+// Adds terms to a value and its derivatives. `by_slope` takes the temperature
+// derivative of the coefficients instead.
+fn collect(terms: Array[Term], y: Array[F64], order: Int, by_slope: Bool) -> Local {
+  let n = y.len()
+  let mut value = 0.0
+  let mut first = if order > 0 { Array.filled(n, 0.0) } else { [] }
+  let mut second = if order > 1 { Array.filled(n * n, 0.0) } else { [] }
+  for t in terms {
+    let c = if by_slope { t.coefficient.slope } else { t.coefficient.value }
+    if c == 0.0 { continue }
+    let mut p = c
+    for v in t.vars { p *= y[v] }
+    let mut z = t.base
+    for f in t.form { z += f.1 * y[f.0] }
+    let f0 = whole(z, t.power)
+    value += p * f0
+    if order == 0 { continue }
+    let f1 = if t.power > 0 { t.power.to_f64() * whole(z, t.power - 1) } else { 0.0 }
+    let count = t.vars.len()
+    let mut partial = Array.filled(count, c)
+    for a in 0..<count {
+      for b in 0..<count { if a != b { partial[a] *= y[t.vars[b]] } }
+    }
+    for a in 0..<count { first[t.vars[a]] += partial[a] * f0 }
+    for f in t.form { first[f.0] += p * f1 * f.1 }
+    if order == 1 { continue }
+    let f2 = if t.power > 1 { (t.power * (t.power - 1)).to_f64() * whole(z, t.power - 2) } else { 0.0 }
+    for a in 0..<count {
+      for b in 0..<count {
+        if a == b { continue }
+        let mut q = c
+        for k in 0..<count { if k != a && k != b { q *= y[t.vars[k]] } }
+        second[t.vars[a] * n + t.vars[b]] += q * f0
+      }
+      for f in t.form {
+        second[t.vars[a] * n + f.0] += partial[a] * f1 * f.1
+        second[f.0 * n + t.vars[a]] += partial[a] * f1 * f.1
+      }
+    }
+    for f in t.form {
+      for g in t.form { second[f.0 * n + g.0] += p * f2 * f.1 * g.1 }
+    }
+  }
+  Local { value: value, first: first, second: second }
+}
+
+// The function of T/Tc of Hillert and Jarl with two derivatives.
+fn ordering(x: F64, p: F64) -> (F64, F64, F64) {
+  let r = 1.0 / p - 1.0
+  let d = 518.0 / 1125.0 + 11692.0 / 15975.0 * r
+  if x < 1.0 {
+    let (a, b) = (79.0 / (140.0 * p * d), 474.0 / 497.0 * r / d)
+    let (x3, x9, x15) = (whole(x, 3), whole(x, 9), whole(x, 15))
+    return (1.0 - a / x - b * (x3 / 6.0 + x9 / 135.0 + x15 / 600.0), a / (x * x) - b * (x3 / 2.0 + x9 / 15.0 + x15 / 40.0) / x, -2.0 * a / (x * x * x) - b * (x3 + 8.0 * x9 / 15.0 + 14.0 * x15 / 40.0) / (x * x))
+  }
+  let (u5, u15, u25) = (1.0 / whole(x, 5), 1.0 / whole(x, 15), 1.0 / whole(x, 25))
+  (-(u5 / 10.0 + u15 / 315.0 + u25 / 1500.0) / d, (u5 / 2.0 + u15 / 21.0 + u25 / 60.0) / (d * x), -(3.0 * u5 + 16.0 * u15 / 21.0 + 26.0 * u25 / 60.0) / (d * x * x))
+}
+
+impl Model {
+  /// The model of a phase for some of the elements, or None if a sublattice
+  /// has nothing to occupy it. `components` are elements without vacancies.
+  pub fn new(db: Database, phase: String, components: Array[String], t: F64) -> Result[Option[Self], String] {
+    let p = db.phases.iter().find(fn(q: Phase) { q.name == phase }).ok_or("unknown phase " + phase)?
+    if !(t > 0.0 && t.is_finite()) {
+      return Err("expected a positive temperature")
+    }
+    if components.is_empty() || components.unique().len() != components.len() || components.iter().any(fn(c: String) { !db.components().contains(c) }) {
+      return Err("expected different elements of the database")
+    }
+    let atoms = fn(name: String) -> Array[(String, F64)] { match db.species.iter().find(fn(s: tdb.Species) { s.name == name }) { Some(s) => s.atoms, None => [] } }
+    let present = p.constituents.iter().map(fn(list: Array[String]) { list.iter().filter(fn(n: String) { atoms(n).iter().all(fn(a: (String, F64)) { components.contains(a.0) }) }).collect() }).collect()
+    if present.iter().any(fn(l: Array[String]) { l.is_empty() }) {
+      return Ok(None)
+    }
+    if let Some(why) = p.unsupported {
+      return Err(phase + ": " + why)
+    }
+    let mut starts: Array[Int] = []
+    let mut n = 0
+    for l in present {
+      starts = starts.push(n)
+      n += l.len()
+    }
+    let mut moles: Array[Array[F64]] = []
+    for c in components {
+      let mut row: Array[F64] = []
+      for s in 0..<present.len() {
+        for name in present[s] { row = row.push(p.sites[s] * atoms(name).iter().filter(fn(a: (String, F64)) { a.0 == c }).fold(0.0, fn(x: F64, a: (String, F64)) { x + a.1 })) }
+      }
+      moles = moles.push(row)
+    }
+    let own = db.parameters.iter().filter(fn(q: Parameter) { q.phase == phase }).collect()
+    let mut energy: Array[Term] = []
+    let mut curie: Array[Term] = []
+    let mut moment: Array[Term] = []
+    for q in own {
+      if (0..<present.len()).any(fn(s: Int) { q.constituents[s].iter().any(fn(c: String) { c != "*" && !present[s].contains(c) }) }) { continue }
+      let label = q.kind + "(" + phase + "," + q.constituents.iter().map(fn(s: Array[String]) { s.join(",") }).collect().join(":") + ";" + q.order.to_string() + ")"
+      let told = fn(e: String) { label + ": " + e }
+      let value = q.value.at(t, fn(f: String) { db.function_at(f, t) }).map_err(told)?
+      // One ternary parameter alone does not depend on the composition.
+      let symmetric = q.order == 0 && !own.iter().any(fn(o: Parameter) { o.order > 0 && o.constituents == q.constituents && (o.kind == q.kind || (["G", "L"].contains(o.kind) && ["G", "L"].contains(q.kind))) })
+      if let Some(x) = term(q, present, starts, symmetric, value).map_err(told)? {
+        if q.kind == "G" || q.kind == "L" { energy = energy.push(x) } else if q.kind == "TC" { curie = curie.push(x) } else { moment = moment.push(x) }
+      }
+    }
+    if p.magnetism == None && (!curie.is_empty() || !moment.is_empty()) {
+      return Err(phase + ": magnetic parameters without a magnetic type definition")
+    }
+    // Every combination of constituents needs a reference energy.
+    let mut members: Array[Array[String]] = [[]]
+    for l in present {
+      members = members.iter().flat_map(fn(m: Array[String]) { l.iter().map(fn(c: String) { m.push(c) }).collect() }).collect()
+      if members.len() > 100000 {
+        return Err(phase + ": too many end members")
+      }
+    }
+    let given = own.iter().filter(fn(q: Parameter) { ["G", "L"].contains(q.kind) && q.constituents.iter().all(fn(s: Array[String]) { s.len() == 1 }) }).map(fn(q: Parameter) { q.constituents.iter().map(fn(s: Array[String]) { s[0] }).collect() }).collect()
+    let missing = members.iter().filter(fn(m: Array[String]) { !given.iter().any(fn(g: Array[String]) { (0..<m.len()).all(fn(s: Int) { g[s] == "*" || g[s] == m[s] }) }) }).map(fn(m: Array[String]) { m.join(":") }).collect()
+    Ok(Some(Model { name: phase, temperature: t, components: components, sites: p.sites, constituents: present, starts: starts, moles: moles, missing: missing, energy: energy, curie: curie, moment: moment, magnetism: p.magnetism }))
+  }
+  /// The number of site fractions.
+  pub fn len(self: Self) -> Int { self.moles[0].len() }
+
+  /// The energy, with first derivatives for order 1 and second for order 2.
+  /// The site fractions of each sublattice add up to one.
+  pub fn local(self: Self, y: Array[F64], order: Int) -> Local {
+    let n = y.len()
+    let base = collect(self.energy, y, order, false)
+    let mut value = base.value
+    let mut first = base.first
+    let mut second = base.second
+    let rt = GAS * self.temperature
+    for s in 0..<self.sites.len() {
+      let a = rt * self.sites[s]
+      for i in self.starts[s]..<(self.starts[s] + self.constituents[s].len()) {
+        let x = y[i].max(TINY)
+        value += a * y[i] * x.ln()
+        if order > 0 { first[i] += a * (x.ln() + 1.0) }
+        if order > 1 { second[i * n + i] += a / x }
+      }
+    }
+    if let Some(m) = self.magnetism {
+      let (tc, bm) = (collect(self.curie, y, order, false), collect(self.moment, y, order, false))
+      let (ft, fb) = (if tc.value < 0.0 { 1.0 / m.factor } else { 1.0 }, if bm.value < 0.0 { 1.0 / m.factor } else { 1.0 })
+      let (c, b) = (ft * tc.value, fb * bm.value)
+      if c > 1.0e-6 && b > 1.0e-12 {
+        let x = self.temperature / c
+        let (f, d, dd) = ordering(x, m.order)
+        let l = (1.0 + b).ln()
+        value += rt * l * f
+        if order > 0 {
+          // By the critical temperature and by the moment.
+          let (gc, gb) = (-rt * l * d * x / c * ft, rt * f / (1.0 + b) * fb)
+          for i in 0..<n { first[i] += gc * tc.first[i] + gb * bm.first[i] }
+          if order > 1 {
+            let gcc = rt * l * (dd * x * x + 2.0 * d * x) / (c * c)
+            let gcb = -rt * d * x / c / (1.0 + b) * ft * fb
+            let gbb = -rt * f / ((1.0 + b) * (1.0 + b))
+            for i in 0..<n {
+              for k in 0..<n {
+                second[i * n + k] += gc * tc.second[i * n + k] + gb * bm.second[i * n + k] + gcc * tc.first[i] * tc.first[k] * ft * ft + gcb * (tc.first[i] * bm.first[k] + bm.first[i] * tc.first[k]) + gbb * bm.first[i] * bm.first[k] * fb * fb
+              }
+            }
+          }
+        }
+      }
+    }
+    Local { value: value, first: first, second: second }
+  }
+  /// Entropy in J/K for one mole of formula units at fixed site fractions.
+  pub fn entropy(self: Self, y: Array[F64]) -> F64 {
+    let mut slope = collect(self.energy, y, 0, true).value
+    for s in 0..<self.sites.len() {
+      for i in self.starts[s]..<(self.starts[s] + self.constituents[s].len()) { slope += GAS * self.sites[s] * y[i] * y[i].max(TINY).ln() }
+    }
+    if let Some(m) = self.magnetism {
+      let (tc, bm) = (collect(self.curie, y, 0, false).value, collect(self.moment, y, 0, false).value)
+      let (ft, fb) = (if tc < 0.0 { 1.0 / m.factor } else { 1.0 }, if bm < 0.0 { 1.0 / m.factor } else { 1.0 })
+      let (c, b) = (ft * tc, fb * bm)
+      if c > 1.0e-6 && b > 1.0e-12 {
+        let t = self.temperature
+        let (f, d, _) = ordering(t / c, m.order)
+        let (dc, db) = (ft * collect(self.curie, y, 0, true).value, fb * collect(self.moment, y, 0, true).value)
+        slope += GAS * (1.0 + b).ln() * f + GAS * t * ((1.0 + b).ln() * d * (1.0 / c - t * dc / (c * c)) + f * db / (1.0 + b))
+      }
+    }
+    -slope
+  }
+  /// The same phase in contact with a reservoir of one component at a chemical
+  /// potential in J/mol. The energy becomes G - μN, and the component no longer
+  /// counts in amounts and compositions.
+  pub fn open(self: Self, component: String, potential: F64) -> Result[Self, String] {
+    let k = self.components.iter().position(fn(c: String) { c == component }).ok_or("unknown component " + component)?
+    if !potential.is_finite() || self.components.len() < 2 {
+      return Err("expected a finite potential and another component")
+    }
+    let row = self.moles[k]
+    let taken = (0..<row.len()).filter(fn(i: Int) { row[i] != 0.0 }).map(fn(i: Int) { Term { coefficient: Jet.constant(-potential * row[i]), vars: [i], form: [], base: 1.0, power: 0 } }).collect()
+    let rest = (0..<self.components.len()).filter(fn(i: Int) { i != k }).collect()
+    Ok(Model { components: rest.iter().map(fn(i: Int) { self.components[i] }).collect(), moles: rest.iter().map(fn(i: Int) { self.moles[i] }).collect(), energy: self.energy.concat(taken), ..self })
+  }
+  /// Moles of each component in one mole of formula units.
+  pub fn amounts(self: Self, y: Array[F64]) -> Array[F64] { self.moles.iter().map(fn(row: Array[F64]) { dot(row, y) }).collect() }
+  /// Mole fractions of the components, zero for a phase of vacancies only.
+  pub fn composition(self: Self, y: Array[F64]) -> Array[F64] {
+    let m = self.amounts(y)
+    let total = m.iter().sum()
+    m.iter().map(fn(x: F64) { if total > 0.0 { x / total } else { 0.0 } }).collect()
+  }
+  /// Gibbs energy in J per mole of atoms.
+  pub fn molar(self: Self, y: Array[F64]) -> Result[F64, String] {
+    let m = self.amounts(self.checked(y)?).iter().sum()
+    if !(m > 0.0) {
+      return Err("there are no atoms at these site fractions")
+    }
+    Ok(self.local(y, 0).value / m)
+  }
+  /// Site fractions, if there are enough and each sublattice adds up to one.
+  pub fn checked(self: Self, y: Array[F64]) -> Result[Array[F64], String] {
+    if y.len() != self.len() || y.iter().any(fn(v: F64) { !(v >= 0.0 && v <= 1.0 + 1.0e-9) }) {
+      return Err("expected a site fraction for each constituent")
+    }
+    for s in 0..<self.sites.len() {
+      let mut total = 0.0
+      for i in self.starts[s]..<(self.starts[s] + self.constituents[s].len()) { total += y[i] }
+      if (total - 1.0).abs() > 1.0e-9 {
+        return Err("the site fractions of a sublattice do not add up to one")
+      }
+    }
+    Ok(y)
+  }
+}
+// Below this a site fraction no longer changes an energy.
+pub const TINY: F64 = 1.0e-15

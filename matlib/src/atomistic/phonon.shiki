@@ -1,0 +1,382 @@
+import std.geometry.{Vec3}
+import std.linalg as la
+import std.math
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator
+import atomistic.calculator.{Calculator, CalculationError, Evaluation}
+import atomistic.units
+
+// Planck constant in eV per THz.
+const PLANCK: F64 = 0.004135667696923859
+
+// The force constants between atom i of the first cell and one image of atom
+// j, divided by the square root of the masses, in 1/fs².
+struct Bond {
+  i: Int,
+  j: Int,
+  // Vector from i to j in units of the cell vectors.
+  r: Vec3,
+  block: Array[F64],
+}
+
+/// Harmonic force constants of a crystal, slab or molecule.
+pub struct ForceConstants {
+  pub system: AtomicSystem,
+  pub repeats: (Int, Int, Int),
+  bonds: Array[Bond],
+  // Largest violation in eV/Å² of Φ(i, j) = Φ(j, i) and of the invariance
+  // under a translation of all atoms, before both are imposed. If they are
+  // not small against the force constants, the forces are not accurate enough
+  // or the displacement is too large.
+  pub asymmetry: F64,
+  pub drift: F64,
+}
+
+/// Frequencies on a mesh of wave vectors, for the modes of one cell.
+pub struct Spectrum {
+  // In THz, negative for imaginary ones.
+  pub frequencies: Array[F64],
+  // Of each frequency. The sum is the number of modes of the cell.
+  pub weights: Array[F64],
+  invariant frequencies.len() == weights.len()
+}
+
+/// Frequencies along lines between wave vectors, for a dispersion figure.
+pub struct Bands {
+  // Length in 1/Å, with the factor 2π, up to each wave vector.
+  pub distances: Array[F64],
+  // In THz for each wave vector in ascending order, negative for imaginary
+  // ones. Modes that cross are not told apart.
+  pub frequencies: Array[Array[F64]],
+  // Index of the first wave vector of each route.
+  pub starts: Array[Int],
+  // Distance and name of the given points. Where a route ends and the next
+  // one begins, the names are joined by a bar.
+  pub marks: Array[(F64, String)],
+}
+
+/// Harmonic vibrations of one cell at a temperature, with the zero-point
+/// motion: energies in eV, entropy and heat capacity in eV/K.
+pub struct Thermal {
+  pub free_energy: F64,
+  pub energy: F64,
+  pub entropy: F64,
+  pub heat_capacity: F64,
+}
+
+fn check(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64) -> Result[Unit, String] {
+  let (na, nb, nc) = repeats
+  if s.is_empty() || na < 1 || nb < 1 || nc < 1 {
+    return Err("expected atoms and positive repeats")
+  }
+  if (na > 1 && !s.pbc.0) || (nb > 1 && !s.pbc.1) || (nc > 1 && !s.pbc.2) {
+    return Err("repeat the cell only along periodic axes")
+  }
+  if !(amount > 0.0 && amount <= 0.2) {
+    return Err("expected a displacement above 0 and up to 0.2 Å")
+  }
+  Ok(())
+}
+fn supercell(s: AtomicSystem, repeats: (Int, Int, Int)) -> Result[AtomicSystem, String] { if s.cell.is_none() { Ok(s) } else { s.repeat(repeats.0, repeats.1, repeats.2) } }
+
+/// The structures to evaluate for `fit`: a supercell with one atom of the
+/// first cell moved by +amount and -amount Å along x, y and z, six for each
+/// atom of `s`. Give the relaxed structure. The supercell needs to be about
+/// twice as wide as the range of the forces.
+pub fn displaced(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64) -> Result[Array[AtomicSystem], String] {
+  check(s, repeats, amount)?
+  let big = supercell(s, repeats)?
+  let mut out: Array[AtomicSystem] = []
+  for k in 0..<(3 * s.len()) {
+    for step in [amount, -amount] {
+      let mut coords = big.coords
+      coords[k] += step
+      out = out.push(big.with_coords(coords)?)
+    }
+  }
+  Ok(out)
+}
+
+/// Force constants from the forces of the structures of `displaced`, in the
+/// same order, by central differences.
+pub fn fit(s: AtomicSystem, repeats: (Int, Int, Int), amount: F64, evaluations: Array[Evaluation]) -> Result[ForceConstants, String] {
+  check(s, repeats, amount)?
+  let n = s.len()
+  let (na, nb, nc) = repeats
+  let cells = na * nb * nc
+  if evaluations.len() != 6 * n || evaluations.iter().any(fn(e: Evaluation) { e.forces.len() != 3 * n * cells || e.forces.iter().any(fn(f: F64) { !f.is_finite() }) }) {
+    return Err("expected finite forces for each structure of displaced")
+  }
+  // raw[p][q] couples coordinate p of the first cell to q of the supercell.
+  let mut raw: Array[Array[F64]] = []
+  for p in 0..<(3 * n) {
+    let up = evaluations[2 * p].forces
+    let down = evaluations[2 * p + 1].forces
+    raw = raw.push((0..<up.len()).map(fn(q: Int) { (down[q] - up[q]) / (2.0 * amount) }).collect())
+  }
+  // Seen from atom j, atom i of the first cell lies in the opposite cell.
+  let opposite = fn(cell: Int) {
+    let (i, j, k) = (cell / (nb * nc), (cell / nc) % nb, cell % nc)
+    ((na - i) % na * nb + (nb - j) % nb) * nc + (nc - k) % nc
+  }
+  let mut asymmetry = 0.0
+  let mut phi: Array[Array[F64]] = []
+  for p in 0..<(3 * n) {
+    let mut row: Array[F64] = []
+    for cell in 0..<cells {
+      let back = 3 * n * opposite(cell)
+      for q in 0..<(3 * n) {
+        let a = raw[p][3 * n * cell + q]
+        let b = raw[q][back + p]
+        asymmetry = asymmetry.max((a - b).abs())
+        row = row.push(0.5 * (a + b))
+      }
+    }
+    phi = phi.push(row)
+  }
+  let mut drift = 0.0
+  // A row sum has a symmetric part, which the force constant of the atom with
+  // itself can take up, and an antisymmetric one, which it cannot.
+  let mut twist: Array[Array[F64]] = []
+  for i in 0..<n {
+    let mut total = Array.filled(9, 0.0)
+    for a in 0..<3 {
+      let row = phi[3 * i + a]
+      for q in 0..<row.len() { total[3 * a + q % 3] += row[q] }
+    }
+    for a in 0..<3 {
+      for b in 0..<3 {
+        drift = drift.max(total[3 * a + b].abs())
+        phi[3 * i + a][3 * i + b] -= 0.5 * (total[3 * a + b] + total[3 * b + a])
+      }
+    }
+    twist = twist.push((0..<9).map(fn(k: Int) { 0.5 * (total[k] - total[3 * (k % 3) + k / 3]) }).collect())
+  }
+  // The antisymmetric parts A(i) add up to zero over all atoms. Taking
+  // (A(i) - A(j)) / (number of atoms in the supercell) from every pair removes
+  // them and keeps Φ(i, j) = Φ(j, i). Otherwise a translation of the crystal
+  // would mix with other modes and look unstable. Rounding is left alone.
+  let mut size = 0.0
+  for row in phi {
+    for v in row { size = size.max(v.abs()) }
+  }
+  if twist.iter().any(fn(t: Array[F64]) { t.iter().any(fn(v: F64) { v.abs() > 1.0e-12 * size }) }) {
+    let count = (n * cells).to_f64()
+    for p in 0..<(3 * n) {
+      let (i, a) = (p / 3, p % 3)
+      phi[p] = (0..<(3 * n * cells)).map(fn(q: Int) { phi[p][q] - (twist[i][3 * a + q % 3] - twist[(q / 3) % n][3 * a + q % 3]) / count }).collect()
+    }
+  }
+  let big = supercell(s, repeats)?
+  let mut bonds: Array[Bond] = []
+  for i in 0..<n {
+    for at in 0..<(n * cells) {
+      let j = at % n
+      // The other half follows from the symmetry.
+      if j < i { continue }
+      let d = big.position(at)?.sub(big.position(i)?)
+      let images = match (big.cell, s.cell) {
+        (Some(wide), Some(box)) => wide.shortest_images(d, s.pbc, 1.0e-4).iter().map(fn(r: Vec3) { box.to_fractional(r) }).collect(),
+        _ => [Vec3.zero()],
+      }
+      let scale = units.ACCELERATION / (s.masses[i] * s.masses[j]).sqrt() / images.len().to_f64()
+      let mut block: Array[F64] = []
+      for a in 0..<3 {
+        for b in 0..<3 { block = block.push(scale * phi[3 * i + a][3 * at + b]) }
+      }
+      if block.iter().all(fn(v: F64) { v == 0.0 }) { continue }
+      for r in images { bonds = bonds.push(Bond { i: i, j: j, r: r, block: block }) }
+    }
+  }
+  Ok(ForceConstants { system: s, repeats: repeats, bonds: bonds, asymmetry: asymmetry, drift: drift })
+}
+
+/// Force constants of a relaxed structure with a calculator.
+pub fn compute(c: dyn Calculator, s: AtomicSystem, repeats: (Int, Int, Int), amount: F64) -> Result[ForceConstants, CalculationError] {
+  let mut out: Array[Evaluation] = []
+  for t in displaced(s, repeats, amount).map_err(fn(message: String) { calculator.Unsupported(message) })? { out = out.push(calculator.checked(t, c.evaluate(t, false)?, false)?) }
+  fit(s, repeats, amount, out).map_err(fn(message: String) { calculator.InvalidResult(message) })
+}
+
+impl ForceConstants {
+  /// Frequencies in THz in ascending order, three for each atom, at a wave
+  /// vector in units of the reciprocal cell vectors: (0.5, 0, 0) is half of
+  /// the first one. An imaginary frequency, of an unstable structure, is
+  /// negative. They are exact for wave vectors that fit the supercell and
+  /// interpolated between them. The splitting of longitudinal and transverse
+  /// optical modes in polar crystals is not included.
+  pub fn frequencies(self: Self, q: Vec3) -> Result[Array[F64], String] {
+    if !q.norm().is_finite() || (q.x != 0.0 && !self.system.pbc.0) || (q.y != 0.0 && !self.system.pbc.1) || (q.z != 0.0 && !self.system.pbc.2) {
+      return Err("expected a finite wave vector along periodic axes")
+    }
+    let m = 3 * self.system.len()
+    let mut re = Array.filled(m * m, 0.0)
+    let mut im = Array.filled(m * m, 0.0)
+    for bond in self.bonds {
+      let phase = math.tau() * q.dot(bond.r)
+      let (c, s) = (phase.cos(), phase.sin())
+      for k in 0..<9 {
+        let at = (3 * bond.i + k / 3) * m + 3 * bond.j + k % 3
+        re[at] += c * bond.block[k]
+        im[at] += s * bond.block[k]
+      }
+    }
+    let mut top = 0.0
+    let mut twist = 0.0
+    for v in re { top = top.max(v.abs()) }
+    for a in 0..<m {
+      for b in (a + 1)..<m { twist = twist.max(im[a * m + b].abs()) }
+    }
+    if top == 0.0 {
+      return Ok(Array.filled(m, 0.0))
+    }
+    // A Hermitian matrix A + iB has the eigenvalues of [[A, -B], [B, A]], each
+    // twice there. Without B the real matrix is enough.
+    let real = twist <= 1.0e-14 * top
+    let size = if real { m } else { 2 * m }
+    let mut full = Array.filled(size * size, 0.0)
+    for a in 0..<m {
+      for b in a..<m {
+        let x = re[a * m + b]
+        full[a * size + b] = x
+        full[b * size + a] = x
+        if !real {
+          let y = if a == b { 0.0 } else { im[a * m + b] }
+          full[(m + a) * size + m + b] = x
+          full[(m + b) * size + m + a] = x
+          full[a * size + m + b] = -y
+          full[(m + b) * size + a] = -y
+          full[b * size + m + a] = y
+          full[(m + a) * size + b] = y
+        }
+      }
+    }
+    let squares = la.jacobi_eigen(la.from_flat(size, size, full)?, 100 * size * size, 1.0e-14 * top)?.values.sorted()
+    let stride = size / m
+    // From 1/fs to THz.
+    Ok((0..<m).map(fn(k: Int) {
+      let w = squares[stride * k]
+      (if w < 0.0 { -1.0 } else { 1.0 }) * w.abs().sqrt() * 1000.0 / math.tau()
+    }).collect())
+  }
+
+  /// Frequencies along one or more routes, each a list of named wave vectors
+  /// in units of the reciprocal cell vectors, at most `step` 1/Å apart.
+  pub fn bands(self: Self, routes: Array[Array[(String, Vec3)]], step: F64) -> Result[Bands, String] {
+    let (u, v, w) = self.system.cell.ok_or("a dispersion needs a cell")?.reciprocal()
+    if routes.is_empty() || routes.iter().any(fn(r: Array[(String, Vec3)]) { r.len() < 2 }) || !(step > 0.0 && step.is_finite()) {
+      return Err("expected routes of at least two wave vectors and a positive step")
+    }
+    let mut distances: Array[F64] = []
+    let mut frequencies: Array[Array[F64]] = []
+    let mut starts: Array[Int] = []
+    let mut marks: Array[(F64, String)] = []
+    let mut at = 0.0
+    for route in routes {
+      let (name, first) = route[0]
+      starts = starts.push(distances.len())
+      distances = distances.push(at)
+      frequencies = frequencies.push(self.frequencies(first)?)
+      if marks.is_empty() {
+        marks = marks.push((at, name))
+      } else {
+        let last = marks.len() - 1
+        marks[last] = (at, if marks[last].1 == name { name } else { marks[last].1 + "|" + name })
+      }
+      for k in 1..<route.len() {
+        let from = route[k - 1].1
+        let d = route[k].1.sub(from)
+        let length = math.tau() * u.scale(d.x).add(v.scale(d.y)).add(w.scale(d.z)).norm()
+        if !(length > 0.0 && length.is_finite()) || length / step > 100000.0 {
+          return Err("expected different neighboring wave vectors and a longer step")
+        }
+        let n = (length / step).ceil().to_int().unwrap_or(1).max(1)
+        for i in 1..=n {
+          let t = i.to_f64() / n.to_f64()
+          distances = distances.push(at + t * length)
+          frequencies = frequencies.push(self.frequencies(if i == n { route[k].1 } else { from.add(d.scale(t)) })?)
+        }
+        at += length
+        marks = marks.push((at, route[k].0))
+      }
+    }
+    Ok(Bands { distances: distances, frequencies: frequencies, starts: starts, marks: marks })
+  }
+
+  /// Frequencies on a mesh of wave vectors (i + 1/2) / n between 0 and 1. It
+  /// leaves out the zero frequencies at the zone center for every n. Axes that are not
+  /// periodic need one division.
+  pub fn mesh(self: Self, na: Int, nb: Int, nc: Int) -> Result[Spectrum, String] {
+    let pbc = self.system.pbc
+    if na < 1 || nb < 1 || nc < 1 || (!pbc.0 && na > 1) || (!pbc.1 && nb > 1) || (!pbc.2 && nc > 1) || pbc == (false, false, false) {
+      return Err("expected positive divisions along at least one periodic axis")
+    }
+    let at = fn(on: Bool, i: Int, n: Int) { if on { (i.to_f64() + 0.5) / n.to_f64() } else { 0.0 } }
+    let total = na * nb * nc
+    let mut frequencies: Array[F64] = []
+    let mut weights: Array[F64] = []
+    // Point t and point total - 1 - t add up to a reciprocal lattice vector,
+    // so they are opposite and have equal modes.
+    for t in 0..<((total + 1) / 2) {
+      let q = Vec3.new(at(pbc.0, t / (nb * nc), na), at(pbc.1, (t / nc) % nb, nb), at(pbc.2, t % nc, nc))
+      let weight = (if 2 * t + 1 == total { 1.0 } else { 2.0 }) / total.to_f64()
+      for f in self.frequencies(q)? {
+        frequencies = frequencies.push(f)
+        weights = weights.push(weight)
+      }
+    }
+    Ok(Spectrum { frequencies: frequencies, weights: weights })
+  }
+}
+
+impl Spectrum {
+  /// Density of states in 1/THz at each given frequency, with a Gaussian of
+  /// standard deviation `width` THz for each mode. The integral is the number
+  /// of modes of the cell.
+  pub fn density(self: Self, at: Array[F64], width: F64) -> Result[Array[F64], String] {
+    if !(width > 0.0 && width.is_finite()) {
+      return Err("expected a positive width")
+    }
+    let norm = 1.0 / (width * math.tau().sqrt())
+    Ok(at.iter().map(fn(x: F64) {
+      let mut sum = 0.0
+      for k in 0..<self.frequencies.len() { sum += self.weights[k] * (-0.5 * ((x - self.frequencies[k]) / width).powi(2)).exp() }
+      norm * sum
+    }).collect())
+  }
+
+  /// Harmonic free energy and its derivatives at a temperature in K. Fails if
+  /// a mode is imaginary, because the structure is not at a minimum.
+  pub fn thermal(self: Self, kelvin: F64) -> Result[Thermal, String] {
+    if !(kelvin >= 0.0 && kelvin.is_finite()) {
+      return Err("expected a temperature from 0 K")
+    }
+    let kt = units.BOLTZMANN * kelvin
+    let mut free = 0.0
+    let mut energy = 0.0
+    let mut heat = 0.0
+    let mut entropy = 0.0
+    for k in 0..<self.frequencies.len() {
+      let quantum = PLANCK * self.frequencies[k]
+      let w = self.weights[k]
+      if !(quantum > 0.0) {
+        return Err("the structure has a mode of " + self.frequencies[k].to_string() + " THz; negative means imaginary")
+      }
+      free += 0.5 * w * quantum
+      energy += 0.5 * w * quantum
+      // Beyond this ratio the thermal part is below 1e-300.
+      if quantum < 700.0 * kt {
+        let x = quantum / kt
+        let occupied = 1.0 / x.exp_m1()
+        // ln(1 - exp(-x)), exact for small and for large x.
+        let log = if x < 0.7 { (-(-x).exp_m1()).ln() } else { (-(-x).exp()).ln_1p() }
+        free += w * kt * log
+        // Not from energy - free, which cancels at low temperature.
+        entropy += w * units.BOLTZMANN * (x * occupied - log)
+        energy += w * quantum * occupied
+        heat += w * units.BOLTZMANN * x * x * occupied * (1.0 + occupied)
+      }
+    }
+    Ok(Thermal { free_energy: free, energy: energy, entropy: entropy, heat_capacity: heat })
+  }
+}

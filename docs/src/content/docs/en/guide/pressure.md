@@ -42,7 +42,7 @@ shock 3.95 + 1.48 u, impact at 3 km/s: 82.7 GPa, 11.79 g/cm³
 
 `gold`, `platinum`, `sodium_chloride_b2` and `neon` use the constants of Fei et al. (2007) and return the pressure from the volume and the temperature. Make a `Standard` for constants of another publication. Do not mix constants of different sources, such as a bulk modulus from one and a volume from another: they were fitted together.
 
-For an unknown sample, fit calculated energies with [the equations of state of atomistic](../atomistic/#equation-of-state-and-elastic-constants).
+For an unknown sample, fit calculated energies with [the equations of state of matlib.atomistic](../atomistic/#equation-of-state-and-elastic-constants).
 
 ## Shock compression
 

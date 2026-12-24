@@ -3,10 +3,10 @@ title: Phase diagrams and solidification
 description: Compute equilibria, binary and ternary diagrams and Scheil solidification from TDB databases.
 ---
 
-`calphad` reads a thermodynamic database (a TDB file), which gives the Gibbs energy of each phase over composition and temperature, and computes equilibria. No database is included. Pass the text of a file that you may use to `Database.parse`.
+`matlib.calphad` reads a thermodynamic database (a TDB file), which gives the Gibbs energy of each phase over composition and temperature, and computes equilibria. No database is included. Pass the text of a file that you may use to `Database.parse`.
 
 ```sh
-shiki add calphad --path ../shiki-ext/calphad
+shiki add matlib --path ../shiki-ext/matlib
 ```
 
 ## Equilibrium, diagram and solidification
@@ -14,8 +14,8 @@ shiki add calphad --path ../shiki-ext/calphad
 This database is a made-up system.
 
 ```shiki
-import calphad
-import calphad.{Database, Invariant}
+import matlib.calphad
+import matlib.calphad.{Database, Invariant}
 
 // A made-up system. It does not describe a real alloy.
 const TDB: String = """

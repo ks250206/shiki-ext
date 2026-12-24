@@ -79,12 +79,12 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 数値計算だけなら式の標準ライブラリ（`std.stats`、`std.numeric`、`std.linalg` など）を直接使えます。分野別の解析・シミュレーション・作図には、目的に合わせて次のパッケージを `shiki add` してください。
 
-| やりたいこと | パッケージ | ガイド | API リファレンス |
+| やりたいこと | パッケージ / モジュール | ガイド | API リファレンス |
 | --- | --- | --- | --- |
-| XRD・XPS・EIS・ラマン・光学・結晶・熱力学・力学・顕微鏡など | `matlib` | [材料モデル](../materials/) | [matlib](../../reference/matlib/) |
-| 構造緩和・MD・EOS・弾性定数・フォノン・NEB・合金 CE/MC | `atomistic` | [原子シミュレーション](../atomistic/) | [atomistic](../../reference/atomistic/) |
-| TDB 熱力学データベースからの平衡・2 元/3 元状態図・Scheil 凝固 | `calphad` | [状態図と凝固](../calphad/) | [calphad](../../reference/calphad/) |
-| スピノーダル分解・粒成長・デンドライト凝固（2D フェーズフィールド） | `phasefield` | [組織の形成](../phasefield/) | [phasefield](../../reference/phasefield/) |
+| XRD・XPS・EIS・ラマン・光学・結晶・熱力学・力学・顕微鏡・電池など | `matlib` | [材料モデル](../materials/) · [電池](../battery/) | [matlib](../../reference/matlib/) |
+| 構造緩和・MD・EOS・弾性定数・フォノン・NEB・合金 CE/MC | `matlib.atomistic` | [原子シミュレーション](../atomistic/) | [matlib.atomistic](../../reference/matlib/#matlibatomistic) |
+| TDB 熱力学データベースからの平衡・2 元/3 元状態図・Scheil 凝固 | `matlib.calphad` | [状態図と凝固](../calphad/) | [matlib.calphad](../../reference/matlib/#matlibcalphad) |
+| スピノーダル分解・粒成長・デンドライト凝固（2D フェーズフィールド） | `matlib.phasefield` | [組織の形成](../phasefield/) | [matlib.phasefield](../../reference/matlib/#matlibphasefield) |
 | 論文品質の汎用グラフ・2D 場・カラーマップ・PDF/EPS/PNG 出力 | `plot` | [作図](../plot/) | [plot](../../reference/plot/) |
 
 `matlib` のマニフェストは `plot` を相対パスで参照するため、`shiki-ext` 内のディレクトリ配置は保ってください。またファイル名を直接渡すと単体ファイルモードになるため、パッケージディレクトリ内で引数なしの `shiki run` を実行します。

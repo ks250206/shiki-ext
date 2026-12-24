@@ -1,0 +1,295 @@
+import std.geometry.{Vec3, Mat3}
+import thermo
+import atomistic.cell.{UnitCell}
+import atomistic.neighbor.{NeighborList}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator.{CalculationError}
+import atomistic.lj.{LennardJones}
+import atomistic.build
+import atomistic.phase
+
+fn fcc(a: F64, symbols: Array[String], sites: Array[Vec3]) -> Result[AtomicSystem, String] {
+  let mut names: Array[String] = []
+  let mut points: Array[Vec3] = []
+  for t in [Vec3.zero(), Vec3.new(0.0, 0.5, 0.5), Vec3.new(0.5, 0.0, 0.5), Vec3.new(0.5, 0.5, 0.0)] {
+    for i in 0..<symbols.len() {
+      names = names.push(symbols[i])
+      points = points.push(t.add(sites[i]).scale(a))
+    }
+  }
+  AtomicSystem.periodic(names, points, UnitCell.cubic(a)?)
+}
+fn copper() -> Result[AtomicSystem, String] { fcc(3.6, ["Cu"], [Vec3.zero()]) }
+fn silicon() -> Result[AtomicSystem, String] { fcc(5.4, ["Si", "Si"], [Vec3.zero(), Vec3.new(0.25, 0.25, 0.25)]) }
+fn salt() -> Result[AtomicSystem, String] { fcc(5.6, ["Na", "Cl"], [Vec3.zero(), Vec3.new(0.5, 0.5, 0.5)]) }
+fn area(s: AtomicSystem) -> F64 {
+  let c = s.cell.unwrap()
+  c.a.cross(c.b).norm()
+}
+fn near(a: F64, b: F64) -> Bool { (a - b).abs() < 1.0e-9 * (1.0 + b.abs()) }
+// Neighbors of each atom within r.
+fn coordination(s: AtomicSystem, r: F64) -> Result[Array[Int], String] {
+  let list = NeighborList.build(s, r, 0.0)?
+  let mut out = s.ids.iter().map(fn(i: Int) { 0 }).collect()
+  for i in 0..<s.len() {
+    for p in list.first[i]..<list.first[i + 1] {
+      out[i] += 1
+      out[list.partner[p]] += 1
+    }
+  }
+  Ok(out)
+}
+
+@test fn low_index_faces_of_fcc() -> Result[Unit, String] {
+  let a = 3.6
+  let bond = a / 2.0.sqrt()
+  let cases = [((1, 1, 1), a / 3.0.sqrt(), 3.0.sqrt() / 4.0 * a * a, 9, 12), ((1, 0, 0), a / 2.0, a * a / 2.0, 8, 12), ((1, 1, 0), a / 8.0.sqrt(), a * a / 2.0.sqrt(), 7, 11), ((2, 2, 0), a / 8.0.sqrt(), a * a / 2.0.sqrt(), 7, 11), ((3, 1, 1), a / 11.0.sqrt(), a * a * 11.0.sqrt() / 4.0, 7, 10)]
+  for (miller, spacing, size, top, second) in cases {
+    let p = build.planes(copper()?, miller)?
+    assert near(p.spacing, spacing) && p.planes.len() == 1 && p.planes[0].symbols == ["Cu"]
+    let s = build.slab(copper()?, miller, 7, 0, 10.0)?
+    assert s.len() == 7 && near(area(s), size) && s.pbc == (true, true, false)
+    let box = s.cell.unwrap()
+    assert !box.is_left_handed() && box.a.y == 0.0 && box.a.z.abs() < 1.0e-12 && near(box.c.z, 6.0 * spacing + 10.0)
+    let n = coordination(s, 1.1 * bond)?
+    assert n[0] == top && n[6] == top && n[1] == second && n[3] == 12
+    for i in 0..<7 {
+      assert near(s.position(i)?.z, 5.0 + i.to_f64() * spacing)
+    }
+  }
+  Ok(())
+}
+
+@test fn primitive_cells() -> Result[Unit, String] {
+  for (s, atoms) in [(copper()?, 1), (silicon()?, 2), (salt()?.repeat(2, 1, 1)?, 2), (salt()?.substitute(0, "K")?, 8)] {
+    let p = build.primitive(s)?
+    assert p.len() == atoms && near(p.cell.unwrap().volume() * s.len().to_f64(), s.cell.unwrap().volume() * atoms.to_f64())
+    // Every atom of the crystal is an image of an atom of the small cell.
+    let small = p.cell.unwrap()
+    for i in 0..<s.len() {
+      let r = s.position(i)?
+      assert (0..<p.len()).any(fn(j: Int) { p.numbers[j] == s.numbers[i] && small.minimum_image(r.sub(p.positions()[j]), p.pbc).0.norm() < 1.0e-9 })
+    }
+  }
+  // Isotopes differ, and a disturbed copy is not a translation.
+  assert build.primitive(copper()?.with_masses([63.0, 65.0, 65.0, 65.0])?)?.len() == 4
+  assert build.primitive(copper()?.set_position(1, Vec3.new(0.05, 1.8, 1.8))?)?.len() == 4
+  let model = LennardJones.new(6.5, true)?.with_pair("Cu", "Cu", 0.1, 2.5)?
+  let why = fn(e: CalculationError) { e.message() }
+  assert near(4.0 * model.evaluate(build.primitive(copper()?)?, false).map_err(why)?.energy, model.evaluate(copper()?, false).map_err(why)?.energy)
+  Ok(())
+}
+
+@test fn terminations_of_compounds() -> Result[Unit, String] {
+  // Shuffle and glide planes of silicon: three quarters and one quarter of a/√3 apart.
+  let p = build.planes(silicon()?, (1, 1, 1))?
+  assert p.planes.len() == 2 && near(p.planes[1].height - p.planes[0].height, 0.75 * p.spacing) && near(p.spacing, 5.4 / 3.0.sqrt())
+  let bond = 5.4 * 3.0.sqrt() / 4.0
+  // The bottom plane has one bond upwards or three.
+  assert coordination(build.slab(silicon()?, (1, 1, 1), 3, 0, 9.0)?, 1.1 * bond)?[0] == 1
+  assert coordination(build.slab(silicon()?, (1, 1, 1), 3, 1, 9.0)?, 1.1 * bond)?[0] == 3
+  assert build.planes(silicon()?, (0, 0, 1))?.planes.len() == 2 && build.planes(silicon()?, (1, 1, 0))?.planes.len() == 1
+  // Rock salt: neutral (100), polar (111).
+  let flat = build.planes(salt()?, (1, 0, 0))?
+  assert flat.planes.len() == 1 && flat.planes[0].symbols.sorted() == ["Cl", "Na"] && near(flat.spacing, 2.8)
+  let polar = build.planes(salt()?, (1, 1, 1))?
+  assert polar.planes.len() == 2 && polar.planes[0].symbols == ["Na"] && polar.planes[1].symbols == ["Cl"]
+  assert build.slab(salt()?, (1, 1, 1), 2, 1, 9.0)?.symbols()? == ["Cl", "Na", "Cl", "Na"]
+  // The opposite side reverses the order.
+  assert near(build.planes(silicon()?, (-1, -1, -1))?.spacing, p.spacing)
+  Ok(())
+}
+
+// Signed volumes of an atom and its three nearest kinds tell mirror images
+// apart: a chiral crystal with one N, O, F and S.
+fn chiral(left: Bool) -> Result[AtomicSystem, String] {
+  let (a, b, c) = (Vec3.new(4.0, 0.3, 0.2), Vec3.new(-0.5, 5.0, 0.4), Vec3.new(0.6, -0.7, 6.0))
+  let box = if left { UnitCell.new(b, a, c)? } else { UnitCell.new(a, b, c)? }
+  AtomicSystem.periodic(["N", "O", "F", "S"], [Vec3.new(3.9, 4.9, 5.9), Vec3.new(5.0, 4.8, 6.1), Vec3.new(4.0, 6.1, 5.8), Vec3.new(3.8, 5.1, 7.2)], box)
+}
+fn hand(s: AtomicSystem, from: Int) -> F64 {
+  let box = s.cell.unwrap()
+  let x = s.positions()
+  let to = fn(z: Int) {
+    let mut best = Vec3.new(99.0, 0.0, 0.0)
+    for j in 0..<x.len() {
+      if s.numbers[j] == z {
+        let d = box.minimum_image(x[j].sub(x[from]), s.pbc).0
+        if d.norm() < best.norm() { best = d }
+      }
+    }
+    best
+  }
+  to(8).dot(to(9).cross(to(16)))
+}
+
+@test fn handedness_survives() -> Result[Unit, String] {
+  for left in [false, true] {
+    let s = chiral(left)?
+    let expected = hand(s, 0)
+    assert expected.abs() > 1.0
+    let p = build.primitive(s.repeat(2, 1, 1)?)?
+    assert p.len() == 4 && p.cell.unwrap().is_left_handed() == left && near(hand(p, p.indices_of("N")?[0]), expected)
+    for miller in [(1, 0, 0), (1, 2, -1), (-3, 1, 2)] {
+      let t = build.slab(s, miller, 3, 1, 8.0)?
+      assert t.len() == 12 && !t.cell.unwrap().is_left_handed()
+      // An atom in the middle has its bulk neighbors.
+      let n = t.indices_of("N")?[1]
+      assert near(hand(t, n), expected)
+    }
+  }
+  Ok(())
+}
+
+@test fn slab_energy_grows_by_the_bulk() -> Result[Unit, String] {
+  // Away from both faces every period adds one bulk cell.
+  let model = LennardJones.new(6.0, true)?.with_pair("Na", "Cl", 0.1, 2.4)?.with_pair("Na", "Na", 0.01, 3.0)?.with_pair("Cl", "Cl", 0.02, 3.3)?
+  let energy = fn(s: AtomicSystem) { model.evaluate(s, false).map_err(fn(e: CalculationError) { e.message() }) }
+  let pair = energy(salt()?)?.energy / 4.0
+  for miller in [(1, 0, 0), (1, 1, 1), (2, 1, 0)] {
+    let thick = energy(build.slab(salt()?, miller, 9, 0, 5.0)?)?.energy
+    let thin = energy(build.slab(salt()?, miller, 8, 0, 5.0)?)?.energy
+    assert near(thick - thin, pair)
+  }
+  // Without a gap the slab along (100) becomes the bulk again.
+  let whole = build.slab(salt()?, (1, 0, 0), 2, 0, 2.8)?
+  let closed = whole.with_cell(whole.cell, (true, true, true))?
+  assert near(energy(closed)?.energy, 2.0 * pair)
+  Ok(())
+}
+
+fn sheet(symbol: String, a: Vec3, b: Vec3) -> Result[AtomicSystem, String] {
+  AtomicSystem.build([symbol], [Vec3.new(0.0, 0.0, 1.0)], Some(UnitCell.new(a, b, Vec3.new(0.0, 0.0, 8.0))?), (true, true, false))
+}
+
+@test fn coincident_cells() -> Result[Unit, String] {
+  let square = fn(symbol: String, a: F64) { sheet(symbol, Vec3.new(a, 0.0, 0.0), Vec3.new(0.0, a, 0.0)) }
+  let hexagon = fn(symbol: String, a: F64) { sheet(symbol, Vec3.new(a, 0.0, 0.0), Vec3.new(-0.5 * a, 0.75.sqrt() * a, 0.0)) }
+  // √5 x √5 R26.6° on the square lattice and √7 x √7 R19.1° on the hexagonal.
+  for (low, high, count) in [(square("Ni", 2.5)?, square("Ag", 2.5 * 5.0.sqrt())?, 5), (hexagon("Ni", 2.5)?, hexagon("Ag", 2.5 * 7.0.sqrt())?, 7)] {
+    let m = build.matches(low, high, 60.0, 0.05)?
+    let best = m[m.len() - 1]
+    assert best.strain < 1.0e-9 && near(best.area, area(low) * count.to_f64()) && near(best.area, area(high))
+    let s = build.stack(low, high, best, 2.0, 12.0, (0.5, 0.0))?
+    assert s.len() == count + 1 && near(area(s), best.area) && near(s.cell.unwrap().c.z, 14.0)
+    assert near(s.position(count)?.z - s.position(0)?.z, 2.0) && s.symbols()?[count] == "Ag"
+    // The lower sheet keeps its neighbors.
+    let below = s.select((0..<count).collect())?
+    let ring = if count == 5 { 4 } else { 6 }
+    assert coordination(below, 2.6)?.iter().all(fn(n: Int) { n == ring })
+  }
+  // Equal lattices, rotated against each other.
+  let turned = sheet("Ag", Vec3.new(2.0, 1.5, 0.0), Vec3.new(-1.5, 2.0, 0.0))?
+  let same = build.matches(square("Ni", 2.5)?, turned, 60.0, 0.05)?
+  assert same.len() == 1 && same[0].strain < 1.0e-12 && near(same[0].area, 6.25)
+  // 4.0 against 3.6 Å: 11 % at first, 9:10 fits exactly.
+  let list = build.matches(square("Ni", 3.6)?, square("Ag", 4.0)?, 1300.0, 0.15)?
+  assert near(list[0].strain, 0.1) && near(list[0].area, 12.96) && list[list.len() - 1].strain < 1.0e-9
+  for i in 1..<list.len() {
+    assert list[i].area > list[i - 1].area && list[i].strain < list[i - 1].strain
+  }
+  assert build.matches(square("Ni", 3.6)?, square("Ag", 4.0)?, 100.0, 0.001)?.is_empty()
+  Ok(())
+}
+
+@test fn stacked_crystals() -> Result[Unit, String] {
+  // Two halves of one crystal give the crystal: fcc continues with the shift
+  // of one plane.
+  let low = build.slab(copper()?, (1, 0, 0), 2, 0, 5.0)?
+  let m = build.matches(low, low, 30.0, 0.01)?
+  assert m.len() == 1 && m[0].strain < 1.0e-12
+  let s = build.stack(low, low, m[0], 1.8, 1.8, (0.0, 0.0))?
+  let bulk = s.with_cell(s.cell, (true, true, true))?
+  assert bulk.len() == 4 && coordination(bulk.repeat(2, 2, 1)?, 2.7)?.iter().all(fn(n: Int) { n == 12 })
+  // A film of nickel strained to copper: 2.27 %.
+  let film = build.slab(fcc(3.52, ["Ni"], [Vec3.zero()])?, (1, 1, 1), 3, 0, 5.0)?
+  let base = build.slab(copper()?, (1, 1, 1), 3, 0, 5.0)?
+  let fit = build.matches(base, film, 6.0, 0.05)?[0]
+  assert near(fit.strain, 3.6 / 3.52 - 1.0)
+  let t = build.stack(base, film, fit, 2.05, 10.0, (0.0, 0.0))?
+  let nickel = t.select(t.indices_of("Ni")?)?
+  let bond = (3.6 * 3.6 / 2.0 / 3.0 + 3.52 * 3.52 / 3.0).sqrt()
+  assert (nickel.distance(0, 1)? - bond).abs() < 1.0e-9
+  Ok(())
+}
+
+@test fn solid_solutions() -> Result[Unit, String] {
+  let s = salt()?.repeat(4, 4, 4)?
+  let mix = build.substitute_random(s, "Na", [("K", 64), ("Li", 10)], 7)?
+  assert mix.indices_of("K")?.len() == 64 && mix.indices_of("Li")?.len() == 10 && mix.indices_of("Na")?.len() == 182 && mix.indices_of("Cl")?.len() == 256
+  assert build.substitute_random(s, "Na", [("K", 64), ("Li", 10)], 7)? == mix && build.substitute_random(s, "Na", [("K", 64), ("Li", 10)], 8)? != mix
+  // 1536 pairs of a random alloy: the scatter is about 0.03.
+  let random = build.short_range_order(mix, ["Na", "K", "Li"], "K", "Na", 3.0, 4.5)?
+  assert random.abs() < 0.12
+  // In CuAu (L1₀) copper has 4 copper and 8 gold neighbors, in Cu₃Au all
+  // neighbors of gold are copper.
+  let l10 = copper()?.substitute(0, "Au")?.substitute(3, "Au")?.repeat(2, 2, 2)?
+  assert near(build.short_range_order(l10, ["Cu", "Au"], "Cu", "Au", 0.0, 2.7)?, 1.0 - 8.0 / 12.0 / 0.5)
+  assert near(build.short_range_order(l10, ["Cu", "Au"], "Cu", "Cu", 0.0, 2.7)?, 1.0 - 4.0 / 12.0 / 0.5)
+  let l12 = copper()?.substitute(0, "Au")?.repeat(2, 2, 2)?
+  assert near(build.short_range_order(l12, ["Cu", "Au"], "Au", "Cu", 0.0, 2.7)?, 1.0 - 1.0 / 0.75)
+  Ok(())
+}
+
+@test fn refused_requests() -> Result[Unit, String] {
+  assert build.substitute_random(salt()?, "Na", [("Qq", 0)], 1).is_err()
+  let s = copper()?
+  assert build.planes(s, (0, 0, 0)).is_err() && build.slab(s, (1, 0, 0), 0, 0, 5.0).is_err() && build.slab(s, (1, 0, 0), 2, 1, 5.0).is_err() && build.slab(s, (1, 0, 0), 1, 0, 0.0).is_err()
+  let slab = build.slab(s, (1, 0, 0), 2, 0, 5.0)?
+  assert build.primitive(slab).is_err() && build.matches(slab, s.deform(Mat3.from_rows(Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0), Vec3.new(0.1, 0.0, 1.0)))?, 50.0, 0.05).is_err()
+  assert build.matches(slab, slab, 1.0e6, 0.05).is_err() && build.matches(slab, slab, 50.0, 0.0).is_err()
+  let m = build.matches(slab, slab, 50.0, 0.05)?[0]
+  assert build.stack(slab, slab, m, 0.0, 5.0, (0.0, 0.0)).is_err()
+  assert build.substitute_random(s, "Cu", [("Ni", 5)], 1).is_err() && build.short_range_order(s, ["Cu"], "Cu", "Ni", 0.0, 3.0).is_err()
+  Ok(())
+}
+
+@test fn phase_entries() -> Result[Unit, String] {
+  let alloy = copper()?.substitute(0, "Au")?
+  let e = phase.entry("Cu3Au", alloy, -8.0)?
+  assert e.composition.hill_formula() == "AuCu3" && e.energy_per_atom_ev == -2.0
+  let big = phase.entry("Cu3Au", alloy.repeat(2, 2, 1)?, -32.0)?
+  assert big == e
+  let gold = AtomicSystem.build(["Au"], [Vec3.zero()], None, (false, false, false))?
+  let hull = thermo.PhaseDiagram.build([phase.entry("Cu", copper()?, -4.0)?, phase.entry("Au", gold, -1.5)?, e])?
+  // 3/4 of -1 and 1/4 of -1.5 eV for the elements.
+  assert near(hull.formation_energy(e)?, -2.0 + 1.125) && hull.stable_entries().len() == 3
+  assert phase.entry(" ", gold, 0.0).is_err() && phase.entry("Au", gold, F64.NAN).is_err()
+  Ok(())
+}
+
+@test fn small_disorder_and_unwrapped_atoms() -> Result[Unit, String] {
+  // Many copies along a short vector: one atom is off by less than 0.01 Å.
+  let thin = AtomicSystem.periodic(["Cu"], [Vec3.zero()], UnitCell.orthorhombic(3.0, 3.0, 0.5)?)?.repeat(8, 8, 1)?
+  let off = thin.set_position(0, Vec3.new(0.0, 0.0, 0.0046))?
+  let p = build.primitive(off)?
+  assert p.len() == 1 && near(p.cell.unwrap().volume(), 4.5)
+  // Atoms that left the cell long ago.
+  let far = copper()?.repeat(2, 1, 1)?
+  let c = far.cell.unwrap()
+  let mut coords = far.coords
+  for i in 0..<far.len() {
+    let t = c.translation((1000000 * i, -999999 + i, 7 * i))
+    coords[3 * i] += t.x
+    coords[3 * i + 1] += t.y
+    coords[3 * i + 2] += t.z
+  }
+  let q = build.primitive(far.with_coords(coords)?)?
+  assert q.len() == 1 && near(q.cell.unwrap().volume(), 3.6.powi(3) / 4.0)
+  Ok(())
+}
+
+@test fn planes_across_the_end_of_a_period() -> Result[Unit, String] {
+  // The atoms of one plane scatter around the edge of the range [-0.01, d).
+  let s = AtomicSystem.periodic(["Na", "Cl", "Na", "Cl"], [Vec3.new(0.0, 0.0, -0.0098), Vec3.new(2.0, 2.0, -0.0102), Vec3.new(2.0, 0.0, 2.0), Vec3.new(0.0, 2.0, 2.001)], UnitCell.orthorhombic(4.0, 4.0, 4.5)?)?
+  let p = build.planes(s, (0, 0, 1))?
+  assert p.planes.len() == 2 && near(p.spacing, 4.5)
+  for k in p.planes {
+    assert k.symbols.sorted() == ["Cl", "Na"] && k.height >= 0.0
+  }
+  let t = build.slab(s, (0, 0, 1), 2, 0, 10.0)?
+  // The bottom plane is whole: 2.0 + 0.0102 Å below the next one.
+  let z = (0..<8).map(fn(i: Int) { t.coords[3 * i + 2] }).collect()
+  assert (z[1] - z[0]).abs() < 0.001 && (z[2] - z[1] - 2.01).abs() < 0.001 && (z[7] - z[0] - 6.511).abs() < 0.001
+  Ok(())
+}

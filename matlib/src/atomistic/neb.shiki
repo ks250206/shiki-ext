@@ -1,0 +1,407 @@
+import atomistic.record
+import atomistic.record.{SystemRecord}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator
+import atomistic.calculator.{Calculator, CalculationError, Evaluation}
+import atomistic.relax
+
+/// `relax.fmax` applies to the force on an atom of any image, across the path
+/// and along the springs. `spring` in eV/Å² spaces the images. Once that force
+/// falls below `climb_below` eV/Å, the highest image leaves its springs and
+/// climbs to the saddle point; 0 turns this off.
+pub struct Options {
+  pub relax: relax.Options,
+  pub spring: F64,
+  pub climb_below: F64,
+  invariant spring > 0.0 && spring.is_finite() && climb_below >= 0.0 && climb_below.is_finite()
+}
+
+/// The default options of `relax`, 1 eV/Å² and climbing below 0.1 eV/Å.
+pub fn options() -> Options { Options { relax: relax.options(), spring: 1.0, climb_below: 0.1 } }
+
+/// Images between two fixed structures, and the optimizer memory. `to_json`
+/// and `from_json` save and restore it without rounding.
+pub struct Band {
+  pub first: AtomicSystem,
+  pub last: AtomicSystem,
+  pub first_energy: F64,
+  pub last_energy: F64,
+  pub climbing: Bool,
+  // The atoms of all inner images as one system without a cell.
+  inner: relax.State,
+}
+
+/// The outcome of one evaluation of the inner images.
+pub enum Progress {
+  // The evaluated images meet the force criterion.
+  Converged,
+  // Evaluate the inner images of this band next.
+  Continue(Band),
+}
+
+/// The last evaluated path, converged or not, with both ends. Pass `band` to
+/// `minimize` to continue.
+pub struct Path {
+  pub images: Array[AtomicSystem],
+  // In eV for each image.
+  pub energies: Array[F64],
+  // Distance in Å along the path in the space of all coordinates.
+  pub distances: Array[F64],
+  // Of the inner images.
+  pub evaluations: Array[Evaluation],
+  pub fmax: F64,
+  pub converged: Bool,
+  pub band: Band,
+}
+
+/// A failed evaluation and the band it was meant for.
+pub struct Interrupted {
+  pub error: CalculationError,
+  pub band: Band,
+}
+
+const FORMAT: String = "atomistic.neb.1"
+
+struct Saved {
+  format: String,
+  first: SystemRecord,
+  last: SystemRecord,
+  first_energy: F64,
+  last_energy: F64,
+  climbing: Bool,
+  inner: String,
+}
+
+fn alike(a: AtomicSystem, b: AtomicSystem) -> Bool { a.numbers == b.numbers && a.masses == b.masses && a.cell == b.cell && a.pbc == b.pbc }
+
+// The coordinates of b in the periodic images nearest to a.
+fn unwrapped(a: AtomicSystem, b: AtomicSystem) -> Result[AtomicSystem, String] {
+  match a.cell {
+    None => Ok(b),
+    Some(box) => {
+      let mut coords: Array[F64] = []
+      for i in 0..<a.len() {
+        let from = a.position(i)?
+        let d = b.position(i)?.sub(from)
+        let near = box.minimum_image(d, a.pbc).0
+        // Keep the exact numbers if nothing changes.
+        let p = if near == d { b.position(i)? } else { from.add(near) }
+        coords = coords.push(p.x).push(p.y).push(p.z)
+      }
+      b.with_coords(coords)
+    },
+  }
+}
+
+/// `count` images on straight lines between two structures, and both ends.
+/// Atoms take the shortest way over periodic images, so they must be in the
+/// same order. If atoms come too close on the way, build the images yourself.
+pub fn interpolate(first: AtomicSystem, last: AtomicSystem, count: Int) -> Result[Array[AtomicSystem], String] {
+  if count < 1 || first.is_empty() || !alike(first, last) {
+    return Err("expected an image and two structures with the same atoms in the same order and cell")
+  }
+  let end = unwrapped(first, last)?
+  let mut out = [first]
+  for m in 1..=count {
+    let t = m.to_f64() / (count + 1).to_f64()
+    out = out.push(first.with_coords((0..<first.coords.len()).map(fn(k: Int) { first.coords[k] + t * (end.coords[k] - first.coords[k]) }).collect())?)
+  }
+  Ok(out.push(end))
+}
+
+/// Start from images that include both ends. The ends stay in place, so relax
+/// them first and give their energies in eV.
+pub fn start(images: Array[AtomicSystem], first_energy: F64, last_energy: F64) -> Result[Band, String] {
+  if images.len() < 3 || images[0].is_empty() || !images.iter().all(fn(s: AtomicSystem) { alike(images[0], s) }) {
+    return Err("expected three or more images with the same atoms in the same order and cell")
+  }
+  if !first_energy.is_finite() || !last_energy.is_finite() {
+    return Err("expected finite energies of the ends")
+  }
+  let first = images[0]
+  let mut before = first
+  let mut numbers: Array[Int] = []
+  let mut masses: Array[F64] = []
+  let mut coords: Array[F64] = []
+  for m in 1..<(images.len() - 1) {
+    before = unwrapped(before, images[m])?
+    numbers = numbers.concat(before.numbers)
+    masses = masses.concat(before.masses)
+    coords = coords.concat(before.coords)
+  }
+  let last = unwrapped(before, images[images.len() - 1])?
+  let inner = AtomicSystem.from_arrays((0..<numbers.len()).collect(), numbers, masses, coords, None, (false, false, false))?
+  Ok(Band { first: first, last: last, first_energy: first_energy, last_energy: last_energy, climbing: false, inner: relax.start(inner) })
+}
+
+impl Band {
+  /// Keep these atoms in place in every image. They must not move along the
+  /// path.
+  pub fn fix_atoms(self: Self, indices: Array[Int]) -> Result[Self, String] {
+    let n = self.first.len()
+    if indices.iter().any(fn(i: Int) { i < 0 || i >= n }) {
+      return Err("atom index out of range")
+    }
+    let x = self.points()
+    for i in indices {
+      for k in (3 * i)..<(3 * i + 3) {
+        if x.iter().any(fn(p: Array[F64]) { (p[k] - x[0][k]).abs() > 1.0e-6 }) {
+          return Err("atom " + i.to_string() + " moves between the images")
+        }
+      }
+    }
+    let all = (0..<(x.len() - 2)).flat_map(fn(m: Int) { indices.iter().map(fn(i: Int) { m * n + i }).collect() }).collect()
+    Ok(Band { inner: self.inner.fix_atoms(all)?, ..self })
+  }
+  /// The structures to evaluate: every image except the ends.
+  pub fn inner_images(self: Self) -> Result[Array[AtomicSystem], String] {
+    let x = self.points()
+    let mut out: Array[AtomicSystem] = []
+    for m in 1..<(x.len() - 1) { out = out.push(self.first.with_coords(x[m])?) }
+    Ok(out)
+  }
+  /// Steps taken so far.
+  pub fn steps(self: Self) -> Int { self.inner.steps }
+
+  // Coordinates of all images with the ends.
+  fn points(self: Self) -> Array[Array[F64]] {
+    let n = self.first.coords.len()
+    let x = self.inner.system.coords
+    let mut out = [self.first.coords]
+    for m in 0..<(x.len() / n) { out = out.push(x.iter().skip(m * n).take(n).collect()) }
+    out.push(self.last.coords)
+  }
+
+  pub fn to_json(self: Self) -> Result[String, String] {
+    Json.encode(Saved { format: FORMAT, first: record.pack(self.first), last: record.pack(self.last), first_energy: self.first_energy, last_energy: self.last_energy, climbing: self.climbing, inner: self.inner.to_json()? })
+  }
+  pub fn from_json(text: String) -> Result[Self, String] {
+    let v: Saved = Json.decode(text)?
+    if v.format != FORMAT {
+      return Err("not a saved band of this version")
+    }
+    let (first, last) = (record.unpack(v.first)?, record.unpack(v.last)?)
+    let inner = relax.State.from_json(v.inner)?
+    let (n, all) = (first.len(), inner.system.len())
+    let same = n > 0 && all > 0 && all % n == 0 && (0..<all).all(fn(i: Int) { inner.system.numbers[i] == first.numbers[i % n] })
+    if !same || !alike(first, last) || inner.system.cell.is_some() || !v.first_energy.is_finite() || !v.last_energy.is_finite() {
+      return Err("inconsistent saved band")
+    }
+    Ok(Band { first: first, last: last, first_energy: v.first_energy, last_energy: v.last_energy, climbing: v.climbing, inner: inner })
+  }
+}
+
+impl Path {
+  /// Index of the image with the highest energy, ends included.
+  pub fn highest(self: Self) -> Int {
+    let mut top = 0
+    for i in 1..<self.energies.len() { if self.energies[i] > self.energies[top] { top = i } }
+    top
+  }
+  /// Energy of the highest image above the first structure in eV. With the
+  /// climbing image of a converged path it is the saddle point.
+  pub fn barrier(self: Self) -> F64 { self.energies[self.highest()] - self.energies[0] }
+  /// The same from the last structure.
+  pub fn reverse_barrier(self: Self) -> F64 { self.energies[self.highest()] - self.energies[self.energies.len() - 1] }
+  /// A smooth curve through the images: `count` distances in Å between each
+  /// two images, and energies in eV. It has the energies of the images and the
+  /// slopes of their forces along the path. The slope at both ends is zero,
+  /// because they must be relaxed.
+  pub fn profile(self: Self, count: Int) -> Result[(Array[F64], Array[F64]), String] {
+    let n = self.images.len()
+    if count < 1 || n < 2 || self.energies.len() != n || self.distances.len() != n || self.evaluations.len() != n - 2 {
+      return Err("expected a path and at least one point between images")
+    }
+    let mut slopes = Array.filled(n, 0.0)
+    let free = self.band.inner.free
+    let size = self.images[0].coords.len()
+    if free.len() != (n - 2) * size {
+      return Err("the band has other images")
+    }
+    for i in 1..<(n - 1) {
+      // The same tangent as in the forces of the band, without fixed atoms.
+      let step = fn(a: Int, b: Int) {
+        let d = minus(self.images[b].coords, self.images[a].coords);
+        (0..<size).map(fn(k: Int) { if free[(i - 1) * size + k] { d[k] } else { 0.0 } }).collect()
+      }
+      let along = tangent(step(i - 1, i), step(i, i + 1), self.energies[i - 1], self.energies[i], self.energies[i + 1])
+      let length = dot(along, along).sqrt()
+      if !(length > 0.0) {
+        return Err("images coincide")
+      }
+      slopes[i] = -dot(self.evaluations[i - 1].forces, along) / length
+    }
+    let mut x = [self.distances[0]]
+    let mut y = [self.energies[0]]
+    for i in 1..<n {
+      let h = self.distances[i] - self.distances[i - 1]
+      let (a, b) = (self.energies[i - 1], self.energies[i])
+      for k in 1..=(count + 1) {
+        let t = k.to_f64() / (count + 1).to_f64()
+        let r = 1.0 - t
+        x = x.push(self.distances[i - 1] + t * h)
+        y = y.push(r * r * (1.0 + 2.0 * t) * a + t * t * (3.0 - 2.0 * t) * b + h * t * r * (r * slopes[i - 1] - t * slopes[i]))
+      }
+    }
+    Ok((x, y))
+  }
+}
+
+fn minus(a: Array[F64], b: Array[F64]) -> Array[F64] {
+  (0..<a.len()).map(fn(k: Int) { a[k] - b[k] }).collect()
+}
+fn dot(a: Array[F64], b: Array[F64]) -> F64 {
+  let mut sum = 0.0
+  for k in 0..<a.len() { sum += a[k] * b[k] }
+  sum
+}
+fn blend(a: Array[F64], s: F64, b: Array[F64], t: F64) -> Array[F64] {
+  (0..<a.len()).map(fn(k: Int) { s * a[k] + t * b[k] }).collect()
+}
+
+// Improved tangent: towards the higher neighbor, and a mixture at an extremum
+// (Henkelman and Jónsson, J. Chem. Phys. 113, 9978, 2000).
+fn tangent(down: Array[F64], up: Array[F64], before: F64, here: F64, after: F64) -> Array[F64] {
+  if after > here && here > before {
+    return up
+  }
+  if after < here && here < before {
+    return down
+  }
+  let (a, b) = ((after - here).abs(), (before - here).abs())
+  let (large, small) = (a.max(b), a.min(b))
+  if large == 0.0 { blend(up, 1.0, down, 1.0) } else if after > before { blend(up, large, down, small) } else { blend(up, small, down, large) }
+}
+
+// The force on every inner image: the true one across the path and the
+// springs along it. The climbing image has the true force with the part along
+// the path reversed (Henkelman, Uberuaga and Jónsson, J. Chem. Phys. 113,
+// 9901, 2000).
+fn pull(b: Band, evaluations: Array[Evaluation], spring: F64, climbing: Bool) -> Result[Array[F64], CalculationError] {
+  let x = b.points()
+  let e = [b.first_energy].concat(evaluations.iter().map(fn(v: Evaluation) { v.energy }).collect()).push(b.last_energy)
+  let mut top = 0
+  for m in 1..<e.len() { if e[m] > e[top] { top = m } }
+  let mut out: Array[F64] = []
+  let n = b.first.coords.len()
+  for m in 1..<(x.len() - 1) {
+    // Fixed coordinates, which may differ by rounding between the images, are
+    // no part of the path. A force on them must not act on the others.
+    let moving = fn(v: Array[F64]) { (0..<n).map(fn(k: Int) { if b.inner.free[(m - 1) * n + k] { v[k] } else { 0.0 } }).collect() }
+    let up = moving(minus(x[m + 1], x[m]))
+    let down = moving(minus(x[m], x[m - 1]))
+    let t = tangent(down, up, e[m - 1], e[m], e[m + 1])
+    let size = dot(t, t).sqrt()
+    if !(size > 0.0) {
+      return Err(calculator.InvalidResult("two images of the band coincide"))
+    }
+    let f = moving(evaluations[m - 1].forces)
+    let along = dot(f, t) / size
+    let push = if climbing && m == top { -2.0 * along } else { spring * (dot(up, up).sqrt() - dot(down, down).sqrt()) - along }
+    out = out.concat(blend(f, 1.0, t, push / size))
+  }
+  Ok(out)
+}
+
+/// Take one step from the evaluations of `inner_images`, in the same order.
+/// This function runs no calculator, so energies and forces may come from any
+/// source.
+pub fn advance(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[Progress, CalculationError] {
+  let (now, force) = prepare(band, evaluations, o)?
+  step(now, force, o)
+}
+
+// The band as this evaluation finds it, which may start to climb, and the
+// force on all inner images.
+fn prepare(band: Band, evaluations: Array[Evaluation], o: Options) -> Result[(Band, Evaluation), CalculationError] {
+  let n = band.first.len()
+  if evaluations.len() * n != band.inner.system.len() {
+    return Err(calculator.InvalidResult("expected one evaluation per inner image"))
+  }
+  for e in evaluations {
+    let _ = calculator.checked(band.first, e, false)?
+  }
+  let mut now = band
+  let mut force = Evaluation { energy: 0.0, forces: pull(now, evaluations, o.spring, now.climbing)?, stress: None }
+  // At the latest when the band without a climbing image has converged.
+  if o.climb_below > 0.0 && !now.climbing && now.inner.free_fmax(force) <= o.climb_below.max(o.relax.fmax) {
+    // The forces change, so the optimizer starts afresh.
+    let fresh = now.inner.with_free(now.inner.free).map_err(fn(message: String) { calculator.InvalidResult(message) })?
+    now = Band { climbing: true, inner: relax.State { steps: now.inner.steps, ..fresh }, ..now }
+    force = Evaluation { forces: pull(now, evaluations, o.spring, now.climbing)?, ..force }
+  }
+  Ok((now, force))
+}
+fn step(band: Band, force: Evaluation, o: Options) -> Result[Progress, CalculationError] {
+  Ok(match relax.advance(band.inner, force, o.relax)? {
+    relax.Converged => Converged,
+    relax.Continue(next) => Continue(Band { inner: next, ..band }),
+  })
+}
+
+/// Find the path with a calculator in at most `max_steps` further steps.
+pub fn minimize(c: dyn Calculator, from: Band, o: Options, max_steps: Int) -> Result[Path, Interrupted] {
+  let mut band = from
+  let mut left = max_steps
+  while true {
+    let here = band
+    let stopped = fn(error: CalculationError) { Interrupted { error: error, band: here } }
+    let mut out: Array[Evaluation] = []
+    for s in structures(here)? { out = out.push(c.evaluate(s, false).map_err(stopped)?) }
+    match finish(here, out, o, left)? {
+      Ok(done) => return Ok(done),
+      Err(next) => { band = next },
+    }
+    left -= 1
+  }
+  Err(Interrupted { error: calculator.NotConverged("no evaluation"), band: band })
+}
+
+/// Find the path with an asynchronous evaluation. It receives all inner
+/// images at once and may compute them at the same time.
+pub async fn minimize_async(evaluate: async fn(Array[AtomicSystem]) -> Result[Array[Evaluation], CalculationError] effects { Async | e }, from: Band, o: Options, max_steps: Int) -> Result[Path, Interrupted] effects { Async | e } {
+  let mut band = from
+  let mut left = max_steps
+  while true {
+    let here = band
+    let out = (await evaluate(structures(here)?)).map_err(fn(error: CalculationError) { Interrupted { error: error, band: here } })?
+    match finish(here, out, o, left)? {
+      Ok(done) => return Ok(done),
+      Err(next) => { band = next },
+    }
+    left -= 1
+  }
+  Err(Interrupted { error: calculator.NotConverged("no evaluation"), band: band })
+}
+
+fn structures(b: Band) -> Result[Array[AtomicSystem], Interrupted] {
+  b.inner_images().map_err(fn(message: String) { Interrupted { error: calculator.InvalidResult(message), band: b } })
+}
+
+// Ok ends the loop and Err carries the next band.
+fn finish(band: Band, evaluations: Array[Evaluation], o: Options, left: Int) -> Result[Result[Path, Band], Interrupted] {
+  let stopped = fn(error: CalculationError) { Interrupted { error: error, band: band } }
+  let (band, force) = prepare(band, evaluations, o).map_err(stopped)?
+  let fmax = band.inner.free_fmax(force)
+  let converged = fmax <= o.relax.fmax
+  if !converged && left > 0 {
+    if let Continue(next) = step(band, force, o).map_err(stopped)? {
+      return Ok(Err(next))
+    }
+  }
+  let x = band.points()
+  let mut distances = [0.0]
+  for m in 1..<x.len() {
+    let d = minus(x[m], x[m - 1])
+    distances = distances.push(distances[m - 1] + dot(d, d).sqrt())
+  }
+  Ok(Ok(Path {
+    images: [band.first].concat(structures(band)?).push(band.last),
+    energies: [band.first_energy].concat(evaluations.iter().map(fn(e: Evaluation) { e.energy }).collect()).push(band.last_energy),
+    distances: distances,
+    evaluations: evaluations,
+    fmax: fmax,
+    converged: converged,
+    band: band,
+  }))
+}

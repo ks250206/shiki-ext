@@ -1,0 +1,78 @@
+import plot.plate as p
+import plot.journal as j
+import atomistic.phonon.{Bands, Spectrum}
+
+// The standard font for PDF and images has no capital gamma, so it is drawn.
+fn letter(x: F64, y: F64, size: F64, anchor: String, name: String, color: String) -> String {
+  if name != "Γ" {
+    return p.text(x, y, size, anchor, name, color, false)
+  }
+  let left = x - size * (match anchor { "middle" => 0.275, "end" => 0.55, _ => 0.0 })
+  let at = fn(u: F64, v: F64) { j.coord(left + u * size, y - v * size) }
+  "<path d='M" + [at(0.08, 0.0), at(0.08, 0.716), at(0.53, 0.716), at(0.53, 0.63), at(0.175, 0.63), at(0.175, 0.0)].join("L") + "Z' fill='" + j.xml_escape(color) + "'/>"
+}
+/// The name of a wave vector below an axis. Two names joined by a bar are the
+/// end of one route and the start of the next.
+pub fn point_name(x: F64, y: F64, size: F64, name: String, color: String) -> String {
+  let parts = name.split("|")
+  if parts.len() != 2 {
+    return letter(x, y, size, "middle", name, color)
+  }
+  letter(x - 0.2 * size, y, size, "end", parts[0], color) + p.line(x, y + 0.15 * size, x, y - 0.75 * size, color, 0.45, "") + letter(x + 0.2 * size, y, size, "start", parts[1], color)
+}
+
+/// Dispersion with vertical lines at the named wave vectors. `density` adds the
+/// density of states beside it: frequencies from a mesh and the width in THz
+/// of the Gaussian for each. Imaginary frequencies are below zero.
+pub fn dispersion_panel(slot: p.Slot, title: String, bands: Bands, density: Option[(Spectrum, F64)]) -> Result[String, String] {
+  let n = bands.distances.len()
+  if n < 2 || bands.frequencies.len() != n || bands.starts.is_empty() || bands.marks.is_empty() {
+    return Err("expected bands along a route")
+  }
+  let x = bands.distances
+  if !x.iter().all(fn(v: F64) { v.is_finite() }) || (1..<n).any(fn(i: Int) { x[i] < x[i - 1] }) || !(x[n - 1] > x[0]) {
+    return Err("expected increasing distances")
+  }
+  let (lo, hi) = p.extent(bands.frequencies.iter().flat_map(fn(v: Array[F64]) { v }).collect())?
+  let top = 1.06 * hi.max(1.0e-3)
+  // Rounding makes the acoustic modes at the zone center slightly negative.
+  let low = if lo < -0.001 * top { 1.08 * lo } else { 0.0 }
+  let right = slot.width - 10.0
+  let split = if density.is_some() { right - 0.22 * (right - 36.0) } else { right }
+  let m = p.frame(36.0, 18.0, split, slot.height - 26.0, bands.distances[0], bands.distances[n - 1], low, top)
+  let step = j.compute_nice_ticks(low, top, 5, 4).step
+  let pal = slot.style.palette
+  let foot = m.top + m.height
+  let mut out = p.title(slot, title) + p.axes(slot, m, 0.0, step, "", "Frequency (THz)")
+  for i in 0..<bands.marks.len() {
+    let (at, name) = bands.marks[i]
+    let x = m.sx(at)
+    if i > 0 && i < bands.marks.len() - 1 { out = out + p.line(x, m.top, x, foot, pal.muted, 0.45, "") }
+    out = out + point_name(x, foot + 9.6, slot.style.tick_font_pt, name, pal.text)
+  }
+  if low < 0.0 { out = out + p.line(m.left, m.sy(0.0), split, m.sy(0.0), pal.muted, 0.45, "3 3") }
+  let modes = bands.frequencies[0].len()
+  for r in 0..<bands.starts.len() {
+    let (from, to) = (bands.starts[r], if r + 1 < bands.starts.len() { bands.starts[r + 1] } else { n })
+    if !(from >= 0 && from < to && to <= n) || (from..<to).any(fn(k: Int) { bands.frequencies[k].len() != modes }) {
+      return Err("inconsistent bands")
+    }
+    let x = bands.distances.slice(from, to).unwrap_or([])
+    for k in 0..<modes {
+      out = out + p.trace(m, x, (from..<to).map(fn(i: Int) { bands.frequencies[i][k].max(low) }).collect(), pal.residual, 0.9, "")?
+    }
+  }
+  if let Some((spectrum, width)) = density {
+    let at = (0..=240).map(fn(i: Int) { low + (top - low) * i.to_f64() / 240.0 }).collect()
+    let g = spectrum.density(at, width)?
+    let most = p.extent(g)?.1
+    if !(most > 0.0) {
+      return Err("the density of states vanishes in this range")
+    }
+    let side = p.frame(split + 5.0, m.top, right, foot, 0.0, 1.1 * most, low, top)
+    out = out + p.path("M" + j.coord(side.left, side.top) + "h" + p.num(side.width) + "v" + p.num(side.height) + "h-" + p.num(side.width) + "Z", pal.frame, slot.style.frame_stroke_pt, "")
+    out = out + "<path d='M" + j.coord(side.left, side.sy(low)) + "L" + (0..<at.len()).map(fn(i: Int) { j.coord(side.sx(g[i]), side.sy(at[i])) }).collect().join("L") + "L" + j.coord(side.left, side.sy(top)) + "Z' fill='" + j.xml_escape(pal.residual) + "' fill-opacity='0.24'/>" + p.trace(side, g, at, pal.residual, 0.9, "")?
+    out = out + p.text(side.left + 0.5 * side.width, foot + 9.6, slot.style.tick_font_pt, "middle", "DOS", pal.text, false)
+  }
+  Ok(out)
+}
