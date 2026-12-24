@@ -24,8 +24,8 @@ export default defineConfig({
           items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/plot', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
           items: [
-            { label: 'matlib', collapsed: false, autogenerate: { directory: 'reference/matlib', collapsed: true } },
-            { label: 'plot', collapsed: true, autogenerate: { directory: 'reference/plot', collapsed: true } },
+            { label: 'matlib', collapsed: false, items: [{ autogenerate: { directory: 'reference/matlib', collapsed: true } }] },
+            { label: 'plot', collapsed: true, items: [{ autogenerate: { directory: 'reference/plot', collapsed: true } }] },
           ] },
       ],
     }),
