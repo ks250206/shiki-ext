@@ -21,9 +21,9 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/plot', 'guide/science', 'guide/compat'] },
+          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/plot', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
-          items: ['reference/matlib', 'reference/atomistic', 'reference/calphad', 'reference/phasefield', 'reference/plot', 'reference/science'] },
+          items: ['reference/matlib', 'reference/plot'] },
       ],
     }),
   ],

@@ -1,8 +1,0 @@
-pub import std.interp.{Pchip, pchip, Akima, akima, Grid2D, grid2d, Chebyshev, chebyshev_fit, Rbf2D, rbf_thin_plate}
-pub import std.numeric.{spline, interpolate}
-pub import std.interp.{bspline_basis_row, bspline_basis_matrix}
-pub fn interp1d_linear_array(x: Array[F64], y: Array[F64], points: Array[F64]) -> Result[Array[F64], String] {
-  let mut out: Array[F64] = []
-  for u in points { out = out.push(interpolate(x, y, u)?) }
-  Ok(out)
-}

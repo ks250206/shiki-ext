@@ -75,14 +75,14 @@ fn main() -> Result[Unit, String] effects { Console } {
     },
     "matlib": {
         "ja": {
-            "summary": "XRD・XPS・EIS・ラマン・XAFS・XRR・結晶構造・光学・熱分析・熱力学・速度論・力学・信頼性・集合組織・高圧・AFM/SEM/TEM・電池などの材料科学データ解析と専用作図をまとめたパッケージです。",
-            "guide": "[材料モデルガイド](../../guide/materials/) · [最初の計算](../../guide/start/)",
+            "summary": "XRD・XPS・EIS・ラマン・XAFS・XRR・結晶構造・光学・熱分析・熱力学・速度論・力学・信頼性・集合組織・高圧・AFM/SEM/TEM・電池のデータ解析に加え、原子シミュレーション（`matlib.atomistic`）、CALPHAD 状態図・凝固（`matlib.calphad`）、2 次元フェーズフィールド計算（`matlib.phasefield`）と専用作図を統合した材料研究パッケージです。",
+            "guide": "[材料モデルガイド](../../guide/materials/) · [電池](../../guide/battery/) · [原子シミュレーション](../../guide/atomistic/) · [状態図と凝固](../../guide/calphad/) · [フェーズフィールド](../../guide/phasefield/) · [最初の計算](../../guide/start/)",
             "install": "shiki add matlib --path ../shiki-ext/matlib",
             "quickstart_note": "最小限の例：XRD 回折ピークの半値全幅から Scherrer の式で結晶子サイズ（nm）を求めます。",
         },
         "en": {
-            "summary": "Materials science analysis and domain plotting library covering XRD, XPS, EIS, Raman, XAFS, XRR, crystallography, optics, thermal analysis, thermodynamics, kinetics, mechanics, reliability, texture, high pressure, AFM/SEM/TEM and batteries.",
-            "guide": "[Materials guide](../../guide/materials/) · [First calculation](../../guide/start/)",
+            "summary": "Unified materials-research library covering XRD, XPS, EIS, Raman, XAFS, XRR, crystallography, optics, thermal analysis, thermodynamics, kinetics, mechanics, reliability, texture, high pressure, AFM/SEM/TEM, batteries, atomistic simulation (`matlib.atomistic`), CALPHAD phase diagrams & solidification (`matlib.calphad`), 2D phase-field modeling (`matlib.phasefield`), and domain plotting.",
+            "guide": "[Materials guide](../../guide/materials/) · [Batteries](../../guide/battery/) · [Atomistic simulation](../../guide/atomistic/) · [CALPHAD](../../guide/calphad/) · [Phase-field](../../guide/phasefield/) · [First calculation](../../guide/start/)",
             "install": "shiki add matlib --path ../shiki-ext/matlib",
             "quickstart_note": "Minimal example: estimate crystallite size (nm) from an XRD peak using the Scherrer equation.",
         },
@@ -96,125 +96,9 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
-    "atomistic": {
-        "ja": {
-            "summary": "原子座標・周期セルの構築、Lennard-Jones 等のエネルギー/力/応力評価、構造・セル緩和、分子動力学（MD）、状態方程式（EOS）、弾性定数、フォノン、NEB 経路探索、合金クラスター展開・モンテカルロ、電子状態・QE/POSCAR/extxyz 入出力を提供するパッケージです。",
-            "guide": "[原子シミュレーションガイド](../../guide/atomistic/)",
-            "install": "shiki add atomistic --path ../shiki-ext/atomistic",
-            "quickstart_note": "最小限の例：周期立方セルに Ar 原子を配置し、Lennard-Jones ポテンシャルで全エネルギー（eV）を計算します。",
-        },
-        "en": {
-            "summary": "Atomistic simulation package for building periodic/molecular systems, evaluating energies/forces/stress, structural and variable-cell relaxation, molecular dynamics (MD), EOS, elastic constants, phonons, NEB barriers, alloy cluster expansions/MC, electronic structure and QE/POSCAR/extxyz I/O.",
-            "guide": "[Atomistic simulation guide](../../guide/atomistic/)",
-            "install": "shiki add atomistic --path ../shiki-ext/atomistic",
-            "quickstart_note": "Minimal example: build a periodic fcc Ar cell and evaluate its Lennard-Jones total energy (eV).",
-        },
-        "quickstart": """\
-import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-
-fn main() -> Result[Unit, String] effects { Console } {
-  let h = 2.65
-  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
-  let sys = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?
-  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
-  match model.evaluate(sys, false) {
-    Ok(ev) => println((ev.energy / 4.0).to_fixed(5).unwrap_or("?") + " eV/atom"),
-    Err(err) => return Err(err.message()),
-  }
-  Ok(())
-}""",
-    },
-    "calphad": {
-        "ja": {
-            "summary": "TDB 形式の熱力学データベースを読み込み、多成分平衡計算、2 元・3 元状態図、不変反応点、Scheil–Gulliver 凝固シミュレーションと状態図プロットを行うパッケージです。",
-            "guide": "[状態図と凝固ガイド](../../guide/calphad/)",
-            "install": "shiki add calphad --path ../shiki-ext/calphad",
-            "quickstart_note": "最小限の例：2 元系 TDB を読み込み、700 K での平衡相と相分率を計算します。",
-        },
-        "en": {
-            "summary": "CALPHAD thermodynamics package for parsing TDB databases and computing multicomponent equilibria, binary/ternary phase diagrams, invariant reactions, Scheil–Gulliver solidification and phase diagram plots.",
-            "guide": "[Phase diagrams & solidification guide](../../guide/calphad/)",
-            "install": "shiki add calphad --path ../shiki-ext/calphad",
-            "quickstart_note": "Minimal example: parse a binary TDB string and compute phase fractions at 700 K.",
-        },
-        "quickstart": """\
-import calphad
-import calphad.{Database}
-
-const TDB: String = \"\"\"
-ELEMENT A FCC_A1 27.0 0 0 !
-ELEMENT B FCC_A1 63.0 0 0 !
-PHASE LIQUID % 1 1.0 !
-CONSTITUENT LIQUID :A,B: !
-PARAMETER G(LIQUID,A;0) 298.15 +9000-10*T; 3000 N !
-PARAMETER G(LIQUID,B;0) 298.15 +12000-10*T; 3000 N !
-PARAMETER L(LIQUID,A,B;0) 298.15 -8000; 3000 N !
-PHASE FCC_A1 % 1 1.0 !
-CONSTITUENT FCC_A1 :A,B: !
-PARAMETER G(FCC_A1,A;0) 298.15 0; 3000 N !
-PARAMETER G(FCC_A1,B;0) 298.15 0; 3000 N !
-PARAMETER L(FCC_A1,A,B;0) 298.15 +18000; 3000 N !
-\"\"\"
-
-fn main() -> Result[Unit, String] effects { Console } {
-  let db = Database.parse(TDB)?
-  let eq = calphad.equilibrium(db, [("A", 0.8), ("B", 0.2)], 700.0, [])?
-  println(eq.phases.len())
-  Ok(())
-}""",
-    },
-    "phasefield": {
-        "ja": {
-            "summary": "2 次元周期格子上でスピノーダル分解（Cahn–Hilliard 方程式）、多結晶粒成長、過冷凝固（樹枝状成長）のフェーズフィールドシミュレーションと組織図作成を行うパッケージです。",
-            "guide": "[フェーズフィールドガイド](../../guide/phasefield/)",
-            "install": "shiki add phasefield --path ../shiki-ext/phasefield",
-            "quickstart_note": "最小限の例：二重井戸ポテンシャルの Cahn–Hilliard モデルで平坦界面のエネルギーと幅を求めます。",
-        },
-        "en": {
-            "summary": "2D periodic phase-field simulation package for spinodal decomposition (Cahn–Hilliard), polycrystalline grain growth, dendritic solidification and microstructure plotting.",
-            "guide": "[Phase-field guide](../../guide/phasefield/)",
-            "install": "shiki add phasefield --path ../shiki-ext/phasefield",
-            "quickstart_note": "Minimal example: evaluate planar interface energy and width for a double-well Cahn–Hilliard model.",
-        },
-        "quickstart": """\
-import phasefield.{Separation}
-
-fn main() -> Result[Unit, String] effects { Console } {
-  let alloy = Separation.double_well(1.0, 2.0, 0.0625, 0.0, 1.0)?
-  let iface = alloy.interface(0.0, 1.0)?
-  println("energy=" + iface.energy.to_fixed(3).unwrap_or("?") + ", width=" + iface.width.to_fixed(3).unwrap_or("?"))
-  Ok(())
-}""",
-    },
-    "science": {
-        "ja": {
-            "summary": "数値解析・統計・信号処理・FFT・単位・不確かさ伝播の互換パッケージです。主要機能は式の標準ライブラリ（`std.*`）へ移行済みのため、新規コードでは `std` を直接利用してください。",
-            "guide": "[不確かさと背景補正ガイド](../../guide/science/)",
-            "install": "shiki add science --path ../shiki-ext/science",
-            "deprecated": ":::caution[science は非推奨です]\n`science` の関数は式の標準ライブラリ（`std.stats`・`std.numeric`・`std.signal`・`std.linalg` 等）へ移行しました。新規開発では `std` モジュールを直接 import してください。\n:::",
-            "quickstart_note": "最小限の例：標準不確かさ付きの点列に対して重み付き直線回帰を行います。",
-        },
-        "en": {
-            "summary": "Compatibility package for numerical analysis, statistics, signal processing, FFT, units and uncertainty propagation. Most functions have moved to the Shiki standard library (`std.*`); import `std` directly in new code.",
-            "guide": "[Uncertainty & baselines guide](../../guide/science/)",
-            "install": "shiki add science --path ../shiki-ext/science",
-            "deprecated": ":::caution[science is deprecated]\nMost functions from `science` have moved to the Shiki standard library (`std.stats`, `std.numeric`, `std.signal`, `std.linalg`, etc.). Import `std` modules directly in new code.\n:::",
-            "quickstart_note": "Minimal example: weighted linear regression with 1-sigma measurement uncertainties.",
-        },
-        "quickstart": """\
-import science.fit
-
-fn main() -> Result[Unit, String] effects { Console } {
-  let y = [fit.new(1.0, 1.0)?, fit.new(12.0, 2.0)?, fit.new(5.0, 1.0)?]
-  let m = fit.weighted_line([0.0, 1.0, 2.0], y)?
-  println("intercept=" + m.fit.intercept.to_fixed(2).unwrap_or("?"))
-  Ok(())
-}""",
-    },
 }
 
-# Descriptions for all 140 file modules across the 6 packages (bilingual ja/en + optional runnable example).
+# Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
 MODULES = {
     # ---------------- plot (7) ----------------
     "plot": {
@@ -764,50 +648,65 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.xrr.scattering",
     },
 
-    # ---------------- atomistic (33) ----------------
-    "atomistic": {
-        "ja": "`atomistic` のトップレベルモジュール。`AtomicSystem`・`UnitCell`・`LennardJones`・`Evaluation` など頻繁に使う基本型を再公開します。",
-        "en": "Top-level entry point re-exporting core types such as `AtomicSystem`, `UnitCell`, `LennardJones`, and `Evaluation`.",
-        "import": "import atomistic",
-    },
-    "atomistic.alloy": {
-        "ja": "合金のクラスター展開（CE）モデル構築・フィッティングと形成エネルギー予測を行います。",
-        "en": "Alloy cluster expansion (CE) construction, fitting, and formation-energy prediction.",
-        "import": "import atomistic.alloy",
-    },
-    "atomistic.alloy.monte_carlo": {
-        "ja": "クラスター展開を用いた正準/半大正準モンテカルロ法による秩序-無秩序転移・短範囲規則度の計算を行います。",
-        "en": "Canonical and semi-grand-canonical Monte Carlo sampling on cluster expansions for alloy ordering and thermodynamics.",
-        "import": "import atomistic.alloy.monte_carlo",
-    },
-    "atomistic.alloy.plot": {
-        "ja": "合金の形成エネルギー凸包やモンテカルロ熱容量・規則度曲線の SVG 図を生成します。",
-        "en": "SVG plot renderers for alloy formation-energy hulls and Monte Carlo thermodynamic curves.",
-        "import": "import atomistic.alloy.plot",
-    },
-    "atomistic.alloy.sqs": {
-        "ja": "不規則固溶体を模擬する特殊準ランダム構造（SQS）の探索と相関関数評価を行います。",
-        "en": "Special quasirandom structure (SQS) generation and pair/cluster correlation matching for disordered alloys.",
-        "import": "import atomistic.alloy.sqs",
-    },
-    "atomistic.analysis": {
-        "ja": "MD 軌跡や原子配置から動径分布関数（RDF）、平均二乗変位（MSD）、拡散係数、配位数、結合角分布を解析します。",
-        "en": "Trajectory and structure analysis: radial distribution function (RDF), mean-square displacement (MSD), diffusivity, coordination numbers, and bond-angle distributions.",
-        "import": "import atomistic.analysis",
-    },
-    "atomistic.analysis.plot": {
-        "ja": "RDF・MSD・エネルギー/温度推移などの軌跡解析パネルを SVG 出力します。",
-        "en": "SVG plot panels for RDF, MSD, and trajectory diagnostics.",
-        "import": "import atomistic.analysis.plot",
-    },
-    "atomistic.build": {
-        "ja": "バルク結晶、表面スラブ（ミラー指数切り出し・真空層）、界面バイクリスタル、点欠陥・置換・吸着構造を構築するビルダーです。",
-        "en": "Structure builder for bulk crystals, Miller-index surface slabs with vacuum, interfaces, point defects, and adsorbates.",
-        "import": "import atomistic.build",
+    # ---------------- matlib.atomistic (33) ----------------
+    "matlib.atomistic": {
+        "ja": "原子シミュレーション機能のハブモジュール。`AtomicSystem`・`UnitCell`・`LennardJones`・`Evaluation` など頻繁に使う基本型を再公開します。",
+        "en": "Atomistic simulation hub re-exporting core types such as `AtomicSystem`, `UnitCell`, `LennardJones`, and `Evaluation`.",
+        "import": "import matlib.atomistic",
         "example": """\
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, UnitCell}
-import atomistic.build
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let h = 2.65
+  let sites = [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)]
+  let sys = AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], sites, UnitCell.cubic(2.0 * h)?)?
+  let model = LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)?
+  match model.evaluate(sys, false) {
+    Ok(ev) => println((ev.energy / 4.0).to_fixed(5).unwrap_or("?") + " eV/atom"),
+    Err(err) => return Err(err.message()),
+  }
+  Ok(())
+}""",
+    },
+    "matlib.atomistic.alloy": {
+        "ja": "合金のクラスター展開（CE）モデル構築・フィッティングと形成エネルギー予測を行います。",
+        "en": "Alloy cluster expansion (CE) construction, fitting, and formation-energy prediction.",
+        "import": "import matlib.atomistic.alloy",
+    },
+    "matlib.atomistic.alloy.monte_carlo": {
+        "ja": "クラスター展開を用いた正準/半大正準モンテカルロ法による秩序-無秩序転移・短範囲規則度の計算を行います。",
+        "en": "Canonical and semi-grand-canonical Monte Carlo sampling on cluster expansions for alloy ordering and thermodynamics.",
+        "import": "import matlib.atomistic.alloy.monte_carlo",
+    },
+    "matlib.atomistic.alloy.plot": {
+        "ja": "合金の形成エネルギー凸包やモンテカルロ熱容量・規則度曲線の SVG 図を生成します。",
+        "en": "SVG plot renderers for alloy formation-energy hulls and Monte Carlo thermodynamic curves.",
+        "import": "import matlib.atomistic.alloy.plot",
+    },
+    "matlib.atomistic.alloy.sqs": {
+        "ja": "不規則固溶体を模擬する特殊準ランダム構造（SQS）の探索と相関関数評価を行います。",
+        "en": "Special quasirandom structure (SQS) generation and pair/cluster correlation matching for disordered alloys.",
+        "import": "import matlib.atomistic.alloy.sqs",
+    },
+    "matlib.atomistic.analysis": {
+        "ja": "MD 軌跡や原子配置から動径分布関数（RDF）、平均二乗変位（MSD）、拡散係数、配位数、結合角分布を解析します。",
+        "en": "Trajectory and structure analysis: radial distribution function (RDF), mean-square displacement (MSD), diffusivity, coordination numbers, and bond-angle distributions.",
+        "import": "import matlib.atomistic.analysis",
+    },
+    "matlib.atomistic.analysis.plot": {
+        "ja": "RDF・MSD・エネルギー/温度推移などの軌跡解析パネルを SVG 出力します。",
+        "en": "SVG plot panels for RDF, MSD, and trajectory diagnostics.",
+        "import": "import matlib.atomistic.analysis.plot",
+    },
+    "matlib.atomistic.build": {
+        "ja": "バルク結晶、表面スラブ（ミラー指数切り出し・真空層）、界面バイクリスタル、点欠陥・置換・吸着構造を構築するビルダーです。",
+        "en": "Structure builder for bulk crystals, Miller-index surface slabs with vacuum, interfaces, point defects, and adsorbates.",
+        "import": "import matlib.atomistic.build",
+        "example": """\
+import std.geometry.{Vec3}
+import matlib.atomistic.{AtomicSystem, UnitCell}
+import matlib.atomistic.build
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 1.8075
@@ -818,310 +717,243 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
-    "atomistic.calculator": {
+    "matlib.atomistic.calculator": {
         "ja": "原子系からエネルギー・力・応力テンソルを返す計算器インターフェース（`Evaluation` 等）を定義します。",
         "en": "Calculator interface and `Evaluation` result structures for energies, atomic forces, and stress tensors.",
-        "import": "import atomistic.calculator",
+        "import": "import matlib.atomistic.calculator",
     },
-    "atomistic.cell": {
+    "matlib.atomistic.cell": {
         "ja": "3 次元周期境界セル（`UnitCell`）の体積、逆格子、分数/直交座標変換、最小像規約（MIC）距離計算を提供します。",
         "en": "3D periodic `UnitCell` geometry: volume, reciprocal lattice, fractional/Cartesian transforms, and minimum-image distances.",
-        "import": "import atomistic.cell",
+        "import": "import matlib.atomistic.cell",
     },
-    "atomistic.elastic": {
+    "matlib.atomistic.elastic": {
         "ja": "有限ひずみ法による 6×6 弾性スティフネス定数テンソル C_ij とバルク/せん断/ヤング率の算出を行います。",
         "en": "Finite-strain computation of the 6×6 elastic stiffness tensor C_ij and isotropic elastic moduli.",
-        "import": "import atomistic.elastic",
+        "import": "import matlib.atomistic.elastic",
     },
-    "atomistic.electronic": {
+    "matlib.atomistic.electronic": {
         "ja": "電子バンド構造、状態密度（DOS/PDOS）、フェルミ準位・バンドギャップ解析のデータ型と処理を提供します。",
         "en": "Electronic structure analysis: band structures, density of states (DOS/PDOS), Fermi level, and bandgap extraction.",
-        "import": "import atomistic.electronic",
+        "import": "import matlib.atomistic.electronic",
     },
-    "atomistic.electronic.plot": {
+    "matlib.atomistic.electronic.plot": {
         "ja": "電子バンド構造と状態密度（DOS）の複合 SVG パネルを描画します。",
         "en": "SVG plot panels for electronic band structures and density of states (DOS).",
-        "import": "import atomistic.electronic.plot",
+        "import": "import matlib.atomistic.electronic.plot",
     },
-    "atomistic.electronic.qe": {
+    "matlib.atomistic.electronic.qe": {
         "ja": "Quantum ESPRESSO のバンド出力（`bands.x`）や DOS/PDOS 出力を読み込むパーサーです。",
         "en": "Parsers for Quantum ESPRESSO band (`bands.x`) and DOS/PDOS output files.",
-        "import": "import atomistic.electronic.qe",
+        "import": "import matlib.atomistic.electronic.qe",
     },
-    "atomistic.eos": {
+    "matlib.atomistic.eos": {
         "ja": "体積-エネルギー曲線の Birch–Murnaghan・Vinet・Murnaghan 状態方程式フィッティングにより平衡体積・体積弾性率を求めます。",
         "en": "Equation-of-state fitting (Birch–Murnaghan, Vinet, Murnaghan) for equilibrium volume, bulk modulus, and pressure derivative.",
-        "import": "import atomistic.eos",
+        "import": "import matlib.atomistic.eos",
     },
-    "atomistic.eos.plot": {
+    "matlib.atomistic.eos.plot": {
         "ja": "エネルギー-体積曲線と EOS フィット・残差の SVG 図を生成します。",
         "en": "SVG renderers for energy–volume EOS fits and residuals.",
-        "import": "import atomistic.eos.plot",
+        "import": "import matlib.atomistic.eos.plot",
     },
-    "atomistic.extxyz": {
+    "matlib.atomistic.extxyz": {
         "ja": "Extended XYZ（`.extxyz`）形式の単一構造・複数フレーム軌跡の読み込みと書き出しを行います。",
         "en": "Reader and writer for Extended XYZ (`.extxyz`) structures and multi-frame trajectories.",
-        "import": "import atomistic.extxyz",
+        "import": "import matlib.atomistic.extxyz",
     },
-    "atomistic.lj": {
+    "matlib.atomistic.lj": {
         "ja": "シフト/カットオフ付き Lennard-Jones 2 体ポテンシャル（エネルギー・力・ビリアル応力）を提供します。",
         "en": "Pairwise Lennard-Jones potential with optional potential shift, providing energies, analytical forces, and virial stress.",
-        "import": "import atomistic.lj",
+        "import": "import matlib.atomistic.lj",
     },
-    "atomistic.md": {
+    "matlib.atomistic.md": {
         "ja": "速度 Verlet 積分による分子動力学（NVE・Langevin/Bussi NVT 熱浴・Maxwell–Boltzmann 初期速度・チェックポイント再開）を実行します。",
         "en": "Molecular dynamics engine with velocity Verlet integration, NVE and NVT (Langevin/Bussi) thermostats, velocity initialization, and JSON checkpointing.",
-        "import": "import atomistic.md",
+        "import": "import matlib.atomistic.md",
     },
-    "atomistic.md.plot": {
+    "matlib.atomistic.md.plot": {
         "ja": "MD 計算の温度・エネルギー・圧力時系列を SVG パネルとして描画します。",
         "en": "SVG time-series panels for MD temperature, energy, and pressure traces.",
-        "import": "import atomistic.md.plot",
+        "import": "import matlib.atomistic.md.plot",
     },
-    "atomistic.neb": {
+    "matlib.atomistic.neb": {
         "ja": "Nudged Elastic Band（NEB / Climbing-Image NEB）法による拡散・反応の最小エネルギー経路と活性化障壁探索を行います。",
         "en": "Nudged Elastic Band (NEB / CI-NEB) minimum-energy path and migration barrier solver.",
-        "import": "import atomistic.neb",
+        "import": "import matlib.atomistic.neb",
     },
-    "atomistic.neb.plot": {
+    "matlib.atomistic.neb.plot": {
         "ja": "NEB 反応座標に沿ったエネルギー障壁プロファイルの SVG 図を生成します。",
         "en": "SVG plot panel for NEB migration barrier energy profiles.",
-        "import": "import atomistic.neb.plot",
+        "import": "import matlib.atomistic.neb.plot",
     },
-    "atomistic.neighbor": {
+    "matlib.atomistic.neighbor": {
         "ja": "セルリスト法による高速な近接原子リスト構築（周期境界・最小像ベクトル対応）を行います。",
         "en": "Cell-list neighbor finder supporting periodic boundary conditions and minimum-image displacement vectors.",
-        "import": "import atomistic.neighbor",
+        "import": "import matlib.atomistic.neighbor",
     },
-    "atomistic.phase": {
+    "matlib.atomistic.phase": {
         "ja": "原子計算エネルギーからの多相比較・準調和近似自由エネルギーによる相転移圧力/温度評価を行います。",
         "en": "Phase competition and quasi-harmonic free-energy transition pressure/temperature evaluation.",
-        "import": "import atomistic.phase",
+        "import": "import matlib.atomistic.phase",
     },
-    "atomistic.phonon": {
+    "matlib.atomistic.phonon": {
         "ja": "有限変位法による力の定数行列、動的行列、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。",
         "en": "Finite-displacement harmonic phonons: force-constant matrices, dynamical matrices, dispersion bands, phonon DOS, and vibrational thermodynamics.",
-        "import": "import atomistic.phonon",
+        "import": "import matlib.atomistic.phonon",
     },
-    "atomistic.phonon.plot": {
+    "matlib.atomistic.phonon.plot": {
         "ja": "フォノン分散曲線とフォノン DOS の SVG パネルを描画します。",
         "en": "SVG plot panels for phonon dispersion curves and vibrational DOS.",
-        "import": "import atomistic.phonon.plot",
+        "import": "import matlib.atomistic.phonon.plot",
     },
-    "atomistic.poscar": {
+    "matlib.atomistic.poscar": {
         "ja": "VASP の `POSCAR` / `CONTCAR` 形式（Direct/Cartesian・Selective dynamics）の読み込みと書き出しを行います。",
         "en": "VASP `POSCAR` / `CONTCAR` parser and writer supporting Direct/Cartesian coordinates and selective dynamics.",
-        "import": "import atomistic.poscar",
+        "import": "import matlib.atomistic.poscar",
     },
-    "atomistic.qe": {
+    "matlib.atomistic.qe": {
         "ja": "Quantum ESPRESSO（`pw.x`）の入力ファイル生成と標準出力からのエネルギー・力・応力・構造パースを行います。",
         "en": "Quantum ESPRESSO (`pw.x`) input generator and output parser for energies, forces, stresses, and relaxed structures.",
-        "import": "import atomistic.qe",
+        "import": "import matlib.atomistic.qe",
     },
-    "atomistic.record": {
+    "matlib.atomistic.record": {
         "ja": "計算条件・構造・評価値・メタデータを再現可能なレコードとして記録/シリアライズする型定義です。",
         "en": "Reproducible calculation record types for serializing structures, evaluations, and provenance.",
-        "import": "import atomistic.record",
+        "import": "import matlib.atomistic.record",
     },
-    "atomistic.relax": {
+    "matlib.atomistic.relax": {
         "ja": "FIRE および L-BFGS による原子座標緩和・可変セル（エンタルピー E + PV）緩和と制約（固定原子・座標成分固定）を提供します。",
         "en": "FIRE and L-BFGS structural and variable-cell (enthalpy E + PV) optimization with atom/component constraints and checkpointing.",
-        "import": "import atomistic.relax",
+        "import": "import matlib.atomistic.relax",
     },
-    "atomistic.system": {
+    "matlib.atomistic.system": {
         "ja": "原子種・座標・速度・質量・周期セルを保持する中核データ型 `AtomicSystem` と構造操作メソッドを定義します。",
         "en": "Core `AtomicSystem` data structure storing species, positions, velocities, masses, and periodic cell, with transformation and query methods.",
-        "import": "import atomistic.system",
+        "import": "import matlib.atomistic.system",
     },
-    "atomistic.system.plot": {
+    "matlib.atomistic.system.plot": {
         "ja": "`AtomicSystem` を 2D/3D 投影した原子配置 SVG 図を生成します。",
         "en": "2D/3D projected atomic configuration SVG renderer for `AtomicSystem`.",
-        "import": "import atomistic.system.plot",
+        "import": "import matlib.atomistic.system.plot",
     },
-    "atomistic.units": {
+    "matlib.atomistic.units": {
         "ja": "原子シミュレーション標準単位（eV・Å・fs・amu）と GPa・K・THz・kJ/mol 等の物理定数・単位換算を提供します。",
         "en": "Physical constants and unit conversions between atomistic units (eV, Å, fs, amu) and GPa, K, THz, and kJ/mol.",
-        "import": "import atomistic.units",
+        "import": "import matlib.atomistic.units",
     },
 
-    # ---------------- calphad (9) ----------------
-    "calphad": {
-        "ja": "`calphad` のトップレベルモジュール。`Database`・`equilibrium`・`binary`・`ternary`・`crossing`・`solidify` など主要 API を再公開します。",
-        "en": "Top-level `calphad` hub re-exporting `Database`, `equilibrium`, `binary`, `ternary`, `crossing`, and `solidify`.",
-        "import": "import calphad",
+    # ---------------- matlib.calphad (9) ----------------
+    "matlib.calphad": {
+        "ja": "CALPHAD 状態図・熱力学計算のハブモジュール。`Database`・`equilibrium`・`binary`・`ternary`・`crossing`・`solidify` など主要 API を再公開します。",
+        "en": "CALPHAD thermodynamics hub re-exporting `Database`, `equilibrium`, `binary`, `ternary`, `crossing`, and `solidify`.",
+        "import": "import matlib.calphad",
+        "example": """\
+import matlib.calphad
+import matlib.calphad.{Database}
+
+const TDB: String = \"\"\"
+ELEMENT A FCC_A1 27.0 0 0 !
+ELEMENT B FCC_A1 63.0 0 0 !
+PHASE LIQUID % 1 1.0 !
+CONSTITUENT LIQUID :A,B: !
+PARAMETER G(LIQUID,A;0) 298.15 +9000-10*T; 3000 N !
+PARAMETER G(LIQUID,B;0) 298.15 +12000-10*T; 3000 N !
+PARAMETER L(LIQUID,A,B;0) 298.15 -8000; 3000 N !
+PHASE FCC_A1 % 1 1.0 !
+CONSTITUENT FCC_A1 :A,B: !
+PARAMETER G(FCC_A1,A;0) 298.15 0; 3000 N !
+PARAMETER G(FCC_A1,B;0) 298.15 0; 3000 N !
+PARAMETER L(FCC_A1,A,B;0) 298.15 +18000; 3000 N !
+\"\"\"
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let db = Database.parse(TDB)?
+  let eq = calphad.equilibrium(db, [("A", 0.8), ("B", 0.2)], 700.0, [])?
+  println(eq.phases.len())
+  Ok(())
+}""",
     },
-    "calphad.diagram": {
+    "matlib.calphad.diagram": {
         "ja": "2 元系温度-組成状態図（`binary`）、3 元等温断面（`ternary`）、相境界温度探索（`crossing`）、温度掃引平衡（`over_temperature`）を計算します。",
         "en": "Phase diagram builders: binary T–x diagrams (`binary`), ternary isothermal sections (`ternary`), phase-fraction crossing temperatures (`crossing`), and temperature sweeps (`over_temperature`).",
-        "import": "import calphad.diagram",
+        "import": "import matlib.calphad.diagram",
     },
-    "calphad.diagram.plot": {
+    "matlib.calphad.diagram.plot": {
         "ja": "Gibbs エネルギー共通接線、2 元状態図、3 元等温断面、相分率推移、Scheil 凝固曲線の SVG パネルを描画します。",
         "en": "SVG plot panels for Gibbs common tangents, binary/ternary phase diagrams, phase-fraction curves, and Scheil freezing paths.",
-        "import": "import calphad.diagram.plot",
+        "import": "import matlib.calphad.diagram.plot",
     },
-    "calphad.equilibrium": {
+    "matlib.calphad.equilibrium": {
         "ja": "指定した組成・温度での多成分多相 Gibbs エネルギー最小化（平衡相・化学ポテンシャル・相分率）を解きます。",
         "en": "Multicomponent, multiphase Gibbs energy minimization solver returning equilibrium phase amounts, compositions, and chemical potentials.",
-        "import": "import calphad.equilibrium",
+        "import": "import matlib.calphad.equilibrium",
     },
-    "calphad.expression": {
+    "matlib.calphad.expression": {
         "ja": "TDB 内の温度・圧力依存の多項式/対数熱力学関数式（`GHSER` 等）を構文解析・評価・微分します。",
         "en": "Parser, evaluator, and derivative engine for temperature- and pressure-dependent TDB thermodynamic expressions.",
-        "import": "import calphad.expression",
+        "import": "import matlib.calphad.expression",
     },
-    "calphad.model": {
+    "matlib.calphad.model": {
         "ja": "副格子モデル（化合物エネルギー形式）、Redlich–Kister 相互作用、Inden–Hillert–Jarl 磁気寄与の Gibbs エネルギー評価を実装します。",
         "en": "Compound energy formalism (sublattice models), Redlich–Kister excess interactions, and Inden–Hillert–Jarl magnetic Gibbs energy models.",
-        "import": "import calphad.model",
+        "import": "import matlib.calphad.model",
     },
-    "calphad.samples": {
+    "matlib.calphad.samples": {
         "ja": "テスト・チュートリアル用の軽量な架空 2 元/3 元 TDB サンプルを提供します。",
         "en": "Synthetic binary and ternary TDB sample databases for learning and testing.",
-        "import": "import calphad.samples",
+        "import": "import matlib.calphad.samples",
     },
-    "calphad.scheil": {
+    "matlib.calphad.scheil": {
         "ja": "固相内無拡散・液相完全混合を仮定した Scheil–Gulliver 非平衡凝固シミュレーション（`solidify`）を実行します。",
         "en": "Scheil–Gulliver non-equilibrium solidification simulator (`solidify`) assuming zero solid diffusion and complete liquid mixing.",
-        "import": "import calphad.scheil",
+        "import": "import matlib.calphad.scheil",
     },
-    "calphad.tdb": {
+    "matlib.calphad.tdb": {
         "ja": "Thermo-Calc 互換 TDB テキストを構文解析し、元素・化学種・相・副格子・パラメータを格納した `Database` を構築します。",
         "en": "Thermo-Calc TDB text parser producing a structured `Database` of elements, species, phases, sublattices, and interaction parameters.",
-        "import": "import calphad.tdb",
+        "import": "import matlib.calphad.tdb",
     },
 
-    # ---------------- phasefield (5) ----------------
-    "phasefield.grid": {
+    # ---------------- matlib.phasefield (6) ----------------
+    "matlib.phasefield": {
+        "ja": "2 次元フェーズフィールド計算のハブモジュール。`Grid`・`Separation`・`Grains`・`Solidification` などの主要型を再公開します。",
+        "en": "2D phase-field simulation hub re-exporting `Grid`, `Separation`, `Grains`, and `Solidification`.",
+        "import": "import matlib.phasefield",
+        "example": """\
+import matlib.phasefield.{Separation}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let alloy = Separation.double_well(1.0, 2.0, 0.0625, 0.0, 1.0)?
+  let iface = alloy.interface(0.0, 1.0)?
+  println("energy=" + iface.energy.to_fixed(3).unwrap_or("?") + ", width=" + iface.width.to_fixed(3).unwrap_or("?"))
+  Ok(())
+}""",
+    },
+    "matlib.phasefield.grid": {
         "ja": "2 次元周期格子（`Grid`）と離散ラプラシアン、初期ノイズ・核配置、構造因子（`structure`）解析を提供します。",
         "en": "2D periodic `Grid` geometry, discrete Laplacians, noise/seed initializers, and structure-factor (`structure`) length-scale diagnostics.",
-        "import": "import phasefield.grid",
+        "import": "import matlib.phasefield.grid",
     },
-    "phasefield.grid.plot": {
+    "matlib.phasefield.grid.plot": {
         "ja": "2D 秩序変数マップ、結晶粒マップ、構造因子曲線の SVG パネルを描画します。",
         "en": "SVG plot panels for 2D scalar fields, polycrystalline grain maps, and structure factors.",
-        "import": "import phasefield.grid.plot",
+        "import": "import matlib.phasefield.grid.plot",
     },
-    "phasefield.separation": {
+    "matlib.phasefield.separation": {
         "ja": "保存秩序変数に対する Cahn–Hilliard 方程式（スピノーダル分解・界面エネルギーと界面幅・増幅率解析）を解きます。",
         "en": "Cahn–Hilliard solver for conserved-order-parameter spinodal decomposition, planar interface energy/width, and linear dispersion growth rates.",
-        "import": "import phasefield.separation",
+        "import": "import matlib.phasefield.separation",
     },
-    "phasefield.grains": {
+    "matlib.phasefield.grains": {
         "ja": "多秩序変数 Allen–Cahn モデルによる 2 次元多結晶粒成長、Voronoi 初期組織生成、粒ラベル付けと面積統計を行います。",
         "en": "Multi-order-parameter Allen–Cahn 2D polycrystalline grain growth, Voronoi initialization, and grain labeling/area statistics.",
-        "import": "import phasefield.grains",
+        "import": "import matlib.phasefield.grains",
     },
-    "phasefield.solidification": {
+    "matlib.phasefield.solidification": {
         "ja": "異方性界面エネルギーと潜熱拡散を連成した小林モデル（Kobayashi）による 2 次元デンドライト凝固シミュレーションを行います。",
         "en": "2D dendritic solidification simulator (Kobayashi model) coupling anisotropic phase evolution with latent heat diffusion.",
-        "import": "import phasefield.solidification",
+        "import": "import matlib.phasefield.solidification",
     },
 
-    # ---------------- science (21) ----------------
-    "science": {
-        "ja": "`science` 互換パッケージのトップレベルモジュール（非推奨：`std.*` の直接利用を推奨）。",
-        "en": "Top-level compatibility module for `science` (deprecated; prefer `std.*` directly).",
-        "import": "import science",
-    },
-    "science.autodiff": {
-        "ja": "逆モード自動微分による勾配（`reverse_gradient`）、ベクトル-ヤコビアン積（`vjp`）、ヘッセ行列（`hessian`）を計算します。",
-        "en": "Reverse-mode automatic differentiation for gradients (`reverse_gradient`), vector–Jacobian products (`vjp`), and Hessians (`hessian`).",
-        "import": "import science.autodiff",
-    },
-    "science.bayes": {
-        "ja": "誘導点（明示指定または k-means）を用いたスパースガウス過程回帰（`SparseGaussianProcess`）を提供します。",
-        "en": "Sparse Gaussian process regression (`SparseGaussianProcess`) with explicit or k-means inducing points.",
-        "import": "import science.bayes",
-    },
-    "science.complex": {
-        "ja": "複素数 `Complex[F64]` の生成・極座標変換・絶対値・共役などの互換ヘルパーです。",
-        "en": "Compatibility helpers for `Complex[F64]` construction, polar conversion, norm, and conjugation.",
-        "import": "import science.complex",
-    },
-    "science.fft": {
-        "ja": "1 次元・2 次元の高速フーリエ変換（FFT / IFFT）と周波数軸生成の互換ラッパーです（`std.fft` を再公開）。",
-        "en": "1D/2D fast Fourier transform (FFT / IFFT) compatibility wrappers around `std.fft`.",
-        "import": "import science.fft",
-    },
-    "science.fit": {
-        "ja": "測定不確かさ（1σ）付きの重み付き直線回帰と χ² 適合度評価を提供します。",
-        "en": "Weighted linear regression with 1-sigma uncertainties and chi-square goodness-of-fit metrics.",
-        "import": "import science.fit",
-    },
-    "science.geometry": {
-        "ja": "3 次元ベクトル・回転・平面・多面体などの幾何演算の互換ラッパーです（`std.geometry` 移行済み）。",
-        "en": "3D vector, rotation, and geometry compatibility wrappers (migrated to `std.geometry`).",
-        "import": "import science.geometry",
-    },
-    "science.graph": {
-        "ja": "グラフ探索・最短経路・連結成分などのグラフアルゴリズム互換ラッパーです。",
-        "en": "Graph traversal, shortest-path, and connected-components compatibility wrappers.",
-        "import": "import science.graph",
-    },
-    "science.integrate": {
-        "ja": "Simpson 則、Gauss–Legendre 求積、球面 Lebedev 求積、常微分方程式（ODE）数値積分を提供します。",
-        "en": "Numerical quadrature (Simpson, Gauss–Legendre, spherical Lebedev) and ODE integration helpers.",
-        "import": "import science.integrate",
-    },
-    "science.interpolate": {
-        "ja": "線形補間・3 次スプライン補間・多項式補間の互換ラッパーです。",
-        "en": "Linear, cubic spline, and polynomial interpolation compatibility wrappers.",
-        "import": "import science.interpolate",
-    },
-    "science.least_squares": {
-        "ja": "非線形最小二乗法（Levenberg–Marquardt 等）による曲線フィッティングを提供します。",
-        "en": "Nonlinear least-squares curve fitting compatibility wrappers.",
-        "import": "import science.least_squares",
-    },
-    "science.matrix": {
-        "ja": "密行列の線形代数演算（連立方程式・固有値・SVD 等）の互換ラッパーです（`std.linalg` 移行済み）。",
-        "en": "Dense matrix linear algebra compatibility wrappers (migrated to `std.linalg`).",
-        "import": "import science.matrix",
-    },
-    "science.numeric": {
-        "ja": "求根・最適化・数値微分などの数値解析互換ラッパーです（`std.numeric` 移行済み）。",
-        "en": "Root finding, optimization, and numerical differentiation compatibility wrappers (migrated to `std.numeric`).",
-        "import": "import science.numeric",
-    },
-    "science.random": {
-        "ja": "再現可能な擬似乱数生成・確率分布サンプリングの互換ラッパーです。",
-        "en": "Deterministic pseudorandom number generator and distribution sampling compatibility wrappers.",
-        "import": "import science.random",
-    },
-    "science.signal": {
-        "ja": "スペクトル処理向けの SNIP/AsLS ベースライン除去、Savitzky–Golay 平滑化、ピーク検出、半値全幅（FWHM）測定を提供します。",
-        "en": "Signal and spectrum processing: SNIP/AsLS baseline removal, Savitzky–Golay smoothing, peak finding, and FWHM measurement.",
-        "import": "import science.signal",
-    },
-    "science.special": {
-        "ja": "誤差関数・ガンマ関数・ベッセル関数・ルジャンドル多項式などの特殊関数互換ラッパーです。",
-        "en": "Special mathematical functions (erf, gamma, Bessel, Legendre) compatibility wrappers.",
-        "import": "import science.special",
-    },
-    "science.stats": {
-        "ja": "記述統計、仮説検定、相関・回帰の互換ラッパーです（`std.stats` 移行済み）。",
-        "en": "Descriptive statistics, hypothesis tests, and regression compatibility wrappers (migrated to `std.stats`).",
-        "import": "import science.stats",
-    },
-    "science.tensor": {
-        "ja": "多次元配列・テンソル縮約演算の互換ラッパーです。",
-        "en": "Multidimensional tensor and contraction compatibility wrappers.",
-        "import": "import science.tensor",
-    },
-    "science.uncertainty": {
-        "ja": "測定値と標準不確かさ（1σ）の誤差伝播計算（`std.uncertain` 互換）を提供します。",
-        "en": "Error propagation with 1-sigma standard uncertainties (`std.uncertain` compatibility).",
-        "import": "import science.uncertainty",
-    },
-    "science.units": {
-        "ja": "静的次元付き物理量 `Quantity` と実行時次元チェック付き `DynamicQuantity` の単位換算を提供します。",
-        "en": "Unit conversion and dimensional analysis with static `Quantity` and runtime `DynamicQuantity`.",
-        "import": "import science.units",
-    },
-    "science.vector": {
-        "ja": "数値ベクトル演算（内積・ノルム・要素演算・不変更新）の互換ラッパーです。",
-        "en": "Numeric vector operations (dot product, norm, elementwise math, immutable updates) compatibility wrappers.",
-        "import": "import science.vector",
-    },
 }

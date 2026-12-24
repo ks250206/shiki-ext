@@ -1,5 +1,0 @@
-pub import std.numeric.{quad, quad_error}
-pub import std.integrate.{Rule, gauss_legendre_nodes, gauss_hermite_nodes, gauss_laguerre_nodes, clenshaw_curtis_nodes, gauss_legendre, gauss_hermite, gauss_laguerre, clenshaw_curtis, dblquad, LebedevPoint, lebedev_grid, integrate_sphere_lebedev}
-import std.integrate as q
-pub fn simpson_fn(f: fn(F64) -> F64, a: F64, b: F64, n: Int) -> Result[F64, String] { q.simpson(f, a, b, n) }
-pub fn simpson(y: Array[F64], x: Array[F64]) -> Result[F64, String] { q.simpson_samples(x, y) }

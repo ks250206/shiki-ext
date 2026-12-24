@@ -31,10 +31,7 @@ hero:
 
 | パッケージ | 主な内容 |
 | --- | --- |
-| [matlib](./reference/matlib/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡 |
-| [atomistic](./reference/atomistic/) | 原子構造構築・緩和・分子動力学（MD）・EOS・弾性定数・フォノン・NEB・合金・QE/POSCAR |
-| [calphad](./reference/calphad/) | TDB 読み込み・多成分平衡・2 元/3 元状態図・Scheil 凝固 |
-| [phasefield](./reference/phasefield/) | 2D スピノーダル分解・多結晶粒成長・デンドライト凝固 |
+| [matlib](./reference/matlib/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡・電池・原子シミュレーション（`matlib.atomistic`）・CALPHAD 状態図/凝固（`matlib.calphad`）・2D フェーズフィールド（`matlib.phasefield`） |
 | [plot](./reference/plot/) | 主要論文誌プリセット・汎用 1D/2D プロット・カラーマップ・PDF/EPS/PNG 出力 |
 
-[式の言語ガイド](https://ks250206.github.io/shiki-lang/) · [互換パッケージ science](./reference/science/)
+[式の言語ガイド](https://ks250206.github.io/shiki-lang/)

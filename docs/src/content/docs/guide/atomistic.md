@@ -3,10 +3,10 @@ title: 原子の並びを緩和し、動かす
 description: 原子系と表面・界面の作成、エネルギーと力の計算、構造とセルの緩和、状態方程式、弾性定数、フォノン、移動の障壁、クラスター展開とモンテカルロ、分子動力学と軌跡の解析、バンドと状態密度、extxyz と Quantum ESPRESSO の入出力、作図を行います。
 ---
 
-`atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
+`matlib.atomistic` は明示した原子の並びを扱います。対称性や占有率を持つ結晶構造は `matlib.crystal` で読み、`AtomicSystem.from_structure` で原子に展開します。
 
 ```sh
-shiki add atomistic --path ../shiki-ext/atomistic
+shiki add matlib --path ../shiki-ext/matlib
 ```
 
 ## 乱した結晶を戻す
@@ -15,8 +15,8 @@ fcc の超格子を作り、1 原子を 0.5 Å ずらしてから、Lennard-Jone
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.relax
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.relax
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.65
@@ -55,9 +55,9 @@ true
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.relax
-import atomistic.units
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.relax
+import matlib.atomistic.units
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.65
@@ -92,10 +92,10 @@ Some("126.02 Å³")
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
-import atomistic.elastic
-import atomistic.eos
-import atomistic.units
+import matlib.atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import matlib.atomistic.elastic
+import matlib.atomistic.eos
+import matlib.atomistic.units
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.65
@@ -147,10 +147,10 @@ B, G (1 GPa) = 9.23, 3.86 GPa
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
-import atomistic.eos
-import atomistic.phonon
-import atomistic.units
+import matlib.atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import matlib.atomistic.eos
+import matlib.atomistic.phonon
+import matlib.atomistic.units
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.65
@@ -203,9 +203,9 @@ X: 1.317 1.317 1.892 THz
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.neb
-import atomistic.relax
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.neb
+import matlib.atomistic.relax
 
 fn relaxed(model: LennardJones, s: AtomicSystem) -> Result[(AtomicSystem, F64), String] {
   let options = relax.Options { method: relax.Lbfgs(10), fmax: 0.0001, ..relax.options() }
@@ -260,9 +260,9 @@ barrier 66.2 meV
 ```shiki
 import std.geometry.{Vec3}
 import matlib.thermo
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.phase
-import atomistic.relax
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.phase
+import matlib.atomistic.relax
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.7
@@ -303,12 +303,12 @@ Ar3Kr: formation -2.08, above hull 0.00 meV/atom
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{UnitCell}
-import atomistic.alloy
-import atomistic.alloy.{Interactions, Parent, Sample, Supercell}
-import atomistic.alloy.monte_carlo
-import atomistic.alloy.monte_carlo.{Canonical, Model}
-import atomistic.alloy.sqs
+import matlib.atomistic.{UnitCell}
+import matlib.atomistic.alloy
+import matlib.atomistic.alloy.{Interactions, Parent, Sample, Supercell}
+import matlib.atomistic.alloy.monte_carlo
+import matlib.atomistic.alloy.monte_carlo.{Canonical, Model}
+import matlib.atomistic.alloy.sqs
 
 fn main() -> Result[Unit, String] effects { Console } {
   let show = fn(x: F64, digits: Int) { x.to_fixed(digits).unwrap_or("?") }
@@ -366,9 +366,9 @@ quasirandom: first pair 0.250, disorder 0.250
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.extxyz
-import atomistic.md
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.extxyz
+import matlib.atomistic.md
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.65
@@ -415,11 +415,11 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.analysis.{Trajectory}
-import atomistic.extxyz.{Frame}
-import atomistic.md
-import atomistic.units
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.analysis.{Trajectory}
+import matlib.atomistic.extxyz.{Frame}
+import matlib.atomistic.md
+import matlib.atomistic.units
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.65
@@ -458,10 +458,10 @@ Some("0.1")
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, LennardJones, UnitCell}
-import atomistic.eos
-import atomistic.eos.plot as curve
-import atomistic.system.plot as view
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.eos
+import matlib.atomistic.eos.plot as curve
+import matlib.atomistic.system.plot as view
 import plot
 import plot.plate
 
@@ -504,7 +504,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 - 結合は距離だけで決めます。`Within` は全元素に同じ上限を、`Pairs` は元素の組ごとの上限を使います。
 - 虚数の振動数は 0 より下に描きます。
 - 障壁の曲線は、各像のエネルギーと、力から求めた傾きを通る 3 次式です。計算していない所の値は補間なので、像の間に鞍点がありそうなら像を増やすか、climbing image を使います。
-- 相図は `atomistic.phase` で変換した項目を `matlib.thermo.plot` に渡します。弾性定数の方位依存性は `matlib.mechanics.plot` で描きます。
+- 相図は `matlib.atomistic.phase` で変換した項目を `matlib.thermo.plot` に渡します。弾性定数の方位依存性は `matlib.mechanics.plot` で描きます。
 
 ファイルへの変換と、投稿先の寸法や書体は[図のガイド](../plot/)を参照してください。
 
@@ -529,8 +529,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, UnitCell}
-import atomistic.qe
+import matlib.atomistic.{AtomicSystem, UnitCell}
+import matlib.atomistic.qe
 
 fn main() -> Result[Unit, String] effects { Console } {
   let h = 2.715
@@ -596,9 +596,9 @@ K_POINTS automatic
 ```shiki
 import std.geometry.{Vec3}
 import std.math
-import atomistic.{UnitCell}
-import atomistic.electronic
-import atomistic.electronic.{Bands}
+import matlib.atomistic.{UnitCell}
+import matlib.atomistic.electronic
+import matlib.atomistic.electronic.{Bands}
 
 fn main() -> Result[Unit, String] effects { Console } {
   let show = fn(x: F64) { x.to_fixed(3).unwrap_or("?") }
@@ -643,8 +643,8 @@ mass 0.477, exact 0.476
 
 ```shiki
 import std.geometry.{Vec3}
-import atomistic.{AtomicSystem, UnitCell}
-import atomistic.build
+import matlib.atomistic.{AtomicSystem, UnitCell}
+import matlib.atomistic.build
 
 fn fcc(symbol: String, a: F64) -> Result[AtomicSystem, String] {
   let h = 0.5 * a
@@ -691,7 +691,7 @@ short-range order -0.028
 `extxyz.read` は複数のフレームを、`poscar.read` は VASP 5 形式を読みます。どちらもセルの向き、左手系、セルの外の座標を変えません。extxyz は軸ごとの周期性、力、応力、エネルギーも保ち、解釈しない列と見出しを `columns` と `info` に残します。
 
 ```shiki
-import atomistic.extxyz
+import matlib.atomistic.extxyz
 
 fn main() -> Result[Unit, String] effects { Console } {
   let text = "1\nLattice=\"0 3 0 -4 0 0 0 0 5\" Properties=species:S:1:pos:R:3:forces:R:3 energy=-1.5 pbc=\"T T F\"\nLi 0 0 7.5 0 0 0.25\n"

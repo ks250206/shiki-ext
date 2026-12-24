@@ -1,0 +1,33 @@
+import std.math
+import composition.{Composition}
+import thermo
+import atomistic.system.{AtomicSystem}
+
+/// Composition of all atoms, reduced to the smallest whole numbers.
+pub fn composition(s: AtomicSystem) -> Result[Composition, String] {
+  let mut counts: Map[String, Int] = Map.new()
+  let mut order: Array[String] = []
+  for symbol in s.symbols()? {
+    let seen = counts.get(symbol)
+    if seen.is_none() { order = order.push(symbol) }
+    counts = counts.insert(symbol, seen.unwrap_or(0) + 1)
+  }
+  let mut divisor = 0
+  for symbol in order { divisor = math.gcd(divisor, counts.get(symbol).unwrap_or(0))? }
+  if divisor == 0 {
+    return Err("no atoms")
+  }
+  Composition.from_amounts(order.iter().map(fn(symbol: String) { (symbol, (counts.get(symbol).unwrap_or(0) / divisor).to_f64()) }).collect())
+}
+
+/// An entry for `matlib.thermo.PhaseDiagram` from the energy in eV of the
+/// whole system. The hull compares like with like: compute every phase and
+/// element with the same method. For a pressure pass the enthalpy, and for a
+/// temperature the free energy with the vibrations of `phonon`. Without them
+/// the hull holds for static atoms at zero pressure.
+pub fn entry(name: String, s: AtomicSystem, energy: F64) -> Result[thermo.PhaseEntry, String] {
+  if name.trim() == "" || !energy.is_finite() {
+    return Err("expected a name and a finite energy")
+  }
+  Ok(thermo.PhaseEntry { name: name, composition: composition(s)?, energy_per_atom_ev: energy / s.len().to_f64() })
+}

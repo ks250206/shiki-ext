@@ -1,16 +1,16 @@
 import std.geometry.{Quaternion, Vec3}
 import std.math
 import std.random
-import atomistic.{UnitCell}
-import atomistic.alloy
-import atomistic.alloy.{Interactions, Parent, Sample}
-import atomistic.alloy.plot as mixing
-import atomistic.electronic
-import atomistic.electronic.{Bands}
-import atomistic.electronic.plot as electrons
-import calphad
-import calphad.{Database}
-import calphad.diagram.plot as phases
+import matlib.atomistic.{UnitCell}
+import matlib.atomistic.alloy
+import matlib.atomistic.alloy.{Interactions, Parent, Sample}
+import matlib.atomistic.alloy.plot as mixing
+import matlib.atomistic.electronic
+import matlib.atomistic.electronic.{Bands}
+import matlib.atomistic.electronic.plot as electrons
+import matlib.calphad
+import matlib.calphad.{Database}
+import matlib.calphad.diagram.plot as phases
 import matlib.kinetics.{Arrhenius}
 import matlib.kinetics.plot as change
 import matlib.kinetics.precipitation
@@ -28,10 +28,10 @@ import matlib.texture.grains
 import matlib.texture.plot as orient
 import matlib.texture.pole
 import matlib.texture.scan.{Grid, Phase, Scan}
-import phasefield.{Separation}
-import phasefield.grid as cells
-import phasefield.grid.plot as fields
-import phasefield.separation
+import matlib.phasefield.{Separation}
+import matlib.phasefield.grid as cells
+import matlib.phasefield.grid.plot as fields
+import matlib.phasefield.separation
 import plot.plate as p
 
 // Made-up systems. None describes a real alloy.

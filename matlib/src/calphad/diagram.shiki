@@ -1,0 +1,144 @@
+import calphad.tdb.{Database}
+import calphad.equilibrium.{Equilibrium, Isotherm, PhaseState, TieLine}
+
+/// A two-phase region of a binary diagram: its temperatures and the fraction
+/// of the second component in the phase on each side.
+pub struct Region { pub phases: (String, String), pub temperatures: Array[F64], pub left: Array[F64], pub right: Array[F64] }
+/// A temperature where two-phase regions begin or end, with the phases that
+/// meet there: three for a eutectic or a peritectic, two for a melting point,
+/// and one for the top of a miscibility gap.
+pub struct Invariant { pub temperature: F64, pub phases: Array[(String, F64)] }
+pub struct Binary { pub components: (String, String), pub range: (F64, F64), pub regions: Array[Region], pub invariants: Array[Invariant] }
+
+struct Cut { t: F64, ties: Array[TieLine] }
+impl Cut {
+  fn same(self: Self, o: Self) -> Bool { self.ties.len() == o.ties.len() && (0..<self.ties.len()).all(fn(i: Int) { self.ties[i].phases == o.ties[i].phases }) }
+}
+// Invariant temperatures are found to within this, in K.
+const WIDTH: F64 = 0.01
+
+fn between(a: Cut, b: Cut, at: fn(F64) -> Result[Cut, String]) -> Result[Array[Cut], String] {
+  if a.same(b) || b.t - a.t <= WIDTH {
+    return Ok([])
+  }
+  let m = at(0.5 * (a.t + b.t))?
+  Ok(between(a, m, at)?.push(m).concat(between(m, b, at)?))
+}
+
+fn meeting(a: Cut, b: Cut) -> Invariant {
+  let mut points: Array[(String, F64)] = []
+  let only = fn(x: Cut, y: Cut) { x.ties.iter().filter(fn(t: TieLine) { !y.ties.iter().any(fn(o: TieLine) { o.phases == t.phases && (o.fractions.0 - t.fractions.0).abs() < 0.01 && (o.fractions.1 - t.fractions.1).abs() < 0.01 }) }).collect() }
+  for t in only(a, b).concat(only(b, a)) {
+    for p in [(t.phases.0, t.fractions.0), (t.phases.1, t.fractions.1)] {
+      if !points.iter().any(fn(q: (String, F64)) { q.0 == p.0 && (q.1 - p.1).abs() < 0.02 }) { points = points.push(p) }
+    }
+  }
+  Invariant { temperature: 0.5 * (a.t + b.t), phases: points.sort_by_key(fn(p: (String, F64)) { p.1 }) }
+}
+
+/// The temperature-composition diagram of two components. The temperatures
+/// are divided into `steps`, and further where the phases change. A region
+/// that opens and closes within one step is missed. Phases: an empty list
+/// takes all of the database.
+pub fn binary(db: Database, components: (String, String), phases: Array[String], from: F64, to: F64, steps: Int) -> Result[Binary, String] {
+  if !(from > 0.0 && from < to && to.is_finite()) || steps < 1 || steps > 10000 {
+    return Err("expected a range of temperature and a number of steps")
+  }
+  let at = fn(t: F64) -> Result[Cut, String] { Ok(Cut { t: t, ties: Isotherm.new(db, [components.0, components.1], phases, t)?.tie_lines()? }) }
+  let mut cuts = [at(from)?]
+  for i in 1..=steps {
+    let next = at(from + (to - from) * i.to_f64() / steps.to_f64())?
+    cuts = cuts.concat(between(cuts[cuts.len() - 1], next, at)?).push(next)
+  }
+  let mut regions: Array[Region] = []
+  let mut open: Array[Region] = []
+  let mut invariants: Array[Invariant] = []
+  for i in 0..<cuts.len() {
+    let c = cuts[i]
+    if i > 0 && c.same(cuts[i - 1]) {
+      for k in 0..<open.len() {
+        let r = open[k]
+        open[k] = Region { phases: r.phases, temperatures: r.temperatures.push(c.t), left: r.left.push(c.ties[k].fractions.0), right: r.right.push(c.ties[k].fractions.1) }
+      }
+      continue
+    }
+    if i > 0 { invariants = invariants.push(meeting(cuts[i - 1], c)) }
+    // A region goes on where the same phases still overlap with it.
+    let mut left = open
+    let mut next: Array[Region] = []
+    for tie in c.ties {
+      let (a, b) = tie.fractions
+      match left.iter().position(fn(r: Region) { r.phases == tie.phases && r.left[r.left.len() - 1] < b && a < r.right[r.right.len() - 1] }) {
+        Some(k) => {
+          let r = left[k]
+          next = next.push(Region { phases: r.phases, temperatures: r.temperatures.push(c.t), left: r.left.push(a), right: r.right.push(b) })
+          left = (0..<left.len()).filter(fn(q: Int) { q != k }).map(fn(q: Int) { left[q] }).collect()
+        },
+        None => { next = next.push(Region { phases: tie.phases, temperatures: [c.t], left: [a], right: [b] }) },
+      }
+    }
+    regions = regions.concat(left)
+    open = next
+  }
+  // One end point of a range is no region.
+  Ok(Binary { components: components, range: (from, to), regions: regions.concat(open).iter().filter(fn(r: Region) { r.temperatures.len() > 1 }).collect(), invariants: invariants })
+}
+
+/// Equilibria of one composition at several temperatures. Components with a
+/// fraction of zero are left out.
+pub fn over_temperature(db: Database, composition: Array[(String, F64)], phases: Array[String], temperatures: Array[F64]) -> Result[Array[Equilibrium], String] {
+  if composition.iter().any(fn(c: (String, F64)) { !(c.1 >= 0.0) }) {
+    return Err("mole fractions must not be negative")
+  }
+  let present = composition.iter().filter(fn(c: (String, F64)) { c.1 > 0.0 }).collect()
+  let names = present.iter().map(fn(c: (String, F64)) { c.0 }).collect()
+  let x = present.iter().map(fn(c: (String, F64)) { c.1 }).collect()
+  let mut out: Array[Equilibrium] = []
+  for t in temperatures { out = out.push(Isotherm.new(db, names, phases, t)?.equilibrium(x)?) }
+  Ok(out)
+}
+
+/// The temperature between two others where the amount of a phase crosses a
+/// value, for one crossing. With the liquid, 0.999999 gives the liquidus and
+/// 0.000001 the solidus.
+pub fn crossing(db: Database, composition: Array[(String, F64)], phases: Array[String], phase: String, amount: F64, from: F64, to: F64) -> Result[F64, String] {
+  let above = fn(t: F64) -> Result[Bool, String] { Ok(over_temperature(db, composition, phases, [t])?[0].amount(phase) > amount) }
+  let mut low = from
+  let mut high = to
+  let first = above(low)?
+  if !(from < to) || above(high)? == first {
+    return Err("the amount of " + phase + " does not cross the value in this range")
+  }
+  while high - low > 1.0e-4 {
+    let m = 0.5 * (low + high)
+    if above(m)? == first { low = m } else { high = m }
+  }
+  Ok(0.5 * (low + high))
+}
+
+/// An isothermal section of three components: phases that touch in tie lines
+/// and tie triangles, with their mole fractions.
+pub struct Ternary { pub components: Array[String], pub temperature: F64, pub ties: Array[Array[PhaseState]], pub triangles: Array[Array[PhaseState]] }
+
+/// Samples the triangle of compositions with `steps` divisions along each
+/// side. A region smaller than a division can be missed.
+pub fn ternary(db: Database, components: Array[String], phases: Array[String], t: F64, steps: Int) -> Result[Ternary, String] {
+  if components.len() != 3 || steps < 2 || steps > 200 {
+    return Err("expected three components and at least two steps")
+  }
+  let iso = Isotherm.new(db, components, phases, t)?
+  let mut ties: Array[Array[PhaseState]] = []
+  let mut triangles: Array[Array[PhaseState]] = []
+  // Inside the triangle, a third of a division away from its sides.
+  let n = steps.to_f64()
+  for i in 0..<steps {
+    for k in 0..<(steps - i) {
+      let (a, b) = ((i.to_f64() + 1.0 / 3.0) / n, (k.to_f64() + 1.0 / 3.0) / n)
+      let e = iso.equilibrium([1.0 - a - b, a, b])?
+      let states = e.phases.sort_by_key(fn(p: PhaseState) { p.name })
+      if states.len() == 2 { ties = ties.push(states) }
+      if states.len() == 3 && !triangles.iter().any(fn(o: Array[PhaseState]) { states.iter().all(fn(s: PhaseState) { o.iter().any(fn(q: PhaseState) { q.name == s.name && (0..<3).all(fn(c: Int) { (q.composition[c] - s.composition[c]).abs() < 1.0e-5 }) }) }) }) { triangles = triangles.push(states) }
+    }
+  }
+  Ok(Ternary { components: components, temperature: t, ties: ties, triangles: triangles })
+}

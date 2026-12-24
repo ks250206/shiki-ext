@@ -31,10 +31,7 @@ Each reference page includes install commands, a runnable quickstart example, a 
 
 | Package | Highlights |
 | --- | --- |
-| [matlib](./reference/matlib/) | XRD, XPS, EIS, Raman, crystals, optics, thermo, kinetics, mechanics, reliability, texture, microscopy |
-| [atomistic](./reference/atomistic/) | Structure building, relaxation, MD, EOS, elasticity, phonons, NEB, alloys, QE/POSCAR I/O |
-| [calphad](./reference/calphad/) | TDB parsing, multicomponent equilibrium, binary/ternary phase diagrams, Scheil solidification |
-| [phasefield](./reference/phasefield/) | 2D spinodal decomposition, polycrystalline grain growth, dendritic solidification |
+| [matlib](./reference/matlib/) | XRD, XPS, EIS, Raman, crystals, optics, thermo, kinetics, mechanics, reliability, texture, microscopy, batteries, atomistic simulation (`matlib.atomistic`), CALPHAD phase diagrams/solidification (`matlib.calphad`), 2D phase-field (`matlib.phasefield`) |
 | [plot](./reference/plot/) | Major journal presets, general 1D/2D scientific charts, colormaps, PDF/EPS/PNG export |
 
-[Shiki guide](https://ks250206.github.io/shiki-lang/en/) · [Legacy science package](./reference/science/)
+[Shiki guide](https://ks250206.github.io/shiki-lang/en/)

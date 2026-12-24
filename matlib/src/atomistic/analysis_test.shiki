@@ -1,0 +1,184 @@
+import std.geometry
+import std.geometry.{Vec3, Mat3}
+import std.random
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator.{Calculator, CalculationError, Evaluation}
+import atomistic.extxyz
+import atomistic.analysis.{Trajectory}
+import atomistic.md
+import atomistic.md.{Options, Interrupted}
+import atomistic.units
+
+fn tilted() -> Result[UnitCell, String] { UnitCell.new(Vec3.new(9.0, 0.0, 0.0), Vec3.new(2.0, 8.0, 0.0), Vec3.new(-1.0, 1.5, 8.5)) }
+
+@test fn ideal_gas_has_a_flat_distribution() -> Result[Unit, String] {
+  let n = 60
+  let symbols = (0..<n).map(fn(i: Int) { if i < 20 { "Ar" } else { "Ne" } }).collect()
+  let mut systems: Array[AtomicSystem] = []
+  for t in 0..<30 {
+    let u = random.uniform(500 + t, 3 * n)?
+    // The volume changes by a factor of two along the trajectory.
+    let box = tilted()?.deform(Mat3.identity().scale(1.0 + 0.009 * t.to_f64()))?
+    let p = (0..<n).map(fn(i: Int) { box.to_cartesian(Vec3.new(u[3 * i], u[3 * i + 1], u[3 * i + 2])) }).collect()
+    systems = systems.push(AtomicSystem.periodic(symbols, p, box)?)
+  }
+  let t = Trajectory.new(systems, 1.0)?
+  // Expected values below half the cell width; images do not count there.
+  for (pair, expected) in [(None, 59.0 / 60.0), (Some(("Ar", "Ne")), 1.0), (Some(("Ne", "Ar")), 1.0), (Some(("Ar", "Ar")), 0.95)] {
+    let r = t.rdf(pair, 3.9, 3)?
+    for k in 1..<3 {
+      assert (r.g[k] - expected).abs() < 0.12
+    }
+  }
+  let all = t.rdf(None, 3.9, 3)?
+  assert (all.g[2] - 59.0 / 60.0).abs() < 0.03 && all.r[0] == 0.65
+  Ok(())
+}
+
+@test fn crystal_shells_are_counted() -> Result[Unit, String] {
+  // Rock salt with a = 5 in its primitive cell, turned.
+  let h = 2.5
+  let s = AtomicSystem.periodic(["Na", "Cl"], [Vec3.zero(), Vec3.new(h, 0.0, 0.0)], UnitCell.new(Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0))?)?.deform(geometry.rodrigues_rotation(Vec3.new(1.0, 2.0, 3.0), 0.7)?)?
+  let t = Trajectory.new([s, s], 1.0)?
+  let unlike = t.rdf(Some(("Na", "Cl")), 4.5, 45)?
+  let like = t.rdf(Some(("Cl", "Cl")), 4.5, 45)?
+  let all = t.rdf(None, 4.5, 45)?
+  assert (unlike.coordination[44] - 14.0).abs() < 1.0e-9 && (unlike.coordination[30] - 6.0).abs() < 1.0e-9
+  assert (like.coordination[44] - 12.0).abs() < 1.0e-9 && (all.coordination[44] - 26.0).abs() < 1.0e-9
+  // Far away the mean density is reached, images included.
+  let far = t.rdf(None, 25.0, 1)?
+  assert (far.g[0] - 1.0).abs() < 0.01
+  assert t.rdf(Some(("Na", "K")), 4.0, 10).is_err() && t.rdf(None, 4.0, 0).is_err() && t.rdf(None, -1.0, 5).is_err()
+  Ok(())
+}
+
+// Independent Gaussian steps with D = size² / 2 per unit time, plus a drift.
+fn walk(n: Int, frames: Int, sizes: Array[F64], seed: Int, strain: F64) -> Result[Trajectory, String] {
+  let symbols = (0..<n).map(fn(i: Int) { if i % 2 == 0 { "Li" } else { "O" } }).collect()
+  let mut p = (0..<(3 * n)).map(fn(k: Int) { 30.0 * (k % 7).to_f64() }).collect()
+  let mut systems: Array[AtomicSystem] = []
+  let mut r = random.rng(seed)
+  for t in 0..<frames {
+    // Fractional coordinates diffuse; the cell breathes around them.
+    let k = 1.0 + strain * (0.3 * t.to_f64()).sin()
+    let now = p
+    let s = AtomicSystem.periodic(symbols, (0..<n).map(fn(i: Int) { Vec3.new(k * now[3 * i], k * now[3 * i + 1], k * now[3 * i + 2]) }).collect(), UnitCell.cubic(8.0 * k)?)?
+    systems = systems.push(s)
+    let (noise, next) = r.fill_normal(3 * n, 0.0, 1.0)?
+    r = next
+    p = (0..<(3 * n)).map(fn(q: Int) { now[q] + 0.7 + sizes[(q / 3) % 2] * noise[q] }).collect()
+  }
+  Trajectory.new(systems, 2.0)
+}
+
+@test fn random_walk_gives_its_diffusion_coefficient() -> Result[Unit, String] {
+  // Steps of 0.2 and 0.1 Å every 2 fs: D = 0.01 and 0.0025 Å²/fs.
+  for strain in [0.0, 0.03] {
+    let t = walk(40, 400, [0.2, 0.1], 77, strain)?
+    for (symbol, d) in [("Li", 0.01), ("O", 0.0025)] {
+      let r = t.diffusion(Some(symbol), 2.0, 16.0, 5)?
+      // Removing the center of mass takes about 1/40 of the motion.
+      assert (r.coefficient / d - 1.0).abs() < 0.08
+      assert r.error > 0.0 && r.error < 0.05 * d && (r.coefficient - d).abs() < 4.0 * r.error + 0.03 * d
+      assert r.from == 2.0 && r.to == 16.0 && r.blocks.len() == 5
+    }
+    let m = t.msd(Some("Li"), 4)?
+    assert m.values[0] == 0.0 && m.time[4] == 8.0 && (m.values[4] / (6.0 * 0.01 * 8.0) - 1.0).abs() < 0.08
+  }
+  Ok(())
+}
+
+@test fn uniform_motion_is_not_diffusion() -> Result[Unit, String] {
+  let s = AtomicSystem.molecule(["H", "O"], [Vec3.zero(), Vec3.new(1.0, 0.0, 0.0)])?
+  let v = Vec3.new(0.1, -0.2, 0.05)
+  let systems = (0..<20).map(fn(t: Int) { s.translate(v.scale(t.to_f64())).unwrap() }).collect()
+  let t = Trajectory.new(systems, 1.0)?.with_velocities((0..<20).map(fn(k: Int) { v.to_array().concat(v.to_array()) }).collect())?
+  for x in t.msd(None, 10)?.values {
+    assert x < 1.0e-24
+  }
+  for x in t.vacf(None, 10)?.values {
+    assert x.abs() < 1.0e-24
+  }
+  assert t.msd(None, 20).is_err() && t.diffusion(None, 1.0, 12.0, 2).is_err() && t.diffusion(None, 1.0, 1.5, 2).is_err()
+  assert Trajectory.new(systems, 1.0)?.vacf(None, 3).is_err() && t.skip(5)?.systems.len() == 15 && t.skip(20).is_err()
+  Ok(())
+}
+
+struct Free {}
+impl Calculator for Free {
+  fn evaluate(self: Self, system: AtomicSystem, _stress: Bool) -> Result[Evaluation, CalculationError] {
+    Ok(Evaluation { energy: 0.0, forces: system.coords.iter().map(fn(x: F64) { 0.0 }).collect(), stress: None })
+  }
+}
+
+@test fn langevin_gas_agrees_by_both_routes() -> Result[Unit, String] {
+  let n = 64
+  let friction = 0.02
+  let kelvin = 300.0
+  let s = AtomicSystem.molecule((0..<n).map(fn(i: Int) { "Ar" }).collect(), (0..<n).map(fn(i: Int) { Vec3.zero() }).collect())?
+  let o = Options { ensemble: md.Langevin((kelvin, friction)), dt: 5.0 }
+  let mut state = md.start(s, 9).with_temperature(kelvin)?
+  let mut frames: Array[extxyz.Frame] = []
+  for _ in 0..<1200 {
+    state = md.run(Free {}, state, o, 2, false).map_err(fn(i: Interrupted) { i.error.message() })?
+    frames = frames.push(state.frame())
+  }
+  assert extxyz.read(extxyz.write(frames[0])? + extxyz.write(frames[1])?)? == [frames[0], frames[1]]
+  let t = Trajectory.from_frames(frames)?
+  assert (t.interval - 10.0).abs() < 1.0e-9
+  // Without forces D = kT / (m friction) and <v(0) v(t)> = 3 kT / m exp(-friction t).
+  let heat = units.BOLTZMANN * kelvin * units.ACCELERATION / s.masses[0]
+  let c = t.vacf(None, 40)?
+  for k in [0, 3, 6] {
+    assert (c.values[k] / (3.0 * heat * (-friction * 10.0 * k.to_f64()).exp()) - 1.0).abs() < 0.08
+  }
+  let mut integral = 0.0
+  for k in 0..<40 { integral += 5.0 * (c.values[k] + c.values[k + 1]) }
+  let d = heat / friction
+  let e = t.diffusion(None, 200.0, 400.0, 6)?
+  assert (integral / 3.0 / d - 1.0).abs() < 0.15 && (e.coefficient / d - 1.0).abs() < 0.2
+  assert (e.coefficient - d).abs() < 4.0 * e.error
+  Ok(())
+}
+
+@test fn trajectories_are_checked() -> Result[Unit, String] {
+  let s = AtomicSystem.molecule(["H"], [Vec3.zero()])?
+  assert Trajectory.new([], 1.0).is_err() && Trajectory.new([s], 0.0).is_err()
+  assert Trajectory.new([s, AtomicSystem.molecule(["He"], [Vec3.zero()])?], 1.0).is_err()
+  let at = fn(time: String) { extxyz.Frame { info: [("time_fs", time)], ..extxyz.Frame.new(s) } }
+  assert Trajectory.from_frames([at("0"), at("1"), at("2")])?.interval == 1.0
+  assert Trajectory.from_frames([at("0"), at("1"), at("3")]).is_err() && Trajectory.from_frames([at("0"), extxyz.Frame.new(s)]).is_err()
+  Ok(())
+}
+
+@test fn structures_with_different_masses_are_refused() -> Result[Unit, String] {
+  let s = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.zero(), Vec3.new(2.0, 0.0, 0.0)], tilted()?)?
+  assert Trajectory.new([s, s], 1.0).is_ok()
+  assert Trajectory.new([s, s.with_masses([1.0, 2.0])?], 1.0).is_err()
+  Ok(())
+}
+
+@test fn left_handed_tilted_cells() -> Result[Unit, String] {
+  // The mirror image of a crystal has the same distances and motion.
+  let box = tilted()?
+  let mirror = Mat3.diag(-1.0, 1.0, 1.0)
+  let u = random.uniform(3, 60)?
+  let s = AtomicSystem.periodic((0..<20).map(fn(i: Int) { "Ar" }).collect(), (0..<20).map(fn(i: Int) { box.to_cartesian(Vec3.new(u[3 * i], u[3 * i + 1], u[3 * i + 2])) }).collect(), box)?
+  let frames = fn(first: AtomicSystem, sign: F64) -> Result[Trajectory, String] {
+    let mut out: Array[AtomicSystem] = []
+    for t in 0..<6 { out = out.push(first.with_coords((0..<60).map(fn(k: Int) { first.coords[k] + t.to_f64() * (if k % 3 == 0 { sign } else { 1.0 }) * (u[k] - 0.5) }).collect())?) }
+    Trajectory.new(out, 1.0)
+  }
+  let (right, left) = (frames(s, 1.0)?, frames(s.deform(mirror)?, -1.0)?)
+  assert left.systems[0].cell.unwrap().is_left_handed()
+  let (a, b) = (right.rdf(None, 9.0, 30)?, left.rdf(None, 9.0, 30)?)
+  let (c, d) = (right.msd(None, 4)?, left.msd(None, 4)?)
+  for i in 0..<30 {
+    assert (a.g[i] - b.g[i]).abs() < 1.0e-9
+  }
+  for i in 0..=4 {
+    assert (c.values[i] - d.values[i]).abs() < 1.0e-9
+  }
+  Ok(())
+}

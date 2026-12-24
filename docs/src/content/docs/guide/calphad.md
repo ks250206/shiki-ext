@@ -3,10 +3,10 @@ title: 状態図と凝固を計算する
 description: TDB 形式の熱力学データベースから、平衡状態、2 元と 3 元の状態図、Scheil 凝固を計算します。
 ---
 
-`calphad` は、各相の Gibbs エネルギーを組成と温度の式で表したデータベース（TDB ファイル）を読み、平衡を計算します。データベースは同梱しません。利用条件に従って入手したファイルの内容を `Database.parse` に渡します。
+`matlib.calphad` は、各相の Gibbs エネルギーを組成と温度の式で表したデータベース（TDB ファイル）を読み、平衡を計算します。データベースは同梱しません。利用条件に従って入手したファイルの内容を `Database.parse` に渡します。
 
 ```sh
-shiki add calphad --path ../shiki-ext/calphad
+shiki add matlib --path ../shiki-ext/matlib
 ```
 
 ## 平衡、状態図、凝固
@@ -14,8 +14,8 @@ shiki add calphad --path ../shiki-ext/calphad
 次のデータベースは説明用の架空の系です。
 
 ```shiki
-import calphad
-import calphad.{Database, Invariant}
+import matlib.calphad
+import matlib.calphad.{Database, Invariant}
 
 // A made-up system. It does not describe a real alloy.
 const TDB: String = """

@@ -1,0 +1,137 @@
+import std.geometry.{Vec3, Mat3}
+import std.random
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.neighbor.{NeighborList}
+
+// Lengths of all pairs by direct enumeration over a wide range, both ways.
+fn reference(s: AtomicSystem, cutoff: F64, span: Int) -> Array[F64] {
+  let x = s.coords
+  let n = s.len()
+  let h = match s.cell {
+    Some(c) => c.to_array(),
+    None => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  }
+  let on = fn(b: Bool) { if b { span } else { 0 } }
+  let (na, nb, nc) = (on(s.pbc.0), on(s.pbc.1), on(s.pbc.2))
+  let mut out: Array[F64] = []
+  for i in -na..=na {
+    for j in -nb..=nb {
+      for k in -nc..=nc {
+        let tx = i.to_f64() * h[0] + j.to_f64() * h[3] + k.to_f64() * h[6]
+        let ty = i.to_f64() * h[1] + j.to_f64() * h[4] + k.to_f64() * h[7]
+        let tz = i.to_f64() * h[2] + j.to_f64() * h[5] + k.to_f64() * h[8]
+        for a in 0..<n {
+          for b in 0..<n {
+            if a == b && i == 0 && j == 0 && k == 0 { continue }
+            let dx = x[3 * b] + tx - x[3 * a]
+            let dy = x[3 * b + 1] + ty - x[3 * a + 1]
+            let dz = x[3 * b + 2] + tz - x[3 * a + 2]
+            let d = (dx * dx + dy * dy + dz * dz).sqrt()
+            if d <= cutoff { out = out.push(d) }
+          }
+        }
+      }
+    }
+  }
+  out.sorted()
+}
+fn listed(s: AtomicSystem, list: NeighborList) -> Result[Array[F64], String] {
+  let mut out: Array[F64] = []
+  for i in 0..<s.len() {
+    for p in list.first[i]..<list.first[i + 1] {
+      let d = list.separation(s, i, p)?.norm()
+      out = out.push(d)
+      out = out.push(d)
+    }
+  }
+  Ok(out.sorted())
+}
+fn agrees(s: AtomicSystem, cutoff: F64, span: Int) -> Result[Bool, String] {
+  let a = reference(s, cutoff, span)
+  let b = listed(s, NeighborList.build(s, cutoff, 0.0)?)?
+  Ok(!a.is_empty() && a.len() == b.len() && (0..<a.len()).all(fn(i: Int) { (a[i] - b[i]).abs() < 1.0e-10 }))
+}
+fn scattered(n: Int, seed: Int, box: UnitCell, spread: F64) -> Result[(Array[String], Array[Vec3]), String] {
+  let u = random.uniform(seed, 3 * n)?
+  let positions = (0..<n).map(fn(i: Int) { box.to_cartesian(Vec3.new(spread * u[3 * i] - 0.7, spread * u[3 * i + 1] - 0.7, spread * u[3 * i + 2] - 0.7)) }).collect()
+  Ok(((0..<n).map(fn(i: Int) { "Ar" }).collect(), positions))
+}
+
+@test fn matches_enumeration_in_skewed_cells() -> Result[Unit, String] {
+  let box = UnitCell.new(Vec3.new(0.3, 4.0, 0.1), Vec3.new(-3.0, 5.5, 0.4), Vec3.new(1.2, -2.0, -3.6))?
+  // Atoms start up to two cells outside, and the cutoff exceeds the cell.
+  let (names, positions) = scattered(7, 11, box, 3.0)?
+  for pbc in [(true, true, true), (true, false, true), (false, false, true), (false, false, false)] {
+    let s = AtomicSystem.build(names, positions, Some(box), pbc)?
+    assert agrees(s, 5.0, 8)?
+  }
+  Ok(())
+}
+
+@test fn matches_enumeration_with_many_bins() -> Result[Unit, String] {
+  let box = UnitCell.new(Vec3.new(11.0, 0.0, 0.0), Vec3.new(3.0, 12.0, 0.0), Vec3.new(-2.0, 4.0, -13.0))?
+  let (names, positions) = scattered(60, 5, box, 1.0)?
+  assert agrees(AtomicSystem.build(names, positions, Some(box), (true, true, true))?, 2.9, 2)?
+  assert agrees(AtomicSystem.build(names, positions, Some(box), (true, false, false))?, 2.9, 2)?
+  assert agrees(AtomicSystem.molecule(names, positions)?, 2.9, 0)?
+  Ok(())
+}
+
+@test fn handles_sparse_and_empty_systems() -> Result[Unit, String] {
+  let far = AtomicSystem.molecule(["Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(1.0e7, 0.0, 0.0), Vec3.new(1.0e7, 1.0, 0.0)])?
+  assert NeighborList.build(far, 2.0, 0.0)?.len() == 1
+  assert NeighborList.build(AtomicSystem.molecule([], [])?, 2.0, 0.0)?.is_empty()
+  let one = AtomicSystem.periodic(["Ar"], [Vec3.zero()], UnitCell.cubic(3.0)?)?
+  // Six nearest and twelve second-nearest images, each listed once.
+  assert NeighborList.build(one, 4.3, 0.0)?.len() == 9
+  assert NeighborList.build(one, 0.0, 0.0).is_err() && NeighborList.build(one, 1.0, -0.1).is_err()
+  Ok(())
+}
+
+@test fn skin_controls_reuse() -> Result[Unit, String] {
+  let s = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.zero(), Vec3.new(3.0, 0.0, 0.0)], UnitCell.cubic(9.0)?)?
+  let list = NeighborList.build(s, 3.5, 0.4)?
+  assert list.is_valid_for(s) && list.is_valid_for(s.set_position(0, Vec3.new(0.19, 0.0, 0.0))?)
+  assert !list.is_valid_for(s.set_position(0, Vec3.new(0.21, 0.0, 0.0))?)
+  assert !list.is_valid_for(s.remove([0])?) && !list.is_valid_for(s.with_cell(s.cell, (true, true, false))?)
+  assert !list.is_valid_for(s.with_cell(None, (false, false, false))?)
+  Ok(())
+}
+
+@test fn a_list_accepted_after_a_strain_misses_no_pair() -> Result[Unit, String] {
+  let u = random.uniform(21, 60)?
+  let box = UnitCell.new(Vec3.new(7.0, 0.0, 0.0), Vec3.new(2.0, 6.0, 0.0), Vec3.new(-1.0, 1.5, 6.5))?
+  // Some atoms lie several cells away, as in an unwrapped trajectory.
+  let s = AtomicSystem.periodic((0..<20).map(fn(i: Int) { "Ar" }).collect(), (0..<20).map(fn(i: Int) { box.to_cartesian(Vec3.new(4.0 * u[3 * i] - 2.0, u[3 * i + 1], u[3 * i + 2])) }).collect(), box)?
+  let list = NeighborList.build(s, 4.0, 0.5)?
+  let close = fn(l: NeighborList, t: AtomicSystem) -> Result[Array[F64], String] {
+    let mut out: Array[F64] = []
+    for i in 0..<t.len() {
+      for p in l.first[i]..<l.first[i + 1] {
+        let d = l.separation(t, i, p)?.norm()
+        if d <= 4.0 { out = out.push(d) }
+      }
+    }
+    Ok(out.sorted())
+  }
+  let mut accepted = 0
+  let mut refused = 0
+  for trial in 0..<60 {
+    let e = random.uniform(100 + trial, 69)?
+    let size = 0.0015 * trial.to_f64()
+    let d = (0..<9).map(fn(k: Int) { size * (e[k] - 0.5) + if k % 4 == 0 { 1.0 - 0.3 * size } else { 0.0 } }).collect()
+    let t = s.deform(Mat3.new(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]))?
+    let t = t.with_coords((0..<60).map(fn(k: Int) { t.coords[k] + 0.2 * (e[9 + k] - 0.5) }).collect())?
+    if list.is_valid_for(t) {
+      accepted += 1
+      let a = close(list, t)?
+      let b = close(NeighborList.build(t, 4.0, 0.0)?, t)?
+      if a.len() != b.len() || (0..<a.len()).any(fn(i: Int) { (a[i] - b[i]).abs() > 1.0e-10 }) {
+        return Err("pairs differ in trial " + trial.to_string())
+      }
+    } else { refused += 1 }
+  }
+  assert accepted > 10 && refused > 10
+  Ok(())
+}

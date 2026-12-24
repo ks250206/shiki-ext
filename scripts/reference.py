@@ -697,6 +697,11 @@ def generate_package(package: str) -> None:
         for item in api[bucket]:
             module, _ = item["name"].rsplit(".", 1)
             groups.setdefault(module, []).append((item_kind(item, bucket), item))
+    reexport_by_mod: dict[str, dict[str, list[str]]] = {}
+    for entry in api["reexports"]:
+        module, name = entry["name"].rsplit(".", 1)
+        groups.setdefault(module, [])
+        reexport_by_mod.setdefault(module, {}).setdefault(entry["from"], []).append(name)
 
     pkg_meta = PACKAGES[package]
     file_modules = [m for m in sorted(groups) if is_file_module(package, m)]
@@ -792,6 +797,12 @@ def generate_package(package: str) -> None:
                 if mod_info.get("example"):
                     ex_title = "使用例" if is_ja else "Example"
                     out.extend([f"**{ex_title}:**", "", "```shiki", mod_info["example"], "```", ""])
+                if not groups[module] and module in reexport_by_mod:
+                    re_title = "再公開シンボル" if is_ja else "Re-exported symbols"
+                    out.extend([f"**{re_title}:**", ""])
+                    for origin, names in sorted(reexport_by_mod[module].items()):
+                        out.append(f"- `{origin}` · " + ", ".join(f"`{n}`" for n in names))
+                    out.append("")
 
             for kind, item in groups[module]:
                 out.extend(render_item(package, module, namespace, item, kind, locale, is_type_ns))
@@ -823,7 +834,7 @@ def generate_package(package: str) -> None:
 
 
 def main() -> None:
-    for package in ("science", "matlib", "atomistic", "calphad", "phasefield", "plot"):
+    for package in ("matlib", "plot"):
         generate_package(package)
 
 

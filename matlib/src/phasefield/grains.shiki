@@ -1,0 +1,212 @@
+import std.random
+import phasefield.grid.{Grid}
+
+/// Grain growth with one order parameter for each group of grains:
+///
+///   F = ∫ m (Σ (η⁴/4 − η²/2) + 3/2 Σ_{i<j} ηᵢ² ηⱼ² + 1/4) + κ/2 Σ |∇η|² dA,
+///   ∂η/∂t = −L δF/δη.
+///
+/// All boundaries have the same energy and mobility.
+pub struct Boundaries {
+  /// Energy σ per length, mobility μ of the boundary and its width.
+  pub energy: F64, pub mobility: F64, pub width: F64,
+}
+
+pub struct State {
+  pub grid: Grid,
+  /// One field for each order parameter.
+  pub fields: Array[Array[F64]],
+  pub time: F64,
+}
+
+/// Grains as regions with the same largest order parameter, connected by the
+/// edges or corners of cells.
+pub struct Grains {
+  /// The grain of each cell.
+  pub labels: Array[Int],
+  /// Areas in the order of the labels.
+  pub areas: Array[F64],
+}
+impl Grains {
+  pub fn count(self: Self) -> Int { self.areas.len() }
+  pub fn mean_area(self: Self) -> F64 { self.areas.iter().sum() / self.areas.len().to_f64() }
+}
+
+const FORMAT: String = "phasefield.grains.1"
+struct Saved { format: String, nx: Int, ny: Int, spacing: F64, fields: Array[Array[F64]], time: F64 }
+
+impl State {
+  pub fn new(grid: Grid, fields: Array[Array[F64]]) -> Result[Self, String] {
+    if fields.len() < 2 || fields.len() > 64 {
+      return Err("expected 2 to 64 order parameters")
+    }
+    for f in fields { grid.check(f)? }
+    Ok(State { grid: grid, fields: fields, time: 0.0 })
+  }
+  /// Grains around random points, each cell in the grain of the nearest point.
+  /// Grains far from each other share one of the order parameters. More order
+  /// parameters make it less likely that two such grains meet and become one.
+  pub fn voronoi(grid: Grid, grains: Int, order_parameters: Int, seed: Int) -> Result[Self, String] {
+    if grains < 2 || grains > 4096 || grains > grid.len() / 16 || order_parameters < 2 || order_parameters > 64 {
+      return Err("expected at least two grains of 16 cells and 2 to 64 order parameters")
+    }
+    let (r, _) = random.rng(seed).fill_uniform(2 * grains)?
+    let (lx, ly) = (grid.nx.to_f64() * grid.spacing, grid.ny.to_f64() * grid.spacing)
+    let seeds = (0..<grains).map(fn(k: Int) { (r[2 * k] * lx, r[2 * k + 1] * ly) }).collect()
+    let mut owner: Array[Int] = []
+    for j in 0..<grid.ny {
+      for i in 0..<grid.nx {
+        let (x, y) = ((i.to_f64() + 0.5) * grid.spacing, (j.to_f64() + 0.5) * grid.spacing)
+        let mut best = 1.0e300
+        let mut at = 0
+        for k in 0..<grains {
+          let mut dx = (seeds[k].0 - x).abs()
+          let mut dy = (seeds[k].1 - y).abs()
+          dx = dx.min(lx - dx)
+          dy = dy.min(ly - dy)
+          let d = dx * dx + dy * dy
+          if d < best {
+            best = d
+            at = k
+          }
+        }
+        owner = owner.push(at)
+      }
+    }
+    // Which grains lie within three cells of each other.
+    let mut close = Array.filled(grains * grains, false)
+    for (dx, dy) in [(1, 0), (0, 1), (1, 1), (1, -1), (3, 0), (0, 3), (2, 2), (2, -2)] {
+      for j in 0..<grid.ny {
+        for i in 0..<grid.nx {
+          let a = owner[j * grid.nx + i]
+          let b = owner[(j + dy + grid.ny) % grid.ny * grid.nx + (i + dx) % grid.nx]
+          if a != b {
+            close[a * grains + b] = true
+            close[b * grains + a] = true
+          }
+        }
+      }
+    }
+    // Each grain takes the order parameter whose grains are farthest away.
+    let mut taken: Array[Int] = []
+    for k in 0..<grains {
+      let mut nearest = Array.filled(order_parameters, 1.0e300)
+      let mut free = Array.filled(order_parameters, true)
+      for q in 0..<k {
+        let d = grid.between(seeds[k], seeds[q])
+        nearest[taken[q]] = nearest[taken[q]].min(d.0 * d.0 + d.1 * d.1)
+        if close[k * grains + q] { free[taken[q]] = false }
+      }
+      let mut at = -1
+      for p in 0..<order_parameters { if free[p] && (at < 0 || nearest[p] > nearest[at]) { at = p } }
+      if at < 0 {
+        return Err("too few order parameters to keep neighboring grains apart")
+      }
+      taken = taken.push(at)
+    }
+    let group = owner.iter().map(fn(o: Int) { taken[o] }).collect()
+    State.new(grid, (0..<order_parameters).map(fn(p: Int) { group.iter().map(fn(g: Int) { if g == p { 1.0 } else { 0.0 } }).collect() }).collect())
+  }
+  pub fn to_json(self: Self) -> Result[String, String] { Json.encode(Saved { format: FORMAT, nx: self.grid.nx, ny: self.grid.ny, spacing: self.grid.spacing, fields: self.fields, time: self.time }) }
+  pub fn from_json(text: String) -> Result[Self, String] {
+    let v: Saved = Json.decode(text)?
+    if v.format != FORMAT || !v.time.is_finite() {
+      return Err("not a grain state of this version")
+    }
+    Ok(State { time: v.time, ..State.new(Grid.new(v.nx, v.ny, v.spacing)?, v.fields)? })
+  }
+  /// Σ η², which is 1 within grains and lower at boundaries.
+  pub fn density(self: Self) -> Array[F64] { self.fields.iter().fold(Array.filled(self.grid.len(), 0.0), fn(s: Array[F64], f: Array[F64]) { s.add(f.mul(f)) }) }
+  pub fn grains(self: Self) -> Grains {
+    let (nx, ny) = (self.grid.nx, self.grid.ny)
+    let n = nx * ny
+    let mut largest = self.fields[0]
+    let mut group = Array.filled(n, 0)
+    for p in 1..<self.fields.len() {
+      let f = self.fields[p]
+      for i in 0..<n { if f[i] > largest[i] {
+        largest[i] = f[i]
+        group[i] = p
+      }
+      }
+    }
+    let mut labels = Array.filled(n, -1)
+    let mut areas: Array[F64] = []
+    for start in 0..<n {
+      if labels[start] >= 0 { continue }
+      let label = areas.len()
+      labels[start] = label
+      let mut open = [start]
+      let mut done = 0
+      while done < open.len() {
+        let c = open[done]
+        done += 1
+        let (i, j) = (c % nx, c / nx)
+        for (dx, dy) in [(1, 0), (nx - 1, 0), (0, 1), (0, ny - 1), (1, 1), (nx - 1, 1), (1, ny - 1), (nx - 1, ny - 1)] {
+          let next = (j + dy) % ny * nx + (i + dx) % nx
+          if labels[next] < 0 && group[next] == group[start] {
+            labels[next] = label
+            open = open.push(next)
+          }
+        }
+      }
+      areas = areas.push(open.len().to_f64() * self.grid.spacing * self.grid.spacing)
+    }
+    Grains { labels: labels, areas: areas }
+  }
+}
+
+impl Boundaries {
+  /// A curved boundary moves with the speed μσ/r. The width is a choice: use
+  /// at least five cells, and much less than the size of the grains.
+  pub fn new(energy: F64, mobility: F64, width: F64) -> Result[Self, String] {
+    if [energy, mobility, width].iter().any(fn(v: F64) { !(v > 0.0 && v.is_finite()) }) {
+      return Err("expected a positive energy, mobility and width")
+    }
+    Ok(Boundaries { energy: energy, mobility: mobility, width: width })
+  }
+  // m, κ and L.
+  fn parameters(self: Self) -> (F64, F64, F64) { (6.0 * self.energy / self.width, 0.75 * self.energy * self.width, 4.0 * self.mobility / (3.0 * self.width)) }
+  /// The free energy, which is the energy times the length of all boundaries.
+  pub fn total(self: Self, state: State) -> F64 {
+    let (m, kappa, _) = self.parameters()
+    let mut sum = 0.25 * m * state.grid.len().to_f64()
+    let mut fourth = 0.0
+    for f in state.fields {
+      let q = f.mul(f)
+      let r = q.mul(q).iter().sum()
+      fourth += r
+      sum += m * (0.25 * r - 0.5 * q.iter().sum()) - 0.5 * kappa * f.mul(state.grid.laplacian(f)).iter().sum()
+    }
+    let all = state.density()
+    // Σ_{i<j} ηᵢ² ηⱼ² from the square of the sum.
+    sum += 0.75 * m * (all.mul(all).iter().sum() - fourth)
+    sum * state.grid.spacing * state.grid.spacing
+  }
+  /// About two thirds of the longest stable step.
+  pub fn longest_step(self: Self, grid: Grid) -> F64 {
+    let (m, kappa, l) = self.parameters()
+    1.3 / (l * (16.0 * kappa / (3.0 * grid.spacing * grid.spacing) + 2.0 * m))
+  }
+  /// The state after a duration, in steps no longer than `longest_step`.
+  pub fn advance(self: Self, state: State, duration: F64) -> Result[State, String] {
+    let count = duration / self.longest_step(state.grid)
+    if !(duration > 0.0 && count < 1.0e7) {
+      return Err("expected a positive duration of at most ten million steps")
+    }
+    let steps = count.ceil().to_int().unwrap_or(1).max(1)
+    let dt = duration / steps.to_f64()
+    let (m, kappa, l) = self.parameters()
+    let mut s = state
+    for _ in 0..<steps {
+      let all = s.density()
+      // −δF/δη = m η (1 + 2 η² − 3 Σ η²) + κ ∇²η
+      s = State { fields: s.fields.iter().map(fn(f: Array[F64]) {
+        let rate = (f.mul(f) * 2.0).add_scaled(-3.0, all) + 1.0
+        f.add_scaled(dt * l * m, f.mul(rate)).add_scaled(dt * l * kappa, state.grid.laplacian(f))
+      }).collect(), ..s }
+    }
+    for f in s.fields { state.grid.check(f)? }
+    Ok(State { time: state.time + duration, ..s })
+  }
+}

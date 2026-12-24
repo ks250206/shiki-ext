@@ -5,7 +5,7 @@ description: Build a typed numerical request and run it with the optional CPU ke
 
 ## Choose a package
 
-Start with `matlib`, `atomistic`, `plot` and the standard library. Add `compat` for reference-specific options and solvers such as `compat.ode.dop853`, `compat.xrd.refine_lebail` or `compat.linalg.eigh_generalized`. See the [porting index](https://github.com/ks250206/shiki-ext/blob/main/PORTING.md) and [binding names](https://github.com/ks250206/shiki-ext/blob/main/compat/bindings.tsv).
+Start with `matlib`, `plot` and the standard library. Add `compat` for reference-specific options and solvers such as `compat.ode.dop853`, `compat.xrd.refine_lebail` or `compat.linalg.eigh_generalized`. See the [porting index](https://github.com/ks250206/shiki-ext/blob/main/PORTING.md) and [binding names](https://github.com/ks250206/shiki-ext/blob/main/compat/bindings.tsv).
 
 ## Build a calculation
 

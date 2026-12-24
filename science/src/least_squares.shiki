@@ -1,5 +1,0 @@
-pub import std.numeric.{Parameter, LeastSquaresResult, NnlsResult, nnls}
-import std.numeric as n
-pub fn levenberg_marquardt(residual: fn(Array[F64]) -> Result[Array[F64], String], params: Array[n.Parameter], max_iter: Int, max_eval: Int) -> Result[n.LeastSquaresResult, String] {
-  n.levenberg_marquardt(residual, params, n.LmOptions { max_iterations: max_iter, max_evaluations: max_eval, tolerance: 1e-10 })
-}

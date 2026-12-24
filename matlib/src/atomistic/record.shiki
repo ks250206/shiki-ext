@@ -1,0 +1,69 @@
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.neighbor.{NeighborList}
+
+/// Plain form of an AtomicSystem for JSON. Types with an invariant cannot be
+/// decoded directly, so saved states hold this and check it when read.
+pub struct SystemRecord {
+  pub ids: Array[Int],
+  pub numbers: Array[Int],
+  pub masses: Array[F64],
+  pub coords: Array[F64],
+  // Nine components, or empty without a cell.
+  pub lattice: Array[F64],
+  pub pbc: Array[Bool],
+  pub next_id: Int,
+}
+
+pub fn pack(s: AtomicSystem) -> SystemRecord {
+  let lattice = match s.cell {
+    Some(c) => c.to_array(),
+    None => [],
+  }
+  SystemRecord { ids: s.ids, numbers: s.numbers, masses: s.masses, coords: s.coords, lattice: lattice, pbc: [s.pbc.0, s.pbc.1, s.pbc.2], next_id: s.next_id }
+}
+
+pub fn unpack(v: SystemRecord) -> Result[AtomicSystem, String] {
+  if v.pbc.len() != 3 {
+    return Err("expected three periodicity flags")
+  }
+  let box = if v.lattice.is_empty() { None } else { Some(UnitCell.from_array(v.lattice)?) }
+  let s = AtomicSystem.from_arrays(v.ids, v.numbers, v.masses, v.coords, box, (v.pbc[0], v.pbc[1], v.pbc[2]))?
+  if v.next_id < s.next_id {
+    return Err("the next atom ID is already in use")
+  }
+  Ok(AtomicSystem { next_id: v.next_id, ..s })
+}
+
+/// Where a neighbor list was built. The order of its pairs decides the
+/// rounding of the forces, so a saved state has to build the same list again.
+pub struct ListRecord {
+  pub coords: Array[F64],
+  // Nine components, or empty without a cell.
+  pub lattice: Array[F64],
+  // Zero without a list.
+  pub cutoff: F64,
+  pub skin: F64,
+}
+
+pub fn pack_list(l: Option[NeighborList]) -> ListRecord {
+  match l {
+    Some(list) => {
+      let lattice = match list.built_in() {
+        Some(c) => c.to_array(),
+        None => [],
+      }
+      ListRecord { coords: list.built_at(), lattice: lattice, cutoff: list.cutoff, skin: list.skin }
+    },
+    None => ListRecord { coords: [], lattice: [], cutoff: 0.0, skin: 0.0 },
+  }
+}
+
+/// The list for the atoms of `s`.
+pub fn unpack_list(v: ListRecord, s: AtomicSystem) -> Result[Option[NeighborList], String] {
+  if v.cutoff == 0.0 {
+    return Ok(None)
+  }
+  let box = if v.lattice.is_empty() { None } else { Some(UnitCell.from_array(v.lattice)?) }
+  Ok(Some(NeighborList.build(s.with_cell(box, s.pbc)?.with_coords(v.coords)?, v.cutoff, v.skin)?))
+}

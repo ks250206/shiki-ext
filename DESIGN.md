@@ -1,6 +1,6 @@
 # 標準ライブラリと拡張パッケージの分担
 
-式 CLI 0.9.0 以降を使います。`plot` は式の標準ライブラリだけに依存し、`matlib` が材料固有の型、単位、物理モデルを決めます。`atomistic` は `matlib` と標準ライブラリに依存し、逆向きの依存はありません。`calphad` と `phasefield` は図のために `plot` だけに依存し、ほかのパッケージとは数値か関数で値を受け渡します。`science` は非推奨で、どのパッケージからも使いません。`matlib.<分野>.plot` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
+式 CLI 0.9.0 以降を使います。`plot` は式の標準ライブラリだけに依存し、`matlib` が材料研究に関するすべての型、単位、物理モデル、原子シミュレーション（`matlib.atomistic`）、状態図・凝固計算（`matlib.calphad`）、フェーズフィールド計算（`matlib.phasefield`）を提供します。旧 `science` パッケージは削除され、数値計算は式の標準ライブラリ（`std.*`）を直接使います。`matlib.<分野>.plot` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
 
 ## 科学計算
 
@@ -16,9 +16,9 @@
 
 ### science からの移行
 
-`science` は標準の型と関数の再公開と、引数の並びを変える関数だけを残した非推奨のパッケージです。型は標準ライブラリと同じなので、import を順に置き換えられます。同じ名前と引数で移れない呼び出しは次のとおりです。
+旧 `science` パッケージは削除されました。型は標準ライブラリと同じなので、`std.*` の import へ置き換えてください。同じ名前と引数で移れない呼び出しは次のとおりです。
 
-| `science` | 標準ライブラリ |
+| 旧 `science` | 標準ライブラリ |
 | --- | --- |
 | `dot(x, y)` | `std.math.compensated_dot(x, y)` |
 | `numeric.trapz(y, x)`、`integrate.simpson(y, x)` | `std.integrate.trapezoid(x, y)`、`simpson_samples(x, y)` |
@@ -33,13 +33,13 @@
 
 ## 原子シミュレーション
 
-`matlib.crystal.Structure` は対称性と占有率を持つ結晶学の型で、格子を長さと角度で表します。`atomistic.AtomicSystem` は明示した原子の直交座標を持ち、セルの向き、左手系、軸ごとの周期性、セルの外の座標をそのまま保ちます。`Structure` から `AtomicSystem` には変換できますが、逆向きの変換は情報を失うので用意しません。
+`matlib.crystal.Structure` は対称性と占有率を持つ結晶学の型で、格子を長さと角度で表します。`matlib.atomistic.AtomicSystem` は明示した原子の直交座標を持ち、セルの向き、左手系、軸ごとの周期性、セルの外の座標をそのまま保ちます。`Structure` から `AtomicSystem` には変換できますが、逆向きの変換は情報を失うので用意しません。
 
 - 状態、計算器、結果を分けます。`AtomicSystem` は速度、力、エネルギーを持ちません。
 - 緩和は状態と評価結果から次の状態を返す関数 `relax.advance` で進めます。計算器の効果や非同期処理は最適化器に入りません。分子動力学も、評価の前の `md.predict` と後の `md.correct` に分けます。温度や圧力の制御は、平均だけでなく揺らぎも正しい統計集団を与える方法に限ります。
 - 内部の単位は eV、Å、fs、amu です。応力は引張を正とします。
 - 計算器は求められた量を返せないとき、0 で埋めずに `CalculationError` を返します。
-- 作図は `atomistic.<分野>.plot` に置き、計算のモジュールは図に依存しません。matlib と同じく `plot.plate` のパネルを返し、相図と弾性の方位依存性は matlib の図を使います。
+- 作図は `matlib.atomistic.<分野>.plot` に置き、計算のモジュールは図に依存しません。ほかの `matlib` モジュールと同じく `plot.plate` のパネルを返し、相図と弾性の方位依存性は `matlib.thermo.plot` / `matlib.mechanics.plot` の図を使います。
 - 実行時に Python を使いません。式の外の計算器は、プロセス、通信、C ABI、WIT で接続します。
 - ASE（LGPL）のコードは取り込みません。文献と公開された書式の仕様から実装します。
 
@@ -47,9 +47,9 @@
 
 ## 熱力学、組織、評価のモジュール
 
-`calphad`、`phasefield` と、`matlib` の `kinetics`、`reliability`、`texture`、`pressure`、`optimade`、`atomistic` の `electronic`、`alloy` は、次の方針で作ります。
+`matlib` の `calphad`、`phasefield`、`kinetics`、`reliability`、`texture`、`pressure`、`optimade`、`atomistic.electronic`、`atomistic.alloy` は、次の方針で作ります。
 
-- 互いに import しません。たとえば析出の計算は、溶解度を温度の関数として受け取ります。値の出所は、表、`calphad`、測定のどれでもかまいません。
+- 互いに import しません。たとえば析出の計算は、溶解度を温度の関数として受け取ります。値の出所は、表、`matlib.calphad`、測定のどれでもかまいません。
 - 熱力学データベースや測定データを同梱しません。配布の条件がまちまちなので、利用者が用意したものを読みます。圧力の目盛りのように文献の定数を持つ場合は、出典と適用範囲をコードに書き、範囲の外はエラーにします。
 - 対応しないモデルや形式は、近い式で置き換えずにエラーにします。計算に使わない項目を読み飛ばすときは、一覧を返します。
 - ファイルを読む関数は文字列を受け取ります。ファイルと通信の許可は、呼び出す側が決めます。

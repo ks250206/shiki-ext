@@ -1,6 +1,6 @@
 import matlib.xps
-import atomistic
-import atomistic.{AtomicSystem, Calculator, CalculationError, LennardJones}
+import matlib.atomistic
+import matlib.atomistic.{AtomicSystem, Calculator, CalculationError, LennardJones}
 import matlib
 import matlib.eis
 import matlib.eis.plot as impedance

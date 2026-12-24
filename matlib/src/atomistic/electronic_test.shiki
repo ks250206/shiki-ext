@@ -1,0 +1,418 @@
+import std.geometry.{Mat3, Vec3}
+import std.math
+import plot.export
+import plot.journal
+import plot.plate
+import atomistic.cell.{UnitCell}
+import atomistic.electronic
+import atomistic.electronic.{Bands, Dos, Edge}
+import atomistic.electronic.plot as figures
+import atomistic.electronic.qe
+import atomistic.qe as input
+import atomistic.qe.{List, Species}
+import atomistic.system.{AtomicSystem}
+
+fn v(x: F64, y: F64, z: F64) -> Vec3 { Vec3.new(x, y, z) }
+fn close(a: F64, b: F64, tolerance: F64) -> Bool { (a - b).abs() <= tolerance }
+fn grid(a: Int, b: Int, c: Int, half: F64) -> Array[Vec3] {
+  (0..<a * b * c).map(fn(i: Int) { v(((i / (b * c)).to_f64() + half) / a.to_f64(), ((i / c % b).to_f64() + half) / b.to_f64(), ((i % c).to_f64() + half) / c.to_f64()) }).collect()
+}
+fn bands(cell: UnitCell, points: Array[Vec3], electrons: F64, energy: fn(Vec3) -> Array[F64]) -> Result[Bands, String] {
+  Bands.new(cell, points, Array.filled(points.len(), 1.0), [points.iter().map(energy).collect()], 2.0, electrons)
+}
+fn wave(x: F64) -> F64 { (math.tau() * x).cos() }
+
+@test
+fn free_electrons_have_their_mass_and_density() -> Result[Unit, String] {
+  let a = 4.0
+  let cell = UnitCell.cubic(a)?
+  // The lowest band: the shortest of the equivalent wave vectors.
+  let near = fn(x: F64) { x - x.round() }
+  let k2 = fn(k: Vec3) {
+    let q = v(near(k.x), near(k.y), near(k.z));
+    (math.tau() / a).powi(2) * q.dot(q)
+  }
+  let mass = 0.4
+  let mesh = fn(n: Int) -> Result[electronic.Mesh, String] { bands(cell, grid(n, n, n, 0.0), 0.3, fn(k: Vec3) { [electronic.HBAR2_PER_MASS / (2.0 * mass) * k2(k)] })?.mesh((n, n, n), (false, false, false)) }
+  let (coarse, fine) = (mesh(9)?, mesh(18)?)
+  let unit = 2.0 * mass / electronic.HBAR2_PER_MASS
+  // Straight lines between the points lie above the band, by an amount that
+  // falls with the square of the step.
+  for e in [3.0, 4.0] {
+    let exact = a.powi(3) / (3.0 * math.pi().powi(2)) * (unit * e).pow(1.5)
+    let (x, y) = (exact - coarse.electrons_below(e), exact - fine.electrons_below(e))
+    assert (y > 0.0 && y < 0.05 * exact && x / y > 3.4 && x / y < 4.6)
+  }
+  let at = (0..=200).map(fn(i: Int) { 0.02 * i.to_f64() }).collect()
+  assert (close(fine.dos(at)?.electrons_below(4.0), fine.electrons_below(4.0), 1.0e-3))
+  // k_F from the electron density.
+  let level = (3.0 * math.pi().powi(2) * 0.3 / a.powi(3)).pow(2.0 / 3.0) / unit
+  let fermi = fine.fermi()?
+  assert (close(fine.electrons_below(fermi), 0.3, 1.0e-9) && close(fermi / level, 1.0, 0.04) && fine.bands.gap()?.is_none())
+  Ok(())
+}
+
+@test
+fn chain_has_the_density_of_its_bands() -> Result[Unit, String] {
+  let cell = UnitCell.new(v(3.0, 0.0, 0.0), v(0.0, 9.0, 0.0), v(0.0, 0.0, 9.0))?
+  let b = bands(cell, grid(400, 1, 1, 0.5), 1.0, fn(k: Vec3) { [-2.0 * wave(k.x)] })?
+  let m = b.mesh((400, 1, 1), (true, true, true))?
+  for e in [-1.5, 0.013, 1.0] {
+    assert (close(m.dos([e])?.states[0][0], 2.0 / (math.pi() * (4.0 - e * e).sqrt()), 0.005))
+    assert (close(m.electrons_below(e), 2.0 * (1.0 - (0.5 * e).acos() / math.pi()), 0.001))
+  }
+  // Half filled.
+  assert (close(m.fermi()?, 0.0, 1.0e-3))
+  let g = b.smeared((0..=1200).map(fn(i: Int) { 0.005 * i.to_f64() - 3.0 }).collect(), 0.05)?
+  assert (close(g.electrons_below(3.0), 2.0, 1.0e-4) && close(g.electrons_below(0.0), 1.0, 1.0e-4))
+  Ok(())
+}
+
+@test
+fn symmetry_and_skewed_axes_give_the_same_density() -> Result[Unit, String] {
+  // Hexagonal, with neighbors along a, b and a + b.
+  let cell = UnitCell.new(v(3.0, 0.0, 0.0), v(-1.5, 1.5 * 3.0.sqrt(), 0.0), v(0.0, 0.0, 5.0))?
+  let band = fn(k: Vec3) {
+    let e = -2.0 * (wave(k.x) + wave(k.y) + wave(k.x + k.y)) - 0.7 * wave(k.z);
+    [e, 0.4 * e + 9.0]
+  }
+  let full = grid(6, 6, 4, 0.0)
+  // A turn by 60° takes (h, k) to (h + k, -h), and a mirror swaps them.
+  let turn = Mat3.from_rows(v(1.0, 1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 0.0, 1.0))
+  let mirror = Mat3.from_rows(v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0))
+  let mut all = [Mat3.identity()]
+  for _ in 0..<5 { all = all.push(turn.matmul(all[all.len() - 1])) }
+  all = all.concat(all.iter().map(fn(m: Mat3) { mirror.matmul(m) }).collect())
+  let same = fn(p: Vec3, q: Vec3) { p.sub(q).to_array().iter().all(fn(x: F64) { close(x, x.round(), 1.0e-6) }) }
+  let mut points: Array[Vec3] = []
+  let mut weights: Array[F64] = []
+  for k in full {
+    match (0..<points.len()).find(fn(i: Int) { all.iter().any(fn(m: Mat3) {
+      let q = m.mul_vec3(points[i]);
+      same(q, k) || same(q.scale(-1.0), k)
+    }) }) {
+      Some(i) => { weights[i] = weights[i] + 1.0 },
+      None => {
+        points = points.push(k)
+        weights = weights.push(1.0)
+      },
+    }
+  }
+  assert (points.len() < 30)
+  let few = Bands { operations: all, ..Bands.new(cell, points, weights, [points.iter().map(band).collect()], 2.0, 2.0)? }
+  let whole = bands(cell, full, 2.0, band)?
+  let at = (0..<60).map(fn(i: Int) { 0.31 * i.to_f64() - 6.0 }).collect()
+  let (a, b) = (few.mesh((6, 6, 4), (false, false, false))?, whole.mesh((6, 6, 4), (false, false, false))?)
+  let (g, h) = (a.dos(at)?, b.dos(at)?)
+  // Equal up to how each cell is cut, which the symmetry may change.
+  for i in 0..<60 {
+    assert (close(g.states[0][i], h.states[0][i], 1.0e-9))
+  }
+  assert (close(a.electrons_below(100.0), 4.0, 1.0e-9))
+  let gap = few.gap()?.ok_or("expected a gap")?
+  assert (close(a.fermi()?, gap.middle(), 1.0e-12) && gap.valence.band == 0 && gap.conduction.band == 1)
+  // Without the operations, on another mesh and with wrong weights.
+  assert (Bands { operations: [Mat3.identity()], ..few }.mesh((6, 6, 4), (false, false, false)).is_err())
+  assert (few.mesh((6, 6, 5), (false, false, false)).is_err() && whole.mesh((6, 6, 4), (true, false, false)).is_err() && whole.mesh((12, 6, 4), (false, false, false)).is_err())
+  assert (Bands { weights: Array.filled(points.len(), 1.0 / points.len().to_f64()), ..few }.mesh((6, 6, 4), (false, false, false)).is_err())
+  Ok(())
+}
+
+@test
+fn masses_of_a_tilted_ellipsoid() -> Result[Unit, String] {
+  let cell = UnitCell.new(v(0.0, 2.7, 2.7), v(2.7, 0.0, 2.7), v(2.7, 2.7, 0.0))?
+  let center = v(0.31, 0.02, 0.4)
+  let (l, s, t) = (v(1.0, 1.0, 0.0).normalize()?, v(1.0, -1.0, 0.0).normalize()?, v(0.0, 0.0, 1.0))
+  let (u, w, x) = cell.reciprocal()
+  let energy = fn(k: Vec3) {
+    let d = k.sub(center)
+    let q = u.scale(d.x).add(w.scale(d.y)).add(x.scale(d.z)).scale(math.tau())
+    1.5 - 0.5 * electronic.HBAR2_PER_MASS * (l.dot(q).powi(2) / 0.9 + s.dot(q).powi(2) / 0.2 + t.dot(q).powi(2) / 0.3)
+  }
+  let points = electronic.around(cell, center.add(v(0.004, -0.003, 0.002)), 0.05)?
+  let m = electronic.mass(cell, points, points.iter().map(energy).collect())?
+  assert (points.len() == 19 && close(m.energy, 1.5, 1.0e-10) && m.point.sub(center).norm() < 1.0e-8 && m.residual < 1.0e-12)
+  assert (close(m.principal.0, -0.9, 1.0e-7) && close(m.principal.1, -0.3, 1.0e-7) && close(m.principal.2, -0.2, 1.0e-7))
+  assert (close(m.axes.0.dot(l).abs(), 1.0, 1.0e-9) && close(m.axes.2.dot(s).abs(), 1.0, 1.0e-9))
+  assert (close(m.along(v(2.0, 2.0, 0.0))?, -0.9, 1.0e-7) && close(m.density(), 0.054.cbrt(), 1.0e-7))
+  // A cosine band: ħ²/(2 t a²).
+  let cube = UnitCell.cubic(3.0)?
+  let near = electronic.around(cube, Vec3.zero(), 0.01)?
+  let c = electronic.mass(cube, near, near.iter().map(fn(k: Vec3) { -2.0 * 0.5 * (wave(k.x) + wave(k.y) + wave(k.z)) }).collect())?
+  assert (close(c.principal.1 / (electronic.HBAR2_PER_MASS / (2.0 * 0.5 * 9.0)), 1.0, 1.0e-3))
+  // Too few directions, a flat band and an extremum far away.
+  let line = (0..<12).map(fn(i: Int) { v(0.01 * i.to_f64(), 0.0, 0.0) }).collect()
+  assert (electronic.mass(cube, line, line.iter().map(fn(k: Vec3) { k.x * k.x }).collect()).is_err())
+  assert (electronic.mass(cube, near, near.iter().map(fn(k: Vec3) { k.x * k.x + k.y * k.y }).collect()).is_err())
+  assert (electronic.mass(cube, near, near.iter().map(fn(k: Vec3) { k.dot(k) + k.x }).collect()).is_err())
+  Ok(())
+}
+
+@test
+fn gaps_with_and_without_spin() -> Result[Unit, String] {
+  let cell = UnitCell.cubic(4.0)?
+  let points = [v(0.0, 0.0, 0.0), v(0.5, 0.0, 0.0), v(0.5, 0.5, 0.0)]
+  let w = [1.0, 1.0, 1.0]
+  let g = Bands.new(cell, points, w, [[[-1.0, 3.0], [-2.0, 2.0], [0.0, 4.0]]], 2.0, 2.0)?.gap()?.ok_or("no gap")?
+  assert (g.valence == Edge { energy: 0.0, spin: 0, band: 0, point: points[2] } && g.conduction == Edge { energy: 2.0, spin: 0, band: 1, point: points[1] })
+  assert (g.width() == 2.0 && g.vertical == Some(4.0) && !g.direct())
+  // Two electrons with spin up and none down: a half metal is not one.
+  let up = [[-3.0, -1.0, 5.0], [-3.0, -2.0, 6.0], [-4.0, -1.5, 5.0]]
+  let down = [[1.0, 2.0, 7.0], [0.5, 0.8, 7.0], [1.0, 2.0, 7.0]]
+  let s = Bands.new(cell, points, w, [up, down], 1.0, 2.0)?.gap()?.ok_or("no gap")?
+  assert (s.valence.spin == 0 && s.conduction.spin == 1 && s.width() == 1.5 && s.conduction.point == points[1])
+  assert (Bands.new(cell, points, w, [up, down], 1.0, 3.0)?.gap()?.is_none() && Bands.new(cell, points, w, [up, down], 1.0, 2.5)?.gap()?.is_none())
+  assert (Bands.new(cell, points, w, [up, down], 1.0, 6.0)?.gap().is_err())
+  assert (Bands.new(cell, points, w, [up, down], 2.0, 2.0).is_err() && Bands.new(cell, points, w, [up], 2.0, 7.0).is_err() && Bands.new(cell, points, [1.0], [up], 2.0, 2.0).is_err())
+  Ok(())
+}
+
+const HEAD: String = """
+     Program PWSCF v.6.7MaX starts on 23Dec2026 at 13:40: 1
+
+     lattice parameter (alat)  =      10.0000  a.u.
+     number of electrons       =         3.00
+     celldm(1)=  10.000000  celldm(2)=   0.000000  celldm(3)=   0.000000
+
+     crystal axes: (cart. coord. in units of alat)
+               a(1) = (  -0.500000   0.000000   0.500000 )
+               a(2) = (   0.000000   0.500000   0.500000 )
+               a(3) = (  -0.500000   0.500000   0.000000 )
+
+"""
+const SPINS: String = """
+     number of k points=     2
+                       cart. coord. in units 2pi/alat
+        k(    1) = (   0.0000000   0.0000000   0.0000000), wk =   0.2500000
+        k(    2) = (  -0.1234567   1.0000000   0.0000000), wk =   0.7500000
+
+     End of self-consistent calculation
+
+ ------ SPIN UP ------------
+
+
+          k = 0.0000 0.0000 0.0000 (   531 PWs)   bands (ev):
+
+  -120.1234-101.5000   1.0000   2.0000   3.0000   4.0000   5.0000   6.0000
+     7.0000
+
+          k =-0.1235 1.0000 0.0000 (   531 PWs)   bands (ev):
+
+  -120.1234-101.2500   1.5000   2.0000   3.0000   4.0000   5.0000   6.0000
+     7.0000
+
+ ------ SPIN DOWN ----------
+
+
+          k = 0.0000 0.0000 0.0000 (   531 PWs)   bands (ev):
+
+  -119.1234   0.7500   1.0000   2.0000   3.0000   4.0000   5.0000   6.0000
+     7.0000
+
+          k =-0.1235 1.0000 0.0000 (   531 PWs)   bands (ev):
+
+  -119.1234   0.5000   1.5000   2.0000   3.0000   4.0000   5.0000   6.0000
+     7.0000
+
+     the spin up/dw Fermi energies are   -50.0000    0.2500 ev
+"""
+const DONE: String = "\n=---=\n   JOB DONE.\n=---=\n"
+
+@test
+fn outputs_of_pw_are_read() -> Result[Unit, String] {
+  let text = HEAD + SPINS + DONE
+  let b = qe.read_bands(text)?
+  assert (b.energies.len() == 2 && b.capacity == 1.0 && b.electrons == 3.0 && b.weights == [0.25, 0.75] && b.fermi == [-50.0, 0.25])
+  assert (b.energies[0][1].len() == 9 && b.energies[0][1][1] == -101.25 && b.energies[1][0][1] == 0.75)
+  assert (close(b.cell.a.z, 5.0 * 0.529177210903, 1.0e-9) && b.points[1].sub(v(0.06172835, 0.5, 0.56172835)).norm() < 1.0e-9)
+  let g = b.gap()?.ok_or("no gap")?
+  assert (g.valence.energy == -101.25 && g.conduction.energy == 0.5 && g.conduction.spin == 1)
+  // A later block replaces the first one, and Windows line ends do not matter.
+  assert (qe.read_bands(HEAD + SPINS + SPINS.replace("-101.2500", "-100.2500") + DONE.replace("\n", "\r\n"))?.energies[0][1][1] == -100.25)
+  // With symmetry, crystal coordinates, occupations and one spin.
+  let one = HEAD.replace("    3.00", "    2.00") + """
+ cryst.   s( 1) = (     1          0          0      )
+                  (     0          1          0      )
+                  (     0          0          1      )
+
+ cryst.   s( 2) = (     0         -1          0      )    f =( -0.2500000 )
+                  (    -1          0          0      )       ( -0.2500000 )
+                  (     0          0         -1      )       ( -0.2500000 )
+
+     number of k points=     1 (tetrahedron method)
+                       cart. coord. in units 2pi/alat
+        k(    1) = (  -0.0833333   0.0833333  -0.0833333), wk =   2.0000000
+
+                       cryst. coord.
+        k(    1) = (   0.0000000   0.0000000   0.0833333), wk =   2.0000000
+
+          k =-0.0833 0.0833-0.0833 (   531 PWs)   bands (ev):
+
+     1.0000   2.0000
+
+     occupation numbers
+     1.0000   0.0000
+
+     the Fermi energy is     1.5000 ev
+""" + DONE
+  let s = qe.read_bands(one)?
+  assert (s.points == [v(0.0, 0.0, 0.0833333)] && s.energies == [[[1.0, 2.0]]] && s.fermi == [1.5] && s.capacity == 2.0)
+  assert (s.operations.len() == 2 && s.operations[1] == Mat3.from_rows(v(0.0, -1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 0.0, -1.0)))
+  // Cut anywhere, without energies, or failed.
+  let lines = text.lines()
+  for n in 0..<(lines.len() - 3) {
+    assert (qe.read_bands(lines.iter().take(n).collect().join("\n")).is_err())
+  }
+  for (from, to) in [(" ------ SPIN DOWN ----------", ""), ("-119.1234   0.7500", "-119.1234"), ("k points=     2", "k points=     3"), ("(ev):", ""), ("-119.1234", "*********"), ("     End of", "     convergence NOT achieved after 3 iterations\n     End of")] {
+    assert (text.contains(from) && qe.read_bands(text.replace(from, to)).is_err())
+  }
+  Ok(())
+}
+
+@test
+fn tables_of_the_other_programs_are_read() -> Result[Unit, String] {
+  let like = Bands.new(UnitCell.cubic(5.0)?, [Vec3.zero()], [1.0], [[[0.0, 1.0]]], 2.0, 2.0)?
+  let file = " &plot nbnd=   2, nks=     2 /\n           -0.500000  0.500000  0.000000\n   -3.530   -0.862\n            0.000000  0.000000  0.250000\n -103.530-100.862\n"
+  let b = qe.read_filband([file], like, 2.5)?
+  // Half the cell length: points are twice as large in parts of this cell.
+  assert (b.points == [v(-1.0, 1.0, 0.0), v(0.0, 0.0, 0.5)] && b.energies[0][1] == [-103.53, -100.862])
+  assert (qe.read_filband([file, file], like, 2.5).is_err() && qe.read_filband([file.replace("nks=     2", "nks=     3")], like, 2.5).is_err() && qe.read_filband([""], like, 2.5).is_err())
+  let d = qe.read_dos("#  E (eV)   dosup(E)     dosdw(E)   Int dos(E) EFermi =    6.420 eV\n  -5.808  0.1000E+01  0.2000E-01  0.0000E+00\n  -5.758  0.1551-102  0.3000E+00  0.2586E-03\n")?
+  assert (d.states == [[1.0, 1.551e-103], [0.02, 0.3]] && d.energies == [-5.808, -5.758])
+  let p = qe.read_projected("# E (eV)   ldos(E)   pdos(E)    pdos(E)    pdos(E)   \n  -5.808  3.000E+00  1.000E+00  1.000E+00  1.000E+00\n  -5.758  6.000E+00  2.000E+00  2.000E+00  2.000E+00\n")?
+  assert (p.states == [[3.0, 6.0]] && Dos.sum([p, p, p])?.states == [[9.0, 18.0]] && Dos.sum([p, d]).is_err() && Dos.sum([]).is_err())
+  assert (qe.read_dos("").is_err() && qe.read_dos("# E (eV)   ldos(E)\n 1 2\n 2 3\n").is_err() && qe.read_projected("# ik    E (eV)  ldos(E)\n 1 1 2\n 1 2 3\n").is_err())
+  assert (qe.read_dos("#  E (eV)   dos(E)     Int dos(E)\n 1.0 2.0 3.0\n 2.0 3.0\n").is_err() && qe.read_dos("#  E (eV)   dos(E)     Int dos(E)\n ******* 2.0 3.0\n 2.0 3.0 1.0\n").is_err())
+  Ok(())
+}
+
+@test
+fn paths_are_written_and_drawn() -> Result[Unit, String] {
+  let cell = UnitCell.new(v(0.0, 2.7, 2.7), v(2.7, 0.0, 2.7), v(2.7, 2.7, 0.0))?
+  let (l, g, x, u, k) = (("L", v(0.5, 0.5, 0.5)), ("Γ", v(0.0, 0.0, 0.0)), ("X", v(0.5, 0.0, 0.5)), ("U", v(0.625, 0.25, 0.625)), ("K", v(0.375, 0.375, 0.75)))
+  let points = electronic.path(cell, [[l, g, x, u], [k, g]], 0.05)?
+  let band = fn(k: Vec3) {
+    let e = wave(k.x) + wave(k.y) + wave(k.z) + wave(k.x - k.y) + wave(k.y - k.z) + wave(k.z - k.x);
+    [-0.5 * e, 6.0 + 0.4 * e]
+  }
+  let b = bands(cell, points, 2.0, band)?
+  let r = b.route([l, g, x, u, k])?
+  assert (r.marks.iter().map(fn(m: (F64, String)) { m.1 }).collect() == ["L", "Γ", "X", "U|K", "Γ"] && r.starts.len() == 2 && b.points[r.starts[1]] == k.1)
+  // |ΓX| = 2π / a and |ΓL| = 3^½ π / a.
+  assert (close(r.marks[1].0, 3.0.sqrt() * math.pi() / 5.4, 1.0e-9) && close(r.marks[2].0 - r.marks[1].0, math.tau() / 5.4, 1.0e-9))
+  assert ((1..<points.len()).all(fn(i: Int) {
+    let d = r.distances[i] - r.distances[i - 1];
+    d >= 0.0 && d < 0.05 + 1.0e-9
+  }))
+  assert (b.route([]).is_err() && electronic.path(cell, [[l]], 0.05).is_err() && electronic.path(cell, [[l, l]], 0.05).is_err())
+  let s = AtomicSystem.periodic(["Si", "Si"], [Vec3.zero(), v(1.35, 1.35, 1.35)], cell)?
+  let text = input.write_input(s, input.Input { calculation: "bands", ..input.input([Species { label: "Si", file: "Si.upf", magnetization: None }], 30.0, List([l.1, x.1])) })?
+  assert (text.ends_with("K_POINTS crystal\n2\n0.5 0.5 0.5 1\n0.5 0 0.5 1\n") && text.contains("verbosity = 'high'") && !text.contains("tprnfor") && !text.contains("&IONS"))
+  assert (input.write_input(s, input.input([Species { label: "Si", file: "Si.upf", magnetization: None }], 30.0, List([]))).is_err())
+  let m = bands(cell, grid(8, 8, 8, 0.0), 2.0, band)?.mesh((8, 8, 8), (false, false, false))?
+  let d = m.dos((0..=120).map(fn(i: Int) { 0.1 * i.to_f64() - 3.5 }).collect())?
+  let both = Dos { energies: d.energies, states: [d.states[0], d.states[0].scale(0.5)] }
+  let top = b.gap()?.ok_or("no gap")?.valence.energy
+  let page = plate.compose(journal.Custom(183.0, 61.0), 3, [
+    fn(at: plate.Slot) { figures.bands_panel(at, "Bands", b, r, top, (-4.0, 6.0), [("", d)]) },
+    fn(at: plate.Slot) { figures.bands_panel(at, "Spin", Bands { energies: [b.energies[0], b.energies[0]], ..b }, r, top, (-3.0, 6.0), [("Total", both)]) },
+    fn(at: plate.Slot) { figures.dos_panel(at, "States", [("Total", both), ("*{s}", d)], top, (-4.0, 6.0)) },
+  ])?
+  assert (export.export_pdf(page)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70] && !page.contains("NaN"))
+  let slot = plate.Slot.single(journal.PlotStyle.from_preset(journal.NatureSingle, None))
+  assert (figures.bands_panel(slot, "", b, r, 0.0, (1.0, 1.0), []).is_err() && figures.dos_panel(slot, "", [("", d)], 0.0, (50.0, 60.0)).is_err())
+  Ok(())
+}
+
+@test
+fn gaps_between_spins_have_no_vertical_one() -> Result[Unit, String] {
+  let cell = UnitCell.cubic(4.0)?
+  let points = [v(0.0, 0.0, 0.0), v(0.5, 0.0, 0.0)]
+  // Every band with spin up is full and every one with spin down empty.
+  let b = Bands.new(cell, points, [1.0, 1.0], [[[-3.0, -2.0], [-3.0, -1.0]], [[1.0, 2.0], [0.5, 2.0]]], 1.0, 2.0)?
+  let g = b.gap()?.ok_or("no gap")?
+  assert (g.vertical.is_none() && !g.direct() && close(g.width(), 1.5, 1.0e-12))
+  Ok(())
+}
+
+@test
+fn fine_meshes_keep_their_tetrahedra() -> Result[Unit, String] {
+  // More wave vectors than four indices fit into one integer.
+  let m = bands(UnitCell.new(v(3.0, 0.0, 0.0), v(0.0, 3.0, 0.0), v(0.0, 0.0, 3.0))?, grid(800, 10, 8, 0.0), 1.0, fn(k: Vec3) { [wave(k.x)] })?.mesh((800, 10, 8), (false, false, false))?
+  assert (close(m.electrons_below(2.0), 2.0, 1.0e-9))
+  Ok(())
+}
+
+@test
+fn meshes_without_time_reversal() -> Result[Unit, String] {
+  // A twofold axis along c, and a band that changes with the sign of k.
+  let cell = UnitCell.new(v(3.0, 0.0, 0.0), v(0.0, 4.0, 0.0), v(0.0, 0.0, 5.0))?
+  let band = fn(k: Vec3) {
+    let e = wave(k.x) + 0.5 * wave(k.y) + 0.8 * (math.tau() * k.z).sin();
+    [e, e + 9.0]
+  }
+  let turn = Mat3.from_rows(v(-1.0, 0.0, 0.0), v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0))
+  let full = grid(4, 4, 4, 0.0)
+  let same = fn(p: Vec3, q: Vec3) { p.sub(q).to_array().iter().all(fn(x: F64) { close(x, x.round(), 1.0e-6) }) }
+  let mut points: Array[Vec3] = []
+  let mut weights: Array[F64] = []
+  for k in full {
+    match (0..<points.len()).find(fn(i: Int) { same(turn.mul_vec3(points[i]), k) }) {
+      Some(i) => { weights[i] = weights[i] + 1.0 },
+      None => {
+        points = points.push(k)
+        weights = weights.push(1.0)
+      },
+    }
+  }
+  let few = Bands { operations: [Mat3.identity(), turn], ..Bands.new(cell, points, weights, [points.iter().map(band).collect()], 2.0, 2.0)? }
+  let at = (0..<20).map(fn(i: Int) { 0.23 * i.to_f64() - 2.2 }).collect()
+  let (a, b) = (few.mesh((4, 4, 4), (false, false, false))?.dos(at)?, bands(cell, full, 2.0, band)?.mesh((4, 4, 4), (false, false, false))?.dos(at)?)
+  assert ((0..<20).all(fn(i: Int) { close(a.states[0][i], b.states[0][i], 0.05) }))
+  Ok(())
+}
+
+@test
+fn saddles_have_no_mass() -> Result[Unit, String] {
+  let cube = UnitCell.cubic(3.0)?
+  let near = electronic.around(cube, Vec3.zero(), 0.02)?
+  let fit = fn(a: F64, b: F64, c: F64) { electronic.mass(cube, near, near.iter().map(fn(k: Vec3) { a * k.x * k.x + b * k.y * k.y + c * k.z * k.z }).collect()) }
+  assert (fit(1.0, 2.0, 3.0).is_ok() && fit(-1.0, -2.0, -3.0).is_ok() && fit(1.0, 2.0, -3.0).is_err() && fit(-1.0, 2.0, -3.0).is_err())
+  Ok(())
+}
+
+@test
+fn energies_may_follow_their_heading() -> Result[Unit, String] {
+  let text = HEAD + SPINS + DONE
+  let b = qe.read_bands(text)?
+  let tight = qe.read_bands(text.replace("bands (ev):\n\n", "bands (ev):\n"))?
+  let loose = qe.read_bands(text.replace("bands (ev):\n\n", "bands (ev):\n\n\n"))?
+  assert (tight.energies == b.energies && loose.energies == b.energies)
+  // An operation that also reverses the time turns the wave vectors around.
+  let operation = """
+Time Reversal            1
+ cryst.   s( 1) = (     1          0          0      )
+                  (     0          1          0      )
+                  (     0          0          1      )
+"""
+  assert (qe.read_bands(HEAD + operation + "\n" + SPINS + DONE)?.operations == [Mat3.identity().scale(-1.0)])
+  Ok(())
+}
+
+@test
+fn figures_of_bands_stay_in_their_frame() -> Result[Unit, String] {
+  let cell = UnitCell.cubic(4.0)?
+  let ends = [("A", v(0.0, 0.0, 0.0)), ("B", v(0.5, 0.0, 0.0))]
+  // One steep band crosses the whole range between two wave vectors.
+  let points = [ends[0].1, v(0.25, 0.0, 0.0), ends[1].1]
+  let b = Bands.new(cell, points, [1.0, 1.0, 1.0], [[[0.0, 20.0], [10.0, 20.0], [10.0, 20.0]]], 2.0, 2.0)?
+  let slot = plate.Slot.single(journal.PlotStyle.from_preset(journal.NatureSingle, None))
+  let r = b.route(ends)?
+  let lines = fn(range: (F64, F64), density: Array[(String, Dos)]) -> Result[(Int, Int), String] {
+    let svg = figures.bands_panel(slot, "", b, r, 0.0, range, density)?
+    Ok((svg.split("stroke='" + slot.style.palette.residual + "'").len() - 1, svg.split("stroke-dasharray='3 3'").len() - 1))
+  }
+  let d = Dos { energies: [2.0, 4.0, 6.0], states: [[1.0, 2.0, 1.0]] }
+  assert (lines((3.0, 6.0), [])? == (1, 0) && lines((3.0, 6.0), [("", d)])? == (1, 0) && lines((-1.0, 6.0), [("", d)])? == (1, 2))
+  Ok(())
+}

@@ -1,0 +1,167 @@
+import std.geometry.{Vec3}
+import std.random
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator
+import atomistic.calculator.{Calculator, CalculationError, Evaluation}
+import atomistic.lj.{LennardJones}
+import atomistic.relax
+import atomistic.relax.{Options, State, Relaxation, Interrupted}
+
+fn argon() -> Result[LennardJones, String] {
+  // Between the second and third shells, where the cutoff jump is harmless.
+  LennardJones.new(5.9, true)?.with_pair("Ar", "Ar", 0.0104, 3.40)
+}
+fn crystal() -> Result[AtomicSystem, String] {
+  let h = 0.5 * 5.3
+  AtomicSystem.periodic(["Ar", "Ar", "Ar", "Ar"], [Vec3.zero(), Vec3.new(0.0, h, h), Vec3.new(h, 0.0, h), Vec3.new(h, h, 0.0)], UnitCell.cubic(5.3)?)?.repeat(2, 2, 1)
+}
+fn rattled(s: AtomicSystem, size: F64) -> Result[AtomicSystem, String] {
+  let u = random.uniform(21, s.coords.len())?
+  s.with_coords((0..<s.coords.len()).map(fn(k: Int) { s.coords[k] + size * (2.0 * u[k] - 1.0) }).collect())
+}
+fn told(r: Result[Relaxation, Interrupted]) -> Result[Relaxation, String] {
+  r.map_err(fn(i: Interrupted) { i.error.message() })
+}
+
+@test fn rattled_crystal_returns() -> Result[Unit, String] {
+  let ideal = crystal()?
+  let model = argon()?
+  let target = model.evaluate(ideal, false).map_err(fn(e: CalculationError) { e.message() })?.energy
+  for method in [relax.Fire, relax.Lbfgs(10)] {
+    let o = Options { method: method, fmax: 1.0e-5, ..relax.options() }
+    let r = told(relax.minimize(model, relax.start(rattled(ideal, 0.25)?), o, 500))?
+    assert r.converged && r.fmax <= 1.0e-5 && (r.evaluation.energy - target).abs() < 1.0e-8
+    // The crystal may drift as a whole, so compare distances.
+    for j in 1..<ideal.len() {
+      assert (r.system.distance(0, j)? - ideal.distance(0, j)?).abs() < 1.0e-3
+    }
+  }
+  Ok(())
+}
+
+@test fn resumes_from_saved_text() -> Result[Unit, String] {
+  let model = argon()?
+  let start = relax.start(rattled(crystal()?, 0.2)?).fix_atoms([3])?
+  for method in [relax.Fire, relax.Lbfgs(4)] {
+    let o = Options { method: method, fmax: 1.0e-9, ..relax.options() }
+    let whole = told(relax.minimize(model, start, o, 30))?
+    let part = told(relax.minimize(model, start, o, 13))?
+    assert !part.converged && part.state.steps == 13
+    let saved = part.state.to_json()?
+    let restored = State.from_json(saved)?
+    assert restored == part.state
+    let rest = told(relax.minimize(model, restored, o, 17))?
+    assert State.from_json(saved.replace("\"dt\":", "\"dt\":-")).is_err()
+    assert rest.system == whole.system && rest.evaluation == whole.evaluation
+  }
+  Ok(())
+}
+
+@test fn constraints_hold() -> Result[Unit, String] {
+  let s = rattled(crystal()?, 0.2)?
+  let free = (0..<s.coords.len()).map(fn(k: Int) { k != 7 && k % 3 != 2 }).collect()
+  let start = relax.start(s).with_free(free)?.fix_atoms([0, 5])?
+  for method in [relax.Fire, relax.Lbfgs(10)] {
+    let r = told(relax.minimize(argon()?, start, Options { method: method, fmax: 1.0e-4, ..relax.options() }, 500))?
+    assert r.converged
+    for k in 0..<free.len() { if !start.free[k] {
+      assert r.system.coords[k] == s.coords[k]
+    }
+    }
+    assert r.system.coords[3] != s.coords[3]
+    // Forces on fixed coordinates remain but do not count.
+    assert r.evaluation.max_force() > 1.0e-3
+  }
+  assert start.fix_atoms([16]).is_err() && start.with_free([true]).is_err()
+  Ok(())
+}
+
+@test fn unconverged_and_failed_runs_keep_the_structure() -> Result[Unit, String] {
+  let s = rattled(crystal()?, 0.2)?
+  let r = told(relax.minimize(argon()?, relax.start(s), relax.options(), 0))?
+  assert !r.converged && r.system == s && r.fmax > 0.01
+  match relax.minimize(argon()?, relax.start(s.substitute(2, "Kr")?), relax.options(), 5) {
+    Ok(_) => return Err("expected a failure"),
+    Err(i) => {
+      assert i.error == calculator.UnsupportedElement(36) && i.state.system.len() == 16
+    },
+  }
+  let bad = Evaluation { energy: 0.0, forces: [0.0], stress: None }
+  assert relax.advance(relax.start(s), bad, relax.options()).is_err()
+  // Two atoms that overlap move apart by no more than the step limit.
+  let close = AtomicSystem.molecule(["Ar", "Ar"], [Vec3.zero(), Vec3.new(2.0, 0.0, 0.0)])?
+  let one = told(relax.minimize(argon()?, relax.start(close), relax.options(), 1))?
+  assert (one.system.coords[0] + 0.2).abs() < 1.0e-12 && (one.system.coords[3] - 2.2).abs() < 1.0e-12
+  Ok(())
+}
+
+@test async fn asynchronous_evaluation_matches() -> Result[Unit, String] effects { Async, Clock } {
+  // Without a skin both build a list for each structure.
+  let model = argon()?.with_skin(0.0)?
+  let start = relax.start(rattled(crystal()?, 0.1)?)
+  let slow = async fn(s: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, Clock } {
+    await Task.sleep(1)
+    model.evaluate(s, stress)
+  }
+  let a = told(await relax.minimize_async(slow, start, relax.options(), 100))?
+  let b = told(relax.minimize(model, start, relax.options(), 100))?
+  assert a.system == b.system && a.evaluation == b.evaluation && a.fmax == b.fmax && a.state.steps == b.state.steps && a.converged
+  Ok(())
+}
+
+@test fn the_last_evaluation_is_kept() -> Result[Unit, String] {
+  // The next step would tear this cell apart, but no step was asked for.
+  let s = crystal()?
+  let wild = relax.start(s).with_variable_cell(relax.Isotropic, 1.0e6)?
+  let o = Options { max_step: 100.0, ..relax.options() }
+  let r = told(relax.minimize(argon()?, wild, o, 0))?
+  assert !r.converged && r.system == s && r.state.system == s && r.state.steps == 0
+  assert relax.minimize(argon()?, wild, o, 1).is_err()
+  Ok(())
+}
+
+// Forces that turn around at every step, as at a jump of the energy.
+struct Jumpy {}
+impl Calculator for Jumpy {
+  fn evaluate(self: Self, s: AtomicSystem, _stress: Bool) -> Result[Evaluation, CalculationError] {
+    Ok(Evaluation { energy: 0.0, forces: [if s.coords[0] > 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0], stress: None })
+  }
+}
+
+@test fn fire_keeps_a_time_step() -> Result[Unit, String] {
+  let r = told(relax.minimize(Jumpy {}, relax.start(AtomicSystem.molecule(["H"], [Vec3.new(0.1, 0.0, 0.0)])?), relax.options(), 5000))?
+  assert !r.converged && r.state.dt >= 1.0e-4 && State.from_json(r.state.to_json()?)? == r.state
+  Ok(())
+}
+
+@test fn damaged_states_are_refused() -> Result[Unit, String] {
+  let start = relax.start(rattled(crystal()?, 0.2)?).fix_atoms([3])?
+  let o = Options { method: relax.Lbfgs(4), fmax: 1.0e-9, ..relax.options() }
+  let state = told(relax.minimize(argon()?, start, o, 6))?.state
+  let back = fn(s: State) { s.to_json().and_then(fn(t: String) { State.from_json(t) }) }
+  assert back(state)? == state && state.moves.len() == 4
+  let mut velocity = state.velocity
+  velocity[9] = 0.1
+  assert back(State { velocity: velocity, ..state }).is_err()
+  let reversed = state.changes.iter().map(fn(c: Array[F64]) { c.iter().map(fn(x: F64) { -x }).collect() }).collect()
+  assert back(State { changes: reversed, ..state }).is_err()
+  Ok(())
+}
+
+@test fn tiny_forces_stay_finite() -> Result[Unit, String] {
+  let s = AtomicSystem.molecule(["H"], [Vec3.zero()])?
+  let at = fn(f: F64) { Evaluation { energy: 0.0, forces: [f, 0.0, 0.0], stress: None } }
+  for method in [relax.Fire, relax.Lbfgs(4)] {
+    let o = Options { method: method, fmax: 1.0e-300, ..relax.options() }
+    let mut state = relax.start(s)
+    for f in [1.0e-160, 1.0e-162, 1.0e-161, -1.0e-162, 1.0e-165, 1.0e-170] {
+      match relax.advance(state, at(f), o).map_err(fn(e: CalculationError) { e.message() })? {
+        relax.Continue(next) => { state = next },
+        relax.Converged => (),
+      }
+    }
+    assert state.system.coords[0].is_finite() && state.velocity[0].is_finite()
+  }
+  Ok(())
+}

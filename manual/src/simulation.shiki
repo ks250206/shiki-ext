@@ -1,19 +1,19 @@
 import std.geometry.{Mat3, Vec3}
 import plot.plate as p
-import atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
-import atomistic.analysis.{Trajectory}
-import atomistic.analysis.plot as motion
-import atomistic.build
-import atomistic.eos
-import atomistic.eos.plot as curve
-import atomistic.md
-import atomistic.md.plot as run
-import atomistic.neb
-import atomistic.neb.plot as path
-import atomistic.phonon
-import atomistic.phonon.plot as modes
-import atomistic.relax
-import atomistic.system.plot as view
+import matlib.atomistic.{AtomicSystem, CalculationError, LennardJones, UnitCell}
+import matlib.atomistic.analysis.{Trajectory}
+import matlib.atomistic.analysis.plot as motion
+import matlib.atomistic.build
+import matlib.atomistic.eos
+import matlib.atomistic.eos.plot as curve
+import matlib.atomistic.md
+import matlib.atomistic.md.plot as run
+import matlib.atomistic.neb
+import matlib.atomistic.neb.plot as path
+import matlib.atomistic.phonon
+import matlib.atomistic.phonon.plot as modes
+import matlib.atomistic.relax
+import matlib.atomistic.system.plot as view
 
 // Argon with a Lennard-Jones potential, all computed here.
 fn why(e: CalculationError) -> String { e.message() }
