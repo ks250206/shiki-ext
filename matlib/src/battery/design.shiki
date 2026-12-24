@@ -16,6 +16,7 @@ pub struct TheoreticalCapacity {
 }
 
 /// Coating and current-collector specification for one electrode side.
+/// `density_g_cm3` is the pore-free solid skeleton density of the composite coating.
 /// For double-sided coatings, pass half of the total foil thickness as `foil_thickness_um`.
 pub struct ElectrodeSpec {
   pub loading_mg_cm2: F64,
@@ -95,6 +96,7 @@ pub struct EcmPulseFit {
   pub tau1_s: F64,
   pub rmse_v: F64,
   pub r_squared: F64,
+  pub converged: Bool,
   pub predicted_v: Array[F64],
 }
 
@@ -119,6 +121,7 @@ pub struct EkfTrace {
 
 /// Parameters for a simplified Single Particle Model (SPM) with spherical Fickian
 /// solid-state diffusion and symmetric Butler-Volmer surface kinetics.
+/// `reaction_rate_const` is in `m^2.5 mol^-0.5 s^-1`; `n_shells >= 8` is recommended for accurate surface gradients.
 pub struct SpmParams {
   pub capacity_ah: F64,
   pub particle_radius_m: F64,
@@ -174,17 +177,20 @@ pub struct PhaseEntry {
 }
 
 /// Electrochemical stability window (ESW) obtained from the grand-potential convex hull.
+/// `reduction_v`, `oxidation_v`, and `window_v` are `None` when unbounded on the corresponding side.
 pub struct StabilityWindow {
   pub target_name: String,
   pub is_stable: Bool,
-  pub reduction_v: F64,
-  pub oxidation_v: F64,
-  pub window_v: F64,
+  pub reduction_v: Option[F64],
+  pub oxidation_v: Option[F64],
+  pub window_v: Option[F64],
   pub reduction_phase: Option[String],
   pub oxidation_phase: Option[String],
 }
 
 fn pos(v: F64) -> Bool { v.is_finite() && v > 0.0 }
+
+fn nonneg(v: F64) -> Bool { v.is_finite() && v >= 0.0 }
 
 fn clamp01(v: F64) -> F64 { v.max(0.0).min(1.0) }
 
@@ -281,10 +287,10 @@ pub fn theoretical_capacity(formula: String, electrons: F64, avg_voltage_v: F64,
 }
 
 fn validate_electrode(e: ElectrodeSpec) -> Result[Unit, String] {
-  if !pos(e.loading_mg_cm2) || !(e.active_fraction > 0.0 && e.active_fraction <= 1.0) || !pos(e.specific_capacity_mah_g) || !pos(e.density_g_cm3) {
+  if !pos(e.loading_mg_cm2) || !(e.active_fraction > 0.0 && e.active_fraction <= 1.0 && e.active_fraction.is_finite()) || !pos(e.specific_capacity_mah_g) || !pos(e.density_g_cm3) {
     return Err("invalid electrode loading, active fraction, capacity, or density")
   }
-  if !(e.porosity >= 0.0 && e.porosity < 1.0 && e.foil_thickness_um >= 0.0 && e.foil_density_g_cm3 >= 0.0) {
+  if !(nonneg(e.porosity) && e.porosity < 1.0 && nonneg(e.foil_thickness_um) && nonneg(e.foil_density_g_cm3)) {
     return Err("invalid electrode porosity or foil specification")
   }
   Ok(())
@@ -295,13 +301,13 @@ fn validate_electrode(e: ElectrodeSpec) -> Result[Unit, String] {
 pub fn design_cell(spec: CellStackSpec) -> Result[CellDesignResult, String] {
   validate_electrode(spec.cathode)?
   validate_electrode(spec.anode)?
-  if !(spec.separator_thickness_um > 0.0 && spec.separator_porosity >= 0.0 && spec.separator_porosity < 1.0 && spec.separator_areal_mass_mg_cm2 > 0.0) {
+  if !(pos(spec.separator_thickness_um) && nonneg(spec.separator_porosity) && spec.separator_porosity < 1.0 && pos(spec.separator_areal_mass_mg_cm2)) {
     return Err("invalid separator specification")
   }
   if !pos(spec.electrolyte_density_g_cm3) || !pos(spec.electrolyte_excess_ratio) || !pos(spec.nominal_voltage_v) {
     return Err("invalid electrolyte or nominal voltage specification")
   }
-  if !(spec.casing_overhead_fraction >= 0.0 && spec.casing_overhead_fraction < 0.9) {
+  if !(nonneg(spec.casing_overhead_fraction) && spec.casing_overhead_fraction < 0.9) {
     return Err("casing overhead fraction must be in [0, 0.9)")
   }
   let q_cat = spec.cathode.loading_mg_cm2 * 1.0e-3 * spec.cathode.active_fraction * spec.cathode.specific_capacity_mah_g
@@ -347,7 +353,7 @@ pub fn simulate_ecm(params: EcmParams, ocv: OcvCurve, time_s: Array[F64], curren
   if n < 2 || current_a.len() != n {
     return Err("ECM simulation requires at least two matching time and current samples")
   }
-  if !pos(params.capacity_ah) || !(params.r0_ohm >= 0.0 && params.r1_ohm >= 0.0 && params.c1_f >= 0.0 && params.r2_ohm >= 0.0 && params.c2_f >= 0.0) {
+  if !pos(params.capacity_ah) || !(nonneg(params.r0_ohm) && nonneg(params.r1_ohm) && nonneg(params.c1_f) && nonneg(params.r2_ohm) && nonneg(params.c2_f) && nonneg(params.hysteresis_v) && nonneg(params.hysteresis_gamma)) {
     return Err("invalid ECM parameters")
   }
   if !(initial_soc >= 0.0 && initial_soc <= 1.0 && initial_soc.is_finite()) {
@@ -455,6 +461,7 @@ pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array
   }
   let mut lambda = 1.0e-3
   let eps = 1.0e-5
+  let mut converged = false
   for _ in 0..<80 {
     let r0 = p[0].exp()
     let r1 = p[1].exp()
@@ -477,6 +484,7 @@ pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array
     let mut max_g = 0.0
     for a in 0..<3 { max_g = max_g.max(jtr[a].abs()) }
     if max_g < 1.0e-11 || cost < 1.0e-18 {
+      converged = true
       break
     }
     for a in 0..<3 {
@@ -489,7 +497,7 @@ pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array
         let c_r0 = cand[0].exp()
         let c_r1 = cand[1].exp()
         let c_t1 = cand[2].exp()
-        if c_r0.is_finite() && c_r1.is_finite() && c_t1.is_finite() && c_t1 > 1.0e-6 {
+        if c_r0.is_finite() && c_r1.is_finite() && c_t1.is_finite() && c_r0 > 1.0e-12 && c_r1 > 1.0e-12 && c_t1 > 1.0e-6 {
           let c_pred = eval_1rc_pulse(time_s, current_a, ocv_v, c_r0, c_r1, c_t1)
           let mut c_cost = 0.0
           for k in 0..<n {
@@ -514,7 +522,13 @@ pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array
   let r0_fit = p[0].exp()
   let r1_fit = p[1].exp()
   let tau1_fit = p[2].exp()
+  if !(r0_fit > 0.0 && r1_fit > 0.0 && tau1_fit > 0.0 && r0_fit.is_finite() && r1_fit.is_finite() && tau1_fit.is_finite()) {
+    return Err("degenerate ECM pulse fit parameters")
+  }
   let c1_fit = tau1_fit / r1_fit
+  if !c1_fit.is_finite() {
+    return Err("non-finite fitted polarization capacitance")
+  }
   let rmse = (cost / n.to_f64()).sqrt()
   let r2 = ml.r2(voltage_v, pred)?
   Ok(EcmPulseFit {
@@ -524,6 +538,7 @@ pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array
     tau1_s: tau1_fit,
     rmse_v: rmse,
     r_squared: r2,
+    converged: converged,
     predicted_v: pred,
   })
 }
@@ -535,10 +550,10 @@ pub fn estimate_soc_ekf(params: EcmParams, ocv: OcvCurve, config: EkfConfig, tim
   if n < 2 || current_a.len() != n || voltage_v.len() != n {
     return Err("EKF requires at least two matching time, current, and voltage samples")
   }
-  if !pos(params.capacity_ah) || !(params.r0_ohm >= 0.0 && params.r1_ohm >= 0.0 && params.c1_f >= 0.0) {
+  if !pos(params.capacity_ah) || !(nonneg(params.r0_ohm) && nonneg(params.r1_ohm) && nonneg(params.c1_f)) {
     return Err("invalid ECM parameters for EKF")
   }
-  if !(config.initial_soc >= 0.0 && config.initial_soc <= 1.0 && pos(config.initial_soc_var) && pos(config.initial_v1_var) && pos(config.measurement_var_v)) {
+  if !(nonneg(config.initial_soc) && config.initial_soc <= 1.0 && pos(config.initial_soc_var) && pos(config.initial_v1_var) && nonneg(config.process_var_soc) && nonneg(config.process_var_v1) && pos(config.measurement_var_v)) {
     return Err("invalid EKF configuration")
   }
   let has_rc1 = params.r1_ohm > 0.0 && params.c1_f > 0.0
@@ -644,7 +659,7 @@ pub fn simulate_spm(params: SpmParams, ocv: OcvCurve, time_s: Array[F64], curren
   if !pos(params.capacity_ah) || !pos(params.particle_radius_m) || !pos(params.solid_diffusivity_m2_s) || !pos(params.c_max_mol_m3) {
     return Err("invalid SPM geometric or transport parameters")
   }
-  if !pos(params.electrolyte_conc_mol_m3) || !pos(params.reaction_rate_const) || !(params.film_resistance_ohm >= 0.0) || !pos(params.temp_k) || params.n_shells < 3 {
+  if !pos(params.electrolyte_conc_mol_m3) || !pos(params.reaction_rate_const) || !nonneg(params.film_resistance_ohm) || !pos(params.temp_k) || params.n_shells < 3 {
     return Err("invalid SPM kinetic parameters or shell count (expected >= 3)")
   }
   if !(initial_soc >= 0.0 && initial_soc <= 1.0 && initial_soc.is_finite()) {
@@ -739,7 +754,7 @@ pub fn simulate_lumped_thermal(params: ThermalParams, time_s: Array[F64], curren
   if n < 2 || current_a.len() != n {
     return Err("thermal simulation requires at least two matching time and current samples")
   }
-  if !pos(params.heat_capacity_j_k) || !(params.r_internal_ohm >= 0.0 && params.cooling_w_k >= 0.0 && pos(params.ambient_temp_k) && pos(params.initial_temp_k)) {
+  if !pos(params.heat_capacity_j_k) || !(nonneg(params.r_internal_ohm) && nonneg(params.cooling_w_k) && params.dudt_v_k.is_finite() && pos(params.ambient_temp_k) && pos(params.initial_temp_k)) {
     return Err("invalid thermal model parameters")
   }
   let mut t_k = params.initial_temp_k
@@ -789,7 +804,7 @@ pub fn intercalation_voltage_profile(x_values: Array[F64], energies_ev: Array[F6
   if n < 2 || energies_ev.len() != n || !mu_ref_ev.is_finite() || !pos(valence) {
     return Err("voltage profile requires at least two (x, energy) points and positive valence")
   }
-  // Sort by x ascending, keeping lowest energy for duplicate x
+  // Sort by x ascending, keeping lowest energy for duplicate/near-duplicate x
   let mut idx = (0..<n).collect()
   for i in 0..<n {
     if !(x_values[i].is_finite() && energies_ev[i].is_finite()) {
@@ -813,6 +828,9 @@ pub fn intercalation_voltage_profile(x_values: Array[F64], energies_ev: Array[F6
     if ux.is_empty() || (xk - ux[ux.len() - 1]).abs() > 1.0e-12 {
       ux = ux.push(xk)
       ue = ue.push(ek)
+    } else if ek < ue[ue.len() - 1] {
+      let last = ue.len() - 1
+      ue[last] = ek
     }
   }
   if ux.len() < 2 {
@@ -855,8 +873,8 @@ pub fn electrochemical_stability_window(phases: Array[PhaseEntry], target_index:
   if !(target.open_amount.is_finite() && target.energy_per_host_ev.is_finite()) {
     return Err("non-finite target phase energy or stoichiometry")
   }
-  let mut v_red = -1.0e30
-  let mut v_ox = 1.0e30
+  let mut v_red: Option[F64] = None
+  let mut v_ox: Option[F64] = None
   let mut red_phase: Option[String] = None
   let mut ox_phase: Option[String] = None
   let mut dominated = false
@@ -873,21 +891,31 @@ pub fn electrochemical_stability_window(phases: Array[PhaseEntry], target_index:
     } else if dn > 0.0 {
       // More lithiated phase -> sets lower voltage limit (reduction potential)
       let v = (mu_ref_ev - de / dn) / valence
-      if v > v_red {
-        v_red = v
+      let replace = match v_red {
+        Some(cur) => v > cur,
+        None => true,
+      }
+      if replace {
+        v_red = Some(v)
         red_phase = Some(p.name)
       }
     } else {
       // Less lithiated phase -> sets upper voltage limit (oxidation potential)
       let v = (mu_ref_ev - de / dn) / valence
-      if v < v_ox {
-        v_ox = v
+      let replace = match v_ox {
+        Some(cur) => v < cur,
+        None => true,
+      }
+      if replace {
+        v_ox = Some(v)
         ox_phase = Some(p.name)
       }
     }
   }
-  let stable = !dominated && v_ox >= v_red
-  let width = if stable && v_red > -1.0e29 && v_ox < 1.0e29 { v_ox - v_red } else { 0.0 }
+  let (stable, width) = match (v_red, v_ox) {
+    (Some(vr), Some(vo)) => (!dominated && vo >= vr, if !dominated && vo >= vr { Some(vo - vr) } else { Some(0.0) }),
+    _ => (!dominated, None),
+  }
   Ok(StabilityWindow {
     target_name: target.name,
     is_stable: stable,

@@ -982,7 +982,7 @@ pub struct RateStep {
 
 ### `PeukertFit`
 
-Peukert 経験的レート容量則 `C(I) = C_ref * (I_ref / I)^(k - 1)` のフィット結果。
+`I_ref = 1 A` 基準の Peukert 経験的レート容量則 `C(I) = C_ref * I^(1 - k)` のフィット結果。
 
 ```shiki
 pub struct PeukertFit {
@@ -1059,7 +1059,7 @@ pub fn parse_biologic_mpt(text: String) -> Result[Array[TracePoint], String]
 
 ### `split_cycles`
 
-時系列サイクラー生データからステップ種別（`ChargeCC`・`ChargeCV`・`DischargeCC`・`Rest`）を自動判定し、充放電サイクルへ分割します。
+時系列サイクラー生データからステップ種別（`ChargeCC`・`ChargeCV`・`DischargeCC`・`Rest`）を自動判定し、充放電サイクルへ分割します（充電先行・放電先行の双方に対応）。
 
 ```shiki
 pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage_tol_v: F64) -> Result[Array[SplitCycle], String]
@@ -1158,7 +1158,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ### `DegradationModes`
 
-リチウム在庫損失（LLI）および正負極活物質損失（LAM_PE・LAM_NE）を分離した劣化モード解析（DMA）結果。
+リチウム在庫損失（LLI）および正負極活物質損失（LAM_PE・LAM_NE）を分離した劣化モード解析（DMA）結果。`pe_shift`・`ne_shift` は入力曲線（`q_nominal`）と同じ容量単位です。
 
 ```shiki
 pub struct DegradationModes {
@@ -1167,7 +1167,8 @@ pub struct DegradationModes {
   pub lam_ne_pct: F64,
   pub pe_scale: F64,
   pub ne_scale: F64,
-  pub ne_shift_mah: F64,
+  pub pe_shift: F64,
+  pub ne_shift: F64,
   pub rms_v: F64,
   pub r_squared: F64,
   pub predicted_v: Array[F64],
@@ -1181,7 +1182,8 @@ pub struct DegradationModes {
 | `lam_ne_pct` | `F64` | 実数（倍精度浮動小数点） |
 | `pe_scale` | `F64` | 実数（倍精度浮動小数点） |
 | `ne_scale` | `F64` | 実数（倍精度浮動小数点） |
-| `ne_shift_mah` | `F64` | 実数（倍精度浮動小数点） |
+| `pe_shift` | `F64` | 実数（倍精度浮動小数点） |
+| `ne_shift` | `F64` | 実数（倍精度浮動小数点） |
 | `rms_v` | `F64` | 実数（倍精度浮動小数点） |
 | `r_squared` | `F64` | 実数（倍精度浮動小数点） |
 | `predicted_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
@@ -1206,7 +1208,7 @@ pub enum FadeModel {
 
 ### `FadeFit`
 
-容量維持率フィット結果（初期容量比 %）および 80% EOL 予測サイクル数。
+容量維持率フィット結果（初期容量比 %）および 80% EOL 予測サイクル数。各モデルのパラメータ意味：- `Linear`: `retention = b - a * N`、- `SqrtCycle`: `retention = b - a * sqrt(N)`、- `PowerLaw`: `retention = 100 - a * N^b`。
 
 ```shiki
 pub struct FadeFit {
@@ -1252,7 +1254,7 @@ pub struct KneePoint {
 
 ### `fit_degradation_modes`
 
-正極・負極ハーフセル参照曲線（`pe_q, pe_v`・`ne_q, ne_v`）からフルセル電圧曲線 `V_cell(Q)` を `V_model(Q) = U_PE(Q / s_PE) - U_NE((Q + shift) / s_NE)` で非線形フィットし、LLI・LAM_PE・LAM_NE を推定します。
+同一方向（充電または放電、初期 `Q = 0` 揃え）で測定した正極・負極ハーフセル参照曲線からフルセル電圧曲線 `V_cell(Q)` を `V_model(Q) = U_PE((Q + pe_shift) / s_PE) - U_NE((Q + ne_shift) / s_NE)` で非線形フィットし、LLI・LAM_PE・LAM_NE を推定します。曲線の向きは `full_v` から自動判定します（放電時は `(ne_shift - pe_shift) / q_nominal`、充電時は `(pe_shift - ne_shift) / q_nominal`）。
 
 ```shiki
 pub fn fit_degradation_modes(full_q: Array[F64], full_v: Array[F64], pe_q: Array[F64], pe_v: Array[F64], ne_q: Array[F64], ne_v: Array[F64], q_nominal: F64) -> Result[DegradationModes, String]
@@ -1290,7 +1292,7 @@ pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: F
 
 ### `detect_knee_point`
 
-ニー点以降で劣化が加速する（`s2 < s1`）連続 2 折れ線フィット `y(x) = y_k + s1*(x - x_k)` / `y_k + s2*(x - x_k)` の残差二乗和最小点として急激劣化のニー点を検出します。
+ニー点以降で劣化が加速する（`s2 < s1` かつ `s2 < 0`）連続 2 折れ線フィット `y(x) = y_k + s1*(x - x_k)` / `y_k + s2*(x - x_k)` の残差二乗和最小点として急激劣化のニー点を検出します。
 
 ```shiki
 pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Result[KneePoint, String]
@@ -1371,7 +1373,7 @@ pub struct TheoreticalCapacity {
 
 ### `ElectrodeSpec`
 
-片面電極あたりの塗工層および集電箔の仕様。両面塗工の場合は箔厚の半分を `foil_thickness_um` に指定してください。
+片面電極あたりの塗工層および集電箔の仕様。`density_g_cm3` は空隙を除いた塗工合材の固体骨格密度です。両面塗工の場合は箔厚の半分を `foil_thickness_um` に指定してください。
 
 ```shiki
 pub struct ElectrodeSpec {
@@ -1543,6 +1545,7 @@ pub struct EcmPulseFit {
   pub tau1_s: F64,
   pub rmse_v: F64,
   pub r_squared: F64,
+  pub converged: Bool,
   pub predicted_v: Array[F64],
 }
 ```
@@ -1555,6 +1558,7 @@ pub struct EcmPulseFit {
 | `tau1_s` | `F64` | 実数（倍精度浮動小数点） |
 | `rmse_v` | `F64` | 実数（倍精度浮動小数点） |
 | `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+| `converged` | `Bool` | 真偽値（`true` / `false`） |
 | `predicted_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
 
 ### `EkfConfig`
@@ -1605,7 +1609,7 @@ pub struct EkfTrace {
 
 ### `SpmParams`
 
-球状 Fick 固相拡散と対称 Butler–Volmer 表面反応を組み合わせた簡易 Single Particle Model（SPM）のパラメータ。
+球状 Fick 固相拡散と対称 Butler–Volmer 表面反応を組み合わせた簡易 Single Particle Model（SPM）のパラメータ。`reaction_rate_const` の単位は `m^2.5 mol^-0.5 s^-1`、正確な表面濃度勾配には `n_shells >= 8` を推奨します。
 
 ```shiki
 pub struct SpmParams {
@@ -1739,15 +1743,15 @@ pub struct PhaseEntry {
 
 ### `StabilityWindow`
 
-グランドポテンシャル凸包から得られた電気化学的安定窓（ESW）。
+グランドポテンシャル凸包から得られた電気化学的安定窓（ESW）。該当側の境界相が存在しない場合、`reduction_v`・`oxidation_v`・`window_v` は `None` を返します。
 
 ```shiki
 pub struct StabilityWindow {
   pub target_name: String,
   pub is_stable: Bool,
-  pub reduction_v: F64,
-  pub oxidation_v: F64,
-  pub window_v: F64,
+  pub reduction_v: Option[F64],
+  pub oxidation_v: Option[F64],
+  pub window_v: Option[F64],
   pub reduction_phase: Option[String],
   pub oxidation_phase: Option[String],
 }
@@ -1757,9 +1761,9 @@ pub struct StabilityWindow {
 | --- | --- | --- |
 | `target_name` | `String` | 文字列 |
 | `is_stable` | `Bool` | 真偽値（`true` / `false`） |
-| `reduction_v` | `F64` | 実数（倍精度浮動小数点） |
-| `oxidation_v` | `F64` | 実数（倍精度浮動小数点） |
-| `window_v` | `F64` | 実数（倍精度浮動小数点） |
+| `reduction_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `oxidation_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `window_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
 | `reduction_phase` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
 | `oxidation_phase` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
 
@@ -2126,7 +2130,7 @@ pub fn arrhenius_panel(slot: plot.plate.Slot, title: String, fit: matlib.battery
 
 ### `ragone_panel`
 
-等放電時間補助線（`t = E / P`）付きの両対数 Ragone プロットパネル（重量出力密度 W kg⁻¹ vs 重量エネルギー密度 Wh kg⁻¹）。
+ラベル付き等放電時間補助線（`t = E / P`）を備えた両対数 Ragone プロットパネル（重量出力密度 W kg⁻¹ vs 重量エネルギー密度 Wh kg⁻¹）。
 
 ```shiki
 pub fn ragone_panel(slot: plot.plate.Slot, title: String, series: Array[(String, Array[matlib.battery.cycling.RagonePoint])]) -> Result[String, String]
@@ -2425,7 +2429,7 @@ pub fn analyze_pitt_long_time(time_s: Array[F64], current_a: Array[F64], length_
 
 ### `analyze_dcir_pulse`
 
-インデックス 0 にパルス前基準点、以降に通電サンプルを含む単一電流パルス波形から直流内部抵抗（DCIR）を算出します。`r_ohmic_ohm` は `0 -> 1` の即時段差、`r_total_ohm` は `pulse_duration_s` 時点での電圧降下から求めます。
+インデックス 0 にパルス前基準点、以降に通電サンプル（任意で後続緩和サンプルを含む）を持つ単一電流パルス波形から直流内部抵抗（DCIR）を算出します。`r_ohmic_ohm` は `0 -> 1` の即時段差、`r_total_ohm` は `time_s[0] + pulse_duration_s` 時点（必要に応じて通電区間内を線形補間）で評価します。
 
 ```shiki
 pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], pulse_duration_s: F64) -> Result[DcirResult, String]
@@ -6314,7 +6318,7 @@ pub struct Spectrum { pub points: Array[Point], pub fit: Option[Fit] }
 
 ### `Circuit`
 
-列挙型 `Circuit`。
+EIS シミュレーションおよびフィッティング用の等価回路素子。`Cpe(Q, alpha)` と `Warburg(sigma)` は角周波数 1 rad/s 基準。電池特化素子：- `WarburgSpherical(R_d, tau)`：球状有限空間インターカレーション拡散、- `Gerischer(R_g, tau)`：均一化学反応を伴う拡散、- `TransmissionLine(R_ion, R_ct, Q_dl, alpha)`：多孔質電極 de Levie／Bisquert 伝送線モデル（TLM）。
 
 ```shiki
 pub enum Circuit {

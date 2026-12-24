@@ -45,7 +45,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## Transport and solid-electrolyte Arrhenius analysis
 
-`matlib.battery.transport` extracts chemical diffusivity $D_{\text{chem}}(\text{SOC})$ from multi-pulse GITT traces, analyzes PITT, DCIR/HPPC, Bruce–Vincent transference numbers $t_{\text{Li}^+}$, and fits Arrhenius activation energy $E_a$.
+`matlib.battery.transport` extracts chemical diffusivity D<sub>chem</sub>(SOC) from multi-pulse GITT traces, analyzes PITT, DCIR/HPPC, Bruce–Vincent transference numbers t<sub>Li<sup>+</sup></sub>, and fits Arrhenius activation energy E<sub>a</sub>.
 
 ```shiki
 import matlib.battery.transport as tr
@@ -64,7 +64,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## Degradation diagnostics (LLI/LAM), knee point, and EOL prediction
 
-`matlib.battery.degradation` separates LLI, LAM_PE, and LAM_NE from half-cell and full-cell OCV curves, fits linear / $\sqrt{N}$ / power-law fade models with 80% EOL prediction, and detects accelerated-fade knee points.
+`matlib.battery.degradation` separates LLI, LAM_PE, and LAM_NE from half-cell and full-cell OCV curves, fits linear / √N / power-law fade models with 80% EOL prediction, and detects accelerated-fade knee points.
 
 ```shiki
 import matlib.battery.degradation as deg

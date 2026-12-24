@@ -94,7 +94,7 @@ pub struct RateStep {
   pub count: Int,
 }
 
-/// Peukert empirical rate-capacity law fit: `C(I) = C_ref * (I_ref / I)^(k - 1)`.
+/// Peukert empirical rate-capacity law fit referenced to `I_ref = 1 A`: `C(I) = C_ref * I^(1 - k)`.
 pub struct PeukertFit {
   pub peukert_exponent: F64,
   pub reference_capacity_ah: F64,
@@ -111,7 +111,7 @@ pub struct RagonePoint {
 }
 
 fn parse_float(field: String) -> Result[F64, String] {
-  let s = field.trim().replace(",", ".")
+  let s = field.trim().replace("\"", "").replace(",", ".")
   if s.is_empty() {
     return Err("empty numeric field")
   }
@@ -140,8 +140,9 @@ pub fn parse_cycler_table(text: String, delimiter: String, time_col: Int, curren
   let mut out: Array[TracePoint] = []
   let lines = text.replace("\r\n", "\n").split("\n")
   for raw in lines {
-    let line = raw.trim()
-    if line.is_empty() || line.starts_with("#") || line.starts_with("//") { continue }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("//") { continue }
+    let line = if delimiter == "\t" { raw } else { trimmed }
     let cols = split_delimited(line, delimiter)
     let needed = time_col.max(current_col).max(voltage_col)
     if cols.len() <= needed { continue }
@@ -211,17 +212,24 @@ fn raw_mode(current_a: F64, rest_threshold_a: F64) -> Int {
 
 fn integrate_slice(pts: Array[TracePoint], start: Int, stop: Int) -> Result[(F64, F64, F64, F64), String] {
   let mut samples: Array[battery.Sample] = []
-  let mut sum_i = 0.0
-  let mut sum_v = 0.0
+  let mut signed_as = 0.0
+  let mut trapz_vs = 0.0
   for idx in start..<(stop + 1) {
     let p = pts[idx]
     samples = samples.push(battery.Sample { time_s: p.time_s, current_a: p.current_a, voltage_v: p.voltage_v })
-    sum_i += p.current_a
-    sum_v += p.voltage_v
+    if idx > start {
+      let dt = p.time_s - pts[idx - 1].time_s
+      signed_as += 0.5 * (p.current_a + pts[idx - 1].current_a) * dt
+      trapz_vs += 0.5 * (p.voltage_v + pts[idx - 1].voltage_v) * dt
+    }
   }
-  let n = (stop - start + 1).to_f64()
+  let dur = pts[stop].time_s - pts[start].time_s
   let th = battery.integrate(samples)?
-  Ok((th.charge_ah + th.discharge_ah, th.charge_wh + th.discharge_wh, sum_i / n, sum_v / n))
+  let total_ah = th.charge_ah + th.discharge_ah
+  let total_wh = th.charge_wh + th.discharge_wh
+  let mean_i = if dur > 0.0 { signed_as / dur } else { pts[start].current_a }
+  let mean_v = if total_ah > 0.0 { total_wh / total_ah } else if dur > 0.0 { trapz_vs / dur } else { pts[start].voltage_v }
+  Ok((total_ah, total_wh, mean_i, mean_v))
 }
 
 fn cumulative_ah(pts: Array[TracePoint], start: Int, stop: Int) -> (Array[F64], Array[F64]) {
@@ -238,7 +246,8 @@ fn cumulative_ah(pts: Array[TracePoint], start: Int, stop: Int) -> (Array[F64], 
 }
 
 /// Automatically classify steps (`ChargeCC`, `ChargeCV`, `DischargeCC`, `Rest`) and
-/// segment a raw time-ordered cycler trace into charge/discharge cycles.
+/// segment a raw time-ordered cycler trace into charge/discharge cycles (supports both
+/// charge-first and discharge-first cycling protocols).
 pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage_tol_v: F64) -> Result[Array[SplitCycle], String] {
   if points.len() < 4 || !(rest_threshold_a >= 0.0 && rest_threshold_a.is_finite() && cv_voltage_tol_v > 0.0 && cv_voltage_tol_v.is_finite()) {
     return Err("invalid cycle splitting inputs")
@@ -252,24 +261,38 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
       return Err("trace timestamps must strictly increase")
     }
   }
-  // Step 1: group by current sign (rest=0, charge=-1, discharge=1)
+  // Step 1: group by current sign (rest=0, charge=-1, discharge=1); preserve single-point Rest steps for OCV
   let mut runs: Array[(Int, Int, Int)] = []
   let mut s_idx = 0
   let mut cur_mode = raw_mode(points[0].current_a, rest_threshold_a)
   for i in 1..<points.len() {
     let m = raw_mode(points[i].current_a, rest_threshold_a)
     if m != cur_mode {
-      if i - 1 > s_idx { runs = runs.push((cur_mode, s_idx, i - 1)) }
+      if i - 1 > s_idx || cur_mode == 0 { runs = runs.push((cur_mode, s_idx, i - 1)) }
       s_idx = i
       cur_mode = m
     }
   }
-  if points.len() - 1 > s_idx { runs = runs.push((cur_mode, s_idx, points.len() - 1)) }
+  if points.len() - 1 > s_idx || cur_mode == 0 { runs = runs.push((cur_mode, s_idx, points.len() - 1)) }
 
   // Step 2: refine charging runs into CC + CV segments when voltage plateaus while |I| tapers
   let mut steps: Array[StepSegment] = []
   for (mode, a, b) in runs {
-    if mode == -1 && b - a >= 3 {
+    if mode == 0 && a == b {
+      steps = steps.push(StepSegment {
+        kind: Rest,
+        start_index: a,
+        end_index: b,
+        duration_s: 0.0,
+        capacity_ah: 0.0,
+        energy_wh: 0.0,
+        mean_current_a: points[a].current_a,
+        mean_voltage_v: points[a].voltage_v,
+        end_voltage_v: points[a].voltage_v,
+      })
+      continue
+    }
+    if mode == -1 && b - a >= 2 {
       let mut vmax = points[a].voltage_v
       for i in a..<(b + 1) { vmax = vmax.max(points[i].voltage_v) }
       let mut cv_start = -1
@@ -281,7 +304,7 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
           break
         }
       }
-      if cv_start > a + 1 && cv_start < b {
+      if cv_start > a && cv_start < b {
         let (q1, e1, mi1, mv1) = integrate_slice(points, a, cv_start)?
         steps = steps.push(StepSegment { kind: ChargeCC, start_index: a, end_index: cv_start, duration_s: points[cv_start].time_s - points[a].time_s, capacity_ah: q1, energy_wh: e1, mean_current_a: mi1, mean_voltage_v: mv1, end_voltage_v: points[cv_start].voltage_v })
         let (q2, e2, mi2, mv2) = integrate_slice(points, cv_start, b)?
@@ -294,7 +317,23 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
     steps = steps.push(StepSegment { kind: kind, start_index: a, end_index: b, duration_s: points[b].time_s - points[a].time_s, capacity_ah: q, energy_wh: e, mean_current_a: mi, mean_voltage_v: mv, end_voltage_v: points[b].voltage_v })
   }
 
-  // Step 3: group into complete cycles (Charge -> optional Rest -> Discharge -> optional Rest)
+  // Detect whether the protocol is charge-first or discharge-first from the first active step
+  let mut charge_first = true
+  for st in steps {
+    match st.kind {
+      ChargeCC | ChargeCV => {
+        charge_first = true
+        break
+      },
+      DischargeCC => {
+        charge_first = false
+        break
+      },
+      Rest => (),
+    }
+  }
+
+  // Step 3: group into complete cycles (Charge <-> Discharge with optional Rest steps)
   let mut cycles: Array[SplitCycle] = []
   let mut cyc_num = 1
   let mut c_cc = 0.0
@@ -313,11 +352,12 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
   let mut cyc_steps: Array[StepSegment] = []
   let mut saw_charge = false
   let mut saw_discharge = false
+  let mut last_active = 0
 
   for st in steps {
     match st.kind {
       ChargeCC | ChargeCV => {
-        if saw_discharge {
+        if charge_first && saw_discharge {
           let chg_total = c_cc + c_cv
           if saw_charge && chg_total > 0.0 && d_ah > 0.0 {
             cycles = cycles.push(SplitCycle {
@@ -358,6 +398,7 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
           saw_discharge = false
         }
         saw_charge = true
+        last_active = -1
         if st.kind == ChargeCC { c_cc += st.capacity_ah } else { c_cv += st.capacity_ah }
         c_wh += st.energy_wh
         let (sv, sq) = cumulative_ah(points, st.start_index, st.end_index)
@@ -370,7 +411,48 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
         cyc_steps = cyc_steps.push(st)
       },
       DischargeCC => {
+        if !charge_first && saw_charge {
+          let chg_total = c_cc + c_cv
+          if saw_discharge && chg_total > 0.0 && d_ah > 0.0 {
+            cycles = cycles.push(SplitCycle {
+              cycle_number: cyc_num,
+              charge_cc_ah: c_cc,
+              charge_cv_ah: c_cv,
+              charge_ah: chg_total,
+              discharge_ah: d_ah,
+              charge_wh: c_wh,
+              discharge_wh: d_wh,
+              cv_ratio: c_cv / chg_total,
+              rest_ocv_after_charge_v: ocv_chg,
+              rest_ocv_after_discharge_v: ocv_dis,
+              charge_voltage_v: chg_v,
+              charge_capacity_ah: chg_q,
+              discharge_voltage_v: dis_v,
+              discharge_capacity_ah: dis_q,
+              mean_discharge_current_a: if d_dur > 0.0 { d_i_weighted / d_dur } else { 0.0 },
+              steps: cyc_steps,
+            })
+            cyc_num += 1
+          }
+          c_cc = 0.0
+          c_cv = 0.0
+          c_wh = 0.0
+          d_ah = 0.0
+          d_wh = 0.0
+          d_i_weighted = 0.0
+          d_dur = 0.0
+          ocv_chg = None
+          ocv_dis = None
+          chg_v = []
+          chg_q = []
+          dis_v = []
+          dis_q = []
+          cyc_steps = []
+          saw_charge = false
+          saw_discharge = false
+        }
         saw_discharge = true
+        last_active = 1
         d_ah += st.capacity_ah
         d_wh += st.energy_wh
         d_i_weighted += st.mean_current_a.abs() * st.duration_s
@@ -385,7 +467,7 @@ pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage
         cyc_steps = cyc_steps.push(st)
       },
       Rest => {
-        if saw_discharge { ocv_dis = Some(st.end_voltage_v) } else if saw_charge { ocv_chg = Some(st.end_voltage_v) }
+        if last_active > 0 { ocv_dis = Some(st.end_voltage_v) } else if last_active < 0 { ocv_chg = Some(st.end_voltage_v) }
         cyc_steps = cyc_steps.push(st)
       },
     }
@@ -426,6 +508,9 @@ pub fn normalize_cycles(cycles: Array[SplitCycle], spec: NormalizationSpec) -> R
   let mut out: Array[NormalizedCycle] = []
   let mut cei = 0.0
   for c in cycles {
+    if !(c.charge_ah > 0.0 && c.charge_ah.is_finite() && c.discharge_ah > 0.0 && c.discharge_ah.is_finite() && c.charge_wh > 0.0 && c.charge_wh.is_finite() && c.discharge_wh >= 0.0 && c.discharge_wh.is_finite()) {
+      return Err("cycle must have positive finite charge/discharge capacities and charge energy")
+    }
     let q_c_g = 1000.0 * c.charge_ah / spec.active_mass_g
     let q_d_g = 1000.0 * c.discharge_ah / spec.active_mass_g
     let q_c_cm2 = 1000.0 * c.charge_ah / spec.area_cm2
@@ -434,7 +519,7 @@ pub fn normalize_cycles(cycles: Array[SplitCycle], spec: NormalizationSpec) -> R
     let e_d_kg = 1000.0 * c.discharge_wh / spec.active_mass_g
     let ce = 100.0 * c.discharge_ah / c.charge_ah
     let ee = 100.0 * c.discharge_wh / c.charge_wh
-    cei += (100.0 - ce).max(0.0)
+    cei += 100.0 - ce
     let chg_hc = electrochem.HalfCycle.new(c.charge_voltage_v, c.charge_capacity_ah.iter().map(fn(q: F64) { 1000.0 * q / spec.active_mass_g }).collect())?
     let dis_hc = electrochem.HalfCycle.new(c.discharge_voltage_v, c.discharge_capacity_ah.iter().map(fn(q: F64) { 1000.0 * q / spec.active_mass_g }).collect())?
     out = out.push(NormalizedCycle {
@@ -475,7 +560,7 @@ pub fn rate_capability(cycles: Array[NormalizedCycle]) -> Result[Array[RateStep]
     }
     let mut found = -1
     for i in 0..<keys.len() {
-      if (c.c_rate - keys[i]).abs() <= 0.12 * keys[i] {
+      if (c.c_rate - keys[i]).abs() <= 0.10 * keys[i] {
         found = i
         break
       }
@@ -498,6 +583,9 @@ pub fn rate_capability(cycles: Array[NormalizedCycle]) -> Result[Array[RateStep]
     }
   }
   let base = stats.mean(buckets[order[0]])?
+  if !(base > 0.0 && base.is_finite()) {
+    return Err("positive baseline discharge capacity required for rate capability")
+  }
   let mut out: Array[RateStep] = []
   for idx in order {
     let m = stats.mean(buckets[idx])?

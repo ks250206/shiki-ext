@@ -984,7 +984,7 @@ pub struct RateStep {
 
 ### `PeukertFit`
 
-Peukert empirical rate-capacity law fit: `C(I) = C_ref * (I_ref / I)^(k - 1)`.
+Peukert empirical rate-capacity law fit referenced to `I_ref = 1 A`: `C(I) = C_ref * I^(1 - k)`.
 
 ```shiki
 pub struct PeukertFit {
@@ -1065,7 +1065,8 @@ pub fn parse_biologic_mpt(text: String) -> Result[Array[TracePoint], String]
 ### `split_cycles`
 
 Automatically classify steps (`ChargeCC`, `ChargeCV`, `DischargeCC`, `Rest`) and
-segment a raw time-ordered cycler trace into charge/discharge cycles.
+segment a raw time-ordered cycler trace into charge/discharge cycles (supports both
+charge-first and discharge-first cycling protocols).
 
 ```shiki
 pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage_tol_v: F64) -> Result[Array[SplitCycle], String]
@@ -1168,6 +1169,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 Degradation Mode Analysis (DMA) result separating loss of lithium inventory (LLI)
 and loss of active material in the positive/negative electrodes (LAM_PE, LAM_NE).
+`pe_shift` and `ne_shift` share the same capacity unit as the input curves (`q_nominal`).
 
 ```shiki
 pub struct DegradationModes {
@@ -1176,7 +1178,8 @@ pub struct DegradationModes {
   pub lam_ne_pct: F64,
   pub pe_scale: F64,
   pub ne_scale: F64,
-  pub ne_shift_mah: F64,
+  pub pe_shift: F64,
+  pub ne_shift: F64,
   pub rms_v: F64,
   pub r_squared: F64,
   pub predicted_v: Array[F64],
@@ -1190,7 +1193,8 @@ pub struct DegradationModes {
 | `lam_ne_pct` | `F64` | 64-bit float |
 | `pe_scale` | `F64` | 64-bit float |
 | `ne_scale` | `F64` | 64-bit float |
-| `ne_shift_mah` | `F64` | 64-bit float |
+| `pe_shift` | `F64` | 64-bit float |
+| `ne_shift` | `F64` | 64-bit float |
 | `rms_v` | `F64` | 64-bit float |
 | `r_squared` | `F64` | 64-bit float |
 | `predicted_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
@@ -1216,6 +1220,10 @@ pub enum FadeModel {
 ### `FadeFit`
 
 Fitted capacity retention curve (`%` of initial capacity) and estimated 80% EOL cycle.
+Parameter meanings by model:
+- `Linear`: `retention = b - a * N`
+- `SqrtCycle`: `retention = b - a * sqrt(N)`
+- `PowerLaw`: `retention = 100 - a * N^b`
 
 ```shiki
 pub struct FadeFit {
@@ -1262,9 +1270,12 @@ pub struct KneePoint {
 ### `fit_degradation_modes`
 
 Estimate LLI, LAM_PE, and LAM_NE by fitting a full-cell voltage curve `V_cell(Q)` to
-half-cell positive (`pe_q, pe_v`) and negative (`ne_q, ne_v`) reference curves:
-`V_model(Q) = U_PE(Q / s_PE) - U_NE((Q + shift) / s_NE)`.
-`s_PE = 1 - LAM_PE`, `s_NE = 1 - LAM_NE`, and `LLI ≈ max(0, shift / q_nominal)`.
+half-cell positive (`pe_q, pe_v`) and negative (`ne_q, ne_v`) reference curves measured
+in the same direction (either all charging or all discharging, aligned at fresh `Q = 0`):
+`V_model(Q) = U_PE((Q + pe_shift) / s_PE) - U_NE((Q + ne_shift) / s_NE)`.
+`s_PE = 1 - LAM_PE`, `s_NE = 1 - LAM_NE`. Curve direction is inferred from `full_v`:
+for discharge (`full_v` decreasing), `LLI = max(0, (ne_shift - pe_shift) / q_nominal)`;
+for charge (`full_v` increasing), `LLI = max(0, (pe_shift - ne_shift) / q_nominal)`.
 
 ```shiki
 pub fn fit_degradation_modes(full_q: Array[F64], full_v: Array[F64], pe_q: Array[F64], pe_v: Array[F64], ne_q: Array[F64], ne_v: Array[F64], q_nominal: F64) -> Result[DegradationModes, String]
@@ -1305,7 +1316,7 @@ pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: F
 
 Detect the sudden-degradation knee point by finding the continuous two-segment
 piecewise linear fit `y(x) = y_k + s1*(x - x_k) [x <= x_k]`, `y_k + s2*(x - x_k) [x > x_k]`
-that minimizes total squared residual with accelerated post-knee fade (`s2 < s1`).
+that minimizes total squared residual with accelerated post-knee fade (`s2 < s1` and `s2 < 0`).
 
 ```shiki
 pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Result[KneePoint, String]
@@ -1388,6 +1399,7 @@ pub struct TheoreticalCapacity {
 ### `ElectrodeSpec`
 
 Coating and current-collector specification for one electrode side.
+`density_g_cm3` is the pore-free solid skeleton density of the composite coating.
 For double-sided coatings, pass half of the total foil thickness as `foil_thickness_um`.
 
 ```shiki
@@ -1562,6 +1574,7 @@ pub struct EcmPulseFit {
   pub tau1_s: F64,
   pub rmse_v: F64,
   pub r_squared: F64,
+  pub converged: Bool,
   pub predicted_v: Array[F64],
 }
 ```
@@ -1574,6 +1587,7 @@ pub struct EcmPulseFit {
 | `tau1_s` | `F64` | 64-bit float |
 | `rmse_v` | `F64` | 64-bit float |
 | `r_squared` | `F64` | 64-bit float |
+| `converged` | `Bool` | boolean (`true` / `false`) |
 | `predicted_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
 
 ### `EkfConfig`
@@ -1626,6 +1640,7 @@ pub struct EkfTrace {
 
 Parameters for a simplified Single Particle Model (SPM) with spherical Fickian
 solid-state diffusion and symmetric Butler-Volmer surface kinetics.
+`reaction_rate_const` is in `m^2.5 mol^-0.5 s^-1`; `n_shells >= 8` is recommended for accurate surface gradients.
 
 ```shiki
 pub struct SpmParams {
@@ -1760,14 +1775,15 @@ pub struct PhaseEntry {
 ### `StabilityWindow`
 
 Electrochemical stability window (ESW) obtained from the grand-potential convex hull.
+`reduction_v`, `oxidation_v`, and `window_v` are `None` when unbounded on the corresponding side.
 
 ```shiki
 pub struct StabilityWindow {
   pub target_name: String,
   pub is_stable: Bool,
-  pub reduction_v: F64,
-  pub oxidation_v: F64,
-  pub window_v: F64,
+  pub reduction_v: Option[F64],
+  pub oxidation_v: Option[F64],
+  pub window_v: Option[F64],
   pub reduction_phase: Option[String],
   pub oxidation_phase: Option[String],
 }
@@ -1777,9 +1793,9 @@ pub struct StabilityWindow {
 | --- | --- | --- |
 | `target_name` | `String` | string |
 | `is_stable` | `Bool` | boolean (`true` / `false`) |
-| `reduction_v` | `F64` | 64-bit float |
-| `oxidation_v` | `F64` | 64-bit float |
-| `window_v` | `F64` | 64-bit float |
+| `reduction_v` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+| `oxidation_v` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+| `window_v` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
 | `reduction_phase` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
 | `oxidation_phase` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
 
@@ -2164,7 +2180,7 @@ pub fn arrhenius_panel(slot: plot.plate.Slot, title: String, fit: matlib.battery
 ### `ragone_panel`
 
 Log-log Ragone plot (`Specific power (W kg^-1)` vs `Specific energy (Wh kg^-1)`)
-with diagonal constant-time reference lines (`t = E / P`).
+with labeled diagonal constant-time reference lines (`t = E / P`).
 
 ```shiki
 pub fn ragone_panel(slot: plot.plate.Slot, title: String, series: Array[(String, Array[matlib.battery.cycling.RagonePoint])]) -> Result[String, String]
@@ -2469,8 +2485,9 @@ pub fn analyze_pitt_long_time(time_s: Array[F64], current_a: Array[F64], length_
 ### `analyze_dcir_pulse`
 
 Compute DC internal resistance (DCIR) from a single current pulse trace containing
-a pre-pulse baseline point at index 0 followed by the loaded pulse samples.
-`r_ohmic_ohm` uses the immediate step `index 0 -> 1`; `r_total_ohm` evaluates at `pulse_duration_s`.
+a pre-pulse baseline point at index 0 followed by loaded pulse samples (and optional
+trailing relaxation samples). `r_ohmic_ohm` uses `index 0 -> 1`; `r_total_ohm` evaluates
+at `time_s[0] + pulse_duration_s` (interpolating within the loaded pulse if needed).
 
 ```shiki
 pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], pulse_duration_s: F64) -> Result[DcirResult, String]
@@ -6379,7 +6396,12 @@ pub struct Spectrum { pub points: Array[Point], pub fit: Option[Fit] }
 
 ### `Circuit`
 
-Enum `Circuit`.
+Equivalent-circuit elements for EIS simulation and fitting.
+`Cpe(Q, alpha)` and `Warburg(sigma)` are referenced to 1 rad/s.
+Battery-specific elements:
+- `WarburgSpherical(R_d, tau)`: spherical finite-space intercalation diffusion.
+- `Gerischer(R_g, tau)`: diffusion coupled with a homogeneous chemical reaction.
+- `TransmissionLine(R_ion, R_ct, Q_dl, alpha)`: porous-electrode de Levie/Bisquert TLM.
 
 ```shiki
 pub enum Circuit {

@@ -5,13 +5,15 @@ import regression
 
 /// Degradation Mode Analysis (DMA) result separating loss of lithium inventory (LLI)
 /// and loss of active material in the positive/negative electrodes (LAM_PE, LAM_NE).
+/// `pe_shift` and `ne_shift` share the same capacity unit as the input curves (`q_nominal`).
 pub struct DegradationModes {
   pub lli_pct: F64,
   pub lam_pe_pct: F64,
   pub lam_ne_pct: F64,
   pub pe_scale: F64,
   pub ne_scale: F64,
-  pub ne_shift_mah: F64,
+  pub pe_shift: F64,
+  pub ne_shift: F64,
   pub rms_v: F64,
   pub r_squared: F64,
   pub predicted_v: Array[F64],
@@ -25,6 +27,10 @@ pub enum FadeModel {
 }
 
 /// Fitted capacity retention curve (`%` of initial capacity) and estimated 80% EOL cycle.
+/// Parameter meanings by model:
+/// - `Linear`: `retention = b - a * N`
+/// - `SqrtCycle`: `retention = b - a * sqrt(N)`
+/// - `PowerLaw`: `retention = 100 - a * N^b`
 pub struct FadeFit {
   pub model: FadeModel,
   pub a: F64,
@@ -79,28 +85,39 @@ fn valid_monotone(xs: Array[F64], ys: Array[F64]) -> Bool {
 }
 
 /// Estimate LLI, LAM_PE, and LAM_NE by fitting a full-cell voltage curve `V_cell(Q)` to
-/// half-cell positive (`pe_q, pe_v`) and negative (`ne_q, ne_v`) reference curves:
-/// `V_model(Q) = U_PE(Q / s_PE) - U_NE((Q + shift) / s_NE)`.
-/// `s_PE = 1 - LAM_PE`, `s_NE = 1 - LAM_NE`, and `LLI ≈ max(0, shift / q_nominal)`.
+/// half-cell positive (`pe_q, pe_v`) and negative (`ne_q, ne_v`) reference curves measured
+/// in the same direction (either all charging or all discharging, aligned at fresh `Q = 0`):
+/// `V_model(Q) = U_PE((Q + pe_shift) / s_PE) - U_NE((Q + ne_shift) / s_NE)`.
+/// `s_PE = 1 - LAM_PE`, `s_NE = 1 - LAM_NE`. Curve direction is inferred from `full_v`:
+/// for discharge (`full_v` decreasing), `LLI = max(0, (ne_shift - pe_shift) / q_nominal)`;
+/// for charge (`full_v` increasing), `LLI = max(0, (pe_shift - ne_shift) / q_nominal)`.
 pub fn fit_degradation_modes(full_q: Array[F64], full_v: Array[F64], pe_q: Array[F64], pe_v: Array[F64], ne_q: Array[F64], ne_v: Array[F64], q_nominal: F64) -> Result[DegradationModes, String] {
   if !valid_monotone(full_q, full_v) || !valid_monotone(pe_q, pe_v) || !valid_monotone(ne_q, ne_v) || !(q_nominal > 0.0 && q_nominal.is_finite()) {
     return Err("DMA requires strictly increasing capacity curves and positive nominal capacity")
   }
+  if full_q.len() < 5 {
+    return Err("DMA requires at least five full-cell capacity/voltage points")
+  }
+  let is_discharge = full_v[full_v.len() - 1] < full_v[0]
+  let init_pe_shift = if is_discharge { 0.0 } else { 0.05 * q_nominal }
+  let init_ne_shift = if is_discharge { 0.05 * q_nominal } else { 0.0 }
   let params = [
     numeric.Parameter.try_from(0.95, 0.2, 1.2)?,
     numeric.Parameter.try_from(0.95, 0.2, 1.2)?,
-    numeric.Parameter.try_from(0.05 * q_nominal, -0.5 * q_nominal, 0.8 * q_nominal)?,
+    numeric.Parameter.try_from(init_pe_shift, -0.5 * q_nominal, 0.8 * q_nominal)?,
+    numeric.Parameter.try_from(init_ne_shift, -0.5 * q_nominal, 0.8 * q_nominal)?,
   ]
   let predict = fn(p: Array[F64]) -> Array[F64] {
     let s_pe = p[0]
     let s_ne = p[1]
-    let shift = p[2]
-    full_q.iter().map(fn(q: F64) { interp_curve(pe_q, pe_v, q / s_pe) - interp_curve(ne_q, ne_v, (q + shift) / s_ne) }).collect()
+    let d_pe = p[2]
+    let d_ne = p[3]
+    full_q.iter().map(fn(q: F64) { interp_curve(pe_q, pe_v, (q + d_pe) / s_pe) - interp_curve(ne_q, ne_v, (q + d_ne) / s_ne) }).collect()
   }
   let fit = numeric.levenberg_marquardt(fn(p: Array[F64]) {
     let pred = predict(p)
     Ok((0..<full_v.len()).map(fn(i: Int) { full_v[i] - pred[i] }).collect())
-  }, params, numeric.LmOptions { max_iterations: 200, max_evaluations: 2000, tolerance: 1.0e-10 })?
+  }, params, numeric.LmOptions { max_iterations: 250, max_evaluations: 3000, tolerance: 1.0e-10 })?
   let p = fit.values
   let pred = predict(p)
   let mut ss = 0.0
@@ -112,14 +129,16 @@ pub fn fit_degradation_modes(full_q: Array[F64], full_v: Array[F64], pe_q: Array
   let r2 = ml.r2(full_v, pred)?
   let lam_pe = (1.0 - p[0]).max(0.0) * 100.0
   let lam_ne = (1.0 - p[1]).max(0.0) * 100.0
-  let lli = (p[2] / q_nominal).max(0.0) * 100.0
+  let slip = if is_discharge { p[3] - p[2] } else { p[2] - p[3] }
+  let lli = (slip / q_nominal).max(0.0) * 100.0
   Ok(DegradationModes {
     lli_pct: lli,
     lam_pe_pct: lam_pe,
     lam_ne_pct: lam_ne,
     pe_scale: p[0],
     ne_scale: p[1],
-    ne_shift_mah: p[2],
+    pe_shift: p[2],
+    ne_shift: p[3],
     rms_v: rms,
     r_squared: r2,
     predicted_v: pred,
@@ -141,7 +160,12 @@ pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: F
   match model {
     Linear => {
       let line = regression.line(cycles, retention_pct)?
-      let eol = if line.slope < 0.0 { Some((80.0 - line.intercept) / line.slope) } else { None }
+      let eol = if line.slope < 0.0 && line.intercept > 80.0 {
+        let v = (80.0 - line.intercept) / line.slope
+        if v.is_finite() { Some(v) } else { None }
+      } else {
+        None
+      }
       let r2 = ml.r2(line.y, line.predicted)?
       Ok(FadeFit { model: Linear, a: -line.slope, b: line.intercept, r_squared: r2, predicted_retention_pct: line.predicted, eol_cycle_80pct: eol })
     },
@@ -150,7 +174,8 @@ pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: F
       let line = regression.line(xs, retention_pct)?
       let eol = if line.slope < 0.0 && line.intercept > 80.0 {
         let root = (80.0 - line.intercept) / line.slope
-        Some(root * root)
+        let v = root * root
+        if v.is_finite() { Some(v) } else { None }
       } else {
         None
       }
@@ -174,9 +199,13 @@ pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: F
       let line = regression.line(lx, ly)?
       let a = line.intercept.exp()
       let b = line.slope
+      if !(a > 0.0 && a.is_finite() && b > 0.0 && b.is_finite()) {
+        return Err("power-law fade requires positive fitted amplitude and exponent")
+      }
       let pred = cycles.iter().map(fn(c: F64) { 100.0 - a * c.pow(b) }).collect()
       let r2 = ml.r2(retention_pct, pred)?
-      let eol = if a > 0.0 && b > 0.0 { Some((20.0 / a).pow(1.0 / b)) } else { None }
+      let raw_eol = (20.0 / a).pow(1.0 / b)
+      let eol = if raw_eol.is_finite() && raw_eol > 0.0 { Some(raw_eol) } else { None }
       Ok(FadeFit { model: PowerLaw, a: a, b: b, r_squared: r2, predicted_retention_pct: pred, eol_cycle_80pct: eol })
     },
   }
@@ -184,7 +213,7 @@ pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: F
 
 /// Detect the sudden-degradation knee point by finding the continuous two-segment
 /// piecewise linear fit `y(x) = y_k + s1*(x - x_k) [x <= x_k]`, `y_k + s2*(x - x_k) [x > x_k]`
-/// that minimizes total squared residual with accelerated post-knee fade (`s2 < s1`).
+/// that minimizes total squared residual with accelerated post-knee fade (`s2 < s1` and `s2 < 0`).
 pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Result[KneePoint, String] {
   let n = cycles.len()
   if n < 5 || retention_pct.len() != n {
@@ -232,6 +261,7 @@ pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Resul
     let yk = (b0 - (a01 * b1) / a11 - (a02 * b2) / a22) / denom
     let s1 = (b1 - a01 * yk) / a11
     let s2 = (b2 - a02 * yk) / a22
+    if !(s2 < s1 && s2 < 0.0) { continue }
     let mut sse = 0.0
     for i in 0..<n {
       let dx = cycles[i] - xk
@@ -248,7 +278,7 @@ pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Resul
     }
   }
   if best_k < 0 {
-    return Err("failed to identify knee point")
+    return Err("no accelerated post-knee fade detected")
   }
   let xk = cycles[best_k]
   let pred = cycles.iter().map(fn(x: F64) {

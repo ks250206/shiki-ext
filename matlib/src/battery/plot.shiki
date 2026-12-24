@@ -30,6 +30,16 @@ fn log_bounds(vals: Array[F64]) -> Result[(F64, F64), String] {
   Ok((10.0.pow(d_lo), 10.0.pow(final_hi)))
 }
 
+fn format_crate(c: F64) -> String {
+  if (c - c.round()).abs() < 1.0e-3 && c >= 1.0 {
+    j.fmt_fixed(c, 0) + "C"
+  } else if (c * 10.0 - (c * 10.0).round()).abs() < 1.0e-2 {
+    j.fmt_fixed(c, 1) + "C"
+  } else {
+    j.fmt_fixed(c, 2) + "C"
+  }
+}
+
 /// Plot multiple charge/discharge voltage vs capacity curves with a publication legend.
 /// Each entry in `curves` is `(label, capacity, voltage_v)`.
 pub fn voltage_curves_panel(slot: p.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], x_label: String) -> Result[String, String] {
@@ -52,10 +62,11 @@ pub fn voltage_curves_panel(slot: p.Slot, title: String, curves: Array[(String, 
     y_lo = y_lo.min(yl)
     y_hi = y_hi.max(yh)
   }
-  let (xr0, xr1) = padded_range(x_lo, x_hi, 0.04)
+  let (xr0_raw, xr1) = padded_range(x_lo, x_hi, 0.04)
+  let xr0 = if x_lo >= 0.0 { xr0_raw.max(0.0) } else { xr0_raw }
   let (yr0, yr1) = padded_range(y_lo, y_hi, 0.08)
   let rect = ch.auto_frame_rect(slot, [j.fmt_fixed(yr0, 1), j.fmt_fixed(yr1, 1)], title != "", x_label != "", true, 4.0, 2.0)?
-  let m = ScaleMap.new(xr0.max(0.0), xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
   let mut out = if title != "" { p.title(slot, title) } else { "" }
   out += ch.draw_axes(slot, m, x_label, "Voltage (V)", None, None, true)?
   let mut entries: Array[LegendEntry] = []
@@ -81,7 +92,11 @@ pub fn cycling_life_panel(slot: p.Slot, title: String, cycles: Array[F64], capac
   let (c_lo, c_hi) = p.extent(capacity)?
   let (ce_lo, ce_hi) = p.extent(coulombic_eff_pct)?
   let (xr0, xr1) = padded_range(x_lo, x_hi, 0.04)
-  let (yr0, yr1) = (0.0.min(c_lo * 0.9), c_hi * 1.12)
+  let (yr0, yr1) = if c_hi > 0.0 && c_lo >= 0.0 {
+    (0.0, c_hi * 1.12)
+  } else {
+    padded_range(c_lo, c_hi, 0.1)
+  }
   let ce_min = (ce_lo - 2.0).min(90.0).max(0.0)
   let ce_max = (ce_hi + 1.5).max(101.0)
   let rect = ch.auto_frame_rect(slot, [j.fmt_fixed(yr0, 0), j.fmt_fixed(yr1, 0)], title != "", true, true, 30.0, 2.0)?
@@ -101,7 +116,9 @@ pub fn cycling_life_panel(slot: p.Slot, title: String, cycles: Array[F64], capac
     LegendEntry { name: "Capacity", color: col_cap, sample: LegendSample.Marker(MarkerKind.Circle) },
     LegendEntry { name: "CE (%)", color: col_ce, sample: LegendSample.Marker(MarkerKind.Square) },
   ]
-  out += ch.legend_grid(slot, rect.x + 6.0, rect.y + rect.h - 25.0, entries, 1, 52.0, true)?
+  // Place legend in bottom-right so initial low-CE cycle points on the left remain unobstructed
+  let leg_w = 50.0
+  out += ch.legend_grid(slot, rect.x + rect.w - leg_w - 4.0, rect.y + rect.h - 25.0, entries, 1, leg_w, true)?
   Ok(out)
 }
 
@@ -178,13 +195,18 @@ pub fn arrhenius_panel(slot: p.Slot, title: String, fit: tr.ArrheniusConductivit
   let col_fit = slot.style.palette.series_color(1)
   let mut out = if title != "" { p.title(slot, title) } else { "" }
   out += ch.draw_axes_ex(slot, m, "1000 / T (K^{−1})", "σT (S K cm^{−1})", None, None, true, false, true)?
-  // Converted top axis in degrees Celsius for standard candidate temperatures inside range
-  let candidates = [-40.0, -20.0, 0.0, 25.0, 60.0, 100.0, 150.0, 200.0, 300.0]
+  // Converted top axis in degrees Celsius with spacing guard against label overlap
+  let candidates = [-40.0, -20.0, 0.0, 25.0, 60.0, 100.0, 150.0, 200.0, 300.0, 500.0, 700.0, 900.0]
   let mut top_ticks: Array[(F64, String)] = []
+  let mut last_px = 1.0e9
   for tc in candidates {
     let inv = 1000.0 / (tc + 273.15)
     if inv >= xr0 && inv <= xr1 {
-      top_ticks = top_ticks.push((tc, j.fmt_fixed(tc, 0)))
+      let px = m.sx(inv)?
+      if (last_px - px).abs() >= 15.0 {
+        top_ticks = top_ticks.push((tc, j.fmt_fixed(tc, 0)))
+        last_px = px
+      }
     }
   }
   if !top_ticks.is_empty() {
@@ -198,7 +220,7 @@ pub fn arrhenius_panel(slot: p.Slot, title: String, fit: tr.ArrheniusConductivit
 }
 
 /// Log-log Ragone plot (`Specific power (W kg^-1)` vs `Specific energy (Wh kg^-1)`)
-/// with diagonal constant-time reference lines (`t = E / P`).
+/// with labeled diagonal constant-time reference lines (`t = E / P`).
 pub fn ragone_panel(slot: p.Slot, title: String, series: Array[(String, Array[cyc.RagonePoint])]) -> Result[String, String] {
   if series.is_empty() {
     return Err("Ragone panel requires at least one series")
@@ -221,13 +243,19 @@ pub fn ragone_panel(slot: p.Slot, title: String, series: Array[(String, Array[cy
   let m = ScaleMap.new(p_lo, p_hi, e_lo, e_hi, AxisScale.Log10, AxisScale.Log10, rect.x, rect.y, rect.w, rect.h)?
   let mut out = if title != "" { p.title(slot, title) } else { "" }
   out += ch.draw_axes(slot, m, "Specific power (W kg^{−1})", "Specific energy (Wh kg^{−1})", None, None, true)?
-  // Diagonal iso-time guidelines: E = P * t_h
-  let times_h = [0.1, 1.0, 10.0]
-  for th in times_h {
+  // Labeled diagonal iso-time guidelines: E = P * t_h
+  let guides: Array[(F64, String)] = [(0.1, "0.1 h"), (1.0, "1 h"), (10.0, "10 h")]
+  for g in guides {
+    let (th, lbl) = g
     let p_a = p_lo.max(e_lo / th)
     let p_b = p_hi.min(e_hi / th)
     if p_b > p_a * 1.1 {
       out += ch.clipped_trace(m, [p_a, p_b], [p_a * th, p_b * th], slot.style.palette.muted, 0.55, "2,2")?
+      let px = m.sx(p_b)?
+      let py = m.sy(p_b * th)?
+      let lx = (px - 2.0).max(rect.x + 16.0).min(rect.x + rect.w - 3.0)
+      let ly = (py + 7.5).min(rect.y + rect.h - 4.0)
+      out += p.text(lx, ly, slot.style.tick_font_pt * 0.85, "end", lbl, slot.style.palette.muted, false)
     }
   }
   let mut entries: Array[LegendEntry] = []
@@ -240,7 +268,7 @@ pub fn ragone_panel(slot: p.Slot, title: String, series: Array[(String, Array[cy
     out += ch.draw_markers(m, xs, ys, MarkerKind.Diamond, 2.2, col, col, 0.6, 1)?
     entries = entries.push(LegendEntry { name: name, color: col, sample: LegendSample.Marker(MarkerKind.Diamond) })
   }
-  out += ch.legend_grid(slot, rect.x + 5.0, rect.y + 4.0, entries, 1, 52.0, true)?
+  out += ch.legend_grid(slot, rect.x + 5.0, rect.y + 13.0, entries, 1, 52.0, true)?
   Ok(out)
 }
 
@@ -259,8 +287,7 @@ pub fn rate_capability_panel(slot: p.Slot, title: String, steps: Array[cyc.RateS
     let x = (i + 1).to_f64()
     xs = xs.push(x)
     ys = ys.push(st.mean_discharge_mah_g)
-    let lbl = if st.c_rate >= 1.0 { j.fmt_fixed(st.c_rate, 0) + "C" } else { j.fmt_fixed(st.c_rate, 1) + "C" }
-    x_ticks = x_ticks.push((x, lbl))
+    x_ticks = x_ticks.push((x, format_crate(st.c_rate)))
     y_max = y_max.max(st.mean_discharge_mah_g)
   }
   let yr1 = if y_max > 0.0 { y_max * 1.15 } else { 1.0 }

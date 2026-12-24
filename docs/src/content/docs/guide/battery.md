@@ -45,7 +45,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## 輸送特性・固体電解質アレニウス解析
 
-`matlib.battery.transport` で連続 GITT パルス列の化学拡散係数 $D_{\text{chem}}(\text{SOC})$、PITT、DCIR/HPPC、および固体電解質のイオン伝導度活性化エネルギー $E_a$ とリチウムイオン輸率 $t_{\text{Li}^+}$ を求められます。
+`matlib.battery.transport` で連続 GITT パルス列の化学拡散係数 D<sub>chem</sub>(SOC)、PITT、DCIR/HPPC、および固体電解質のイオン伝導度活性化エネルギー E<sub>a</sub> とリチウムイオン輸率 t<sub>Li<sup>+</sup></sub> を求められます。
 
 ```shiki
 import matlib.battery.transport as tr
@@ -64,7 +64,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## 劣化診断（LLI / LAM）とニー点・EOL 予測
 
-`matlib.battery.degradation` は正極・負極のハーフセル OCV からフルセル OCV を非線形フィットして LLI・LAM を定量化し、容量維持率カーブの線形／$\sqrt{N}$／べき乗フィットによる 80% EOL サイクル予測とニー点検出を行います。
+`matlib.battery.degradation` は正極・負極のハーフセル OCV からフルセル OCV を非線形フィットして LLI・LAM を定量化し、容量維持率カーブの線形／√N／べき乗フィットによる 80% EOL サイクル予測とニー点検出を行います。
 
 ```shiki
 import matlib.battery.degradation as deg

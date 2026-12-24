@@ -130,17 +130,22 @@ pub fn analyze_gitt_series(points: Array[cyc.TracePoint], rest_threshold_a: F64,
   }
   segs = segs.push((active, s, points.len() - 1))
 
-  // Compute cumulative capacity per pulse first to normalize SOC
+  // Compute cumulative capacity per pulse first to normalize SOC and determine titration direction
   let mut pulse_q: Array[F64] = []
   let mut total_q = 0.0
+  let mut signed_q = 0.0
   for k in 0..<segs.len() {
     let (is_act, a, b) = segs[k]
     if is_act && b > a {
       let mut dq = 0.0
+      let mut dq_signed = 0.0
       for i in (a + 1)..<(b + 1) {
-        dq += 0.5 * (points[i].current_a.abs() + points[i - 1].current_a.abs()) * (points[i].time_s - points[i - 1].time_s) / 3600.0
+        let dt_h = (points[i].time_s - points[i - 1].time_s) / 3600.0
+        dq += 0.5 * (points[i].current_a.abs() + points[i - 1].current_a.abs()) * dt_h
+        dq_signed += 0.5 * (points[i].current_a + points[i - 1].current_a) * dt_h
       }
       total_q += dq
+      signed_q += dq_signed
       pulse_q = pulse_q.push(dq)
     } else {
       pulse_q = pulse_q.push(0.0)
@@ -149,6 +154,7 @@ pub fn analyze_gitt_series(points: Array[cyc.TracePoint], rest_threshold_a: F64,
   if !(total_q > 0.0) {
     return Err("no active current pulses detected in GITT trace")
   }
+  let is_discharge = signed_q > 0.0
 
   let mut out: Array[GittProfilePoint] = []
   let mut acc_q = 0.0
@@ -156,8 +162,12 @@ pub fn analyze_gitt_series(points: Array[cyc.TracePoint], rest_threshold_a: F64,
   for k in 0..<segs.len() {
     let (is_act, a, b) = segs[k]
     if !is_act || b <= a { continue }
-    let prev_rest_v = if k > 0 && !segs[k - 1].0 { points[segs[k - 1].2].voltage_v } else { points[a].voltage_v }
-    let next_rest_v = if k + 1 < segs.len() && !segs[k + 1].0 { points[segs[k + 1].2].voltage_v } else { continue }
+    acc_q += pulse_q[k]
+    // Require both a preceding rest baseline and a following relaxation rest
+    if k == 0 || segs[k - 1].0 { continue }
+    if k + 1 >= segs.len() || segs[k + 1].0 { continue }
+    let prev_rest_v = points[segs[k - 1].2].voltage_v
+    let next_rest_v = points[segs[k + 1].2].voltage_v
     let tau = points[b].time_s - points[a].time_s
     if !(tau > 0.0) { continue }
     let v_pulse_start = points[a].voltage_v
@@ -180,8 +190,8 @@ pub fn analyze_gitt_series(points: Array[cyc.TracePoint], rest_threshold_a: F64,
       Ok(ln) => ml.r2(ln.y, ln.predicted).unwrap_or(0.0),
       Err(_) => 0.0,
     }
-    acc_q += pulse_q[k]
-    let soc = (acc_q / total_q).max(0.0).min(1.0)
+    let frac = (acc_q / total_q).max(0.0).min(1.0)
+    let soc = if is_discharge { 1.0 - frac } else { frac }
     out = out.push(GittProfilePoint {
       pulse_index: p_idx,
       soc: soc,
@@ -196,7 +206,7 @@ pub fn analyze_gitt_series(points: Array[cyc.TracePoint], rest_threshold_a: F64,
     p_idx += 1
   }
   if out.is_empty() {
-    return Err("expected at least one pulse followed by a rest interval")
+    return Err("expected at least one pulse bracketed by pre- and post-pulse rest intervals")
   }
   Ok(GittProfile { points: out, total_capacity_ah: total_q })
 }
@@ -247,8 +257,9 @@ pub fn analyze_pitt_long_time(time_s: Array[F64], current_a: Array[F64], length_
 }
 
 /// Compute DC internal resistance (DCIR) from a single current pulse trace containing
-/// a pre-pulse baseline point at index 0 followed by the loaded pulse samples.
-/// `r_ohmic_ohm` uses the immediate step `index 0 -> 1`; `r_total_ohm` evaluates at `pulse_duration_s`.
+/// a pre-pulse baseline point at index 0 followed by loaded pulse samples (and optional
+/// trailing relaxation samples). `r_ohmic_ohm` uses `index 0 -> 1`; `r_total_ohm` evaluates
+/// at `time_s[0] + pulse_duration_s` (interpolating within the loaded pulse if needed).
 pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], pulse_duration_s: F64) -> Result[DcirResult, String] {
   let n = time_s.len()
   if n < 2 || current_a.len() != n || voltage_v.len() != n || !pos(pulse_duration_s) {
@@ -264,30 +275,61 @@ pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: 
   }
   let i0 = current_a[0]
   let v0 = voltage_v[0]
-  let t_target = time_s[1] + pulse_duration_s
-  let mut end_idx = n - 1
+  let di_imm = current_a[1] - i0
+  if di_imm.abs() < 1.0e-12 {
+    return Err("zero current step in DCIR pulse")
+  }
+  let t_target = time_s[0] + pulse_duration_s
+  if time_s[n - 1] < t_target - 1.0e-9 {
+    return Err("DCIR pulse trace is shorter than pulse_duration_s")
+  }
+  let mut v_end = voltage_v[1]
+  let mut i_end = current_a[1]
+  let mut found = false
   for idx in 1..<n {
-    if time_s[idx] >= t_target {
-      end_idx = idx
+    if (time_s[idx] - t_target).abs() <= 1.0e-9 {
+      v_end = voltage_v[idx]
+      i_end = current_a[idx]
+      found = true
+      break
+    }
+    if time_s[idx] > t_target {
+      let prev = idx - 1
+      let di_cur = current_a[idx] - i0
+      let same_load = di_cur * di_imm > 0.0 && di_cur.abs() > 0.1 * di_imm.abs()
+      if prev >= 1 && same_load {
+        let frac = (t_target - time_s[prev]) / (time_s[idx] - time_s[prev])
+        v_end = voltage_v[prev] + frac * (voltage_v[idx] - voltage_v[prev])
+        i_end = current_a[prev] + frac * (current_a[idx] - current_a[prev])
+        found = true
+      } else {
+        return Err("pulse ended before pulse_duration_s")
+      }
       break
     }
   }
-  let di_imm = current_a[1] - i0
-  let di_tot = current_a[end_idx] - i0
-  if di_imm.abs() < 1.0e-12 || di_tot.abs() < 1.0e-12 {
-    return Err("zero current step in DCIR pulse")
+  if !found {
+    return Err("failed to locate DCIR evaluation time within loaded pulse")
   }
-  let dv_imm = (v0 - voltage_v[1]).abs()
-  let dv_tot = (v0 - voltage_v[end_idx]).abs()
-  let r0 = dv_imm / di_imm.abs()
-  let r_tot = dv_tot / di_tot.abs()
-  let r_pol = (r_tot - r0).max(0.0)
+  let di_tot = i_end - i0
+  if di_tot.abs() < 1.0e-12 || di_tot * di_imm <= 0.0 {
+    return Err("zero or reversed current at pulse_duration_s")
+  }
+  // Convention: positive current discharges cell (voltage drops), negative current charges (voltage rises)
+  let r0 = (v0 - voltage_v[1]) / di_imm
+  let r_tot = (v0 - v_end) / di_tot
+  if r0 < -1.0e-12 || r_tot < -1.0e-12 {
+    return Err("voltage response has opposite sign to current step")
+  }
+  let r0_pos = r0.max(0.0)
+  let r_tot_pos = r_tot.max(0.0)
+  let r_pol = (r_tot_pos - r0_pos).max(0.0)
   Ok(DcirResult {
-    r_ohmic_ohm: r0,
+    r_ohmic_ohm: r0_pos,
     r_polarization_ohm: r_pol,
-    r_total_ohm: r_tot,
-    delta_v_ohmic_v: dv_imm,
-    delta_v_total_v: dv_tot,
+    r_total_ohm: r_tot_pos,
+    delta_v_ohmic_v: (v0 - voltage_v[1]).abs(),
+    delta_v_total_v: (v0 - v_end).abs(),
     delta_i_a: di_tot,
   })
 }
@@ -295,7 +337,7 @@ pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: 
 /// Evaluate HPPC discharge and regenerative pulse power capabilities from measured
 /// OCV, discharge DCIR, and regen DCIR at a given SOC within `[v_min, v_max]`.
 pub fn hppc_power_point(soc: F64, ocv_v: F64, r_discharge_ohm: F64, r_regen_ohm: F64, v_min: F64, v_max: F64) -> Result[HppcPoint, String] {
-  if !(soc >= 0.0 && soc <= 1.0 && ocv_v.is_finite() && pos(r_discharge_ohm) && pos(r_regen_ohm) && v_min < v_max && v_min.is_finite() && v_max.is_finite()) {
+  if !(soc >= 0.0 && soc <= 1.0 && ocv_v.is_finite() && pos(r_discharge_ohm) && pos(r_regen_ohm) && v_min >= 0.0 && v_min < v_max && v_min.is_finite() && v_max.is_finite()) {
     return Err("invalid HPPC parameters")
   }
   let p_dis = if ocv_v > v_min { v_min * (ocv_v - v_min) / r_discharge_ohm } else { 0.0 }
@@ -383,11 +425,13 @@ pub fn critical_current_density(steps_ma_cm2: Array[F64], shorted: Array[Bool]) 
   if steps_ma_cm2.is_empty() || steps_ma_cm2.len() != shorted.len() {
     return Err("CCD requires matching non-empty step currents and short flags")
   }
-  let mut last_ok = 0.0
-  for i in 0..<steps_ma_cm2.len() {
-    if !pos(steps_ma_cm2[i]) {
+  for s in steps_ma_cm2 {
+    if !pos(s) {
       return Err("step current densities must be positive")
     }
+  }
+  let mut last_ok = 0.0
+  for i in 0..<steps_ma_cm2.len() {
     if shorted[i] {
       return Ok(last_ok)
     }

@@ -153,8 +153,12 @@ pub fn report(text: String, estimate: Bool) -> Result[String, String] {
   Json.encode(analyze(text, estimate)?)
 }
 
-// Q and sigma are referenced to an angular frequency of 1 rad/s.
-// Q is the magnitude of admittance there. Sigma is Re(Z) there.
+/// Equivalent-circuit elements for EIS simulation and fitting.
+/// `Cpe(Q, alpha)` and `Warburg(sigma)` are referenced to 1 rad/s.
+/// Battery-specific elements:
+/// - `WarburgSpherical(R_d, tau)`: spherical finite-space intercalation diffusion.
+/// - `Gerischer(R_g, tau)`: diffusion coupled with a homogeneous chemical reaction.
+/// - `TransmissionLine(R_ion, R_ct, Q_dl, alpha)`: porous-electrode de Levie/Bisquert TLM.
 pub enum Circuit {
   R(Quantity[F64, Ohm]),
   C(Quantity[F64, Farad]),
@@ -253,9 +257,19 @@ fn restore(circuit: Circuit, values: Array[F64], i: Int) -> (Circuit, Int) {
 
 fn csqrt_first_quadrant(z: Complex[F64]) -> Complex[F64] {
   let r = z.abs()
-  let re = (0.5 * (r + z.real()).max(0.0)).sqrt()
-  let im = (0.5 * (r - z.real()).max(0.0)).sqrt()
-  Complex(re, if z.imag() < 0.0 { -im } else { im })
+  if r == 0.0 {
+    return Complex(0.0, 0.0)
+  }
+  if z.real() >= 0.0 {
+    let re = (0.5 * (r + z.real())).sqrt()
+    let im = if re > 0.0 { z.imag() / (2.0 * re) } else { 0.0 }
+    Complex(re, im)
+  } else {
+    let im_abs = (0.5 * (r - z.real())).sqrt()
+    let im = if z.imag() < 0.0 { -im_abs } else { im_abs }
+    let re = if im_abs > 0.0 { z.imag().abs() / (2.0 * im_abs) } else { 0.0 }
+    Complex(re, im)
+  }
 }
 
 // Sensitivities are with respect to log(value), except for the CPE exponent.
@@ -297,12 +311,13 @@ fn response(p: Plan, hz: F64) -> Result[Response, String] {
       }
       let u = (0.5 * omega * tau).sqrt()
       let s = Complex(u, u)
-      if u < 1.0e-3 {
+      if u < 0.05 {
         let s2 = Complex(0.0, omega * tau)
-        let f = Complex(3.0, 0.0) / s2 + Complex(0.2, 0.0) - s2.scale(1.0 / 175.0)
+        let s4 = s2 * s2
+        let f = Complex(3.0, 0.0) / s2 + Complex(0.2, 0.0) - s2.scale(1.0 / 175.0) + s4.scale(2.0 / 7875.0)
         z = f.scale(r)
-        let s_df = (Complex(-6.0, 0.0) / s2 - s2.scale(2.0 / 175.0)).scale(0.5 * r)
-        dz = [z, s_df]
+        let d_tau = (Complex(-3.0, 0.0) / s2 - s2.scale(1.0 / 175.0) + s4.scale(4.0 / 7875.0)).scale(r)
+        dz = [z, d_tau]
       } else if u > 20.0 {
         let denom = s - Complex.one()
         z = (Complex.one() / denom).scale(r)
@@ -347,19 +362,23 @@ fn response(p: Plan, hz: F64) -> Result[Response, String] {
       let gamma = csqrt_first_quadrant(gamma2)
       let g_abs = gamma.abs()
       let mut m_term = Complex(0.0, 0.0)
-      if g_abs < 1.0e-3 {
-        let g = Complex.one() / gamma2 + Complex(1.0 / 3.0, 0.0) - gamma2.scale(1.0 / 45.0)
+      let mut dz_rion = Complex(0.0, 0.0)
+      if g_abs < 0.05 {
+        let gamma4 = gamma2 * gamma2
+        let g = Complex.one() / gamma2 + Complex(1.0 / 3.0, 0.0) - gamma2.scale(1.0 / 45.0) + gamma4.scale(2.0 / 945.0)
         z = g.scale(r_ion)
-        m_term = (Complex(-2.0, 0.0) / gamma2 - gamma2.scale(2.0 / 45.0)).scale(0.5 * r_ion)
+        m_term = (Complex(-1.0, 0.0) / gamma2 - gamma2.scale(1.0 / 45.0) + gamma4.scale(4.0 / 945.0)).scale(r_ion)
+        dz_rion = (Complex(1.0 / 3.0, 0.0) - gamma2.scale(2.0 / 45.0) + gamma4.scale(6.0 / 945.0)).scale(r_ion)
       } else if gamma.real() > 20.0 {
         z = (Complex.one() / gamma).scale(r_ion)
         m_term = z.scale(-0.5)
+        dz_rion = z.scale(0.5)
       } else {
         let coth = gamma.tanh().inv()
         z = (coth / gamma).scale(r_ion)
         m_term = ((Complex.one() - coth * coth).scale(r_ion) - z).scale(0.5)
+        dz_rion = z + m_term
       }
-      let dz_rion = z + m_term
       let dz_rct = (m_term / y_s).scale(-1.0 / r_ct)
       let dz_qdl = m_term * y_cpe / y_s
       let dz_alpha = dz_qdl * Complex(omega.ln(), math.pi() / 2.0)
