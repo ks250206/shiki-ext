@@ -19,9 +19,13 @@ pub fn text(x: F64, y: F64, size: F64, anchor: String, value: String, color: Str
 pub fn title(slot: Slot, name: String) -> String {
   text(slot.width * 0.5, 12.5, slot.style.title_font_pt, "middle", name, slot.style.palette.text, true)
 }
-/// Lay out heterogeneous panels at final size. No rescaling of strokes or text.
+/// Lay out heterogeneous panels at final size using a preset. No rescaling of strokes or text.
 pub fn compose(preset: j.JournalPreset, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String] {
-  let style = j.PlotStyle.from_preset(preset, None)
+  compose_with_style(j.PlotStyle.from_preset(preset, None), columns, renderers)
+}
+
+/// Lay out heterogeneous panels at final size with a customized `PlotStyle`.
+pub fn compose_with_style(style: j.PlotStyle, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String] {
   let n = renderers.len()
   if n == 0 || n > 26 || columns <= 0 || columns > n {
     return Err("invalid panel grid")
@@ -50,7 +54,11 @@ pub fn compose(preset: j.JournalPreset, columns: Int, renderers: Array[fn(Slot) 
 
 /// One panel as a complete figure, without a panel letter.
 pub fn single(preset: j.JournalPreset, draw: fn(Slot) -> Result[String, String]) -> Result[String, String] {
-  let style = j.PlotStyle.from_preset(preset, None)
+  single_with_style(j.PlotStyle.from_preset(preset, None), draw)
+}
+
+/// One panel as a complete figure using a customized `PlotStyle`.
+pub fn single_with_style(style: j.PlotStyle, draw: fn(Slot) -> Result[String, String]) -> Result[String, String] {
   Ok(j.svg_begin(style) + draw(Slot.single(style))? + "</svg>")
 }
 

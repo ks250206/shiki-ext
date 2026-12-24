@@ -140,6 +140,16 @@ pub fn sample_colormap_hex(map: ColorMap, t: F64) -> Result[String, String] {
   Ok("#" + bytes.hex(rgb(colors(map)?, t))?)
 }
 
+/// Precompute a 256-entry `#RRGGBB` lookup table for a built-in colormap.
+pub fn colormap_lut(map: ColorMap) -> Result[Array[String], String] {
+  let stops = colors(map)?
+  let mut lut: Array[String] = []
+  for i in 0..<256 {
+    lut = lut.push("#" + bytes.hex(rgb(stops, i.to_f64() / 255.0))?)
+  }
+  Ok(lut)
+}
+
 /// Rectangular map, first row at the bottom. Coordinates are pixel centers on uniform grids.
 pub fn field_svg(x: Array[F64], y: Array[F64], values: Array[F64], x_label: String, y_label: String, scale_label: String, preset: journal.JournalPreset) -> Result[String, String] {
   let nx = x.len()

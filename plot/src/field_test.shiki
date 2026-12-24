@@ -62,3 +62,32 @@ import export as ex
   assert ex.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
   Ok(())
 }
+
+@test fn discrete_ticks_saddle_contour_and_reversed_quiver() -> Result[Unit, String] {
+  let svg = p.single(j.NatureDouble, fn(slot: p.Slot) {
+    let m = chart.ScaleMap.new(2.0, 0.0, 2.0, 0.0, chart.Linear, chart.Linear, 40.0, 16.0, slot.width - 100.0, slot.height - 44.0)?
+    // Saddle cells (code == 5 and code == 10) in Marching Squares.
+    let c5 = field.contour(m, [0.0, 1.0], [0.0, 1.0], [1.0, 0.0, 1.0, 0.0], [0.5], "#111111", 0.7)?
+    let c10 = field.contour(m, [1.0, 2.0], [1.0, 2.0], [0.0, 1.0, 0.0, 1.0], [0.5], "#111111", 0.7)?
+    assert !c5.is_empty() && !c10.is_empty()
+    // Reversed axes + short arrow + clipped edge arrow in quiver.
+    let q = field.quiver(m, [1.0, 0.1, 1.5], [1.0, 0.1, 1.5], [1.0, 5.0, 0.12], [0.5, 5.0, 0.05], 8.0, "#0072B2", 0.7)?
+    // Non-uniform Discrete bounds: no 10-digit repeating decimals, no duplicate "0".
+    let cb1 = field.colorbar_vertical(slot, m.left + m.width + 6.0, m.top, 6.0, m.height, field.ColorMap.Plasma, field.Discrete([0.0, 1.0, 2.0, 4.0]), "")?
+    assert !cb1.contains("0.0000000000") && cb1.contains(">4<")
+    let cb2 = field.colorbar_vertical(slot, m.left + m.width + 32.0, m.top, 6.0, m.height, field.ColorMap.Viridis, field.Discrete([0.0, 0.25, 1.0, 3.0]), "")?
+    assert cb2.contains(">0.25<") && cb2.contains(">3.00<")
+    Ok(c5 + c10 + q + cb1 + cb2 + chart.draw_axes(slot, m, "x", "y", None, None, false)?)
+  })?
+  assert ex.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  // Multi-series (3 curves) polar panel layout.
+  let th = [0.0, 1.57, 3.14, 4.71, 6.28]
+  let ps = [
+    field.PolarSeries { name: "S1", theta_rad: th, r: [1.0, 1.2, 1.0, 0.8, 1.0], color: "#0072B2", dash: "" },
+    field.PolarSeries { name: "S2", theta_rad: th, r: [0.8, 0.9, 1.1, 0.9, 0.8], color: "#D55E00", dash: "3 2" },
+    field.PolarSeries { name: "S3", theta_rad: th, r: [0.6, 0.7, 0.6, 0.7, 0.6], color: "#009E73", dash: "1 2" },
+  ]
+  let p_svg = p.single(j.ApsSingle, fn(slot: p.Slot) { field.polar_panel(slot, "3-Series", 1.5, ps) })?
+  assert p_svg.contains("S3") && ex.export_pdf(p_svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  Ok(())
+}

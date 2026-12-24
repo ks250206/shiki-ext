@@ -102,6 +102,12 @@ import lib as plot
   assert tiny_font.check().is_err()
   let thin_line = j.PlotStyle { data_stroke_pt: 0.2, ..j.PlotStyle.from_preset(j.ApsSingle, None) }
   assert thin_line.check().is_err()
+  let nan_font = j.PlotStyle { label_font_pt: F64.NAN, ..j.PlotStyle.from_preset(j.NatureSingle, None) }
+  assert nan_font.check().is_err()
+  let inf_stroke = j.PlotStyle { data_stroke_pt: F64.INFINITY, ..j.PlotStyle.from_preset(j.NatureSingle, None) }
+  assert inf_stroke.check().is_err()
+  let bad_dims = j.PlotStyle { width_mm: 100.0, ..j.PlotStyle.from_preset(j.NatureSingle, None) }
+  assert bad_dims.check().is_err()
   // PanelLabel, palettes, outward ticks, and open L-frame spines.
   let p = j.FigurePanel.new(plot.curve("x", "y", "Fit", [0.0, 1.0], [0.0, 1.0])?)?
   let style = j.PlotStyle.from_preset(j.WileyDouble, Some(j.Palette.okabe_ito())).with_ticks_inward(false).with_box_spines(false)

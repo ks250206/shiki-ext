@@ -107,7 +107,8 @@ pub struct GridCell {
 
 ### `clip_segment`
 
-Clip a line segment in point coordinates to `r`. Returns None if outside.
+Clip a line segment in point coordinates to `r`. Returns None if outside
+or if any coordinate or frame dimension is non-finite.
 
 ```shiki
 pub fn clip_segment(x0: F64, y0: F64, x1: F64, y1: F64, r: plot.journal.PlotRect) -> Option[(F64, F64, F64, F64)]
@@ -158,6 +159,15 @@ Draw frame, ticks (auto or custom), optional grid, and axis titles for a `ScaleM
 pub fn draw_axes(slot: plot.plate.Slot, m: ScaleMap, x_label: String, y_label: String, x_ticks: Option[Array[(F64, String)]], y_ticks: Option[Array[(F64, String)]], show_grid: Bool) -> Result[String, String]
 ```
 
+### `draw_axes_ex`
+
+Extended version of `draw_axes` allowing top and right mirrored ticks to be
+suppressed independently (useful with `converted_top_axis` or `secondary_y_axis`).
+
+```shiki
+pub fn draw_axes_ex(slot: plot.plate.Slot, m: ScaleMap, x_label: String, y_label: String, x_ticks: Option[Array[(F64, String)]], y_ticks: Option[Array[(F64, String)]], show_grid: Bool, mirror_top: Bool, mirror_right: Bool) -> Result[String, String]
+```
+
 ### `secondary_y_axis`
 
 Secondary right Y axis (`twinx`): returns a `ScaleMap` sharing X with `base`
@@ -192,6 +202,14 @@ and cell spanning, preserving print-size typography.
 
 ```shiki
 pub fn compose_grid(preset: plot.journal.JournalPreset, col_ratios: Array[F64], row_ratios: Array[F64], cells: Array[GridCell]) -> Result[String, String]
+```
+
+### `compose_grid_with_style`
+
+Non-uniform multi-panel layout (`GridSpec`) using a customized `PlotStyle`.
+
+```shiki
+pub fn compose_grid_with_style(style: plot.journal.PlotStyle, col_ratios: Array[F64], row_ratios: Array[F64], cells: Array[GridCell]) -> Result[String, String]
 ```
 
 ### `inset_region`
@@ -298,7 +316,8 @@ pub fn error_bars_xy(m: ScaleMap, x: Array[F64], y: Array[F64], x_bounds: Option
 
 ### `fill_between`
 
-Fill the area between two curves `y1(x)` and `y2(x)`.
+Fill the area between two curves `y1(x)` and `y2(x)`, splitting across NaN gaps
+and clipping polygons cleanly to the axis frame.
 
 ```shiki
 pub fn fill_between(m: ScaleMap, x: Array[F64], y1: Array[F64], y2: Array[F64], color: String, opacity: F64) -> Result[String, String]
@@ -306,8 +325,9 @@ pub fn fill_between(m: ScaleMap, x: Array[F64], y1: Array[F64], y2: Array[F64], 
 
 ### `fill_between_where`
 
-Fill between `y1` and `y2`, coloring regions where `y1 >= y2` with
-`above_color` and `y1 < y2` with `below_color`, interpolating crossings.
+Fill between `y1` and `y2`, coloring contiguous regions where `y1 >= y2` with
+`above_color` and `y1 < y2` with `below_color`, computing screen-space crossings
+and merging each same-sign run into a single clipped polygon without vertical seams.
 
 ```shiki
 pub fn fill_between_where(m: ScaleMap, x: Array[F64], y1: Array[F64], y2: Array[F64], above_color: String, below_color: String, opacity: F64) -> Result[String, String]
@@ -349,7 +369,7 @@ pub fn boxplot_panel(slot: plot.plate.Slot, name: String, y_label: String, label
 ### `violinplot_panel`
 
 Violin plot panel using Gaussian kernel density estimation (Silverman's rule)
-with an inner IQR bar and median dot.
+over each group's data support (`cut = 0`) with an inner IQR bar and median dot.
 
 ```shiki
 pub fn violinplot_panel(slot: plot.plate.Slot, name: String, y_label: String, labels: Array[String], groups: Array[Array[F64]], color: String) -> Result[String, String]
@@ -529,7 +549,7 @@ pub fn contour(m: plot.chart.ScaleMap, x: Array[F64], y: Array[F64], z: Array[F6
 ### `quiver`
 
 2D vector field arrows (`quiver`). `scale` converts vector magnitude `(u, v)`
-into SVG point length.
+into SVG point length, respecting reversed axes and clipping to the frame.
 
 ```shiki
 pub fn quiver(m: plot.chart.ScaleMap, x: Array[F64], y: Array[F64], u: Array[F64], v: Array[F64], scale: F64, color: String, width: F64) -> Result[String, String]
@@ -546,6 +566,7 @@ pub fn scatter_mapped(m: plot.chart.ScaleMap, x: Array[F64], y: Array[F64], valu
 ### `polar_panel`
 
 Polar plot panel with concentric radial rings, 45-degree spokes, and legend.
+Radial values exceeding `r_max` are clamped to `r_max`.
 
 ```shiki
 pub fn polar_panel(slot: plot.plate.Slot, name: String, r_max: F64, series: Array[PolarSeries]) -> Result[String, String]
@@ -1005,10 +1026,18 @@ pub fn title(slot: Slot, name: String) -> String
 
 ### `compose`
 
-Lay out heterogeneous panels at final size. No rescaling of strokes or text.
+Lay out heterogeneous panels at final size using a preset. No rescaling of strokes or text.
 
 ```shiki
 pub fn compose(preset: plot.journal.JournalPreset, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String]
+```
+
+### `compose_with_style`
+
+Lay out heterogeneous panels at final size with a customized `PlotStyle`.
+
+```shiki
+pub fn compose_with_style(style: plot.journal.PlotStyle, columns: Int, renderers: Array[fn(Slot) -> Result[String, String]]) -> Result[String, String]
 ```
 
 ### `single`
@@ -1017,6 +1046,14 @@ One panel as a complete figure, without a panel letter.
 
 ```shiki
 pub fn single(preset: plot.journal.JournalPreset, draw: fn(Slot) -> Result[String, String]) -> Result[String, String]
+```
+
+### `single_with_style`
+
+One panel as a complete figure using a customized `PlotStyle`.
+
+```shiki
+pub fn single_with_style(style: plot.journal.PlotStyle, draw: fn(Slot) -> Result[String, String]) -> Result[String, String]
 ```
 
 ### `frame`
@@ -1202,6 +1239,14 @@ pub fn paper(nx: Int, ny: Int, data: Array[F64], width: F64, height: F64, option
 pub fn sample_colormap_hex(map: ColorMap, t: F64) -> Result[String, String]
 ```
 
+### `colormap_lut`
+
+Precompute a 256-entry `#RRGGBB` lookup table for a built-in colormap.
+
+```shiki
+pub fn colormap_lut(map: ColorMap) -> Result[Array[String], String]
+```
+
 ### `field_svg`
 
 Rectangular map, first row at the bottom. Coordinates are pixel centers on uniform grids.
@@ -1248,4 +1293,5 @@ pub fn scale_bar(x: F64, y: F64, h: F64, stops: Array[String], low: String, high
 - `plot` ← `journal` · `JournalPreset`, `PanelLabel`, `PlotStyle`, `Palette`, `FigurePanel`, `paper`, `paper_fit`, `compose_figure_svg`
 - `plot` ← `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`
 - `plot.export` ← `std.plot.export` · `ExportFormat`, `format`
+- `plot.field` ← `raster` · `ColorMap`
 - `plot.journal` ← `std.plot` · `AxisTicks`, `compute_nice_ticks`, `choose_y_multiplier`, `fmt_tick`, `xml_escape`

@@ -37,9 +37,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 | `IeeeSingle` / `IeeeDouble` | 88.9×68 / 181.9×88 mm | 8.0 / 9.0 pt | (a) |
 | `Presentation` / `Slide16x9` / `Poster` | 160×105 / 254×143 / 300×200 mm | 9〜14 / 10.5〜16 pt | a |
 
-配色は `Palette.nature()`・`acs()` のほか、`okabe_ito()`・`tol_bright()`・`tol_muted()`・`grayscale()` を選べます。`PlotStyle.check()` で各誌の最小文字サイズ・最小線幅を満たすか検査でき、`with_ticks_inward(false)` や `with_box_spines(false)`、任意パネル記号の `with_panel_label(...)` も設定できます。
+配色は `Palette.nature()`・`acs()` のほか、`okabe_ito()`・`tol_bright()`・`tol_muted()`・`grayscale()` を選べます。`PlotStyle.check()` で各誌の最小文字サイズ・最小線幅を満たすか検査でき、`with_ticks_inward(false)` や `with_box_spines(false)`、任意パネル記号の `with_panel_label(...)` も設定できます。なお `Aps*`・`Ieee*` は SVG でセリフ体を指定しますが、既定の PDF/PNG 変換はサンセリフ体（Plate Sans）を埋め込むため、セリフ体で書き出す場合は `--font` または `export_with_fonts` で TTF を指定してください。また `Poster`（300×200 mm）は既定の 600 dpi ラスタ出力だと 2400 万画素の上限を超えるため、PDF/EPS 出力または `--dpi 300` 以下を使用してください。
 
-より汎用的な作図には `plot.chart`（`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線・帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、箱ひげ・バイオリン・ECDF・棒グラフ、自動余白 `auto_frame_rect`）と `plot.field`（`Plasma`/`Inferno`/`Magma`/`Cividis`/`RdBu`/`Coolwarm`/`Twilight`、対数・ゼロ中心・離散正規化、縦横カラーバー、`pcolormesh`、Marching Squares 等高線、`quiver`、多変量散布図、極座標）を使えます。
+より汎用的な作図には `plot.chart`（`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid` / `compose_grid_with_style`、インセット、8 種マーカー、参照線・帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、箱ひげ・バイオリン・ECDF・棒グラフ、自動余白 `auto_frame_rect`）、`plot.raster`（`Plasma`/`Inferno`/`Magma`/`Cividis`/`RdBu`/`Coolwarm`/`Twilight` を含む `ColorMap`、`plot.field` からも再公開）、および `plot.field`（対数・ゼロ中心・離散正規化、縦横カラーバー、`pcolormesh`、Marching Squares 等高線、`quiver`、多変量散布図、極座標）を使えます。
 
 ```shiki
 import plot.chart as ch

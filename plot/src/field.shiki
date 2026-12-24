@@ -2,6 +2,7 @@ import std.math
 import journal as j
 import plate as p
 import raster
+pub import raster.{ColorMap}
 import chart
 
 /// Scalar-to-[0, 1] normalization for colormaps and colorbars.
@@ -102,8 +103,27 @@ fn colorbar_ticks(norm: Norm) -> Result[Array[(F64, String)], String] {
     },
     Discrete(edges) => {
       let bins = edges.len() - 1
-      let span = (edges[bins] - edges[0]).abs().max(1.0e-12)
-      let step = span / bins.to_f64()
+      let mut min_gap = F64.INFINITY
+      for i in 0..<bins {
+        min_gap = min_gap.min((edges[i + 1] - edges[i]).abs())
+      }
+      let base_exp = (min_gap.max(1.0e-12).ln() / 10.0.ln()).floor().to_int().unwrap_or(0)
+      let mut step = 10.0.pow((base_exp - 2).to_f64())
+      for shift in 0..=4 {
+        let cand = 10.0.pow((base_exp - shift).to_f64())
+        let mut all_exact = true
+        for e in edges {
+          let scaled = e / cand
+          if (scaled - scaled.round()).abs() > 1.0e-6 {
+            all_exact = false
+            break
+          }
+        }
+        if all_exact {
+          step = cand
+          break
+        }
+      }
       let mut out: Array[(F64, String)] = []
       for k in 0..=bins {
         out = out.push((k.to_f64() / bins.to_f64(), j.fmt_tick(edges[k], step)))
@@ -113,23 +133,32 @@ fn colorbar_ticks(norm: Norm) -> Result[Array[(F64, String)], String] {
   }
 }
 
+fn lut_color(lut: Array[String], t: F64) -> String {
+  let idx = (255.0 * t.max(0.0).min(1.0)).round().to_int().unwrap_or(0).max(0).min(255)
+  lut[idx]
+}
+
 /// Vertical colorbar with tick labels for any `ColorMap` and `Norm`.
 pub fn colorbar_vertical(slot: p.Slot, x: F64, y: F64, width: F64, height: F64, map: raster.ColorMap, norm: Norm, label: String) -> Result[String, String] {
-  if !(width > 0.0 && height > 0.0 && x.is_finite() && y.is_finite()) {
+  if !(width >= 0.0005 && height >= 0.0005 && x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite()) {
     return Err("invalid colorbar dimensions")
   }
   let _ = norm.bounds()?
   let stops = raster.colormap_stops(map)
   let mut out = match norm {
     Discrete(edges) => {
+      let lut = raster.colormap_lut(map)?
       let bins = edges.len() - 1
       let bh = height / bins.to_f64()
       let mut rects = ""
       for i in 0..<bins {
         let t = if bins == 1 { 0.5 } else { i.to_f64() / (bins - 1).to_f64() }
-        let hex = raster.sample_colormap_hex(map, t)?
+        let hex = lut_color(lut, t)
         let ry = y + height - (i + 1).to_f64() * bh
-        rects = rects + "<rect x='" + p.num(x) + "' y='" + p.num(ry) + "' width='" + p.num(width) + "' height='" + p.num(bh + 0.05) + "' fill='" + hex + "'/>"
+        let rh = (bh + 0.05).min(y + height - ry)
+        if rh >= 0.0005 {
+          rects = rects + "<rect x='" + p.num(x) + "' y='" + p.num(ry) + "' width='" + p.num(width) + "' height='" + p.num(rh) + "' fill='" + hex + "'/>"
+        }
       }
       rects
     },
@@ -153,21 +182,25 @@ pub fn colorbar_vertical(slot: p.Slot, x: F64, y: F64, width: F64, height: F64, 
 
 /// Horizontal colorbar with tick labels below the strip.
 pub fn colorbar_horizontal(slot: p.Slot, x: F64, y: F64, width: F64, height: F64, map: raster.ColorMap, norm: Norm, label: String) -> Result[String, String] {
-  if !(width > 0.0 && height > 0.0 && x.is_finite() && y.is_finite()) {
+  if !(width >= 0.0005 && height >= 0.0005 && x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite()) {
     return Err("invalid colorbar dimensions")
   }
   let _ = norm.bounds()?
   let stops = raster.colormap_stops(map)
   let mut out = match norm {
     Discrete(edges) => {
+      let lut = raster.colormap_lut(map)?
       let bins = edges.len() - 1
       let bw = width / bins.to_f64()
       let mut rects = ""
       for i in 0..<bins {
         let t = if bins == 1 { 0.5 } else { i.to_f64() / (bins - 1).to_f64() }
-        let hex = raster.sample_colormap_hex(map, t)?
+        let hex = lut_color(lut, t)
         let rx = x + i.to_f64() * bw
-        rects = rects + "<rect x='" + p.num(rx) + "' y='" + p.num(y) + "' width='" + p.num(bw + 0.05) + "' height='" + p.num(height) + "' fill='" + hex + "'/>"
+        let rw = (bw + 0.05).min(x + width - rx)
+        if rw >= 0.0005 {
+          rects = rects + "<rect x='" + p.num(rx) + "' y='" + p.num(y) + "' width='" + p.num(rw) + "' height='" + p.num(height) + "' fill='" + hex + "'/>"
+        }
       }
       rects
     },
@@ -198,23 +231,30 @@ pub fn pcolormesh(m: chart.ScaleMap, x_edges: Array[F64], y_edges: Array[F64], z
     return Err("pcolormesh expects x_edges (nx+1), y_edges (ny+1), and z (nx*ny)")
   }
   let _ = norm.bounds()?
+  let lut = raster.colormap_lut(map)?
+  let right = m.left + m.width
+  let bottom = m.top + m.height
   let mut parts: Array[String] = []
   for j_idx in 0..<ny {
-    let py0 = m.sy(y_edges[j_idx])?.max(m.top).min(m.top + m.height)
-    let py1 = m.sy(y_edges[j_idx + 1])?.max(m.top).min(m.top + m.height)
+    let py0 = m.sy(y_edges[j_idx])?.max(m.top).min(bottom)
+    let py1 = m.sy(y_edges[j_idx + 1])?.max(m.top).min(bottom)
     let y0 = py0.min(py1)
     let h = (py1 - py0).abs()
-    if h <= 0.0 { continue }
+    if h < 0.0005 { continue }
+    let rh = (h + 0.1).min(bottom - y0)
+    if rh < 0.0005 { continue }
     for i_idx in 0..<nx {
       let val = z[j_idx * nx + i_idx]
       if !val.is_finite() { continue }
-      let px0 = m.sx(x_edges[i_idx])?.max(m.left).min(m.left + m.width)
-      let px1 = m.sx(x_edges[i_idx + 1])?.max(m.left).min(m.left + m.width)
+      let px0 = m.sx(x_edges[i_idx])?.max(m.left).min(right)
+      let px1 = m.sx(x_edges[i_idx + 1])?.max(m.left).min(right)
       let x0 = px0.min(px1)
       let w = (px1 - px0).abs()
-      if w <= 0.0 { continue }
-      let hex = raster.sample_colormap_hex(map, norm.apply(val)?)?
-      parts = parts.push("<rect x='" + p.num(x0) + "' y='" + p.num(y0) + "' width='" + p.num(w + 0.1) + "' height='" + p.num(h + 0.1) + "' fill='" + hex + "'/>")
+      if w < 0.0005 { continue }
+      let rw = (w + 0.1).min(right - x0)
+      if rw < 0.0005 { continue }
+      let hex = lut_color(lut, norm.apply(val)?)
+      parts = parts.push("<rect x='" + p.num(x0) + "' y='" + p.num(y0) + "' width='" + p.num(rw) + "' height='" + p.num(rh) + "' fill='" + hex + "'/>")
     }
   }
   Ok(parts.join(""))
@@ -228,6 +268,9 @@ fn interp(a: F64, b: F64, va: F64, vb: F64, level: F64) -> F64 {
 /// Iso-contour lines extracted via Marching Squares on a rectangular grid
 /// `(x, y)` (row-major `z` of length `x.len() * y.len()`).
 pub fn contour(m: chart.ScaleMap, x: Array[F64], y: Array[F64], z: Array[F64], levels: Array[F64], color: String, width: F64) -> Result[String, String] {
+  if !(width >= 0.0 && width.is_finite()) {
+    return Err("stroke width must be non-negative and finite")
+  }
   let nx = x.len()
   let ny = y.len()
   if nx < 2 || ny < 2 || z.len() != nx * ny || levels.is_empty() {
@@ -298,12 +341,18 @@ pub fn contour(m: chart.ScaleMap, x: Array[F64], y: Array[F64], z: Array[F64], l
 }
 
 /// 2D vector field arrows (`quiver`). `scale` converts vector magnitude `(u, v)`
-/// into SVG point length.
+/// into SVG point length, respecting reversed axes and clipping to the frame.
 pub fn quiver(m: chart.ScaleMap, x: Array[F64], y: Array[F64], u: Array[F64], v: Array[F64], scale: F64, color: String, width: F64) -> Result[String, String] {
+  if !(width >= 0.0 && width.is_finite()) {
+    return Err("stroke width must be non-negative and finite")
+  }
   let n = x.len()
   if n == 0 || y.len() != n || u.len() != n || v.len() != n || !(scale > 0.0 && scale.is_finite()) {
     return Err("quiver requires matching non-empty arrays and positive scale")
   }
+  let r = m.rect()
+  let sx_sign = if m.x_high >= m.x_low { 1.0 } else { -1.0 }
+  let sy_sign = if m.y_high >= m.y_low { 1.0 } else { -1.0 }
   let mut shafts = ""
   let mut heads = ""
   for i in 0..<n {
@@ -311,21 +360,25 @@ pub fn quiver(m: chart.ScaleMap, x: Array[F64], y: Array[F64], u: Array[F64], v:
     let px = m.sx(x[i])?
     let py = m.sy(y[i])?
     if !m.contains_pt(px, py) { continue }
-    let dx = u[i] * scale
-    let dy = -v[i] * scale
+    let dx = sx_sign * u[i] * scale
+    let dy = -sy_sign * v[i] * scale
     let len = dx.hypot(dy)
     if len < 0.8 { continue }
     let ux = dx / len
     let uy = dy / len
-    let head = (0.32 * len).min(3.5).max(1.4)
+    let head = (0.32 * len).min(3.5).max(1.4).min(0.65 * len)
     let tip_x = px + dx
     let tip_y = py + dy
     let bx = tip_x - head * ux
     let by = tip_y - head * uy
-    let nx = -uy * 0.45 * head
-    let ny = ux * 0.45 * head
-    shafts = shafts + "M" + j.coord(px, py) + "L" + j.coord(bx, by)
-    heads = heads + "<path d='M" + j.coord(tip_x, tip_y) + "L" + j.coord(bx + nx, by + ny) + "L" + j.coord(bx - nx, by - ny) + "Z' fill='" + j.xml_escape(color) + "'/>"
+    if let Some((cx0, cy0, cx1, cy1)) = chart.clip_segment(px, py, bx, by, r) {
+      shafts = shafts + "M" + j.coord(cx0, cy0) + "L" + j.coord(cx1, cy1)
+    }
+    if m.contains_pt(tip_x, tip_y) {
+      let nx = -uy * 0.45 * head
+      let ny = ux * 0.45 * head
+      heads = heads + "<path d='M" + j.coord(tip_x, tip_y) + "L" + j.coord(bx + nx, by + ny) + "L" + j.coord(bx - nx, by - ny) + "Z' fill='" + j.xml_escape(color) + "'/>"
+    }
   }
   Ok((if shafts.is_empty() { "" } else { p.path(shafts, color, width, "") }) + heads)
 }
@@ -337,13 +390,14 @@ pub fn scatter_mapped(m: chart.ScaleMap, x: Array[F64], y: Array[F64], values: A
     return Err("scatter_mapped requires matching non-empty arrays")
   }
   let _ = norm.bounds()?
+  let lut = raster.colormap_lut(map)?
   let mut parts: Array[String] = []
   for i in 0..<n {
-    if !(x[i].is_finite() && y[i].is_finite() && values[i].is_finite() && radii[i] > 0.0 && radii[i].is_finite()) { continue }
+    if !(x[i].is_finite() && y[i].is_finite() && values[i].is_finite() && radii[i] >= 0.0005 && radii[i].is_finite()) { continue }
     let px = m.sx(x[i])?
     let py = m.sy(y[i])?
     if !m.contains_pt(px, py) { continue }
-    let hex = raster.sample_colormap_hex(map, norm.apply(values[i])?)?
+    let hex = lut_color(lut, norm.apply(values[i])?)
     parts = parts.push("<circle cx='" + p.num(px) + "' cy='" + p.num(py) + "' r='" + p.num(radii[i]) + "' fill='" + hex + "' stroke='#1A1A1A' stroke-width='0.35'/>")
   }
   Ok(parts.join(""))
@@ -359,25 +413,35 @@ pub struct PolarSeries {
 }
 
 /// Polar plot panel with concentric radial rings, 45-degree spokes, and legend.
+/// Radial values exceeding `r_max` are clamped to `r_max`.
 pub fn polar_panel(slot: p.Slot, name: String, r_max: F64, series: Array[PolarSeries]) -> Result[String, String] {
   if !(r_max > 0.0 && r_max.is_finite()) || series.is_empty() {
     return Err("polar_panel requires positive r_max and at least one series")
   }
   let s = slot.style
+  let mut entries: Array[chart.LegendEntry] = []
+  for item in series {
+    if !item.name.is_empty() {
+      entries = entries.push(chart.LegendEntry { name: item.name, color: item.color, sample: chart.Line(item.dash) })
+    }
+  }
+  let multi_legend = entries.len() > 2
+  let top_reserve = if multi_legend { 24.0 + s.legend_font_pt } else { 14.0 }
   let cx = 0.5 * slot.width
-  let cy = 0.5 * (slot.height + 10.0)
-  let rad = (0.5 * slot.width - 24.0).min(0.5 * (slot.height - 26.0) - 10.0)
+  let cy = 0.5 * (slot.height + top_reserve)
+  let rad = (0.5 * slot.width - 24.0).min(0.5 * (slot.height - top_reserve - 16.0) - 8.0)
   if rad < 18.0 {
     return Err("polar panel slot too small")
   }
-  let mut out = p.title(slot, name)
+  let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  let la = 22.5 * math.pi() / 180.0
   for k in 1..=4 {
     let rk = rad * k.to_f64() / 4.0
     out = out + "<circle cx='" + p.num(cx) + "' cy='" + p.num(cy) + "' r='" + p.num(rk) + "' fill='none' stroke='" + (if k == 4 { j.xml_escape(s.palette.frame) } else { "#CBD5E1" }) + "' stroke-width='" + (if k == 4 { p.num(s.frame_stroke_pt) } else { "0.45" }) + "'/>"
     if k % 2 == 0 {
-      let la = 67.5 * math.pi() / 180.0
-      let tx = cx + rk * la.cos() + 1.5
-      let ty = cy - rk * la.sin() + 0.25 * s.tick_font_pt
+      let r_lbl = if k == 4 { rk + 3.0 } else { rk + 1.5 }
+      let tx = cx + r_lbl * la.cos()
+      let ty = cy - r_lbl * la.sin() + 0.25 * s.tick_font_pt
       out = out + p.text(tx, ty, s.tick_font_pt * 0.88, "start", j.fmt_tick(r_max * k.to_f64() / 4.0, r_max / 2.0), s.palette.muted, false)
     }
   }
@@ -390,7 +454,6 @@ pub fn polar_panel(slot: p.Slot, name: String, r_max: F64, series: Array[PolarSe
     let ly = cy - (rad + 8.5) * sa + 0.35 * s.tick_font_pt
     out = out + p.text(lx, ly, s.tick_font_pt, "middle", deg_labels[k], s.palette.text, false)
   }
-  let mut entries: Array[chart.LegendEntry] = []
   for item in series {
     if item.theta_rad.len() != item.r.len() || item.r.len() < 2 {
       return Err("polar series requires matching arrays with at least two points")
@@ -406,10 +469,13 @@ pub fn polar_panel(slot: p.Slot, name: String, r_max: F64, series: Array[PolarSe
       pts = pts.push(j.coord(cx + rr * th.cos(), cy - rr * th.sin()))
     }
     out = out + p.path("M" + pts.join("L"), item.color, s.data_stroke_pt, item.dash)
-    if !item.name.is_empty() {
-      entries = entries.push(chart.LegendEntry { name: item.name, color: item.color, sample: chart.Line(item.dash) })
-    }
   }
-  out = out + chart.legend_grid(slot, 6.0, 16.0, entries, 1, 60.0, false)?
+  if multi_legend {
+    let cols = entries.len().min(3)
+    let col_w = ((slot.width - 12.0) / cols.to_f64()).max(24.0)
+    out = out + chart.legend_grid(slot, 6.0, 15.0, entries, cols, col_w, false)?
+  } else {
+    out = out + chart.legend_grid(slot, 6.0, 16.0, entries, 1, 60.0, false)?
+  }
   Ok(out)
 }

@@ -13,15 +13,15 @@ fn dual_y_panel(slot: p.Slot) -> Result[String, String] {
   let y1 = x.iter().map(fn(t: F64) { 20.0 + 68.0 * (1.0 - (-0.35 * t).exp()) }).collect()
   let y_ref = x.iter().map(fn(t: F64) { 45.0 + 3.0 * t }).collect()
   let y2 = x.iter().map(fn(t: F64) { 0.2 + 2.4 * (-0.35 * t).exp() }).collect()
-  let (m2, right_axis) = ch.secondary_y_axis(slot, m, 0.0, 3.0, ch.Linear, "Rate (s^{-1})", pal.series[1])?
+  let (m2, right_axis) = ch.secondary_y_axis(slot, m, 0.0, 3.0, ch.Linear, "Rate (s^{−1})", pal.series[1])?
   let mut out = p.title(slot, "Dual-Y & Fill")
   out = out + ch.fill_between_where(m, x, y1, y_ref, pal.series[0], pal.series[2], 0.22)?
   out = out + ch.clipped_trace(m, x, y1, pal.series[0], slot.style.data_stroke_pt, "")?
   out = out + ch.clipped_trace(m, x, y_ref, "#64748B", 0.7, "3 2")?
   out = out + ch.clipped_trace(m2, x, y2, pal.series[1], slot.style.data_stroke_pt, "4 2")?
-  out = out + ch.draw_markers(m, x, y1, ch.Circle, 1.5, "#FFFFFF", pal.series[0], 0.65, 8)?
   out = out + ch.arrow_note(slot, m, 5.2, 74.0, 6.2, 42.0, "Yield", pal.text, true)?
-  out = out + ch.draw_axes(slot, m, "Time (s)", "Conversion (%)", None, None, true)? + right_axis
+  out = out + ch.draw_axes_ex(slot, m, "Time (s)", "Conversion (%)", None, None, true, true, false)? + right_axis
+  out = out + ch.draw_markers(m, x, y1, ch.Circle, 1.5, "#FFFFFF", pal.series[0], 0.65, 8)?
   Ok(out)
 }
 
@@ -37,7 +37,7 @@ fn waterfall_panel(slot: p.Slot) -> Result[String, String] {
     p.Curve { name: "600 K", x: x, y: lor(555.0, 26.0, 0.82), color: pal.series[2], dash: "" },
     p.Curve { name: "750 K", x: x, y: lor(580.0, 30.0, 0.8), color: pal.series[3], dash: "" },
   ]
-  ch.waterfall(slot, "Waterfall Spectra", "Shift (cm^{-1})", "Intensity (arb.)", curves, 1.05)
+  ch.waterfall(slot, "Waterfall Spectra", "Shift (cm^{−1})", "Intensity (arb.)", curves, 1.05)
 }
 
 fn distribution_panel(slot: p.Slot) -> Result[String, String] {

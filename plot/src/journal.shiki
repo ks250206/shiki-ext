@@ -147,16 +147,26 @@ impl PlotStyle {
 
   /// Preflight check against the preset's minimum font and stroke guidelines.
   pub fn check(self: Self) -> Result[Unit, String] {
-    if !(self.width_mm > 0.0 && self.height_mm > 0.0 && self.width_mm.is_finite() && self.height_mm.is_finite()) {
+    if !(self.width_mm > 0.0 && self.height_mm > 0.0 && self.width_mm.is_finite() && self.height_mm.is_finite() && self.width_pt > 0.0 && self.height_pt > 0.0 && self.width_pt.is_finite() && self.height_pt.is_finite()) {
       return Err("figure dimensions must be positive and finite")
     }
-    let smallest_font = self.tick_font_pt.min(self.label_font_pt).min(self.title_font_pt).min(self.legend_font_pt).min(self.annotation_font_pt).min(self.panel_label_pt)
-    if !(smallest_font.is_finite() && smallest_font >= self.min_font_pt) {
-      return Err("font size " + fmt_fixed(smallest_font, 2) + " pt is below journal minimum " + fmt_fixed(self.min_font_pt, 2) + " pt")
+    if (self.width_mm * MM_TO_PT - self.width_pt).abs() > 0.01 || (self.height_mm * MM_TO_PT - self.height_pt).abs() > 0.01 {
+      return Err("figure dimensions in mm and pt are inconsistent")
     }
-    let thinnest = self.frame_stroke_pt.min(self.data_stroke_pt)
-    if !(thinnest.is_finite() && thinnest >= self.min_stroke_pt) {
-      return Err("stroke width " + fmt_fixed(thinnest, 2) + " pt is below journal minimum " + fmt_fixed(self.min_stroke_pt, 2) + " pt")
+    if !(self.min_font_pt >= 0.0 && self.min_font_pt.is_finite() && self.min_stroke_pt >= 0.0 && self.min_stroke_pt.is_finite() && self.tick_major_len_pt >= 0.0 && self.tick_major_len_pt.is_finite() && self.tick_minor_len_pt >= 0.0 && self.tick_minor_len_pt.is_finite()) {
+      return Err("style thresholds and tick lengths must be non-negative and finite")
+    }
+    let fonts = [self.tick_font_pt, self.label_font_pt, self.title_font_pt, self.legend_font_pt, self.annotation_font_pt, self.panel_label_pt]
+    for sz in fonts {
+      if !(sz.is_finite() && sz >= self.min_font_pt) {
+        return Err("font size " + fmt_fixed(sz, 2) + " pt is below journal minimum " + fmt_fixed(self.min_font_pt, 2) + " pt")
+      }
+    }
+    let strokes = [self.frame_stroke_pt, self.data_stroke_pt]
+    for sw in strokes {
+      if !(sw.is_finite() && sw >= self.min_stroke_pt) {
+        return Err("stroke width " + fmt_fixed(sw, 2) + " pt is below journal minimum " + fmt_fixed(self.min_stroke_pt, 2) + " pt")
+      }
     }
     Ok(())
   }
