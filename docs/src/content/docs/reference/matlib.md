@@ -52,14 +52,19 @@ fn main() -> Result[Unit, String] effects { Console } {
 | --- | --- |
 | [`matlib.afm`](#matlibafm) | 原子間力顕微鏡（AFM）の高さ画像読み込み（GSF / ASCII）、平面傾斜補正（`level_plane`）、表面粗さパラメータ（Sa・Sq・Sz 等）の算出を行います。 |
 | [`matlib.afm.plot`](#matlibafmplot) | AFM 高さ像とカラーバー・スケールバー付きの論文用 SVG 図を生成します。 |
-| [`matlib.battery`](#matlibbattery) | 充放電曲線・微分容量（dQ/dV）・クーロン効率・サイクル劣化などの電池電気化学解析を行います。 |
+| [`matlib.battery`](#matlibbattery) | 時系列 `(t, I, V)` から充放電容量（Ah）とエネルギー（Wh）を厳密に積分する電池解析の基盤モジュールです。 |
+| [`matlib.battery.cycling`](#matlibbatterycycling) | 汎用 CSV/TSV・Bio-Logic `.mpt` の読み込み、CC/CV/Rest 自動サイクル分割、活物質質量・電極面積による正規化、レート特性、Peukert 則、Ragone 解析を行います。 |
+| [`matlib.battery.degradation`](#matlibbatterydegradation) | ハーフセル OCV からの劣化モード分離（LLI・LAM_PE・LAM_NE）、線形／平方根／べき乗モデルによる容量維持率フィットと 80% EOL 予測、ニー点検出、カレンダー劣化推定を行います。 |
+| [`matlib.battery.design`](#matlibbatterydesign) | 組成式からの理論容量計算、N/P 比・セルエネルギー密度（Wh/kg・Wh/L）設計、1RC/2RC 等価回路モデル（ECM）と同定、EKF SOC 推定、簡易 Single Particle Model（SPM）、Bernardi 熱モデル、第一原理凸包電圧プロファイル・電気化学的安定窓（ESW）・Nernst–Einstein/Haven 比を提供します。 |
+| [`matlib.battery.plot`](#matlibbatteryplot) | 充放電曲線、2 軸サイクル寿命＆クーロン効率、dQ/dV ウォーターフォール、2 軸 GITT 拡散係数＆OCV、上軸 °C 付きアレニウス、両対数 Ragone、レート特性の論文用 SVG パネルを生成します。 |
+| [`matlib.battery.transport`](#matlibbatterytransport) | 連続 GITT（平板/球状モデル）、PITT（Cottrell・長時間減衰）、DCIR/HPPC 出力特性、固体電解質イオン伝導度とアレニウス解析、Bruce–Vincent 輸率、電子伝導度、臨界電流密度（CCD）を算出します。 |
 | [`matlib.composition`](#matlibcomposition) | 化学式・元素組成から原子分率、質量分率、式量、理想混合エントロピー、価電子濃度（VEC）などを計算します。 |
 | [`matlib.crystal`](#matlibcrystal) | 230 空間群、格子定数、対称展開、CIF 読み込み/書き出し、理論密度、配位解析、粉末回折パターン計算を行う結晶学コアモジュールです。 |
 | [`matlib.crystal.plot`](#matlibcrystalplot) | 結晶構造の 3D 投影、結合・配位多面体、熱振動楕円体を描画する SVG 作図モジュールです。 |
 | [`matlib.crystal.reduction`](#matlibcrystalreduction) | Niggli 簡約セル・Delaunay 簡約など、結晶格子の標準化アルゴリズムを提供します。 |
 | [`matlib.discovery`](#matlibdiscovery) | 多目的材料探索のためのパレート最適解（非劣解）抽出・スコアリングを提供します。 |
 | [`matlib.discovery.plot`](#matlibdiscoveryplot) | 多目的最適化のパレート前線図を SVG として描画します。 |
-| [`matlib.eis`](#matlibeis) | 電気化学インピーダンス分光（EIS）の等価回路モデル評価、非線形フィッティング、Kramers–Kronig 整合性チェックを提供します。 |
+| [`matlib.eis`](#matlibeis) | 電気化学インピーダンス分光（EIS）の等価回路モデル評価・非線形フィッティング（球状 Warburg・Gerischer・多孔質電極伝送線 TLM を含む）、DRT、Kramers–Kronig 整合性チェックを提供します。 |
 | [`matlib.eis.plot`](#matlibeisplot) | EIS の Nyquist プロット（等軸比）と Bode プロットを論文品質 SVG として出力します。 |
 | [`matlib.electrochem`](#matlibelectrochem) | Tafel 解析、Butler–Volmer 式、交換電流密度・過電圧・拡散限界電流などの電気化学解析を提供します。 |
 | [`matlib.electrochem.plot`](#matlibelectrochemplot) | Tafel プロットや分極曲線の SVG 作図を提供します。 |
@@ -679,9 +684,24 @@ pub fn default() -> Self
 
 ## `matlib.battery`
 
-充放電曲線・微分容量（dQ/dV）・クーロン効率・サイクル劣化などの電池電気化学解析を行います。
+時系列 `(t, I, V)` から充放電容量（Ah）とエネルギー（Wh）を厳密に積分する電池解析の基盤モジュールです。
 
 - **読み込み方:** `import matlib.battery`
+
+**使用例:**
+
+```shiki
+import matlib.battery as bat
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let th = bat.integrate([
+    bat.Sample { time_s: 0.0, current_a: 1.0, voltage_v: 4.1 },
+    bat.Sample { time_s: 3600.0, current_a: 1.0, voltage_v: 3.3 },
+  ])?
+  println("Q=" + th.discharge_ah.to_fixed(2).unwrap_or("?") + " Ah, E=" + th.discharge_wh.to_fixed(2).unwrap_or("?") + " Wh")
+  Ok(())
+}
+```
 
 ### `Sample`
 
@@ -733,6 +753,1802 @@ pub fn integrate(samples: Array[Sample]) -> Result[Throughput, String]
 | 引数 | 型 | 説明 |
 | --- | --- | --- |
 | `samples` | `Array[Sample]` | `Sample` 型の配列 |
+
+## `matlib.battery.cycling`
+
+汎用 CSV/TSV・Bio-Logic `.mpt` の読み込み、CC/CV/Rest 自動サイクル分割、活物質質量・電極面積による正規化、レート特性、Peukert 則、Ragone 解析を行います。
+
+- **読み込み方:** `import matlib.battery.cycling as cyc`
+
+**使用例:**
+
+```shiki
+import matlib.battery.cycling as cyc
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let pk = cyc.fit_peukert([0.5, 1.0, 2.0, 4.0], [2.22, 2.0, 1.80, 1.62])?
+  println("Peukert k = " + pk.peukert_exponent.to_fixed(2).unwrap_or("?"))
+  Ok(())
+}
+```
+
+### `StepKind`
+
+電流・電圧波形から判定された充放電ステップ種別。
+
+```shiki
+pub enum StepKind {
+  ChargeCC,
+  ChargeCV,
+  DischargeCC,
+  Rest,
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `ChargeCC` | なし | `StepKind.ChargeCC` |
+| `ChargeCV` | なし | `StepKind.ChargeCV` |
+| `DischargeCC` | なし | `StepKind.DischargeCC` |
+| `Rest` | なし | `StepKind.Rest` |
+
+### `TracePoint`
+
+任意セル温度付きの時系列電池サイクラーデータ点。符号規約は `matlib.battery` に準拠（放電が正電流、充電が負電流）。
+
+```shiki
+pub struct TracePoint {
+  pub time_s: F64,
+  pub current_a: F64,
+  pub voltage_v: F64,
+  pub temp_c: Option[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `F64` | 実数（倍精度浮動小数点） |
+| `current_a` | `F64` | 実数（倍精度浮動小数点） |
+| `voltage_v` | `F64` | 実数（倍精度浮動小数点） |
+| `temp_c` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+
+### `StepSegment`
+
+サイクラー生データから抽出された連続同一モードのステップ区間。
+
+```shiki
+pub struct StepSegment {
+  pub kind: StepKind,
+  pub start_index: Int,
+  pub end_index: Int,
+  pub duration_s: F64,
+  pub capacity_ah: F64,
+  pub energy_wh: F64,
+  pub mean_current_a: F64,
+  pub mean_voltage_v: F64,
+  pub end_voltage_v: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `kind` | `StepKind` | 種別・形式の指定 |
+| `start_index` | `Int` | 整数 |
+| `end_index` | `Int` | 整数 |
+| `duration_s` | `F64` | 実数（倍精度浮動小数点） |
+| `capacity_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `energy_wh` | `F64` | 実数（倍精度浮動小数点） |
+| `mean_current_a` | `F64` | 実数（倍精度浮動小数点） |
+| `mean_voltage_v` | `F64` | 実数（倍精度浮動小数点） |
+| `end_voltage_v` | `F64` | 実数（倍精度浮動小数点） |
+
+### `SplitCycle`
+
+生データから自動分割された 1 サイクル分の充放電データ。
+
+```shiki
+pub struct SplitCycle {
+  pub cycle_number: Int,
+  pub charge_cc_ah: F64,
+  pub charge_cv_ah: F64,
+  pub charge_ah: F64,
+  pub discharge_ah: F64,
+  pub charge_wh: F64,
+  pub discharge_wh: F64,
+  pub cv_ratio: F64,
+  pub rest_ocv_after_charge_v: Option[F64],
+  pub rest_ocv_after_discharge_v: Option[F64],
+  pub charge_voltage_v: Array[F64],
+  pub charge_capacity_ah: Array[F64],
+  pub discharge_voltage_v: Array[F64],
+  pub discharge_capacity_ah: Array[F64],
+  pub mean_discharge_current_a: F64,
+  pub steps: Array[StepSegment],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `cycle_number` | `Int` | 整数 |
+| `charge_cc_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `charge_cv_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `charge_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `charge_wh` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_wh` | `F64` | 実数（倍精度浮動小数点） |
+| `cv_ratio` | `F64` | 実数（倍精度浮動小数点） |
+| `rest_ocv_after_charge_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `rest_ocv_after_discharge_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `charge_voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `charge_capacity_ah` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `discharge_voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `discharge_capacity_ah` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `mean_discharge_current_a` | `F64` | 実数（倍精度浮動小数点） |
+| `steps` | `Array[StepSegment]` | 分割数または反復ステップ数 |
+
+### `NormalizationSpec`
+
+サイクルデータの質量・面積正規化に用いる電極および公称容量の仕様。
+
+```shiki
+pub struct NormalizationSpec {
+  pub active_mass_g: F64,
+  pub area_cm2: F64,
+  pub nominal_ah: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `active_mass_g` | `F64` | 実数（倍精度浮動小数点） |
+| `area_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `nominal_ah` | `F64` | 実数（倍精度浮動小数点） |
+
+### `NormalizedCycle`
+
+1 サイクルあたりの活物質質量・電極面積正規化指標。
+
+```shiki
+pub struct NormalizedCycle {
+  pub cycle_number: Int,
+  pub charge_mah_g: F64,
+  pub discharge_mah_g: F64,
+  pub charge_mah_cm2: F64,
+  pub discharge_mah_cm2: F64,
+  pub charge_wh_kg: F64,
+  pub discharge_wh_kg: F64,
+  pub coulombic_efficiency_pct: F64,
+  pub energy_efficiency_pct: F64,
+  pub c_rate: F64,
+  pub cv_ratio: F64,
+  pub cycle_data: matlib.electrochem.CycleData,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `cycle_number` | `Int` | 整数 |
+| `charge_mah_g` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_mah_g` | `F64` | 実数（倍精度浮動小数点） |
+| `charge_mah_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_mah_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `charge_wh_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_wh_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `coulombic_efficiency_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `energy_efficiency_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `c_rate` | `F64` | 実数（倍精度浮動小数点） |
+| `cv_ratio` | `F64` | 実数（倍精度浮動小数点） |
+| `cycle_data` | `matlib.electrochem.CycleData` | `CycleData` 型 |
+
+### `SplitCyclingSummary`
+
+自動分割・正規化されたサイクリングデータセットの要約。
+
+```shiki
+pub struct SplitCyclingSummary {
+  pub cycles: Array[NormalizedCycle],
+  pub initial_coulombic_efficiency_pct: F64,
+  pub cumulative_coulombic_inefficiency_pct: F64,
+  pub capacity_retention_pct: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `cycles` | `Array[NormalizedCycle]` | `NormalizedCycle` 型の配列 |
+| `initial_coulombic_efficiency_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `cumulative_coulombic_inefficiency_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `capacity_retention_pct` | `F64` | 実数（倍精度浮動小数点） |
+
+### `RateStep`
+
+1 つの公称 C レート段における平均放電容量の集計結果。
+
+```shiki
+pub struct RateStep {
+  pub c_rate: F64,
+  pub mean_discharge_mah_g: F64,
+  pub retention_vs_lowest_rate_pct: F64,
+  pub count: Int,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `c_rate` | `F64` | 実数（倍精度浮動小数点） |
+| `mean_discharge_mah_g` | `F64` | 実数（倍精度浮動小数点） |
+| `retention_vs_lowest_rate_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `count` | `Int` | 整数 |
+
+### `PeukertFit`
+
+`I_ref = 1 A` 基準の Peukert 経験的レート容量則 `C(I) = C_ref * I^(1 - k)` のフィット結果。
+
+```shiki
+pub struct PeukertFit {
+  pub peukert_exponent: F64,
+  pub reference_capacity_ah: F64,
+  pub r_squared: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `peukert_exponent` | `F64` | 実数（倍精度浮動小数点） |
+| `reference_capacity_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+
+### `RagonePoint`
+
+Ragone プロット用の重量エネルギー密度・重量出力密度座標。
+
+```shiki
+pub struct RagonePoint {
+  pub cycle_number: Int,
+  pub c_rate: F64,
+  pub specific_energy_wh_kg: F64,
+  pub specific_power_w_kg: F64,
+  pub discharge_time_h: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `cycle_number` | `Int` | 整数 |
+| `c_rate` | `F64` | 実数（倍精度浮動小数点） |
+| `specific_energy_wh_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `specific_power_w_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_time_h` | `F64` | 実数（倍精度浮動小数点） |
+
+### `parse_cycler_table`
+
+汎用区切りテキスト形式のサイクラーデータ（Arbin・Neware・Maccor・Landt 等の CSV/TSV）を `TracePoint` 列へ読み込みます。`current_scale` で A 換算（充電正の mA は `-0.001`）、`time_scale` で秒換算を行います。
+
+```shiki
+pub fn parse_cycler_table(text: String, delimiter: String, time_col: Int, current_col: Int, voltage_col: Int, temp_col: Option[Int], time_scale: F64, current_scale: F64) -> Result[Array[TracePoint], String]
+```
+
+- **呼び出し方（関数）:** `cycling.parse_cycler_table(text, delimiter, time_col, current_col, voltage_col, temp_col, time_scale, current_scale)`
+- **戻り値:** `Result[Array[TracePoint], String]` — 成功時は `TracePoint` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+| `delimiter` | `String` | 文字列 |
+| `time_col` | `Int` | 整数 |
+| `current_col` | `Int` | 整数 |
+| `voltage_col` | `Int` | 整数 |
+| `temp_col` | `Option[Int]` | 省略可能（`Some(...)` または `None`、中身: 整数） |
+| `time_scale` | `F64` | 実数（倍精度浮動小数点） |
+| `current_scale` | `F64` | 実数（倍精度浮動小数点） |
+
+### `parse_biologic_mpt`
+
+BioLogic EC-Lab のタブ区切り `.mpt` 出力（`time/s`・`Ewe/V`・`<I>/mA` または `I/mA`）を読み込み、充電正（mA）を `matlib.battery` の放電正（A）へ自動変換します。
+
+```shiki
+pub fn parse_biologic_mpt(text: String) -> Result[Array[TracePoint], String]
+```
+
+- **呼び出し方（関数）:** `cycling.parse_biologic_mpt(text)`
+- **戻り値:** `Result[Array[TracePoint], String]` — 成功時は `TracePoint` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+
+### `split_cycles`
+
+時系列サイクラー生データからステップ種別（`ChargeCC`・`ChargeCV`・`DischargeCC`・`Rest`）を自動判定し、充放電サイクルへ分割します（充電先行・放電先行の双方に対応）。
+
+```shiki
+pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage_tol_v: F64) -> Result[Array[SplitCycle], String]
+```
+
+- **呼び出し方（関数）:** `cycling.split_cycles(points, rest_threshold_a, cv_voltage_tol_v)`
+- **戻り値:** `Result[Array[SplitCycle], String]` — 成功時は `SplitCycle` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `points` | `Array[TracePoint]` | `TracePoint` 型の配列 |
+| `rest_threshold_a` | `F64` | 実数（倍精度浮動小数点） |
+| `cv_voltage_tol_v` | `F64` | 実数（倍精度浮動小数点） |
+
+### `normalize_cycles`
+
+自動分割済みサイクルを活物質質量（g）・電極面積（cm²）・公称容量（Ah）で正規化し、比容量・C レート・初回クーロン効率（ICE）・`electrochem.CycleData` を生成します。
+
+```shiki
+pub fn normalize_cycles(cycles: Array[SplitCycle], spec: NormalizationSpec) -> Result[SplitCyclingSummary, String]
+```
+
+- **呼び出し方（関数）:** `cycling.normalize_cycles(cycles, spec)`
+- **戻り値:** `Result[SplitCyclingSummary, String]` — 成功時は `SplitCyclingSummary` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `cycles` | `Array[SplitCycle]` | `SplitCycle` 型の配列 |
+| `spec` | `NormalizationSpec` | `NormalizationSpec` 型 |
+
+### `rate_capability`
+
+正規化済みサイクルを丸め C レート（許容誤差 10%）ごとに集計し、レート特性表を作成します。
+
+```shiki
+pub fn rate_capability(cycles: Array[NormalizedCycle]) -> Result[Array[RateStep], String]
+```
+
+- **呼び出し方（関数）:** `cycling.rate_capability(cycles)`
+- **戻り値:** `Result[Array[RateStep], String]` — 成功時は `RateStep` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `cycles` | `Array[NormalizedCycle]` | `NormalizedCycle` 型の配列 |
+
+### `fit_peukert`
+
+Peukert 則 `log(t) = log(C_p) - k * log(I)`（`t = C / I`）を線形回帰でフィットします。
+
+```shiki
+pub fn fit_peukert(currents_a: Array[F64], capacities_ah: Array[F64]) -> Result[PeukertFit, String]
+```
+
+- **呼び出し方（関数）:** `cycling.fit_peukert(currents_a, capacities_ah)`
+- **戻り値:** `Result[PeukertFit, String]` — 成功時は `PeukertFit` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `currents_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `capacities_ah` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `ragone_points`
+
+分割済みサイクルとセル（または活物質）質量（kg）から Ragone プロット座標（重量エネルギー密度 Wh/kg と重量出力密度 W/kg）を計算します。
+
+```shiki
+pub fn ragone_points(cycles: Array[SplitCycle], mass_kg: F64, nominal_ah: F64) -> Result[Array[RagonePoint], String]
+```
+
+- **呼び出し方（関数）:** `cycling.ragone_points(cycles, mass_kg, nominal_ah)`
+- **戻り値:** `Result[Array[RagonePoint], String]` — 成功時は `RagonePoint` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `cycles` | `Array[SplitCycle]` | `SplitCycle` 型の配列 |
+| `mass_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `nominal_ah` | `F64` | 実数（倍精度浮動小数点） |
+
+## `matlib.battery.degradation`
+
+ハーフセル OCV からの劣化モード分離（LLI・LAM_PE・LAM_NE）、線形／平方根／べき乗モデルによる容量維持率フィットと 80% EOL 予測、ニー点検出、カレンダー劣化推定を行います。
+
+- **読み込み方:** `import matlib.battery.degradation as deg`
+
+**使用例:**
+
+```shiki
+import matlib.battery.degradation as deg
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let fit = deg.fit_capacity_fade([1.0, 100.0, 200.0, 400.0], [100.0, 96.0, 92.0, 84.0], deg.FadeModel.Linear)?
+  println("EOL80 = " + fit.eol_cycle_80pct.unwrap_or(0.0).to_fixed(0).unwrap_or("?") + " cycles")
+  Ok(())
+}
+```
+
+### `DegradationModes`
+
+リチウム在庫損失（LLI）および正負極活物質損失（LAM_PE・LAM_NE）を分離した劣化モード解析（DMA）結果。`pe_shift`・`ne_shift` は入力曲線（`q_nominal`）と同じ容量単位です。
+
+```shiki
+pub struct DegradationModes {
+  pub lli_pct: F64,
+  pub lam_pe_pct: F64,
+  pub lam_ne_pct: F64,
+  pub pe_scale: F64,
+  pub ne_scale: F64,
+  pub pe_shift: F64,
+  pub ne_shift: F64,
+  pub rms_v: F64,
+  pub r_squared: F64,
+  pub predicted_v: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `lli_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `lam_pe_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `lam_ne_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `pe_scale` | `F64` | 実数（倍精度浮動小数点） |
+| `ne_scale` | `F64` | 実数（倍精度浮動小数点） |
+| `pe_shift` | `F64` | 実数（倍精度浮動小数点） |
+| `ne_shift` | `F64` | 実数（倍精度浮動小数点） |
+| `rms_v` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+| `predicted_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `FadeModel`
+
+サイクル数 `N` に対する経験的容量劣化モデルの種別。
+
+```shiki
+pub enum FadeModel {
+  Linear,
+  SqrtCycle,
+  PowerLaw,
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `Linear` | なし | `FadeModel.Linear` |
+| `SqrtCycle` | なし | `FadeModel.SqrtCycle` |
+| `PowerLaw` | なし | `FadeModel.PowerLaw` |
+
+### `FadeFit`
+
+容量維持率フィット結果（初期容量比 %）および 80% EOL 予測サイクル数。各モデルのパラメータ意味：- `Linear`: `retention = b - a * N`、- `SqrtCycle`: `retention = b - a * sqrt(N)`、- `PowerLaw`: `retention = 100 - a * N^b`。
+
+```shiki
+pub struct FadeFit {
+  pub model: FadeModel,
+  pub a: F64,
+  pub b: F64,
+  pub r_squared: F64,
+  pub predicted_retention_pct: Array[F64],
+  pub eol_cycle_80pct: Option[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `model` | `FadeModel` | エネルギー・力を計算するモデル（計算器） |
+| `a` | `F64` | 実数（倍精度浮動小数点） |
+| `b` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+| `predicted_retention_pct` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `eol_cycle_80pct` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+
+### `KneePoint`
+
+2 区間折れ線回帰により検出された急激劣化ニー点。
+
+```shiki
+pub struct KneePoint {
+  pub knee_cycle: F64,
+  pub knee_retention_pct: F64,
+  pub initial_slope_pct_per_cycle: F64,
+  pub post_knee_slope_pct_per_cycle: F64,
+  pub r_squared: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `knee_cycle` | `F64` | 実数（倍精度浮動小数点） |
+| `knee_retention_pct` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_slope_pct_per_cycle` | `F64` | 実数（倍精度浮動小数点） |
+| `post_knee_slope_pct_per_cycle` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+
+### `fit_degradation_modes`
+
+同一方向（充電または放電、初期 `Q = 0` 揃え）で測定した正極・負極ハーフセル参照曲線からフルセル電圧曲線 `V_cell(Q)` を `V_model(Q) = U_PE((Q + pe_shift) / s_PE) - U_NE((Q + ne_shift) / s_NE)` で非線形フィットし、LLI・LAM_PE・LAM_NE を推定します。曲線の向きは `full_v` から自動判定します（放電時は `(ne_shift - pe_shift) / q_nominal`、充電時は `(pe_shift - ne_shift) / q_nominal`）。
+
+```shiki
+pub fn fit_degradation_modes(full_q: Array[F64], full_v: Array[F64], pe_q: Array[F64], pe_v: Array[F64], ne_q: Array[F64], ne_v: Array[F64], q_nominal: F64) -> Result[DegradationModes, String]
+```
+
+- **呼び出し方（関数）:** `degradation.fit_degradation_modes(full_q, full_v, pe_q, pe_v, ne_q, ne_v, q_nominal)`
+- **戻り値:** `Result[DegradationModes, String]` — 成功時は `DegradationModes` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `full_q` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `full_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `pe_q` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `pe_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `ne_q` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `ne_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `q_nominal` | `F64` | 実数（倍精度浮動小数点） |
+
+### `fit_capacity_fade`
+
+`(cycles, retention_pct)` に対し経験的容量維持率モデル（`Linear`・`SqrtCycle`・`PowerLaw`）をフィットし、80% 寿命到達（EOL）サイクル数を推定します。
+
+```shiki
+pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: FadeModel) -> Result[FadeFit, String]
+```
+
+- **呼び出し方（関数）:** `degradation.fit_capacity_fade(cycles, retention_pct, model)`
+- **戻り値:** `Result[FadeFit, String]` — 成功時は `FadeFit` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `cycles` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `retention_pct` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `model` | `FadeModel` | エネルギー・力を計算するモデル（計算器） |
+
+### `detect_knee_point`
+
+ニー点以降で劣化が加速する（`s2 < s1` かつ `s2 < 0`）連続 2 折れ線フィット `y(x) = y_k + s1*(x - x_k)` / `y_k + s2*(x - x_k)` の残差二乗和最小点として急激劣化のニー点を検出します。
+
+```shiki
+pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Result[KneePoint, String]
+```
+
+- **呼び出し方（関数）:** `degradation.detect_knee_point(cycles, retention_pct)`
+- **戻り値:** `Result[KneePoint, String]` — 成功時は `KneePoint` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `cycles` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `retention_pct` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `calendar_aging_retention`
+
+アレニウス温度依存性と SOC 依存性を含む経験的カレンダー劣化モデル：`Q_loss(%) = a_factor * exp(-E_a / (k_B * T)) * exp(soc_coeff * soc) * days^time_exp`。
+
+```shiki
+pub fn calendar_aging_retention(days: F64, temp_k: F64, soc: F64, a_factor: F64, ea_ev: F64, soc_coeff: F64, time_exp: F64) -> Result[F64, String]
+```
+
+- **呼び出し方（関数）:** `degradation.calendar_aging_retention(days, temp_k, soc, a_factor, ea_ev, soc_coeff, time_exp)`
+- **戻り値:** `Result[F64, String]` — 成功時は 実数（倍精度浮動小数点）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `days` | `F64` | 実数（倍精度浮動小数点） |
+| `temp_k` | `F64` | 実数（倍精度浮動小数点） |
+| `soc` | `F64` | 実数（倍精度浮動小数点） |
+| `a_factor` | `F64` | 実数（倍精度浮動小数点） |
+| `ea_ev` | `F64` | 実数（倍精度浮動小数点） |
+| `soc_coeff` | `F64` | 実数（倍精度浮動小数点） |
+| `time_exp` | `F64` | 実数（倍精度浮動小数点） |
+
+## `matlib.battery.design`
+
+組成式からの理論容量計算、N/P 比・セルエネルギー密度（Wh/kg・Wh/L）設計、1RC/2RC 等価回路モデル（ECM）と同定、EKF SOC 推定、簡易 Single Particle Model（SPM）、Bernardi 熱モデル、第一原理凸包電圧プロファイル・電気化学的安定窓（ESW）・Nernst–Einstein/Haven 比を提供します。
+
+- **読み込み方:** `import matlib.battery.design as des`
+
+**使用例:**
+
+```shiki
+import matlib.battery.design as des
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cap = des.theoretical_capacity("LiFePO4", 1.0, 3.42, Some(3.6))?
+  println("LiFePO4 = " + cap.gravimetric_mah_g.to_fixed(1).unwrap_or("?") + " mAh/g")
+  Ok(())
+}
+```
+
+### `TheoreticalCapacity`
+
+化学式から算出された理論容量および理論エネルギー密度。
+
+```shiki
+pub struct TheoreticalCapacity {
+  pub formula: String,
+  pub molar_mass_g_mol: F64,
+  pub electrons: F64,
+  pub gravimetric_mah_g: F64,
+  pub volumetric_mah_cm3: Option[F64],
+  pub gravimetric_wh_kg: F64,
+  pub volumetric_wh_l: Option[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `formula` | `String` | 文字列 |
+| `molar_mass_g_mol` | `F64` | 実数（倍精度浮動小数点） |
+| `electrons` | `F64` | 実数（倍精度浮動小数点） |
+| `gravimetric_mah_g` | `F64` | 実数（倍精度浮動小数点） |
+| `volumetric_mah_cm3` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `gravimetric_wh_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `volumetric_wh_l` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+
+### `ElectrodeSpec`
+
+片面電極あたりの塗工層および集電箔の仕様。`density_g_cm3` は空隙を除いた塗工合材の固体骨格密度です。両面塗工の場合は箔厚の半分を `foil_thickness_um` に指定してください。
+
+```shiki
+pub struct ElectrodeSpec {
+  pub loading_mg_cm2: F64,
+  pub active_fraction: F64,
+  pub specific_capacity_mah_g: F64,
+  pub density_g_cm3: F64,
+  pub porosity: F64,
+  pub foil_thickness_um: F64,
+  pub foil_density_g_cm3: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `loading_mg_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `active_fraction` | `F64` | 実数（倍精度浮動小数点） |
+| `specific_capacity_mah_g` | `F64` | 実数（倍精度浮動小数点） |
+| `density_g_cm3` | `F64` | 実数（倍精度浮動小数点） |
+| `porosity` | `F64` | 実数（倍精度浮動小数点） |
+| `foil_thickness_um` | `F64` | 実数（倍精度浮動小数点） |
+| `foil_density_g_cm3` | `F64` | 実数（倍精度浮動小数点） |
+
+### `CellStackSpec`
+
+N/P 比およびエネルギー密度算出のためのフルセル単位スタック仕様。
+
+```shiki
+pub struct CellStackSpec {
+  pub cathode: ElectrodeSpec,
+  pub anode: ElectrodeSpec,
+  pub separator_thickness_um: F64,
+  pub separator_porosity: F64,
+  pub separator_areal_mass_mg_cm2: F64,
+  pub electrolyte_density_g_cm3: F64,
+  pub electrolyte_excess_ratio: F64,
+  pub nominal_voltage_v: F64,
+  pub casing_overhead_fraction: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `cathode` | `ElectrodeSpec` | `ElectrodeSpec` 型 |
+| `anode` | `ElectrodeSpec` | `ElectrodeSpec` 型 |
+| `separator_thickness_um` | `F64` | 実数（倍精度浮動小数点） |
+| `separator_porosity` | `F64` | 実数（倍精度浮動小数点） |
+| `separator_areal_mass_mg_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `electrolyte_density_g_cm3` | `F64` | 実数（倍精度浮動小数点） |
+| `electrolyte_excess_ratio` | `F64` | 実数（倍精度浮動小数点） |
+| `nominal_voltage_v` | `F64` | 実数（倍精度浮動小数点） |
+| `casing_overhead_fraction` | `F64` | 実数（倍精度浮動小数点） |
+
+### `CellDesignResult`
+
+セルレベルの N/P バランスおよび重量・体積エネルギー密度の設計結果。
+
+```shiki
+pub struct CellDesignResult {
+  pub cathode_areal_mah_cm2: F64,
+  pub anode_areal_mah_cm2: F64,
+  pub np_ratio: F64,
+  pub limiting_areal_mah_cm2: F64,
+  pub cathode_thickness_um: F64,
+  pub anode_thickness_um: F64,
+  pub stack_thickness_um: F64,
+  pub electrolyte_mass_mg_cm2: F64,
+  pub electrolyte_to_capacity_g_ah: F64,
+  pub total_areal_mass_mg_cm2: F64,
+  pub gravimetric_wh_kg: F64,
+  pub volumetric_wh_l: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `cathode_areal_mah_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `anode_areal_mah_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `np_ratio` | `F64` | 実数（倍精度浮動小数点） |
+| `limiting_areal_mah_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `cathode_thickness_um` | `F64` | 実数（倍精度浮動小数点） |
+| `anode_thickness_um` | `F64` | 実数（倍精度浮動小数点） |
+| `stack_thickness_um` | `F64` | 実数（倍精度浮動小数点） |
+| `electrolyte_mass_mg_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `electrolyte_to_capacity_g_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `total_areal_mass_mg_cm2` | `F64` | 実数（倍精度浮動小数点） |
+| `gravimetric_wh_kg` | `F64` | 実数（倍精度浮動小数点） |
+| `volumetric_wh_l` | `F64` | 実数（倍精度浮動小数点） |
+
+### `OcvCurve`
+
+`[0, 1]` で狭義単調増加する `soc` 上に定義された開放電圧曲線 `OCV(SOC)`。
+
+```shiki
+pub struct OcvCurve {
+  pub soc: Array[F64],
+  pub voltage_v: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `soc` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `EcmParams`
+
+ヒステリシス付き 1RC／2RC テブナン等価回路モデルのパラメータ。1RC の場合は `r2_ohm = 0.0`、ヒステリシス無効時は `hysteresis_v = 0.0` を指定します（放電電流を正）。
+
+```shiki
+pub struct EcmParams {
+  pub capacity_ah: F64,
+  pub r0_ohm: F64,
+  pub r1_ohm: F64,
+  pub c1_f: F64,
+  pub r2_ohm: F64,
+  pub c2_f: F64,
+  pub hysteresis_v: F64,
+  pub hysteresis_gamma: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `capacity_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `r0_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r1_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `c1_f` | `F64` | 実数（倍精度浮動小数点） |
+| `r2_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `c2_f` | `F64` | 実数（倍精度浮動小数点） |
+| `hysteresis_v` | `F64` | 実数（倍精度浮動小数点） |
+| `hysteresis_gamma` | `F64` | 実数（倍精度浮動小数点） |
+
+### `EcmTrace`
+
+等価回路モデル（ECM）の時間領域シミュレーション結果。
+
+```shiki
+pub struct EcmTrace {
+  pub time_s: Array[F64],
+  pub soc: Array[F64],
+  pub voltage_v: Array[F64],
+  pub ocv_v: Array[F64],
+  pub v1_v: Array[F64],
+  pub v2_v: Array[F64],
+  pub hysteresis_state_v: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `soc` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `ocv_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `v1_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `v2_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `hysteresis_state_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `EcmPulseFit`
+
+電流パルス波形から同定された 1RC テブナンモデルパラメータ。
+
+```shiki
+pub struct EcmPulseFit {
+  pub r0_ohm: F64,
+  pub r1_ohm: F64,
+  pub c1_f: F64,
+  pub tau1_s: F64,
+  pub rmse_v: F64,
+  pub r_squared: F64,
+  pub converged: Bool,
+  pub predicted_v: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `r0_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r1_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `c1_f` | `F64` | 実数（倍精度浮動小数点） |
+| `tau1_s` | `F64` | 実数（倍精度浮動小数点） |
+| `rmse_v` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+| `converged` | `Bool` | 真偽値（`true` / `false`） |
+| `predicted_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `EkfConfig`
+
+1RC ECM における拡張カルマンフィルタ（EKF）SOC 推定の調整パラメータ。
+
+```shiki
+pub struct EkfConfig {
+  pub initial_soc: F64,
+  pub initial_soc_var: F64,
+  pub initial_v1_var: F64,
+  pub process_var_soc: F64,
+  pub process_var_v1: F64,
+  pub measurement_var_v: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `initial_soc` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_soc_var` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_v1_var` | `F64` | 実数（倍精度浮動小数点） |
+| `process_var_soc` | `F64` | 実数（倍精度浮動小数点） |
+| `process_var_v1` | `F64` | 実数（倍精度浮動小数点） |
+| `measurement_var_v` | `F64` | 実数（倍精度浮動小数点） |
+
+### `EkfTrace`
+
+拡張カルマンフィルタ（EKF）による SOC 推定の時系列結果。
+
+```shiki
+pub struct EkfTrace {
+  pub time_s: Array[F64],
+  pub soc: Array[F64],
+  pub soc_std: Array[F64],
+  pub voltage_pred_v: Array[F64],
+  pub innovation_v: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `soc` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `soc_std` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_pred_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `innovation_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `SpmParams`
+
+球状 Fick 固相拡散と対称 Butler–Volmer 表面反応を組み合わせた簡易 Single Particle Model（SPM）のパラメータ。`reaction_rate_const` の単位は `m^2.5 mol^-0.5 s^-1`、正確な表面濃度勾配には `n_shells >= 8` を推奨します。
+
+```shiki
+pub struct SpmParams {
+  pub capacity_ah: F64,
+  pub particle_radius_m: F64,
+  pub solid_diffusivity_m2_s: F64,
+  pub c_max_mol_m3: F64,
+  pub electrolyte_conc_mol_m3: F64,
+  pub reaction_rate_const: F64,
+  pub film_resistance_ohm: F64,
+  pub temp_k: F64,
+  pub n_shells: Int,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `capacity_ah` | `F64` | 実数（倍精度浮動小数点） |
+| `particle_radius_m` | `F64` | 実数（倍精度浮動小数点） |
+| `solid_diffusivity_m2_s` | `F64` | 実数（倍精度浮動小数点） |
+| `c_max_mol_m3` | `F64` | 実数（倍精度浮動小数点） |
+| `electrolyte_conc_mol_m3` | `F64` | 実数（倍精度浮動小数点） |
+| `reaction_rate_const` | `F64` | 実数（倍精度浮動小数点） |
+| `film_resistance_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `temp_k` | `F64` | 実数（倍精度浮動小数点） |
+| `n_shells` | `Int` | 整数 |
+
+### `SpmTrace`
+
+Single Particle Model（SPM）の時間領域シミュレーション結果。
+
+```shiki
+pub struct SpmTrace {
+  pub time_s: Array[F64],
+  pub bulk_soc: Array[F64],
+  pub surface_soc: Array[F64],
+  pub overpotential_v: Array[F64],
+  pub voltage_v: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `bulk_soc` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `surface_soc` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `overpotential_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `ThermalParams`
+
+セル温度推移を計算する集中定数 Bernardi 熱モデルのパラメータ。
+
+```shiki
+pub struct ThermalParams {
+  pub heat_capacity_j_k: F64,
+  pub r_internal_ohm: F64,
+  pub dudt_v_k: F64,
+  pub cooling_w_k: F64,
+  pub ambient_temp_k: F64,
+  pub initial_temp_k: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `heat_capacity_j_k` | `F64` | 実数（倍精度浮動小数点） |
+| `r_internal_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `dudt_v_k` | `F64` | 実数（倍精度浮動小数点） |
+| `cooling_w_k` | `F64` | 実数（倍精度浮動小数点） |
+| `ambient_temp_k` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_temp_k` | `F64` | 実数（倍精度浮動小数点） |
+
+### `ThermalTrace`
+
+集中定数熱モデルの時間領域シミュレーション結果。
+
+```shiki
+pub struct ThermalTrace {
+  pub time_s: Array[F64],
+  pub temp_k: Array[F64],
+  pub q_irrev_w: Array[F64],
+  pub q_rev_w: Array[F64],
+  pub q_cool_w: Array[F64],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `temp_k` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `q_irrev_w` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `q_rev_w` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `q_cool_w` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `VoltageStep`
+
+凸包インターカレーション電圧プロファイルの 1 つの電圧プラトー区間。
+
+```shiki
+pub struct VoltageStep {
+  pub x_start: F64,
+  pub x_end: F64,
+  pub voltage_v: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `x_start` | `F64` | 実数（倍精度浮動小数点） |
+| `x_end` | `F64` | 実数（倍精度浮動小数点） |
+| `voltage_v` | `F64` | 実数（倍精度浮動小数点） |
+
+### `PhaseEntry`
+
+開系（移動イオン化学ポテンシャル基準）の電気化学的安定窓解析に用いる、ホスト組成単位あたりに正規化した候補相エネルギー。
+
+```shiki
+pub struct PhaseEntry {
+  pub name: String,
+  pub open_amount: F64,
+  pub energy_per_host_ev: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `name` | `String` | パネルタイトルまたは系列名 |
+| `open_amount` | `F64` | 実数（倍精度浮動小数点） |
+| `energy_per_host_ev` | `F64` | 実数（倍精度浮動小数点） |
+
+### `StabilityWindow`
+
+グランドポテンシャル凸包から得られた電気化学的安定窓（ESW）。該当側の境界相が存在しない場合、`reduction_v`・`oxidation_v`・`window_v` は `None` を返します。
+
+```shiki
+pub struct StabilityWindow {
+  pub target_name: String,
+  pub is_stable: Bool,
+  pub reduction_v: Option[F64],
+  pub oxidation_v: Option[F64],
+  pub window_v: Option[F64],
+  pub reduction_phase: Option[String],
+  pub oxidation_phase: Option[String],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `target_name` | `String` | 文字列 |
+| `is_stable` | `Bool` | 真偽値（`true` / `false`） |
+| `reduction_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `oxidation_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `window_v` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+| `reduction_phase` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+| `oxidation_phase` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+
+### `theoretical_capacity`
+
+`matlib.composition` の式量とファラデー定数を用い、化学式から理論重量容量・体積容量およびエネルギー密度を計算します。
+
+```shiki
+pub fn theoretical_capacity(formula: String, electrons: F64, avg_voltage_v: F64, crystal_density_g_cm3: Option[F64]) -> Result[TheoreticalCapacity, String]
+```
+
+- **呼び出し方（関数）:** `design.theoretical_capacity(formula, electrons, avg_voltage_v, crystal_density_g_cm3)`
+- **戻り値:** `Result[TheoreticalCapacity, String]` — 成功時は `TheoreticalCapacity` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `formula` | `String` | 文字列 |
+| `electrons` | `F64` | 実数（倍精度浮動小数点） |
+| `avg_voltage_v` | `F64` | 実数（倍精度浮動小数点） |
+| `crystal_density_g_cm3` | `Option[F64]` | 省略可能（`Some(...)` または `None`、中身: 実数（倍精度浮動小数点）） |
+
+### `design_cell`
+
+フルセルの N/P 比、電極塗工厚、電解液 E/C 比、およびセルスタックレベルの重量エネルギー密度（Wh/kg）・体積エネルギー密度（Wh/L）を評価します。
+
+```shiki
+pub fn design_cell(spec: CellStackSpec) -> Result[CellDesignResult, String]
+```
+
+- **呼び出し方（関数）:** `design.design_cell(spec)`
+- **戻り値:** `Result[CellDesignResult, String]` — 成功時は `CellDesignResult` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `spec` | `CellStackSpec` | `CellStackSpec` 型 |
+
+### `simulate_ecm`
+
+時系列電流プロファイル（`current_a > 0` が放電）のもとでヒステリシス付き 1RC／2RC テブナン等価回路モデルを時間領域シミュレーションします。
+
+```shiki
+pub fn simulate_ecm(params: EcmParams, ocv: OcvCurve, time_s: Array[F64], current_a: Array[F64], initial_soc: F64) -> Result[EcmTrace, String]
+```
+
+- **呼び出し方（関数）:** `design.simulate_ecm(params, ocv, time_s, current_a, initial_soc)`
+- **戻り値:** `Result[EcmTrace, String]` — 成功時は `EcmTrace` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `params` | `EcmParams` | `EcmParams` 型 |
+| `ocv` | `OcvCurve` | `OcvCurve` 型 |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `initial_soc` | `F64` | 実数（倍精度浮動小数点） |
+
+### `fit_ecm_pulse`
+
+固定開放電圧 `ocv_v` での単一電流パルス電圧応答に対し、減衰ガウス–ニュートン／Levenberg–Marquardt 法で 1RC テブナンパラメータ `(R0, R1, C1)` を同定します。
+
+```shiki
+pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], ocv_v: F64, initial_r0: F64, initial_r1: F64, initial_tau1_s: F64) -> Result[EcmPulseFit, String]
+```
+
+- **呼び出し方（関数）:** `design.fit_ecm_pulse(time_s, current_a, voltage_v, ocv_v, initial_r0, initial_r1, initial_tau1_s)`
+- **戻り値:** `Result[EcmPulseFit, String]` — 成功時は `EcmPulseFit` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `ocv_v` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_r0` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_r1` | `F64` | 実数（倍精度浮動小数点） |
+| `initial_tau1_s` | `F64` | 実数（倍精度浮動小数点） |
+
+### `estimate_soc_ekf`
+
+1RC テブナン等価回路モデル（状態ベクトル `[SOC, V1]`）上の拡張カルマンフィルタ（EKF）により、測定電流・端子電圧から SOC を推定します。
+
+```shiki
+pub fn estimate_soc_ekf(params: EcmParams, ocv: OcvCurve, config: EkfConfig, time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64]) -> Result[EkfTrace, String]
+```
+
+- **呼び出し方（関数）:** `design.estimate_soc_ekf(params, ocv, config, time_s, current_a, voltage_v)`
+- **戻り値:** `Result[EkfTrace, String]` — 成功時は `EkfTrace` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `params` | `EcmParams` | `EcmParams` 型 |
+| `ocv` | `OcvCurve` | `OcvCurve` 型 |
+| `config` | `EkfConfig` | `EkfConfig` 型 |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `simulate_spm`
+
+無条件安定な陰的後退オイラー球殻有限体積拡散と Butler–Volmer 反応速度論により簡易 Single Particle Model（SPM）をシミュレーションします（正電流で代表正極粒子へインターカレーション／放電）。
+
+```shiki
+pub fn simulate_spm(params: SpmParams, ocv: OcvCurve, time_s: Array[F64], current_a: Array[F64], initial_soc: F64) -> Result[SpmTrace, String]
+```
+
+- **呼び出し方（関数）:** `design.simulate_spm(params, ocv, time_s, current_a, initial_soc)`
+- **戻り値:** `Result[SpmTrace, String]` — 成功時は `SpmTrace` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `params` | `SpmParams` | `SpmParams` 型 |
+| `ocv` | `OcvCurve` | `OcvCurve` 型 |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `initial_soc` | `F64` | 実数（倍精度浮動小数点） |
+
+### `simulate_lumped_thermal`
+
+集中定数 Bernardi 熱収支式 `C_th * dT/dt = I^2 * R_int - I * T * (dU/dT) - h*A*(T - T_amb)`（`I > 0` が放電）でセル温度推移をシミュレーションします。
+
+```shiki
+pub fn simulate_lumped_thermal(params: ThermalParams, time_s: Array[F64], current_a: Array[F64]) -> Result[ThermalTrace, String]
+```
+
+- **呼び出し方（関数）:** `design.simulate_lumped_thermal(params, time_s, current_a)`
+- **戻り値:** `Result[ThermalTrace, String]` — 成功時は `ThermalTrace` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `params` | `ThermalParams` | `ThermalParams` 型 |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `intercalation_voltage_profile`
+
+第一原理計算のホスト組成単位あたりエネルギー `E(x)` から `(x, E)` 下側凸包を構築し、0 K 平衡インターカレーション電圧プロファイルを算出します。
+
+```shiki
+pub fn intercalation_voltage_profile(x_values: Array[F64], energies_ev: Array[F64], mu_ref_ev: F64, valence: F64) -> Result[Array[VoltageStep], String]
+```
+
+- **呼び出し方（関数）:** `design.intercalation_voltage_profile(x_values, energies_ev, mu_ref_ev, valence)`
+- **戻り値:** `Result[Array[VoltageStep], String]` — 成功時は `VoltageStep` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `x_values` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `energies_ev` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `mu_ref_ev` | `F64` | 実数（倍精度浮動小数点） |
+| `valence` | `F64` | 実数（倍精度浮動小数点） |
+
+### `electrochemical_stability_window`
+
+開系グランドポテンシャル空間（`mu(V) = mu_ref - valence * V`）において競合相に対する `phases[target_index]` の熱力学的電気化学的安定窓（ESW）を算出します。
+
+```shiki
+pub fn electrochemical_stability_window(phases: Array[PhaseEntry], target_index: Int, mu_ref_ev: F64, valence: F64) -> Result[StabilityWindow, String]
+```
+
+- **呼び出し方（関数）:** `design.electrochemical_stability_window(phases, target_index, mu_ref_ev, valence)`
+- **戻り値:** `Result[StabilityWindow, String]` — 成功時は `StabilityWindow` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `phases` | `Array[PhaseEntry]` | 対象とする相名の配列（空配列 `[]` で全相を対象） |
+| `target_index` | `Int` | 整数 |
+| `mu_ref_ev` | `F64` | 実数（倍精度浮動小数点） |
+| `valence` | `F64` | 実数（倍精度浮動小数点） |
+
+### `nernst_einstein_conductivity_s_cm`
+
+拡散係数 `D`（cm²/s）、可動イオン数密度 `n`（cm⁻³）、電荷数 `z`、温度 `T`（K）から Nernst–Einstein 式 `sigma = n * (z * e)^2 * D / (k_B * T)`（S/cm）を計算します。
+
+```shiki
+pub fn nernst_einstein_conductivity_s_cm(diffusivity_cm2_s: F64, carrier_density_cm3: F64, charge_z: F64, temp_k: F64) -> Result[F64, String]
+```
+
+- **呼び出し方（関数）:** `design.nernst_einstein_conductivity_s_cm(diffusivity_cm2_s, carrier_density_cm3, charge_z, temp_k)`
+- **戻り値:** `Result[F64, String]` — 成功時は 実数（倍精度浮動小数点）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `diffusivity_cm2_s` | `F64` | 実数（倍精度浮動小数点） |
+| `carrier_density_cm3` | `F64` | 実数（倍精度浮動小数点） |
+| `charge_z` | `F64` | 実数（倍精度浮動小数点） |
+| `temp_k` | `F64` | 実数（倍精度浮動小数点） |
+
+### `haven_ratio`
+
+イオン間相関の指標となる Haven 比 `H_R = D_tracer / D_sigma` を計算します（`H_R < 1` は協調拡散を示唆します）。
+
+```shiki
+pub fn haven_ratio(d_tracer_cm2_s: F64, d_sigma_cm2_s: F64) -> Result[F64, String]
+```
+
+- **呼び出し方（関数）:** `design.haven_ratio(d_tracer_cm2_s, d_sigma_cm2_s)`
+- **戻り値:** `Result[F64, String]` — 成功時は 実数（倍精度浮動小数点）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `d_tracer_cm2_s` | `F64` | 実数（倍精度浮動小数点） |
+| `d_sigma_cm2_s` | `F64` | 実数（倍精度浮動小数点） |
+
+## `matlib.battery.design.OcvCurve`
+
+`OcvCurve` 型の関連関数（`OcvCurve.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
+
+### `new`
+
+`[0, 1]` 範囲の狭義単調増加する `soc` 列と電圧列から OCV 曲線を構築します。
+
+```shiki
+pub fn new(soc: Array[F64], voltage_v: Array[F64]) -> Result[Self, String]
+```
+
+- **呼び出し方（関連関数）:** `OcvCurve.new(soc, voltage_v)`
+- **戻り値:** `Result[Self, String]` — 成功時は この型自身の値、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `soc` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+
+### `voltage_at`
+
+区分線形補間（両端クランプ）により `OCV(soc)` を評価します。
+
+```shiki
+pub fn voltage_at(self: Self, soc: F64) -> F64
+```
+
+- **呼び出し方（メソッド）:** `value.voltage_at(soc)`
+- **戻り値:** `F64` — 実数（倍精度浮動小数点）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `soc` | `F64` | 実数（倍精度浮動小数点） |
+
+### `dudsoc`
+
+局所傾き `dOCV/dSOC`（V / SOC）を評価します。
+
+```shiki
+pub fn dudsoc(self: Self, soc: F64) -> F64
+```
+
+- **呼び出し方（メソッド）:** `value.dudsoc(soc)`
+- **戻り値:** `F64` — 実数（倍精度浮動小数点）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `soc` | `F64` | 実数（倍精度浮動小数点） |
+
+## `matlib.battery.plot`
+
+充放電曲線、2 軸サイクル寿命＆クーロン効率、dQ/dV ウォーターフォール、2 軸 GITT 拡散係数＆OCV、上軸 °C 付きアレニウス、両対数 Ragone、レート特性の論文用 SVG パネルを生成します。
+
+- **読み込み方:** `import matlib.battery.plot as bplot`
+
+**使用例:**
+
+```shiki
+import plot.journal as j
+import plot.plate as p
+import matlib.battery.plot as bplot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let svg = p.single(j.JournalPreset.NatureSingle, fn(slot: p.Slot) {
+    bplot.voltage_curves_panel(slot, "Discharge", [("Cyc 1", [0.0, 80.0, 160.0], [4.15, 3.72, 3.15])], "Capacity (mAh g^{−1})")
+  })?
+  println(svg.len().to_string())
+  Ok(())
+}
+```
+
+### `voltage_curves_panel`
+
+複数サイクル／レートの充放電電圧–容量曲線を論文用凡例付きで描画します。`curves` の各要素は `(label, capacity, voltage_v)` です。
+
+```shiki
+pub fn voltage_curves_panel(slot: plot.plate.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], x_label: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.voltage_curves_panel(slot, title, curves, x_label)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `curves` | `Array[(String, Array[F64], Array[F64])]` | 描画対象の曲線配列 |
+| `x_label` | `String` | X 軸タイトル文字列（空文字なら非表示） |
+
+### `cycling_life_panel`
+
+サイクル寿命 2 軸プロットパネル：左軸に容量（または維持率）、右軸にクーロン効率（%）をマーカーと凡例付きで描画します。
+
+```shiki
+pub fn cycling_life_panel(slot: plot.plate.Slot, title: String, cycles: Array[F64], capacity: Array[F64], coulombic_eff_pct: Array[F64], y_label: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.cycling_life_panel(slot, title, cycles, capacity, coulombic_eff_pct, y_label)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `cycles` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `capacity` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `coulombic_eff_pct` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `y_label` | `String` | Y 軸タイトル文字列（空文字なら非表示） |
+
+### `dqdv_waterfall_panel`
+
+サイクルごとの微分容量（`dQ/dV`）曲線を縦オフセット付きで積層表示するウォーターフォールパネル。`curves` の各要素は `(label, voltage_v, dq_dv)` です。
+
+```shiki
+pub fn dqdv_waterfall_panel(slot: plot.plate.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], offset: F64) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.dqdv_waterfall_panel(slot, title, curves, offset)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `curves` | `Array[(String, Array[F64], Array[F64])]` | 描画対象の曲線配列 |
+| `offset` | `F64` | 系列間の垂直オフセット量 |
+
+### `gitt_panel`
+
+GITT 2 軸プロットパネル：左対数軸に化学拡散係数 `D_chem`（cm² s⁻¹）、右線形軸に擬似 OCV（V）を SOC に対して描画します。
+
+```shiki
+pub fn gitt_panel(slot: plot.plate.Slot, title: String, profile: matlib.battery.transport.GittProfile) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.gitt_panel(slot, title, profile)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `profile` | `matlib.battery.transport.GittProfile` | `GittProfile` 型 |
+
+### `arrhenius_panel`
+
+アレニウス型イオン伝導度プロットパネル（縦軸に `sigma * T` の対数、下横軸に `1000/T (K⁻¹)`、上軸に °C 換算目盛りと活性化エネルギー注釈付き）。
+
+```shiki
+pub fn arrhenius_panel(slot: plot.plate.Slot, title: String, fit: matlib.battery.transport.ArrheniusConductivity) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.arrhenius_panel(slot, title, fit)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `fit` | `matlib.battery.transport.ArrheniusConductivity` | `ArrheniusConductivity` 型 |
+
+### `ragone_panel`
+
+ラベル付き等放電時間補助線（`t = E / P`）を備えた両対数 Ragone プロットパネル（重量出力密度 W kg⁻¹ vs 重量エネルギー密度 Wh kg⁻¹）。
+
+```shiki
+pub fn ragone_panel(slot: plot.plate.Slot, title: String, series: Array[(String, Array[matlib.battery.cycling.RagonePoint])]) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.ragone_panel(slot, title, series)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `series` | `Array[(String, Array[matlib.battery.cycling.RagonePoint])]` | 描画または解析対象の系列配列 |
+
+### `rate_capability_panel`
+
+連続 C レート段ごとの平均放電容量をステップ表示するレート特性パネル。
+
+```shiki
+pub fn rate_capability_panel(slot: plot.plate.Slot, title: String, steps: Array[matlib.battery.cycling.RateStep], y_label: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `plot.rate_capability_panel(slot, title, steps, y_label)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `title` | `String` | 図またはパネルのタイトル |
+| `steps` | `Array[matlib.battery.cycling.RateStep]` | 分割数または反復ステップ数 |
+| `y_label` | `String` | Y 軸タイトル文字列（空文字なら非表示） |
+
+## `matlib.battery.transport`
+
+連続 GITT（平板/球状モデル）、PITT（Cottrell・長時間減衰）、DCIR/HPPC 出力特性、固体電解質イオン伝導度とアレニウス解析、Bruce–Vincent 輸率、電子伝導度、臨界電流密度（CCD）を算出します。
+
+- **読み込み方:** `import matlib.battery.transport as tr`
+
+**使用例:**
+
+```shiki
+import matlib.battery.transport as tr
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let fit = tr.arrhenius_conductivity([
+    tr.ConductivityPoint { temp_k: 273.15, sigma_s_cm: 1.5e-4 },
+    tr.ConductivityPoint { temp_k: 298.15, sigma_s_cm: 1.1e-3 },
+    tr.ConductivityPoint { temp_k: 333.15, sigma_s_cm: 5.8e-3 },
+  ])?
+  println("Ea = " + fit.activation_energy_ev.to_fixed(3).unwrap_or("?") + " eV")
+  Ok(())
+}
+```
+
+### `GittGeometry`
+
+GITT 解析に用いる拡散幾何形状：平板の特性長さ `L`（cm）または球状活物質粒子半径 `R_s`（cm）。
+
+```shiki
+pub enum GittGeometry {
+  Planar(F64),
+  Spherical(F64),
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `Planar` | `(F64)` | `GittGeometry.Planar(...)`（実数（倍精度浮動小数点）） |
+| `Spherical` | `(F64)` | `GittGeometry.Spherical(...)`（実数（倍精度浮動小数点）） |
+
+### `GittProfilePoint`
+
+1 回の GITT パルスと緩和区間ペアから抽出された化学拡散係数と擬似 OCV。
+
+```shiki
+pub struct GittProfilePoint {
+  pub pulse_index: Int,
+  pub soc: F64,
+  pub ocv_v: F64,
+  pub ir_drop_v: F64,
+  pub overpotential_v: F64,
+  pub delta_e_s_v: F64,
+  pub delta_e_t_v: F64,
+  pub diffusion_cm2_s: F64,
+  pub sqrt_t_r_squared: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `pulse_index` | `Int` | 整数 |
+| `soc` | `F64` | 実数（倍精度浮動小数点） |
+| `ocv_v` | `F64` | 実数（倍精度浮動小数点） |
+| `ir_drop_v` | `F64` | 実数（倍精度浮動小数点） |
+| `overpotential_v` | `F64` | 実数（倍精度浮動小数点） |
+| `delta_e_s_v` | `F64` | 実数（倍精度浮動小数点） |
+| `delta_e_t_v` | `F64` | 実数（倍精度浮動小数点） |
+| `diffusion_cm2_s` | `F64` | 実数（倍精度浮動小数点） |
+| `sqrt_t_r_squared` | `F64` | 実数（倍精度浮動小数点） |
+
+### `GittProfile`
+
+全 SOC 領域にわたる連続パルス GITT 解析プロファイル。
+
+```shiki
+pub struct GittProfile {
+  pub points: Array[GittProfilePoint],
+  pub total_capacity_ah: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `points` | `Array[GittProfilePoint]` | `GittProfilePoint` 型の配列 |
+| `total_capacity_ah` | `F64` | 実数（倍精度浮動小数点） |
+
+### `PittResult`
+
+定電位間欠滴定法（PITT）による拡散係数解析結果。
+
+```shiki
+pub struct PittResult {
+  pub diffusion_cm2_s: F64,
+  pub slope: F64,
+  pub r_squared: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `diffusion_cm2_s` | `F64` | 実数（倍精度浮動小数点） |
+| `slope` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+
+### `DcirResult`
+
+瞬間オーミック成分と分極成分に分解した直流内部抵抗（DCIR）。
+
+```shiki
+pub struct DcirResult {
+  pub r_ohmic_ohm: F64,
+  pub r_polarization_ohm: F64,
+  pub r_total_ohm: F64,
+  pub delta_v_ohmic_v: F64,
+  pub delta_v_total_v: F64,
+  pub delta_i_a: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `r_ohmic_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_polarization_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_total_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `delta_v_ohmic_v` | `F64` | 実数（倍精度浮動小数点） |
+| `delta_v_total_v` | `F64` | 実数（倍精度浮動小数点） |
+| `delta_i_a` | `F64` | 実数（倍精度浮動小数点） |
+
+### `HppcPoint`
+
+1 つの SOC 水準における HPPC パルス出力特性指標。
+
+```shiki
+pub struct HppcPoint {
+  pub soc: F64,
+  pub ocv_v: F64,
+  pub r_discharge_ohm: F64,
+  pub r_regen_ohm: F64,
+  pub discharge_power_w: F64,
+  pub regen_power_w: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `soc` | `F64` | 実数（倍精度浮動小数点） |
+| `ocv_v` | `F64` | 実数（倍精度浮動小数点） |
+| `r_discharge_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_regen_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `discharge_power_w` | `F64` | 実数（倍精度浮動小数点） |
+| `regen_power_w` | `F64` | 実数（倍精度浮動小数点） |
+
+### `ConductivityPoint`
+
+1 温度条件におけるイオン伝導度測定点。
+
+```shiki
+pub struct ConductivityPoint {
+  pub temp_k: F64,
+  pub sigma_s_cm: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `temp_k` | `F64` | 実数（倍精度浮動小数点） |
+| `sigma_s_cm` | `F64` | 実数（倍精度浮動小数点） |
+
+### `ArrheniusConductivity`
+
+アレニウス型イオン伝導度フィット結果：`ln(sigma * T) = ln(sigma_0) - E_a / (k_B * T)`。
+
+```shiki
+pub struct ArrheniusConductivity {
+  pub activation_energy_ev: F64,
+  pub activation_energy_kj_mol: F64,
+  pub prefactor_s_k_cm: F64,
+  pub r_squared: F64,
+  pub fit: matlib.regression.Line,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `activation_energy_ev` | `F64` | 実数（倍精度浮動小数点） |
+| `activation_energy_kj_mol` | `F64` | 実数（倍精度浮動小数点） |
+| `prefactor_s_k_cm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_squared` | `F64` | 実数（倍精度浮動小数点） |
+| `fit` | `matlib.regression.Line` | `Line` 型 |
+
+### `BruceVincentResult`
+
+Bruce–Vincent 定常分極法によるリチウムイオン輸率の算出結果。
+
+```shiki
+pub struct BruceVincentResult {
+  pub t_li: F64,
+  pub delta_v_v: F64,
+  pub i_0_a: F64,
+  pub i_ss_a: F64,
+  pub r_0_ohm: F64,
+  pub r_ss_ohm: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `t_li` | `F64` | 実数（倍精度浮動小数点） |
+| `delta_v_v` | `F64` | 実数（倍精度浮動小数点） |
+| `i_0_a` | `F64` | 実数（倍精度浮動小数点） |
+| `i_ss_a` | `F64` | 実数（倍精度浮動小数点） |
+| `r_0_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_ss_ohm` | `F64` | 実数（倍精度浮動小数点） |
+
+### `analyze_gitt_series`
+
+連続パルス GITT 生データ（電流パルスと休止区間が交互に続く `TracePoint` 列）を解析し、瞬間 IR 降下の分離、平板または球状 Weppner–Huggins 式による化学拡散係数 `D_chem(SOC)`、および擬似 OCV 曲線を抽出します。
+
+```shiki
+pub fn analyze_gitt_series(points: Array[matlib.battery.cycling.TracePoint], rest_threshold_a: F64, geometry: GittGeometry) -> Result[GittProfile, String]
+```
+
+- **呼び出し方（関数）:** `transport.analyze_gitt_series(points, rest_threshold_a, geometry)`
+- **戻り値:** `Result[GittProfile, String]` — 成功時は `GittProfile` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `points` | `Array[matlib.battery.cycling.TracePoint]` | `TracePoint` 型の配列 |
+| `rest_threshold_a` | `F64` | 実数（倍精度浮動小数点） |
+| `geometry` | `GittGeometry` | `GittGeometry` 型 |
+
+### `analyze_pitt_cottrell`
+
+PITT 短時間 Cottrell 拡散解析：`I(t) = (Delta Q * sqrt(D)) / (L * sqrt(pi * t))` を `t > 0` の領域で `I` vs `1 / sqrt(t)` 回帰して拡散係数を求めます。
+
+```shiki
+pub fn analyze_pitt_cottrell(time_s: Array[F64], current_a: Array[F64], delta_q_c: F64, length_cm: F64) -> Result[PittResult, String]
+```
+
+- **呼び出し方（関数）:** `transport.analyze_pitt_cottrell(time_s, current_a, delta_q_c, length_cm)`
+- **戻り値:** `Result[PittResult, String]` — 成功時は `PittResult` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `delta_q_c` | `F64` | 実数（倍精度浮動小数点） |
+| `length_cm` | `F64` | 実数（倍精度浮動小数点） |
+
+### `analyze_pitt_long_time`
+
+PITT 長時間指数減衰解析：`ln|I(t)| = const - (pi^2 * D / (4 * L^2)) * t` の傾きから拡散係数を算出します。
+
+```shiki
+pub fn analyze_pitt_long_time(time_s: Array[F64], current_a: Array[F64], length_cm: F64) -> Result[PittResult, String]
+```
+
+- **呼び出し方（関数）:** `transport.analyze_pitt_long_time(time_s, current_a, length_cm)`
+- **戻り値:** `Result[PittResult, String]` — 成功時は `PittResult` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `length_cm` | `F64` | 実数（倍精度浮動小数点） |
+
+### `analyze_dcir_pulse`
+
+インデックス 0 にパルス前基準点、以降に通電サンプル（任意で後続緩和サンプルを含む）を持つ単一電流パルス波形から直流内部抵抗（DCIR）を算出します。`r_ohmic_ohm` は `0 -> 1` の即時段差、`r_total_ohm` は `time_s[0] + pulse_duration_s` 時点（必要に応じて通電区間内を線形補間）で評価します。
+
+```shiki
+pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], pulse_duration_s: F64) -> Result[DcirResult, String]
+```
+
+- **呼び出し方（関数）:** `transport.analyze_dcir_pulse(time_s, current_a, voltage_v, pulse_duration_s)`
+- **戻り値:** `Result[DcirResult, String]` — 成功時は `DcirResult` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `current_a` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `voltage_v` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `pulse_duration_s` | `F64` | 実数（倍精度浮動小数点） |
+
+### `hppc_power_point`
+
+指定 SOC における OCV、放電 DCIR、回生 DCIR と電圧窓 `[v_min, v_max]` から HPPC 放電・回生パルス出力能力を算出します。
+
+```shiki
+pub fn hppc_power_point(soc: F64, ocv_v: F64, r_discharge_ohm: F64, r_regen_ohm: F64, v_min: F64, v_max: F64) -> Result[HppcPoint, String]
+```
+
+- **呼び出し方（関数）:** `transport.hppc_power_point(soc, ocv_v, r_discharge_ohm, r_regen_ohm, v_min, v_max)`
+- **戻り値:** `Result[HppcPoint, String]` — 成功時は `HppcPoint` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `soc` | `F64` | 実数（倍精度浮動小数点） |
+| `ocv_v` | `F64` | 実数（倍精度浮動小数点） |
+| `r_discharge_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_regen_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `v_min` | `F64` | 実数（倍精度浮動小数点） |
+| `v_max` | `F64` | 実数（倍精度浮動小数点） |
+
+### `ionic_conductivity_s_cm`
+
+バルク／全イオン伝導度 `sigma = thickness_cm / (resistance_ohm * area_cm2)`（S/cm）を計算します。
+
+```shiki
+pub fn ionic_conductivity_s_cm(resistance_ohm: F64, thickness_cm: F64, area_cm2: F64) -> Result[F64, String]
+```
+
+- **呼び出し方（関数）:** `transport.ionic_conductivity_s_cm(resistance_ohm, thickness_cm, area_cm2)`
+- **戻り値:** `Result[F64, String]` — 成功時は 実数（倍精度浮動小数点）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `resistance_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `thickness_cm` | `F64` | 実数（倍精度浮動小数点） |
+| `area_cm2` | `F64` | 実数（倍精度浮動小数点） |
+
+### `arrhenius_conductivity`
+
+イオン伝導度のアレニウス回帰：`ln(sigma * T) = ln(sigma_0) - E_a / (k_B * T)` を `1000 / T`（K⁻¹）に対して線形フィットし、活性化エネルギーを eV および kJ/mol で返します。
+
+```shiki
+pub fn arrhenius_conductivity(points: Array[ConductivityPoint]) -> Result[ArrheniusConductivity, String]
+```
+
+- **呼び出し方（関数）:** `transport.arrhenius_conductivity(points)`
+- **戻り値:** `Result[ArrheniusConductivity, String]` — 成功時は `ArrheniusConductivity` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `points` | `Array[ConductivityPoint]` | `ConductivityPoint` 型の配列 |
+
+### `bruce_vincent_transference`
+
+Bruce–Vincent 法によるリチウムイオン輸率：`t_Li+ = I_ss * (Delta V - I_0 * R_0) / (I_0 * (Delta V - I_ss * R_ss))` を算出します。
+
+```shiki
+pub fn bruce_vincent_transference(delta_v_v: F64, i_0_a: F64, i_ss_a: F64, r_0_ohm: F64, r_ss_ohm: F64) -> Result[BruceVincentResult, String]
+```
+
+- **呼び出し方（関数）:** `transport.bruce_vincent_transference(delta_v_v, i_0_a, i_ss_a, r_0_ohm, r_ss_ohm)`
+- **戻り値:** `Result[BruceVincentResult, String]` — 成功時は `BruceVincentResult` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `delta_v_v` | `F64` | 実数（倍精度浮動小数点） |
+| `i_0_a` | `F64` | 実数（倍精度浮動小数点） |
+| `i_ss_a` | `F64` | 実数（倍精度浮動小数点） |
+| `r_0_ohm` | `F64` | 実数（倍精度浮動小数点） |
+| `r_ss_ohm` | `F64` | 実数（倍精度浮動小数点） |
+
+### `electronic_conductivity_s_cm`
+
+定常直流分極法（Hebb–Wagner 法）による電子伝導度 `sigma_e = I_ss * L / (Delta V * A)`（S/cm）を算出します。
+
+```shiki
+pub fn electronic_conductivity_s_cm(delta_v_v: F64, i_ss_a: F64, thickness_cm: F64, area_cm2: F64) -> Result[F64, String]
+```
+
+- **呼び出し方（関数）:** `transport.electronic_conductivity_s_cm(delta_v_v, i_ss_a, thickness_cm, area_cm2)`
+- **戻り値:** `Result[F64, String]` — 成功時は 実数（倍精度浮動小数点）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `delta_v_v` | `F64` | 実数（倍精度浮動小数点） |
+| `i_ss_a` | `F64` | 実数（倍精度浮動小数点） |
+| `thickness_cm` | `F64` | 実数（倍精度浮動小数点） |
+| `area_cm2` | `F64` | 実数（倍精度浮動小数点） |
+
+### `critical_current_density`
+
+最初の短絡（`shorted[i] == true`）直前までに完走した最大電流密度段として臨界電流密度（CCD, mA/cm²）を判定します。
+
+```shiki
+pub fn critical_current_density(steps_ma_cm2: Array[F64], shorted: Array[Bool]) -> Result[F64, String]
+```
+
+- **呼び出し方（関数）:** `transport.critical_current_density(steps_ma_cm2, shorted)`
+- **戻り値:** `Result[F64, String]` — 成功時は 実数（倍精度浮動小数点）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `steps_ma_cm2` | `Array[F64]` | 数値の配列（例: `[1.0, 2.0]`） |
+| `shorted` | `Array[Bool]` | 真偽値（`true` / `false`）の配列 |
 
 ## `matlib.composition`
 
@@ -4423,7 +6239,7 @@ pub fn pareto(values: Array[Array[F64]], front: matlib.discovery.ParetoResult, x
 
 ## `matlib.eis`
 
-電気化学インピーダンス分光（EIS）の等価回路モデル評価、非線形フィッティング、Kramers–Kronig 整合性チェックを提供します。
+電気化学インピーダンス分光（EIS）の等価回路モデル評価・非線形フィッティング（球状 Warburg・Gerischer・多孔質電極伝送線 TLM を含む）、DRT、Kramers–Kronig 整合性チェックを提供します。
 
 - **読み込み方:** `import matlib.eis`
 
@@ -4502,7 +6318,7 @@ pub struct Spectrum { pub points: Array[Point], pub fit: Option[Fit] }
 
 ### `Circuit`
 
-列挙型 `Circuit`。
+EIS シミュレーションおよびフィッティング用の等価回路素子。`Cpe(Q, alpha)` と `Warburg(sigma)` は角周波数 1 rad/s 基準。電池特化素子：- `WarburgSpherical(R_d, tau)`：球状有限空間インターカレーション拡散、- `Gerischer(R_g, tau)`：均一化学反応を伴う拡散、- `TransmissionLine(R_ion, R_ct, Q_dl, alpha)`：多孔質電極 de Levie／Bisquert 伝送線モデル（TLM）。
 
 ```shiki
 pub enum Circuit {
@@ -4513,6 +6329,9 @@ pub enum Circuit {
   Warburg(Quantity[F64, Ohm]),
   WarburgFiniteShort(Quantity[F64, Ohm], Quantity[F64, Second]),
   WarburgFiniteOpen(Quantity[F64, Ohm], Quantity[F64, Second]),
+  WarburgSpherical(Quantity[F64, Ohm], Quantity[F64, Second]),
+  Gerischer(Quantity[F64, Ohm], Quantity[F64, Second]),
+  TransmissionLine(Quantity[F64, Ohm], Quantity[F64, Ohm], Quantity[F64, Siemens], Quantity[F64, One]),
   Series(Circuit, Circuit),
   Parallel(Circuit, Circuit),
 }
@@ -4527,6 +6346,9 @@ pub enum Circuit {
 | `Warburg` | `(Quantity[F64, Ohm])` | `Circuit.Warburg(...)`（`(Quantity[F64, Ohm])` 型） |
 | `WarburgFiniteShort` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.WarburgFiniteShort(...)`（2 要素のタプル） |
 | `WarburgFiniteOpen` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.WarburgFiniteOpen(...)`（2 要素のタプル） |
+| `WarburgSpherical` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.WarburgSpherical(...)`（2 要素のタプル） |
+| `Gerischer` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.Gerischer(...)`（2 要素のタプル） |
+| `TransmissionLine` | `(Quantity[F64, Ohm], Quantity[F64, Ohm], Quantity[F64, Siemens], Quantity[F64, One])` | `Circuit.TransmissionLine(...)`（4 要素のタプル） |
 | `Series` | `(Circuit, Circuit)` | `Circuit.Series(...)`（2 要素のタプル） |
 | `Parallel` | `(Circuit, Circuit)` | `Circuit.Parallel(...)`（2 要素のタプル） |
 

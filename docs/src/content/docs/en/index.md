@@ -19,6 +19,7 @@ hero:
 ## Choose a guide
 
 - [Materials analysis](./guide/materials/) lists units, assumptions and fit windows.
+- [Battery analysis & modeling](./guide/battery/) covers cycle splitting, GITT/PITT, LLI/LAM degradation diagnostics, ECM/EKF/SPM, battery EIS and plotting.
 - [Atomistic simulation](./guide/atomistic/) builds explicit atoms, relaxes them, runs molecular dynamics and analyzes trajectories.
 - [Phase diagrams](./guide/calphad/), [microstructures](./guide/phasefield/) and [diffusion and precipitation](./guide/kinetics/) help to design alloys and heat treatments.
 - [Strength and life](./guide/reliability/), [EBSD and texture](./guide/texture/) and [pressure](./guide/pressure/) evaluate measurements.

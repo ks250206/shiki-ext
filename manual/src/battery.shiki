@@ -1,0 +1,116 @@
+import std.constants
+import plot.plate as p
+import matlib.battery.cycling as cyc
+import matlib.battery.plot as bplot
+import matlib.battery.transport as tr
+
+fn voltage_panel(slot: p.Slot) -> Result[String, String] {
+  let n = 50
+  let build = fn(q_max: F64, drop_v: F64) -> (Array[F64], Array[F64]) {
+    let mut qs: Array[F64] = []
+    let mut vs: Array[F64] = []
+    for i in 0..=n {
+      let f = i.to_f64() / n.to_f64()
+      let q = q_max * f
+      let v = 4.18 - drop_v - 0.58 * f - 0.14 * (f * f * f * f) + 0.06 * (1.0 - f).pow(4.0) - 0.04 * (3.2 * f).sin()
+      qs = qs.push(q)
+      vs = vs.push(v)
+    }
+    (qs, vs)
+  }
+  let (q1, v1) = build(196.0, 0.0)
+  let (q2, v2) = build(178.0, 0.05)
+  let (q3, v3) = build(156.0, 0.11)
+  bplot.voltage_curves_panel(slot, "Discharge Curves", [
+    ("Cyc 1", q1, v1),
+    ("Cyc 200", q2, v2),
+    ("Cyc 500", q3, v3),
+  ], "Capacity (mAh g^{−1})")
+}
+
+fn life_panel(slot: p.Slot) -> Result[String, String] {
+  let mut cycs: Array[F64] = []
+  let mut caps: Array[F64] = []
+  let mut ces: Array[F64] = []
+  for i in 0..=25 {
+    let n = (i * 20 + 1).to_f64()
+    let knee = if n > 340.0 { 0.055 * (n - 340.0) } else { 0.0 }
+    let cap = 196.0 - 0.85 * n.sqrt() - 0.025 * n - knee
+    let ce = if i == 0 { 91.5 } else { 99.85 - 0.0004 * n - (if n > 340.0 { 0.002 * (n - 340.0) } else { 0.0 }) }
+    cycs = cycs.push(n)
+    caps = caps.push(cap)
+    ces = ces.push(ce)
+  }
+  bplot.cycling_life_panel(slot, "Cycling & CE", cycs, caps, ces, "Capacity (mAh g^{−1})")
+}
+
+fn dqdv_panel(slot: p.Slot) -> Result[String, String] {
+  let vs = (0..=80).map(fn(i: Int) { 3.30 + i.to_f64() * 0.012 }).collect()
+  let peak = fn(v: F64, v0: F64, w: F64, h: F64) -> F64 {
+    let z = (v - v0) / w
+    h / (1.0 + z * z)
+  }
+  let curve = fn(shift: F64, scale: F64) -> Array[F64] {
+    vs.iter().map(fn(v: F64) {
+      scale * (peak(v, 3.62 - shift, 0.045, 220.0) + peak(v, 3.78 - shift, 0.06, 150.0) + peak(v, 4.14 - shift * 1.4, 0.035, 190.0))
+    }).collect()
+  }
+  bplot.dqdv_waterfall_panel(slot, "dQ/dV Evolution", [
+    ("Cyc 1", vs, curve(0.0, 1.0)),
+    ("Cyc 200", vs, curve(0.035, 0.84)),
+    ("Cyc 500", vs, curve(0.075, 0.64)),
+  ], 180.0)
+}
+
+fn gitt_demo_panel(slot: p.Slot) -> Result[String, String] {
+  let socs = [0.08, 0.18, 0.28, 0.38, 0.48, 0.58, 0.68, 0.78, 0.88, 0.95]
+  let diffs = [1.8e-11, 5.2e-11, 1.4e-10, 2.3e-10, 1.9e-10, 9.5e-11, 2.6e-10, 3.4e-10, 1.1e-10, 2.8e-11]
+  let ocvs = [3.38, 3.56, 3.64, 3.70, 3.75, 3.82, 3.91, 4.02, 4.12, 4.21]
+  let mut pts: Array[tr.GittProfilePoint] = []
+  for i in 0..<socs.len() {
+    pts = pts.push(tr.GittProfilePoint {
+      pulse_index: i,
+      soc: socs[i],
+      ocv_v: ocvs[i],
+      ir_drop_v: 0.012,
+      overpotential_v: 0.025,
+      delta_e_s_v: 0.05,
+      delta_e_t_v: 0.08,
+      diffusion_cm2_s: diffs[i],
+      sqrt_t_r_squared: 0.996,
+    })
+  }
+  bplot.gitt_panel(slot, "GITT Diffusivity", tr.GittProfile { points: pts, total_capacity_ah: 0.2 })
+}
+
+fn arrhenius_demo_panel(slot: p.Slot) -> Result[String, String] {
+  let ea = 0.28
+  let kb_ev = constants.R().value() / constants.F().value()
+  let temps = [253.15, 273.15, 298.15, 323.15, 353.15, 373.15]
+  let pts = temps.iter().map(fn(tk: F64) {
+    tr.ConductivityPoint { temp_k: tk, sigma_s_cm: (4.5e4 / tk) * (-ea / (kb_ev * tk)).exp() }
+  }).collect()
+  let fit = tr.arrhenius_conductivity(pts)?
+  bplot.arrhenius_panel(slot, "Solid Electrolyte", fit)
+}
+
+fn ragone_demo_panel(slot: p.Slot) -> Result[String, String] {
+  let nmc = [
+    cyc.RagonePoint { cycle_number: 1, c_rate: 0.2, specific_energy_wh_kg: 268.0, specific_power_w_kg: 54.0, discharge_time_h: 5.0 },
+    cyc.RagonePoint { cycle_number: 2, c_rate: 0.5, specific_energy_wh_kg: 256.0, specific_power_w_kg: 130.0, discharge_time_h: 2.0 },
+    cyc.RagonePoint { cycle_number: 3, c_rate: 1.0, specific_energy_wh_kg: 240.0, specific_power_w_kg: 250.0, discharge_time_h: 0.96 },
+    cyc.RagonePoint { cycle_number: 4, c_rate: 3.0, specific_energy_wh_kg: 195.0, specific_power_w_kg: 680.0, discharge_time_h: 0.29 },
+    cyc.RagonePoint { cycle_number: 5, c_rate: 5.0, specific_energy_wh_kg: 148.0, specific_power_w_kg: 1050.0, discharge_time_h: 0.14 },
+  ]
+  let lfp = [
+    cyc.RagonePoint { cycle_number: 1, c_rate: 0.2, specific_energy_wh_kg: 175.0, specific_power_w_kg: 35.0, discharge_time_h: 5.0 },
+    cyc.RagonePoint { cycle_number: 2, c_rate: 1.0, specific_energy_wh_kg: 168.0, specific_power_w_kg: 170.0, discharge_time_h: 0.99 },
+    cyc.RagonePoint { cycle_number: 3, c_rate: 3.0, specific_energy_wh_kg: 152.0, specific_power_w_kg: 500.0, discharge_time_h: 0.30 },
+    cyc.RagonePoint { cycle_number: 4, c_rate: 10.0, specific_energy_wh_kg: 118.0, specific_power_w_kg: 1650.0, discharge_time_h: 0.07 },
+  ]
+  bplot.ragone_panel(slot, "Ragone Plot", [("NMC811", nmc), ("LFP", lfp)])
+}
+
+pub fn suite() -> Array[fn(p.Slot) -> Result[String, String]] {
+  [voltage_panel, life_panel, dqdv_panel, gitt_demo_panel, arrhenius_demo_panel, ragone_demo_panel]
+}

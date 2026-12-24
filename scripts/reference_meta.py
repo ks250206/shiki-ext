@@ -342,9 +342,93 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.afm.plot as afm_plot",
     },
     "matlib.battery": {
-        "ja": "充放電曲線・微分容量（dQ/dV）・クーロン効率・サイクル劣化などの電池電気化学解析を行います。",
-        "en": "Battery cycling analysis including charge/discharge curves, differential capacity (dQ/dV), Coulombic efficiency, and capacity retention.",
+        "ja": "時系列 `(t, I, V)` から充放電容量（Ah）とエネルギー（Wh）を厳密に積分する電池解析の基盤モジュールです。",
+        "en": "Core battery trace module providing exact piecewise quadratic charge/discharge capacity (Ah) and energy (Wh) integration.",
         "import": "import matlib.battery",
+        "example": """\
+import matlib.battery as bat
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let th = bat.integrate([
+    bat.Sample { time_s: 0.0, current_a: 1.0, voltage_v: 4.1 },
+    bat.Sample { time_s: 3600.0, current_a: 1.0, voltage_v: 3.3 },
+  ])?
+  println("Q=" + th.discharge_ah.to_fixed(2).unwrap_or("?") + " Ah, E=" + th.discharge_wh.to_fixed(2).unwrap_or("?") + " Wh")
+  Ok(())
+}""",
+    },
+    "matlib.battery.cycling": {
+        "ja": "汎用 CSV/TSV・Bio-Logic `.mpt` の読み込み、CC/CV/Rest 自動サイクル分割、活物質質量・電極面積による正規化、レート特性、Peukert 則、Ragone 解析を行います。",
+        "en": "Cycler log parsing (CSV/TSV and Bio-Logic `.mpt`), automatic CC/CV/Rest cycle splitting, mass/area normalization, rate capability, Peukert fitting, and Ragone analysis.",
+        "import": "import matlib.battery.cycling as cyc",
+        "example": """\
+import matlib.battery.cycling as cyc
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let pk = cyc.fit_peukert([0.5, 1.0, 2.0, 4.0], [2.22, 2.0, 1.80, 1.62])?
+  println("Peukert k = " + pk.peukert_exponent.to_fixed(2).unwrap_or("?"))
+  Ok(())
+}""",
+    },
+    "matlib.battery.transport": {
+        "ja": "連続 GITT（平板/球状モデル）、PITT（Cottrell・長時間減衰）、DCIR/HPPC 出力特性、固体電解質イオン伝導度とアレニウス解析、Bruce–Vincent 輸率、電子伝導度、臨界電流密度（CCD）を算出します。",
+        "en": "Transport and kinetic analysis: multi-pulse planar/spherical GITT, short/long-time PITT, DCIR/HPPC power, ionic conductivity and Arrhenius activation energy, Bruce–Vincent transference number, electronic conductivity, and CCD.",
+        "import": "import matlib.battery.transport as tr",
+        "example": """\
+import matlib.battery.transport as tr
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let fit = tr.arrhenius_conductivity([
+    tr.ConductivityPoint { temp_k: 273.15, sigma_s_cm: 1.5e-4 },
+    tr.ConductivityPoint { temp_k: 298.15, sigma_s_cm: 1.1e-3 },
+    tr.ConductivityPoint { temp_k: 333.15, sigma_s_cm: 5.8e-3 },
+  ])?
+  println("Ea = " + fit.activation_energy_ev.to_fixed(3).unwrap_or("?") + " eV")
+  Ok(())
+}""",
+    },
+    "matlib.battery.degradation": {
+        "ja": "ハーフセル OCV からの劣化モード分離（LLI・LAM_PE・LAM_NE）、線形／平方根／べき乗モデルによる容量維持率フィットと 80% EOL 予測、ニー点検出、カレンダー劣化推定を行います。",
+        "en": "Battery degradation diagnostics: degradation mode analysis (LLI, LAM_PE, LAM_NE) from half-cell OCV curves, linear/sqrt/power-law capacity-fade fitting with 80% EOL prediction, knee-point detection, and calendar aging.",
+        "import": "import matlib.battery.degradation as deg",
+        "example": """\
+import matlib.battery.degradation as deg
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let fit = deg.fit_capacity_fade([1.0, 100.0, 200.0, 400.0], [100.0, 96.0, 92.0, 84.0], deg.FadeModel.Linear)?
+  println("EOL80 = " + fit.eol_cycle_80pct.unwrap_or(0.0).to_fixed(0).unwrap_or("?") + " cycles")
+  Ok(())
+}""",
+    },
+    "matlib.battery.design": {
+        "ja": "組成式からの理論容量計算、N/P 比・セルエネルギー密度（Wh/kg・Wh/L）設計、1RC/2RC 等価回路モデル（ECM）と同定、EKF SOC 推定、簡易 Single Particle Model（SPM）、Bernardi 熱モデル、第一原理凸包電圧プロファイル・電気化学的安定窓（ESW）・Nernst–Einstein/Haven 比を提供します。",
+        "en": "Cell design and multiphysics modeling: theoretical capacity, N/P ratio and stack Wh/kg & Wh/L, 1RC/2RC Thevenin ECM simulation and pulse fitting, EKF SOC estimation, Single Particle Model (SPM), Bernardi lumped thermal model, and ab-initio/MD bridges (convex-hull OCV, ESW, Nernst–Einstein, Haven ratio).",
+        "import": "import matlib.battery.design as des",
+        "example": """\
+import matlib.battery.design as des
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cap = des.theoretical_capacity("LiFePO4", 1.0, 3.42, Some(3.6))?
+  println("LiFePO4 = " + cap.gravimetric_mah_g.to_fixed(1).unwrap_or("?") + " mAh/g")
+  Ok(())
+}""",
+    },
+    "matlib.battery.plot": {
+        "ja": "充放電曲線、2 軸サイクル寿命＆クーロン効率、dQ/dV ウォーターフォール、2 軸 GITT 拡散係数＆OCV、上軸 °C 付きアレニウス、両対数 Ragone、レート特性の論文用 SVG パネルを生成します。",
+        "en": "Publication SVG panels for battery research: multi-cycle voltage curves, dual-Y cycling life and CE, dQ/dV waterfall, dual-Y GITT diffusivity and OCV, Arrhenius with top Celsius axis, log–log Ragone, and rate capability.",
+        "import": "import matlib.battery.plot as bplot",
+        "example": """\
+import plot.journal as j
+import plot.plate as p
+import matlib.battery.plot as bplot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let svg = p.single(j.JournalPreset.NatureSingle, fn(slot: p.Slot) {
+    bplot.voltage_curves_panel(slot, "Discharge", [("Cyc 1", [0.0, 80.0, 160.0], [4.15, 3.72, 3.15])], "Capacity (mAh g^{−1})")
+  })?
+  println(svg.len().to_string())
+  Ok(())
+}""",
     },
     "matlib.composition": {
         "ja": "化学式・元素組成から原子分率、質量分率、式量、理想混合エントロピー、価電子濃度（VEC）などを計算します。",
@@ -395,8 +479,8 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.discovery.plot",
     },
     "matlib.eis": {
-        "ja": "電気化学インピーダンス分光（EIS）の等価回路モデル評価、非線形フィッティング、Kramers–Kronig 整合性チェックを提供します。",
-        "en": "Electrochemical impedance spectroscopy (EIS) equivalent-circuit modeling, fitting, and Kramers–Kronig validation.",
+        "ja": "電気化学インピーダンス分光（EIS）の等価回路モデル評価・非線形フィッティング（球状 Warburg・Gerischer・多孔質電極伝送線 TLM を含む）、DRT、Kramers–Kronig 整合性チェックを提供します。",
+        "en": "Electrochemical impedance spectroscopy (EIS) equivalent-circuit modeling and fitting (including spherical Warburg, Gerischer, and porous-electrode transmission line), DRT, and Kramers–Kronig validation.",
         "import": "import matlib.eis",
     },
     "matlib.eis.plot": {
