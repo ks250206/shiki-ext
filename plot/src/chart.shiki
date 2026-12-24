@@ -178,7 +178,7 @@ pub fn clip_segment(x0: F64, y0: F64, x1: F64, y1: F64, r: j.PlotRect) -> Option
         return None
       }
       let t = (0.5 * ny - 0.5 * ay) / denom
-      nx = ax * (1.0 - t) + bx * t
+      nx = if ax == bx { ax } else { ax * (1.0 - t) + bx * t }
     } else if (out / 4) % 2 == 1 {
       ny = r.y
       let denom = 0.5 * by - 0.5 * ay
@@ -186,7 +186,7 @@ pub fn clip_segment(x0: F64, y0: F64, x1: F64, y1: F64, r: j.PlotRect) -> Option
         return None
       }
       let t = (0.5 * ny - 0.5 * ay) / denom
-      nx = ax * (1.0 - t) + bx * t
+      nx = if ax == bx { ax } else { ax * (1.0 - t) + bx * t }
     } else if (out / 2) % 2 == 1 {
       nx = r.x + r.w
       let denom = 0.5 * bx - 0.5 * ax
@@ -194,7 +194,7 @@ pub fn clip_segment(x0: F64, y0: F64, x1: F64, y1: F64, r: j.PlotRect) -> Option
         return None
       }
       let t = (0.5 * nx - 0.5 * ax) / denom
-      ny = ay * (1.0 - t) + by * t
+      ny = if ay == by { ay } else { ay * (1.0 - t) + by * t }
     } else {
       nx = r.x
       let denom = 0.5 * bx - 0.5 * ax
@@ -202,7 +202,7 @@ pub fn clip_segment(x0: F64, y0: F64, x1: F64, y1: F64, r: j.PlotRect) -> Option
         return None
       }
       let t = (0.5 * nx - 0.5 * ax) / denom
-      ny = ay * (1.0 - t) + by * t
+      ny = if ay == by { ay } else { ay * (1.0 - t) + by * t }
     }
     if !(nx.is_finite() && ny.is_finite()) {
       return None
@@ -1015,14 +1015,14 @@ fn clip_polygon_rect(pts: Array[(F64, F64)], r: j.PlotRect) -> Array[(F64, F64)]
     fn(a: (F64, F64), b: (F64, F64)) {
       let denom = 0.5 * b.0 - 0.5 * a.0
       let t = if denom == 0.0 { 0.5 } else { (0.5 * edge - 0.5 * a.0) / denom }
-      (edge, a.1 * (1.0 - t) + b.1 * t)
+      (edge, if a.1 == b.1 { a.1 } else { a.1 * (1.0 - t) + b.1 * t })
     }
   }
   let iy = fn(edge: F64) -> fn((F64, F64), (F64, F64)) -> (F64, F64) {
     fn(a: (F64, F64), b: (F64, F64)) {
       let denom = 0.5 * b.1 - 0.5 * a.1
       let t = if denom == 0.0 { 0.5 } else { (0.5 * edge - 0.5 * a.1) / denom }
-      (a.0 * (1.0 - t) + b.0 * t, edge)
+      (if a.0 == b.0 { a.0 } else { a.0 * (1.0 - t) + b.0 * t }, edge)
     }
   }
   let p1 = clip_poly_halfplane(pts, fn(q: (F64, F64)) { q.0 >= x_min }, ix(x_min))

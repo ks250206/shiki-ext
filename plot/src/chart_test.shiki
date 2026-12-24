@@ -121,6 +121,12 @@ import export as ex
   } else {
     assert false
   }
+  let edge_frame = j.PlotRect { x: 40.92, y: 18.0, w: 100.0, h: 100.0 }
+  if let Some((ax, ay, bx, by)) = chart.clip_segment(40.92, 0.0, 40.92, 300.0, edge_frame) {
+    assert ax == 40.92 && bx == 40.92 && ay == 18.0 && by == 118.0
+  } else {
+    assert false
+  }
   // Sub-decade Log10, tiny SymLog, wide SymLog, linear-core SymLog, and ScaleMap.from_axis_map.
   let custom_style = j.PlotStyle.from_preset(j.ApsSingle, Some(j.Palette.okabe_ito())).with_ticks_inward(false).with_panel_label(j.PanelLabel.Upper)
   let svg = p.single_with_style(custom_style, fn(slot: p.Slot) {
