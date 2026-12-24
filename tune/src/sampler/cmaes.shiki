@@ -1,0 +1,350 @@
+import std.linalg
+import std.math
+import std.random.{Rng}
+import trial.{Direction, Distribution, NamedDist, NamedParam, PersistedTrial, TrialState, is_better_single}
+
+/// Configuration options for the Covariance Matrix Adaptation Evolution Strategy (`CMA-ES`) sampler.
+pub struct CmaEsOptions {
+  /// Number of initial random trials used to discover the continuous search space before starting CMA-ES.
+  pub n_startup_trials: Int,
+  /// Initial step size `sigma0` in normalized `[0, 1]` parameter coordinates (`0 < sigma0 <= 0.5`).
+  pub sigma0: F64,
+  /// Optional explicit population size `lambda` (defaults to `4 + floor(3 * ln(d))` when `None`).
+  pub popsize: Option[Int],
+}
+
+/// Default `CmaEsOptions` (`n_startup_trials=1, sigma0=0.25, popsize=None`).
+pub fn default_options() -> CmaEsOptions {
+  CmaEsOptions { n_startup_trials: 1, sigma0: 0.25, popsize: None }
+}
+
+/// Persistent generation state of CMA-ES stored inside `Study` for O(1) per-trial sampling and JSON checkpointing.
+pub struct CmaEsState {
+  /// Ordered numeric parameter names tracked by CMA-ES.
+  pub param_names: Array[String],
+  /// Current search mean in `[0, 1]^d`.
+  pub mean: Array[F64],
+  /// Current global step size `sigma`.
+  pub sigma: F64,
+  /// Symmetric positive-definite covariance matrix `C` (row-major `d x d`).
+  pub cov: Array[Array[F64]],
+  /// Covariance evolution path `p_c`.
+  pub pc: Array[F64],
+  /// Step-size evolution path `p_sigma`.
+  pub ps: Array[F64],
+  /// Current generation index.
+  pub generation: Int,
+  /// Generation population size `lambda`.
+  pub popsize: Int,
+  /// Pending evaluated vectors in the current generation.
+  pub pending_x: Array[Array[F64]],
+  /// Pending completed trials corresponding to `pending_x`.
+  pub pending_trials: Array[PersistedTrial],
+}
+
+fn is_numeric_dist(dist: Distribution) -> Bool {
+  match dist {
+    Distribution.Categorical(_) => false,
+    _ => true,
+  }
+}
+
+fn default_popsize(dim: Int, override_pop: Option[Int]) -> Int {
+  let base = 4 + (3.0 * (dim.to_f64().max(1.0)).ln()).floor().to_int().unwrap_or(0)
+  let p = match override_pop {
+    Some(k) => k,
+    None => base,
+  }
+  if p < 4 { 4 } else { p }
+}
+
+fn identity_matrix(d: Int) -> Array[Array[F64]] {
+  let mut rows: Array[Array[F64]] = []
+  for i in 0..<d {
+    let mut row: Array[F64] = []
+    for j in 0..<d {
+      row = row.push(if i == j { 1.0 } else { 0.0 })
+    }
+    rows = rows.push(row)
+  }
+  rows
+}
+
+fn zeros(d: Int) -> Array[F64] {
+  let mut out: Array[F64] = []
+  for _ in 0..<d {
+    out = out.push(0.0)
+  }
+  out
+}
+
+/// Initialize a `CmaEsState` from the numeric parameters of a completed trial (centered at the best point so far).
+pub fn init_state(best_trial: PersistedTrial, opts: CmaEsOptions) -> Result[Option[CmaEsState], String] {
+  let mut names: Array[String] = []
+  let mut mean: Array[F64] = []
+  for nd in best_trial.distributions {
+    if is_numeric_dist(nd.dist) {
+      match best_trial.param(nd.name) {
+        Some(pv) => {
+          let u = if opts.n_startup_trials <= 1 { 0.5 } else { math.clamp(nd.dist.to_internal(pv)?, 0.05, 0.95).unwrap_or(0.5) }
+          names = names.push(nd.name)
+          mean = mean.push(u)
+        }
+        None => {}
+      }
+    }
+  }
+  let d = names.len()
+  if d == 0 {
+    return Ok(None)
+  }
+  let s0 = if opts.sigma0.is_finite() && opts.sigma0 > 0.0 { math.clamp(opts.sigma0, 1.0e-4, 0.5).unwrap_or(1.0e-4) } else { 0.25 }
+  Ok(Some(CmaEsState {
+    param_names: names,
+    mean: mean,
+    sigma: s0,
+    cov: identity_matrix(d),
+    pc: zeros(d),
+    ps: zeros(d),
+    generation: 0,
+    popsize: default_popsize(d, opts.popsize),
+    pending_x: [],
+    pending_trials: [],
+  }))
+}
+
+fn reflect_unit(x: F64) -> F64 {
+  if !x.is_finite() {
+    return 0.5
+  }
+  let mut v = x
+  for _ in 0..<8 {
+    if v < 0.0 {
+      v = -v
+    } else if v > 1.0 {
+      v = 2.0 - v
+    } else {
+      return v
+    }
+  }
+  math.clamp(v, 0.0, 1.0).unwrap_or(0.0)
+}
+
+fn eigendecompose_cov(cov: Array[Array[F64]]) -> Result[(Array[F64], Array[Array[F64]]), String] {
+  let d = cov.len()
+  // Enforce exact symmetry before Jacobi eigendecomposition.
+  let mut sym: Array[Array[F64]] = []
+  for i in 0..<d {
+    let mut row: Array[F64] = []
+    for j in 0..<d {
+      row = row.push(0.5 * (cov[i][j] + cov[j][i]))
+    }
+    sym = sym.push(row)
+  }
+  let mat = linalg.from_rows(sym)?
+  let eig = linalg.jacobi_eigen(mat, 300, 1.0e-12)?
+  let mut sqrt_d: Array[F64] = []
+  for val in eig.values {
+    sqrt_d = sqrt_d.push(val.max(1.0e-12).sqrt())
+  }
+  let vecs = eig.vectors.to_rows()
+  Ok((sqrt_d, vecs))
+}
+
+/// Sample a full numeric parameter vector in `[0, 1]^d` from the current CMA-ES distribution.
+pub fn sample_relative(state: CmaEsState, dists: Array[NamedDist], rng: Rng) -> Result[(Array[NamedParam], Rng), String] {
+  let d = state.param_names.len()
+  let (sqrt_d, b_mat) = eigendecompose_cov(state.cov)?
+  let mut r_cur = rng
+  let mut z: Array[F64] = []
+  for _ in 0..<d {
+    let (zi, r2) = r_cur.next_normal(0.0, 1.0)?
+    r_cur = r2
+    z = z.push(zi)
+  }
+  let mut x: Array[F64] = []
+  for i in 0..<d {
+    let mut delta = 0.0
+    for j in 0..<d {
+      delta += b_mat[i][j] * sqrt_d[j] * z[j]
+    }
+    x = x.push(reflect_unit(state.mean[i] + state.sigma * delta))
+  }
+  let mut out: Array[NamedParam] = []
+  for i in 0..<d {
+    let pname = state.param_names[i]
+    for nd in dists {
+      if nd.name == pname {
+        let pv = nd.dist.from_internal(x[i])?
+        out = out.push(NamedParam { name: pname, value: pv })
+        break
+      }
+    }
+  }
+  Ok((out, r_cur))
+}
+
+fn sort_trials_single(trials: Array[PersistedTrial], dir: Direction) -> Array[Int] {
+  let n = trials.len()
+  let mut idx: Array[Int] = []
+  for i in 0..<n {
+    idx = idx.push(i)
+  }
+  for i in 1..<n {
+    let key = idx[i]
+    let mut j = i
+    while j > 0 && is_better_single(trials[key], trials[idx[j - 1]], dir) {
+      idx = idx.set(j, idx[j - 1])
+      j -= 1
+    }
+    idx = idx.set(j, key)
+  }
+  idx
+}
+
+/// Record a completed trial into the CMA-ES generation buffer and perform the covariance/step-size update when `popsize` evaluations are ready.
+pub fn tell(state: CmaEsState, trial: PersistedTrial, dir: Direction) -> Result[CmaEsState, String] {
+  match trial.state {
+    TrialState.Complete => {}
+    _ => return Ok(state),
+  }
+  let d = state.param_names.len()
+  let mut x: Array[F64] = []
+  for pname in state.param_names {
+    match (trial.param(pname), trial.distribution(pname)) {
+      (Some(pv), Some(dist)) => {
+        x = x.push(dist.to_internal(pv)?)
+      }
+      _ => return Ok(state),
+    }
+  }
+  let pending_x = state.pending_x.push(x)
+  let pending_trials = state.pending_trials.push(trial)
+  if pending_x.len() < state.popsize {
+    return Ok(CmaEsState { pending_x: pending_x, pending_trials: pending_trials, ..state })
+  }
+  // Full generation ready -> CMA-ES update (Hansen 2016).
+  let lam = pending_x.len()
+  let mu = lam / 2
+  let order = sort_trials_single(pending_trials, dir)
+  let mut raw_w: Array[F64] = []
+  let mut sum_w = 0.0
+  for i in 0..<mu {
+    let wi = (mu.to_f64() + 0.5).ln() - (i + 1).to_f64().ln()
+    raw_w = raw_w.push(wi)
+    sum_w += wi
+  }
+  let mut w: Array[F64] = []
+  let mut sum_w2 = 0.0
+  for wi in raw_w {
+    let nw = wi / sum_w
+    w = w.push(nw)
+    sum_w2 += nw * nw
+  }
+  let mu_eff = 1.0 / sum_w2
+  let df = d.to_f64()
+  let cc = (4.0 + mu_eff / df) / (df + 4.0 + 2.0 * mu_eff / df)
+  let cs = (mu_eff + 2.0) / (df + mu_eff + 5.0)
+  let c1 = 2.0 / ((df + 1.3) * (df + 1.3) + mu_eff)
+  let cmu = (1.0 - c1).min(2.0 * (mu_eff - 2.0 + 1.0 / mu_eff) / ((df + 2.0) * (df + 2.0) + mu_eff))
+  let damps = 1.0 + 2.0 * ((((mu_eff - 1.0) / (df + 1.0)).max(0.0)).sqrt() - 1.0).max(0.0) + cs
+  let chi_n = df.sqrt() * (1.0 - 1.0 / (4.0 * df) + 1.0 / (21.0 * df * df))
+
+  let mut new_mean = zeros(d)
+  for k in 0..<mu {
+    let xk = pending_x[order[k]]
+    for i in 0..<d {
+      new_mean = new_mean.set(i, new_mean[i] + w[k] * xk[i])
+    }
+  }
+  for i in 0..<d {
+    new_mean = new_mean.set(i, math.clamp(new_mean[i], 0.0, 1.0).unwrap_or(0.0))
+  }
+  let mut y_w = zeros(d)
+  for i in 0..<d {
+    y_w = y_w.set(i, (new_mean[i] - state.mean[i]) / state.sigma.max(1.0e-12))
+  }
+
+  let (sqrt_d, b_mat) = eigendecompose_cov(state.cov)?
+  // Compute C^(-1/2) * y_w = B * D^(-1) * B^T * y_w
+  let mut bt_yw = zeros(d)
+  for j in 0..<d {
+    let mut s = 0.0
+    for i in 0..<d {
+      s += b_mat[i][j] * y_w[i]
+    }
+    bt_yw = bt_yw.set(j, s / sqrt_d[j].max(1.0e-8))
+  }
+  let mut invsqrt_yw = zeros(d)
+  for i in 0..<d {
+    let mut s = 0.0
+    for j in 0..<d {
+      s += b_mat[i][j] * bt_yw[j]
+    }
+    invsqrt_yw = invsqrt_yw.set(i, s)
+  }
+
+  let cs_coeff = (cs * (2.0 - cs) * mu_eff).sqrt()
+  let mut new_ps = zeros(d)
+  let mut ps_norm2 = 0.0
+  for i in 0..<d {
+    let v = (1.0 - cs) * state.ps[i] + cs_coeff * invsqrt_yw[i]
+    new_ps = new_ps.set(i, v)
+    ps_norm2 += v * v
+  }
+  let ps_norm = ps_norm2.sqrt()
+  let gen1 = state.generation + 1
+  let h_denom = (1.0 - (1.0 - cs).pow(2.0 * gen1.to_f64())).max(1.0e-12).sqrt()
+  let h_sig = if ps_norm / h_denom < (1.4 + 2.0 / (df + 1.0)) * chi_n { 1.0 } else { 0.0 }
+
+  let cc_coeff = (cc * (2.0 - cc) * mu_eff).sqrt()
+  let mut new_pc = zeros(d)
+  for i in 0..<d {
+    new_pc = new_pc.set(i, (1.0 - cc) * state.pc[i] + h_sig * cc_coeff * y_w[i])
+  }
+
+  let delta_h = (1.0 - h_sig) * cc * (2.0 - cc)
+  let base_scale = (1.0 - c1 - cmu + c1 * delta_h).max(0.0)
+  let mut new_cov: Array[Array[F64]] = []
+  for i in 0..<d {
+    let mut row: Array[F64] = []
+    for j in 0..<d {
+      let mut val = base_scale * state.cov[i][j] + c1 * new_pc[i] * new_pc[j]
+      for k in 0..<mu {
+        let xk = pending_x[order[k]]
+        let yi = (xk[i] - state.mean[i]) / state.sigma.max(1.0e-12)
+        let yj = (xk[j] - state.mean[j]) / state.sigma.max(1.0e-12)
+        val += cmu * w[k] * yi * yj
+      }
+      if i == j {
+        val = val.max(1.0e-12)
+      }
+      row = row.push(val)
+    }
+    new_cov = new_cov.push(row)
+  }
+  // Exact symmetrization.
+  for i in 0..<d {
+    for j in (i + 1)..<d {
+      let avg = 0.5 * (new_cov[i][j] + new_cov[j][i])
+      new_cov = new_cov.set(i, new_cov[i].set(j, avg))
+      new_cov = new_cov.set(j, new_cov[j].set(i, avg))
+    }
+  }
+
+  let sigma_factor = ((cs / damps) * (ps_norm / chi_n - 1.0)).exp()
+  let new_sigma = math.clamp(state.sigma * sigma_factor, 1.0e-6, 1.0).unwrap_or(1.0e-6)
+
+  Ok(CmaEsState {
+    param_names: state.param_names,
+    mean: new_mean,
+    sigma: new_sigma,
+    cov: new_cov,
+    pc: new_pc,
+    ps: new_ps,
+    generation: gen1,
+    popsize: state.popsize,
+    pending_x: [],
+    pending_trials: [],
+  })
+}

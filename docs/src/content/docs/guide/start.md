@@ -85,6 +85,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | 構造緩和・MD・EOS・弾性定数・フォノン・NEB・合金 CE/MC | `matlib.atomistic` | [原子シミュレーション](../atomistic/) | [matlib.atomistic](../../reference/matlib/atomistic/) |
 | TDB 熱力学データベースからの平衡・2 元/3 元状態図・Scheil 凝固 | `matlib.calphad` | [状態図と凝固](../calphad/) | [matlib.calphad](../../reference/matlib/calphad/) |
 | スピノーダル分解・粒成長・デンドライト凝固（2D フェーズフィールド） | `matlib.phasefield` | [組織の形成](../phasefield/) | [matlib.phasefield](../../reference/matlib/phasefield/) |
+| ハイパーパラメータ探索・多目的制約付きブラックボックス最適化（TPE/CMA-ES/NSGA-II/GP） | `tune` | [ブラックボックス最適化](../tune/) | [tune](../../reference/tune/) |
 | 論文品質の汎用グラフ・2D 場・カラーマップ・PDF/EPS/PNG 出力 | `plot` | [作図](../plot/) | [plot](../../reference/plot/) |
 
 `matlib` のマニフェストは `plot` を相対パスで参照するため、`shiki-ext` 内のディレクトリ配置は保ってください。またファイル名を直接渡すと単体ファイルモードになるため、パッケージディレクトリ内で引数なしの `shiki run` を実行します。

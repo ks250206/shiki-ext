@@ -20,6 +20,7 @@ import data as d
 import materials
 import plots
 import simulation
+import tuning as tune_figs
 
 fn indices(h: Array[F64], k: Array[F64], l: Array[F64]) -> Array[String] {
   (0..<h.len()).map(fn(i: Int) { "(" + j.fmt_fixed(h[i], 0) + j.fmt_fixed(k[i], 0) + j.fmt_fixed(l[i], 0) + ")" }).collect()
@@ -71,7 +72,8 @@ async fn main() -> Result[Unit, String] effects { Async, Console } {
     "properties_suite" => p.compose(plot.JournalPreset.Custom(183.0, 122.0), 3, materials.properties()?)?,
     "plot_suite" => p.compose(plot.JournalPreset.Custom(183.0, 124.0), 3, plots.suite())?,
     "battery_suite" => p.compose(plot.JournalPreset.Custom(183.0, 124.0), 3, battery.suite())?,
-    _ => return Err("expected rietveld_xps, crystal_tem_pdf, characterization_suite, atomistic_suite, alloy_suite, properties_suite, plot_suite or battery_suite"),
+    "tune_suite" => p.compose(plot.JournalPreset.Custom(183.0, 124.0), 3, tune_figs.suite()?)?,
+    _ => return Err("expected rietveld_xps, crystal_tem_pdf, characterization_suite, atomistic_suite, alloy_suite, properties_suite, plot_suite, battery_suite or tune_suite"),
   }
   println(svg)
   Ok(())

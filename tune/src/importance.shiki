@@ -1,0 +1,231 @@
+import std.math
+import std.stats
+import study.{Study}
+import trial.{Distribution, ParamValue, PersistedTrial, argsort_asc, normalized_objective}
+
+/// Normalized hyperparameter importance score (all returned importances sum to `1.0`).
+pub struct ParamImportance {
+  /// Parameter name.
+  pub name: String,
+  /// Relative importance weight in `[0.0, 1.0]`.
+  pub importance: F64,
+}
+
+fn collect_param_names(trials: Array[PersistedTrial]) -> Array[String] {
+  let mut names: Array[String] = []
+  for tr in trials {
+    for p in tr.params {
+      if !names.iter().any(fn(x: String) { x == p.name }) {
+        names = names.push(p.name)
+      }
+    }
+  }
+  names
+}
+
+fn norm_pdf_trunc(x: F64, mu: F64, sigma: F64) -> F64 {
+  let z = (x - mu) / sigma
+  let raw = (-0.5 * z * z).exp() / (sigma * (2.0 * math.pi()).sqrt())
+  let norm = (stats.normal_cdf((1.0 - mu) / sigma).unwrap_or(0.5) - stats.normal_cdf((0.0 - mu) / sigma).unwrap_or(0.5)).max(1.0e-12)
+  raw / norm
+}
+
+fn kde_density_grid(xs: Array[F64], grid: Array[F64], prior_w: F64) -> Array[F64] {
+  let n = xs.len()
+  let bw = match stats.std(xs, 0) {
+    Ok(s) => math.clamp(1.06 * s * (n.to_f64().max(1.0)).pow(-0.2), 0.05, 0.35).unwrap_or(0.05),
+    Err(_) => 0.15,
+  }
+  let denom = n.to_f64() + prior_w
+  let mut dens: Array[F64] = []
+  for g in grid {
+    let mut sum = prior_w * 1.0 // uniform prior density on [0, 1]
+    for x in xs {
+      sum += norm_pdf_trunc(g, x, bw)
+    }
+    dens = dens.push((sum / denom).max(1.0e-12))
+  }
+  dens
+}
+
+fn sort_importances_desc(names: Array[String], raw: Array[F64]) -> Array[ParamImportance] {
+  let n = names.len()
+  if n == 0 {
+    return []
+  }
+  let mut total = 0.0
+  for v in raw {
+    if v.is_finite() && v > 0.0 {
+      total += v
+    }
+  }
+  let mut scores: Array[F64] = []
+  for v in raw {
+    let s = if total > 0.0 {
+      v.max(0.0) / total
+    } else {
+      1.0 / n.to_f64()
+    }
+    scores = scores.push(s)
+  }
+  let neg = scores.iter().map(fn(v: F64) { -v }).collect()
+  let order = argsort_asc(neg)
+  let mut out: Array[ParamImportance] = []
+  for idx in order {
+    out = out.push(ParamImportance { name: names[idx], importance: scores[idx] })
+  }
+  out
+}
+
+/// Evaluate hyperparameter importances using PED-ANOVA (Pearson divergence between top-`quantile` and overall parameter densities).
+pub fn ped_anova(s: Study, quantile: F64, objective_index: Int) -> Result[Array[ParamImportance], String] {
+  let dirs = s.directions()
+  if objective_index < 0 || objective_index >= dirs.len() {
+    return Err("objective_index out of range")
+  }
+  if !quantile.is_finite() || quantile <= 0.0 || quantile >= 1.0 {
+    return Err("quantile must be strictly between 0 and 1")
+  }
+  let comp = s.completed_trials()
+  if comp.len() < 4 {
+    return Err("ped_anova requires at least 4 completed trials")
+  }
+  let names = collect_param_names(comp)
+  if names.is_empty() {
+    return Err("study has no recorded parameters")
+  }
+  let dir = dirs[objective_index]
+  let n_grid = 41
+  let mut grid: Array[F64] = []
+  for gi in 0..<n_grid {
+    grid = grid.push(gi.to_f64() / (n_grid - 1).to_f64())
+  }
+  let dx = 1.0 / (n_grid - 1).to_f64()
+
+  let mut raw_scores: Array[F64] = []
+  for pname in names {
+    let mut vals: Array[ParamValue] = []
+    let mut objs: Array[F64] = []
+    let mut dist_opt: Option[Distribution] = None
+    for tr in comp {
+      match (tr.param(pname), tr.distribution(pname)) {
+        (Some(pv), Some(dist)) => {
+          vals = vals.push(pv)
+          objs = objs.push(normalized_objective(tr.values[objective_index], dir))
+          dist_opt = Some(dist)
+        }
+        _ => {}
+      }
+    }
+    let m = vals.len()
+    if m < 4 {
+      raw_scores = raw_scores.push(0.0)
+      continue
+    }
+    let order = argsort_asc(objs)
+    let raw_top = (m.to_f64() * quantile).ceil().to_int().unwrap_or(0)
+    let n_top = if raw_top < 2 { 2 } else if raw_top >= m { m - 1 } else { raw_top }
+    match dist_opt {
+      Some(Distribution.Categorical(choices)) => {
+        let k = choices.len()
+        let pw = 0.5
+        let mut all_c: Array[F64] = []
+        let mut top_c: Array[F64] = []
+        for _ in 0..<k {
+          all_c = all_c.push(pw)
+          top_c = top_c.push(pw)
+        }
+        for r in 0..<m {
+          match vals[order[r]] {
+            ParamValue.Categorical(lbl) => {
+              for ci in 0..<k {
+                if choices[ci] == lbl {
+                  all_c = all_c.set(ci, all_c[ci] + 1.0)
+                  if r < n_top {
+                    top_c = top_c.set(ci, top_c[ci] + 1.0)
+                  }
+                }
+              }
+            }
+            _ => {}
+          }
+        }
+        let sum_all = m.to_f64() + pw * k.to_f64()
+        let sum_top = n_top.to_f64() + pw * k.to_f64()
+        let mut div = 0.0
+        for ci in 0..<k {
+          let p_all = all_c[ci] / sum_all
+          let p_top = top_c[ci] / sum_top
+          let diff = p_top / p_all.max(1.0e-12) - 1.0
+          div += diff * diff * p_all
+        }
+        raw_scores = raw_scores.push(div)
+      }
+      Some(dist) => {
+        let mut all_u: Array[F64] = []
+        let mut top_u: Array[F64] = []
+        for r in 0..<m {
+          let u = dist.to_internal(vals[order[r]])?
+          all_u = all_u.push(u)
+          if r < n_top {
+            top_u = top_u.push(u)
+          }
+        }
+        let d_all = kde_density_grid(all_u, grid, 0.5)
+        let d_top = kde_density_grid(top_u, grid, 0.5)
+        let mut div = 0.0
+        for gi in 0..<n_grid {
+          let w = if gi == 0 || gi == n_grid - 1 { 0.5 * dx } else { dx }
+          let ratio = d_top[gi] / d_all[gi].max(1.0e-12) - 1.0
+          div += w * ratio * ratio * d_all[gi]
+        }
+        raw_scores = raw_scores.push(div)
+      }
+      None => {
+        raw_scores = raw_scores.push(0.0)
+      }
+    }
+  }
+  Ok(sort_importances_desc(names, raw_scores))
+}
+
+/// Evaluate hyperparameter importances via squared Spearman rank correlation (`rho^2`), normalized to sum to `1.0`.
+pub fn spearman(s: Study, objective_index: Int) -> Result[Array[ParamImportance], String] {
+  let dirs = s.directions()
+  if objective_index < 0 || objective_index >= dirs.len() {
+    return Err("objective_index out of range")
+  }
+  let comp = s.completed_trials()
+  if comp.len() < 3 {
+    return Err("spearman importance requires at least 3 completed trials")
+  }
+  let names = collect_param_names(comp)
+  if names.is_empty() {
+    return Err("study has no recorded parameters")
+  }
+  let dir = dirs[objective_index]
+  let mut raw_scores: Array[F64] = []
+  for pname in names {
+    let mut xs: Array[F64] = []
+    let mut ys: Array[F64] = []
+    for tr in comp {
+      match (tr.param(pname), tr.distribution(pname)) {
+        (Some(pv), Some(dist)) => {
+          xs = xs.push(dist.to_internal(pv)?)
+          ys = ys.push(normalized_objective(tr.values[objective_index], dir))
+        }
+        _ => {}
+      }
+    }
+    if xs.len() < 3 {
+      raw_scores = raw_scores.push(0.0)
+    } else {
+      let score = match stats.spearman(xs, ys) {
+        Ok(res) => if res.statistic.is_finite() { res.statistic * res.statistic } else { 0.0 },
+        Err(_) => 0.0,
+      }
+      raw_scores = raw_scores.push(score)
+    }
+  }
+  Ok(sort_importances_desc(names, raw_scores))
+}

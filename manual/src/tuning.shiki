@@ -1,0 +1,68 @@
+import plot.plate as p
+import tune
+import tune.importance
+import tune.pruner
+import tune.sampler
+import tune.sampler.tpe
+import tune.viz
+
+fn run_single_study() -> Result[tune.Study, String] {
+  let opts = tpe.TpeOptions { n_startup_trials: 12, ..tpe.default_options() }
+  tune.Study.create("tpe_showcase", tune.Direction.Minimize, tune.Sampler.Tpe(opts), 42)?
+    .optimize(60, fn(t: tune.Trial) {
+      let (t, lr) = t.suggest_float("lr", -3.0, 3.0)?
+      let (t, reg) = t.suggest_float("reg", -3.0, 3.0)?
+      let (t, noise) = t.suggest_float("noise", -3.0, 3.0)?
+      let loss = 2.0 * (lr - 0.8) * (lr - 0.8) + 0.7 * (reg + 0.9) * (reg + 0.9) + 0.03 * noise * noise
+      Ok((t, tune.Outcome.Value(loss)))
+    })
+}
+
+fn run_pareto_study() -> Result[tune.Study, String] {
+  tune.Study.create_multi("nsga_showcase", [tune.Direction.Minimize, tune.Direction.Minimize], sampler.nsgaii_with_population(16), 21)?
+    .optimize(72, fn(t: tune.Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 2.2)?
+      let (t, y) = t.suggest_float("y", 0.0, 1.5)?
+      let t = t.with_constraints([1.1 - x - y])
+      let f1 = x * x + y * y
+      let f2 = (x - 2.0) * (x - 2.0) + y * y
+      Ok((t, tune.Outcome.Values([f1, f2])))
+    })
+}
+
+fn run_pruning_study() -> Result[tune.Study, String] {
+  tune.Study.create("prune_showcase", tune.Direction.Minimize, tune.Sampler.Random, 19)?
+    .with_pruner(pruner.median())
+    .optimize(24, fn(t: tune.Trial) {
+      let (t, base) = t.suggest_float("base", 0.2, 2.4)?
+      let (t, decay) = t.suggest_float("decay", 0.15, 0.55)?
+      let mut cur = t
+      let mut last_val = base
+      for step in 0..<8 {
+        let v = base * (-decay * step.to_f64()).exp() + 0.15 * base
+        last_val = v
+        let (t2, stop) = cur.report(step, v)
+        cur = t2
+        if stop {
+          return Ok((cur, tune.Outcome.Pruned))
+        }
+      }
+      Ok((cur, tune.Outcome.Value(last_val)))
+    })
+}
+
+/// Six-panel publication showcase for the `tune` black-box optimization package.
+pub fn suite() -> Result[Array[fn(p.Slot) -> Result[String, String]], String] {
+  let s_tpe = run_single_study()?
+  let imp = importance.ped_anova(s_tpe, 0.25, 0)?
+  let s_mo = run_pareto_study()?
+  let s_pr = run_pruning_study()?
+  Ok([
+    fn(slot: p.Slot) { viz.optimization_history_panel(slot, "TPE History", s_tpe, 0) },
+    fn(slot: p.Slot) { viz.slice_panel(slot, "Slice (lr)", s_tpe, "lr", 0) },
+    fn(slot: p.Slot) { viz.contour_panel(slot, "Objective Contour", s_tpe, "lr", "reg", 0) },
+    fn(slot: p.Slot) { viz.pareto_front_panel(slot, "Constrained Pareto (NSGA-II)", s_mo, 0, 1, "f_{1}", "f_{2}") },
+    fn(slot: p.Slot) { viz.param_importances_panel(slot, "Importances (PED-ANOVA)", imp) },
+    fn(slot: p.Slot) { viz.intermediate_values_panel(slot, "Median Pruning", s_pr) },
+  ])
+}

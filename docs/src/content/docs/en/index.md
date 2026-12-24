@@ -23,6 +23,7 @@ hero:
 - [Atomistic simulation](./guide/atomistic/) builds explicit atoms, relaxes them, runs molecular dynamics and analyzes trajectories.
 - [Phase diagrams](./guide/calphad/), [microstructures](./guide/phasefield/) and [diffusion and precipitation](./guide/kinetics/) help to design alloys and heat treatments.
 - [Strength and life](./guide/reliability/), [EBSD and texture](./guide/texture/) and [pressure](./guide/pressure/) evaluate measurements.
+- [Black-box optimization (`tune`)](./guide/tune/) runs Optuna/Rustuna-style TPE, CMA-ES, NSGA-II and GP optimization with constraints, pruning and importance analysis.
 - [Plotting](./guide/plot/) renders observations, predictions, general 1D/2D charts and publication SVG/PDF/PNG figures.
 
 ## API reference
@@ -32,6 +33,7 @@ Each reference page includes install commands, a runnable quickstart example, a 
 | Package | Highlights |
 | --- | --- |
 | [matlib](./reference/matlib/) | XRD, XPS, EIS, Raman, crystals, optics, thermo, kinetics, mechanics, reliability, texture, microscopy, batteries, atomistic simulation (`matlib.atomistic`), CALPHAD phase diagrams/solidification (`matlib.calphad`), 2D phase-field (`matlib.phasefield`) |
+| [tune](./reference/tune/) | Optuna/Rustuna-style black-box optimization (TPE/MOTPE, CMA-ES, NSGA-II, GP, pruners, PED-ANOVA importance, visualization) |
 | [plot](./reference/plot/) | Major journal presets, general 1D/2D scientific charts, colormaps, PDF/EPS/PNG export |
 
 [Shiki guide](https://ks250206.github.io/shiki-lang/en/)

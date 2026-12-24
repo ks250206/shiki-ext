@@ -13,7 +13,7 @@ if grep -nRE --include="*.shiki" "^(pub )?import science\b" matlib/src; then
   echo "science has been removed; import std modules" >&2
   exit 1
 fi
-for package in plot matlib examples paper manual render compat; do
+for package in plot matlib tune examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
@@ -22,7 +22,7 @@ done
 python3 scripts/check_guides.py
 shiki run examples | diff -u docs/public/wh.svg -
 shiki run paper | diff -u docs/public/raman.svg -
-for name in rietveld_xps crystal_tem_pdf characterization_suite atomistic_suite alloy_suite properties_suite plot_suite battery_suite; do
+for name in rietveld_xps crystal_tem_pdf characterization_suite atomistic_suite alloy_suite properties_suite plot_suite battery_suite tune_suite; do
   shiki run manual -- "$name" | diff -q "docs/public/$name.svg" -
 done
 python3 scripts/reference.py

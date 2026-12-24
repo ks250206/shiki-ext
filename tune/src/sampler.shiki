@@ -1,0 +1,122 @@
+import std.random.{Rng}
+import sampler.cmaes
+import sampler.gp
+import sampler.nsgaii
+import sampler.tpe
+import trial.{Direction, Distribution, NamedDist, NamedParam, ParamValue, PersistedTrial}
+
+/// Named list of discrete grid points for `Sampler.Grid`.
+pub struct GridAxis {
+  /// Parameter name matching `Trial.suggest_*`.
+  pub name: String,
+  /// Explicit candidate values to evaluate exhaustively.
+  pub values: Array[ParamValue],
+}
+
+/// Sampling algorithm used by `Study` to propose hyperparameter combinations.
+pub enum Sampler {
+  /// Uniform independent random sampling over each parameter distribution.
+  Random,
+  /// Exhaustive Cartesian grid search over the given `GridAxis` list.
+  Grid(Array[GridAxis]),
+  /// Tree-structured Parzen Estimator (single-objective TPE, multi-objective MOTPE, and constraint-aware).
+  Tpe(tpe.TpeOptions),
+  /// Covariance Matrix Adaptation Evolution Strategy for continuous/integer search spaces.
+  CmaEs(cmaes.CmaEsOptions),
+  /// Non-dominated Sorting Genetic Algorithm II for multi-objective and constrained optimization.
+  Nsgaii(nsgaii.NsgaiiOptions),
+  /// Gaussian Process Bayesian Optimization (`std.gp` Matérn 5/2 surrogate with PoF constraints and ParEGO multi-objective).
+  Gp(gp.GpOptions),
+}
+
+/// Default `Sampler.Tpe` with standard Optuna-style settings.
+pub fn tpe_default() -> Sampler {
+  Sampler.Tpe(tpe.default_options())
+}
+
+/// Default `Sampler.CmaEs` with standard settings.
+pub fn cmaes_default() -> Sampler {
+  Sampler.CmaEs(cmaes.default_options())
+}
+
+/// Default `Sampler.Nsgaii` with population size `population_size`.
+pub fn nsgaii_with_population(population_size: Int) -> Sampler {
+  Sampler.Nsgaii(nsgaii.NsgaiiOptions { population_size: population_size, ..nsgaii.default_options() })
+}
+
+/// Default `Sampler.Gp` with Expected Improvement (`xi = 0.01`).
+pub fn gp_default() -> Sampler {
+  Sampler.Gp(gp.default_options())
+}
+
+/// Compute the total number of combinations in a `Grid` search space.
+pub fn grid_size(axes: Array[GridAxis]) -> Result[Int, String] {
+  if axes.is_empty() {
+    return Err("grid search space must have at least one axis")
+  }
+  let mut total = 1
+  for ax in axes {
+    if ax.values.is_empty() {
+      return Err("grid axis '" + ax.name + "' must have at least one value")
+    }
+    total *= ax.values.len()
+  }
+  Ok(total)
+}
+
+/// Return the `index`-th combination (modulo total grid size) from `axes`.
+pub fn grid_point(axes: Array[GridAxis], index: Int) -> Result[Array[NamedParam], String] {
+  let total = grid_size(axes)?
+  let mut rem = ((index % total) + total) % total
+  let mut out: Array[NamedParam] = []
+  let n = axes.len()
+  // Decode in row-major order (last axis varies fastest).
+  let mut rev: Array[NamedParam] = []
+  let mut i = n - 1
+  while i >= 0 {
+    let ax = axes[i]
+    let k = ax.values.len()
+    let pos = rem % k
+    rem = rem / k
+    rev = rev.push(NamedParam { name: ax.name, value: ax.values[pos] })
+    i -= 1
+  }
+  let mut j = rev.len() - 1
+  while j >= 0 {
+    out = out.push(rev[j])
+    j -= 1
+  }
+  Ok(out)
+}
+
+/// Sample one parameter uniformly at random from `dist`.
+pub fn sample_random(dist: Distribution, rng: Rng) -> Result[(ParamValue, Rng), String] {
+  dist.validate()?
+  let (u, r2) = rng.next_f64()
+  Ok((dist.from_internal(u)?, r2))
+}
+
+/// Propose joint (`relative`) parameters before a trial begins when supported by the sampler.
+pub fn sample_relative(sampler: Sampler, history: Array[PersistedTrial], directions: Array[Direction], known_dists: Array[NamedDist], cma_state: Option[cmaes.CmaEsState], grid_cursor: Int, rng: Rng) -> Result[(Array[NamedParam], Rng), String] {
+  match sampler {
+    Sampler.Random => Ok(([], rng)),
+    Sampler.Grid(axes) => Ok((grid_point(axes, grid_cursor)?, rng)),
+    Sampler.Tpe(_) => Ok(([], rng)),
+    Sampler.CmaEs(_) => {
+      match cma_state {
+        Some(st) => cmaes.sample_relative(st, known_dists, rng),
+        None => Ok(([], rng)),
+      }
+    }
+    Sampler.Nsgaii(opts) => nsgaii.sample_relative(history, directions, known_dists, opts, rng),
+    Sampler.Gp(opts) => gp.sample_relative(history, directions, known_dists, opts, rng),
+  }
+}
+
+/// Sample an individual parameter that was not pre-assigned by `enqueue_trial` or `sample_relative`.
+pub fn sample_independent(sampler: Sampler, history: Array[PersistedTrial], directions: Array[Direction], name: String, dist: Distribution, rng: Rng) -> Result[(ParamValue, Rng), String] {
+  match sampler {
+    Sampler.Tpe(opts) => tpe.sample_independent(history, directions, name, dist, opts, rng),
+    _ => sample_random(dist, rng),
+  }
+}
