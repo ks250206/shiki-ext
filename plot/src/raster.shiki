@@ -3,7 +3,17 @@ import std.image
 import std.bytes
 import std.plot as chart
 
-pub enum ColorMap { Gray, Viridis }
+pub enum ColorMap {
+  Gray,
+  Viridis,
+  Plasma,
+  Inferno,
+  Magma,
+  Cividis,
+  RdBu,
+  Coolwarm,
+  Twilight,
+}
 pub struct Marker { pub x: F64, pub y: F64, pub radius: F64 }
 pub struct Options {
   pub title: String, pub palette: ColorMap, pub scale: Bool, pub xy_unit: String, pub value_unit: String,
@@ -19,12 +29,23 @@ fn fmt(v: F64) -> String {
   }
   v.to_fixed(3).unwrap_or("?")
 }
+/// RGB hex stop colors (6 hex digits, no leading `#`) for a built-in colormap.
+pub fn colormap_stops(palette: ColorMap) -> Array[String] {
+  match palette {
+    Gray => ["000000", "FFFFFF"],
+    Viridis => chart.viridis().iter().map(fn(s: String) { s.substring(1, 7).unwrap_or("000000") }).collect(),
+    Plasma => ["0D0887", "46039F", "7201A8", "9C179E", "BD3786", "D8576B", "ED7953", "FB9F3A", "FDCA26", "F0F921"],
+    Inferno => ["000004", "1B0C41", "4A0C6B", "781C6D", "A52C60", "CF4446", "ED6925", "FB9B06", "F7D13D", "FCFFA4"],
+    Magma => ["000004", "180F3D", "440F76", "721F81", "9E2F7F", "CD4071", "F1605D", "FD9668", "FECA8D", "FCFDBF"],
+    Cividis => ["002051", "0A326A", "2B446E", "4D566D", "6B696E", "887C70", "A6906F", "C6A66B", "E6BE61", "FDEA45"],
+    RdBu => ["053061", "2166AC", "4393C3", "92C5DE", "D1E5F0", "F7F7F7", "FDDBC7", "F4A582", "D6604D", "B2182B", "67001F"],
+    Coolwarm => ["3B4CC0", "6788EE", "9ABBFF", "C9D7F0", "EDD1C2", "F7A889", "E26952", "B40426"],
+    Twilight => ["E2D9E2", "9EB0CE", "6778B8", "534490", "2F1436", "66183F", "A44557", "C47D6A", "D6B29E", "E2D9E2"],
+  }
+}
 fn colors(palette: ColorMap) -> Result[Array[Array[Int]], String] {
   let mut out: Array[Array[Int]] = []
-  if palette == Gray {
-    return Ok([[0, 0, 0], [255, 255, 255]])
-  }
-  for s in chart.viridis() { out = out.push(bytes.from_hex(s.substring(1, 7).unwrap_or(""))?) }
+  for s in colormap_stops(palette) { out = out.push(bytes.from_hex(s)?) }
   Ok(out)
 }
 fn rgb(palette: Array[Array[Int]], t: F64) -> Array[Int] {

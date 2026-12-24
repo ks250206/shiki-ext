@@ -3,7 +3,62 @@ import std.plot as chart
 
 /// Physical dimensions and typographic scales follow moonMatlib/plot/core.mbt (MIT).
 pub const MM_TO_PT: F64 = 2.834645669291339
-pub enum JournalPreset { NatureSingle, NatureDouble, AcsSingle, AcsDouble, Presentation, Custom(F64, F64) }
+pub enum JournalPreset {
+  NatureSingle,
+  NatureMedium,
+  NatureDouble,
+  AcsSingle,
+  AcsDouble,
+  ScienceSingle,
+  ScienceMedium,
+  ScienceDouble,
+  ApsSingle,
+  ApsDouble,
+  AipSingle,
+  AipDouble,
+  ElsevierSingle,
+  ElsevierMedium,
+  ElsevierDouble,
+  CellSingle,
+  CellDouble,
+  WileySingle,
+  WileyDouble,
+  RscSingle,
+  RscDouble,
+  IeeeSingle,
+  IeeeDouble,
+  Presentation,
+  Slide16x9,
+  Poster,
+  Custom(F64, F64),
+}
+
+/// Formatting of multi-panel figure labels such as `a`, `(a)`, `a)` or `A`.
+pub enum PanelLabel {
+  Lower,
+  LowerParens,
+  LowerRightParen,
+  Upper,
+  UpperParens,
+  Omit,
+}
+
+impl PanelLabel {
+  pub fn format(self: Self, index: Int) -> String {
+    let lower = "abcdefghijklmnopqrstuvwxyz".chars().collect()
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars().collect()
+    let k = index.max(0).min(25)
+    match self {
+      Lower => lower[k].to_string(),
+      LowerParens => "(" + lower[k].to_string() + ")",
+      LowerRightParen => lower[k].to_string() + ")",
+      Upper => upper[k].to_string(),
+      UpperParens => "(" + upper[k].to_string() + ")",
+      Omit => "",
+    }
+  }
+}
+
 pub struct Palette {
   pub background: String, pub frame: String, pub text: String, pub muted: String, pub obs: String, pub calc: String,
   pub residual: String, pub baseline: String, pub series: Array[String],
@@ -15,25 +70,95 @@ impl Palette {
   pub fn acs() -> Self {
     Palette { background: "#FFFFFF", frame: "#111111", text: "#111111", muted: "#595959", obs: "#222222", calc: "#D55E00", residual: "#0072B2", baseline: "#7F7F7F", series: ["#0072B2", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", "#D55E00", "#8C564B", "#332288"] }
   }
+  /// Okabe-Ito colorblind-safe qualitative palette.
+  pub fn okabe_ito() -> Self {
+    Palette { background: "#FFFFFF", frame: "#111111", text: "#111111", muted: "#595959", obs: "#111111", calc: "#D55E00", residual: "#0072B2", baseline: "#7F7F7F", series: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#F0E442", "#000000"] }
+  }
+  /// Paul Tol bright qualitative palette.
+  pub fn tol_bright() -> Self {
+    Palette { background: "#FFFFFF", frame: "#111111", text: "#111111", muted: "#666666", obs: "#222222", calc: "#EE6677", residual: "#4477AA", baseline: "#888888", series: ["#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377", "#BBBBBB"] }
+  }
+  /// Paul Tol muted qualitative palette for dense multi-series panels.
+  pub fn tol_muted() -> Self {
+    Palette { background: "#FFFFFF", frame: "#1A1A1A", text: "#1A1A1A", muted: "#666666", obs: "#222222", calc: "#CC6677", residual: "#332288", baseline: "#888888", series: ["#332288", "#88CCEE", "#44AA99", "#117733", "#999933", "#DDCC77", "#CC6677", "#882255", "#AA4499"] }
+  }
+  /// Grayscale palette for monochrome print reproduction.
+  pub fn grayscale() -> Self {
+    Palette { background: "#FFFFFF", frame: "#000000", text: "#000000", muted: "#666666", obs: "#000000", calc: "#222222", residual: "#444444", baseline: "#888888", series: ["#000000", "#4D4D4D", "#7F7F7F", "#262626", "#666666", "#999999"] }
+  }
   pub fn series_color(self: Self, index: Int) -> String { if self.series.is_empty() { self.calc } else { self.series[index.max(0) % self.series.len()] } }
 }
 pub struct PlotStyle {
   pub width_mm: F64, pub height_mm: F64, pub width_pt: F64, pub height_pt: F64, pub font_family: String,
   pub tick_font_pt: F64, pub label_font_pt: F64, pub title_font_pt: F64, pub legend_font_pt: F64, pub annotation_font_pt: F64, pub panel_label_pt: F64,
   pub frame_stroke_pt: F64, pub tick_major_len_pt: F64, pub tick_minor_len_pt: F64, pub data_stroke_pt: F64, pub palette: Palette, pub acs_panel_parens: Bool,
+  pub panel_label: PanelLabel, pub ticks_inward: Bool, pub box_spines: Bool, pub min_font_pt: F64, pub min_stroke_pt: F64,
 }
 impl PlotStyle {
   pub fn from_preset(preset: JournalPreset, palette: Option[Palette]) -> Self {
-    let (w, h, tick, label, title, legend, note, panel, acs) = match preset {
-      NatureSingle => (89.0, 72.0, 6.8, 7.8, 8.2, 6.4, 6.0, 9.5, false),
-      NatureDouble => (183.0, 88.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, false),
-      AcsSingle => (84.7, 68.0, 6.6, 7.6, 8.0, 6.2, 5.8, 9.0, true),
-      AcsDouble => (177.8, 86.0, 7.4, 8.4, 8.8, 6.9, 6.4, 10.0, true),
-      Presentation => (160.0, 105.0, 9.0, 10.5, 11.5, 8.5, 8.0, 12.0, false),
-      Custom(a, b) => (a, b, 7.2, 8.2, 8.8, 6.8, 6.2, 10.0, false),
+    let sans = "Arial, Helvetica, Liberation Sans, sans-serif"
+    let serif = "Times New Roman, Times, Liberation Serif, serif"
+    let (w, h, tick, label, title, legend, note, panel, pkind, font, stroke, min_font, min_stroke, use_acs) = match preset {
+      NatureSingle => (89.0, 72.0, 6.8, 7.8, 8.2, 6.4, 6.0, 9.5, PanelLabel.Lower, sans, 1.0, 5.0, 0.25, false),
+      NatureMedium => (120.0, 80.0, 7.0, 8.0, 8.5, 6.6, 6.2, 10.0, PanelLabel.Lower, sans, 1.0, 5.0, 0.25, false),
+      NatureDouble => (183.0, 88.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, PanelLabel.Lower, sans, 1.0, 5.0, 0.25, false),
+      AcsSingle => (84.7, 68.0, 6.6, 7.6, 8.0, 6.2, 5.8, 9.0, PanelLabel.LowerParens, sans, 1.0, 5.0, 0.5, true),
+      AcsDouble => (177.8, 86.0, 7.4, 8.4, 8.8, 6.9, 6.4, 10.0, PanelLabel.LowerParens, sans, 1.0, 5.0, 0.5, true),
+      ScienceSingle => (55.0, 52.0, 6.2, 7.0, 7.5, 6.0, 6.0, 8.5, PanelLabel.Upper, sans, 0.9, 6.0, 0.5, false),
+      ScienceMedium => (120.0, 78.0, 7.0, 8.0, 8.5, 6.6, 6.2, 10.0, PanelLabel.Upper, sans, 1.0, 6.0, 0.5, false),
+      ScienceDouble => (184.0, 88.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, PanelLabel.Upper, sans, 1.0, 6.0, 0.5, false),
+      ApsSingle => (86.0, 68.0, 7.5, 8.5, 9.0, 7.0, 6.5, 9.5, PanelLabel.LowerParens, serif, 1.0, 6.0, 0.5, true),
+      ApsDouble => (178.0, 86.0, 8.0, 9.0, 9.5, 7.5, 7.0, 10.5, PanelLabel.LowerParens, serif, 1.0, 6.0, 0.5, true),
+      AipSingle => (85.0, 68.0, 8.0, 9.0, 9.5, 7.5, 7.0, 10.0, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      AipDouble => (170.0, 86.0, 8.0, 9.0, 9.5, 7.5, 7.0, 10.5, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      ElsevierSingle => (90.0, 72.0, 7.0, 8.0, 8.5, 6.6, 6.2, 9.5, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      ElsevierMedium => (140.0, 82.0, 7.2, 8.2, 8.8, 6.8, 6.4, 10.0, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      ElsevierDouble => (190.0, 90.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      CellSingle => (85.0, 68.0, 7.0, 8.0, 8.5, 6.6, 6.2, 9.5, PanelLabel.Upper, sans, 1.0, 6.0, 0.5, false),
+      CellDouble => (174.0, 88.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, PanelLabel.Upper, sans, 1.0, 6.0, 0.5, false),
+      WileySingle => (85.0, 68.0, 7.0, 8.0, 8.5, 6.6, 6.2, 9.5, PanelLabel.LowerRightParen, sans, 1.1, 6.0, 0.5, false),
+      WileyDouble => (175.0, 86.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, PanelLabel.LowerRightParen, sans, 1.1, 6.0, 0.5, false),
+      RscSingle => (83.0, 66.0, 7.0, 8.0, 8.5, 6.6, 6.2, 9.5, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      RscDouble => (171.0, 86.0, 7.5, 8.5, 9.0, 7.0, 6.5, 10.5, PanelLabel.LowerParens, sans, 1.0, 6.0, 0.5, true),
+      IeeeSingle => (88.9, 68.0, 8.0, 9.0, 9.5, 7.5, 7.0, 10.0, PanelLabel.LowerParens, serif, 1.0, 6.0, 0.5, true),
+      IeeeDouble => (181.9, 88.0, 8.0, 9.0, 9.5, 7.5, 7.0, 10.5, PanelLabel.LowerParens, serif, 1.0, 6.0, 0.5, true),
+      Presentation => (160.0, 105.0, 9.0, 10.5, 11.5, 8.5, 8.0, 12.0, PanelLabel.Lower, sans, 1.0, 8.0, 0.5, false),
+      Slide16x9 => (254.0, 143.0, 12.0, 14.0, 16.0, 11.0, 10.5, 16.0, PanelLabel.Lower, sans, 1.5, 10.0, 0.75, false),
+      Poster => (300.0, 200.0, 14.0, 16.0, 18.0, 13.0, 12.0, 18.0, PanelLabel.Lower, sans, 1.8, 12.0, 1.0, false),
+      Custom(a, b) => (a, b, 7.2, 8.2, 8.8, 6.8, 6.2, 10.0, PanelLabel.Lower, sans, 1.0, 5.0, 0.25, false),
     }
-    let p = palette.unwrap_or(if acs { Palette.acs() } else { Palette.nature() })
-    PlotStyle { width_mm: w, height_mm: h, width_pt: w * MM_TO_PT, height_pt: h * MM_TO_PT, font_family: "Arial, Helvetica, Liberation Sans, sans-serif", tick_font_pt: tick, label_font_pt: label, title_font_pt: title, legend_font_pt: legend, annotation_font_pt: note, panel_label_pt: panel, frame_stroke_pt: 0.75, tick_major_len_pt: 3.4, tick_minor_len_pt: 1.8, data_stroke_pt: 1.0, palette: p, acs_panel_parens: acs }
+    let p = palette.unwrap_or(if use_acs { Palette.acs() } else { Palette.nature() })
+    let frame_w = if stroke >= 1.5 { 1.1 } else { 0.75 }
+    PlotStyle { width_mm: w, height_mm: h, width_pt: w * MM_TO_PT, height_pt: h * MM_TO_PT, font_family: font, tick_font_pt: tick, label_font_pt: label, title_font_pt: title, legend_font_pt: legend, annotation_font_pt: note, panel_label_pt: panel, frame_stroke_pt: frame_w, tick_major_len_pt: 3.4, tick_minor_len_pt: 1.8, data_stroke_pt: stroke, palette: p, acs_panel_parens: pkind == PanelLabel.LowerParens, panel_label: pkind, ticks_inward: true, box_spines: true, min_font_pt: min_font, min_stroke_pt: min_stroke }
+  }
+
+  /// Format the label of the `index`-th panel (0-based) according to this style.
+  pub fn format_panel_label(self: Self, index: Int) -> String {
+    if self.panel_label == PanelLabel.Lower && self.acs_panel_parens {
+      return PanelLabel.LowerParens.format(index)
+    }
+    self.panel_label.format(index)
+  }
+
+  pub fn with_font(self: Self, font_family: String) -> Self { PlotStyle { font_family: font_family, ..self } }
+  pub fn with_panel_label(self: Self, label: PanelLabel) -> Self { PlotStyle { panel_label: label, acs_panel_parens: label == PanelLabel.LowerParens, ..self } }
+  pub fn with_ticks_inward(self: Self, inward: Bool) -> Self { PlotStyle { ticks_inward: inward, ..self } }
+  pub fn with_box_spines(self: Self, boxed: Bool) -> Self { PlotStyle { box_spines: boxed, ..self } }
+
+  /// Preflight check against the preset's minimum font and stroke guidelines.
+  pub fn check(self: Self) -> Result[Unit, String] {
+    if !(self.width_mm > 0.0 && self.height_mm > 0.0 && self.width_mm.is_finite() && self.height_mm.is_finite()) {
+      return Err("figure dimensions must be positive and finite")
+    }
+    let smallest_font = self.tick_font_pt.min(self.label_font_pt).min(self.title_font_pt).min(self.legend_font_pt).min(self.annotation_font_pt).min(self.panel_label_pt)
+    if !(smallest_font.is_finite() && smallest_font >= self.min_font_pt) {
+      return Err("font size " + fmt_fixed(smallest_font, 2) + " pt is below journal minimum " + fmt_fixed(self.min_font_pt, 2) + " pt")
+    }
+    let thinnest = self.frame_stroke_pt.min(self.data_stroke_pt)
+    if !(thinnest.is_finite() && thinnest >= self.min_stroke_pt) {
+      return Err("stroke width " + fmt_fixed(thinnest, 2) + " pt is below journal minimum " + fmt_fixed(self.min_stroke_pt, 2) + " pt")
+    }
+    Ok(())
   }
 }
 pub fn render_sci_text(s: String) -> String {
@@ -203,15 +328,27 @@ fn axis_labels(map: AxisMap, s: PlotStyle, horizontal: Bool, show: Bool, name: S
       let offset = length * (t - a.low) / (a.high - a.low)
       let x = left + offset
       let y = bottom - offset
-      if horizontal { lines = lines + "M" + coord(x, bottom) + "v-" + f(d) + "M" + coord(x, top) + "v" + f(d) }
-      else { lines = lines + "M" + coord(left, y) + "h" + f(d) + "M" + coord(right, y) + "h-" + f(d) }
+      if horizontal {
+        if s.ticks_inward {
+          lines = lines + "M" + coord(x, bottom) + "v-" + f(d) + if s.box_spines { "M" + coord(x, top) + "v" + f(d) } else { "" }
+        } else {
+          lines = lines + "M" + coord(x, bottom) + "v" + f(d) + if s.box_spines { "M" + coord(x, top) + "v-" + f(d) } else { "" }
+        }
+      } else {
+        if s.ticks_inward {
+          lines = lines + "M" + coord(left, y) + "h" + f(d) + if s.box_spines { "M" + coord(right, y) + "h-" + f(d) } else { "" }
+        } else {
+          lines = lines + "M" + coord(left, y) + "h-" + f(d) + if s.box_spines { "M" + coord(right, y) + "h" + f(d) } else { "" }
+        }
+      }
       if !is_major || !show { continue }
       let value = if log { "10^{" + fmt_tick(t, ticks.step) + "}" } else { fmt_tick(t / factor, ticks.step / factor) }
       let space = if horizontal { size * (if log { 3.5 } else { 0.58 * value.chars().collect().len().to_f64() + 0.65 }) } else { size * 1.45 }
       if (offset - last).abs() < space { continue }
       last = offset
-      if horizontal { out = out + label(x, bottom + size + 2.4, size, "middle", value) }
-      else { out = out + label(left - 4.0, y + size * 0.35, size, "end", value) }
+      let pad = if s.ticks_inward { 0.0 } else { s.tick_major_len_pt }
+      if horizontal { out = out + label(x, bottom + size + 2.4 + pad, size, "middle", value) }
+      else { out = out + label(left - 4.0 - pad, y + size * 0.35, size, "end", value) }
     }
     if lines != "" { out = out + path(lines, s.palette.frame, if is_major { 0.65 } else { 0.45 }, "") }
   }
@@ -223,17 +360,22 @@ fn axis_labels(map: AxisMap, s: PlotStyle, horizontal: Bool, show: Bool, name: S
     let text = label(x, y, s.label_font_pt, "middle", title)
     if bold { "<g font-weight='700'>" + text + "</g>" } else { text }
   }
+  let out_pad = if s.ticks_inward { 0.0 } else { s.tick_major_len_pt }
   if horizontal {
-    return out + named(left + 0.5 * map.width, bottom + size + s.label_font_pt + 7.0)
+    return out + named(left + 0.5 * map.width, bottom + size + s.label_font_pt + 7.0 + out_pad)
   }
-  let x = left - 4.25 * size
+  let x = left - 4.25 * size - out_pad
   let y = top + 0.5 * map.height
   out + "<g transform='translate(" + coord(x, y) + ") rotate(-90)'>" + named(0.0, 0.0) + "</g>"
 }
 pub fn draw_frame_and_ticks(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool) -> String { framed(map, s, x_name, y_name, show_x, false) }
 /// The same with the names of the axes in bold where asked for.
 pub fn framed(map: AxisMap, s: PlotStyle, x_name: String, y_name: String, show_x: Bool, bold: Bool) -> String {
-  let frame = "M" + coord(map.left, map.top) + "h" + f(map.width) + "v" + f(map.height) + "h-" + f(map.width) + "Z"
+  let frame = if s.box_spines {
+    "M" + coord(map.left, map.top) + "h" + f(map.width) + "v" + f(map.height) + "h-" + f(map.width) + "Z"
+  } else {
+    "M" + coord(map.left, map.top) + "v" + f(map.height) + "h" + f(map.width)
+  }
   path(frame, s.palette.frame, s.frame_stroke_pt, "") + axis_labels(map, s, true, show_x, x_name, bold) + axis_labels(map, s, false, true, y_name, bold)
 }
 pub fn build_polyline_path(map: AxisMap, x: Array[F64], y: Array[F64]) -> Result[String, String] {
@@ -453,7 +595,7 @@ pub fn compose_figure_svg(panels: Array[FigurePanel], columns: Int, style: PlotS
     let x = (i % columns).to_f64() * (w + gap)
     let y = (i / columns).to_f64() * (h + gap)
     let letter = letters[i].to_string()
-    let panel_label = if n == 1 { "" } else if style.acs_panel_parens { "(" + letter + ")" } else { letter }
+    let panel_label = if n == 1 { "" } else { style.format_panel_label(i) }
     out = out + "<g id='panel-" + letter + "' transform='translate(" + coord(x, y) + ")'>" + draw_panel(panels[i], style, w, h, panel_label)? + "</g>"
   }
   Ok(out + "</svg>")

@@ -1,0 +1,64 @@
+import std.math
+import journal as j
+import plate as p
+import raster
+import chart
+import field
+import export as ex
+
+@test fn colormaps_and_norms() -> Result[Unit, String] {
+  for cmap in [raster.Gray, raster.Viridis, raster.Plasma, raster.Inferno, raster.Magma, raster.Cividis, raster.RdBu, raster.Coolwarm, raster.Twilight] {
+    assert raster.sample_colormap_hex(cmap, 0.0)?.starts_with("#")
+    assert raster.sample_colormap_hex(cmap, 0.5)?.starts_with("#")
+    assert raster.sample_colormap_hex(cmap, 1.0)?.starts_with("#")
+  }
+  assert (field.TwoSlope(-2.0, 0.0, 6.0).apply(0.0)? - 0.5).abs() < 1.0e-12
+  assert (field.TwoSlope(-2.0, 0.0, 6.0).apply(3.0)? - 0.75).abs() < 1.0e-12
+  assert (field.Log(1.0, 100.0).apply(10.0)? - 0.5).abs() < 1.0e-12
+  assert field.Discrete([0.0, 1.0, 2.0, 3.0]).apply(1.5)? == 0.5
+  assert field.Log(0.0, 10.0).bounds().is_err()
+  assert field.TwoSlope(1.0, 0.0, 2.0).bounds().is_err()
+  Ok(())
+}
+
+@test fn pcolormesh_contour_quiver_scatter_and_colorbars() -> Result[Unit, String] {
+  let svg = p.single(j.NatureDouble, fn(slot: p.Slot) {
+    let m = chart.ScaleMap.new(0.0, 4.0, 0.0, 4.0, chart.Linear, chart.Linear, 42.0, 18.0, slot.width - 96.0, slot.height - 54.0)?
+    let x_edges = [0.0, 0.5, 1.5, 2.8, 4.0]
+    let y_edges = [0.0, 1.0, 2.2, 4.0]
+    let z_mesh = [-1.0, -0.5, 0.2, 0.8, -0.4, 0.0, 0.6, 1.2, 0.1, 0.5, 1.0, 2.0]
+    let norm = field.TwoSlope(-1.0, 0.0, 2.0)
+    let mut out = field.pcolormesh(m, x_edges, y_edges, z_mesh, raster.RdBu, norm)?
+    let gx = [0.0, 1.0, 2.0, 3.0, 4.0]
+    let gy = [0.0, 1.0, 2.0, 3.0, 4.0]
+    let mut gz: Array[F64] = []
+    for yv in gy {
+      for xv in gx { gz = gz.push((xv - 2.0) * (xv - 2.0) + (yv - 2.0) * (yv - 2.0)) }
+    }
+    out = out + field.contour(m, gx, gy, gz, [1.0, 2.5, 4.0], "#111111", 0.7)?
+    out = out + field.quiver(m, [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 0.0, -1.0], [0.5, 1.0, 0.5], 8.0, "#1A1A1A", 0.65)?
+    out = out + field.scatter_mapped(m, [0.8, 2.2, 3.4], [3.2, 1.4, 0.8], [-0.8, 0.5, 1.8], [2.0, 3.0, 4.0], raster.Plasma, norm)?
+    out = out + chart.draw_axes(slot, m, "x", "y", None, None, false)?
+    out = out + field.colorbar_vertical(slot, m.left + m.width + 8.0, m.top, 6.5, m.height, raster.RdBu, norm, "Δ")?
+    out = out + field.colorbar_horizontal(slot, m.left, m.top + m.height + 24.0, 70.0, 5.0, raster.Plasma, field.Discrete([0.0, 1.0, 2.0, 3.0]), "")?
+    out = out + field.colorbar_horizontal(slot, m.left + 86.0, m.top + m.height + 24.0, 70.0, 5.0, raster.Viridis, field.Log(1.0e-3, 1.0e2), "")?
+    Ok(out)
+  })?
+  assert svg.contains("<rect") && svg.contains("<circle") && svg.contains("<path")
+  assert svg.contains("10<tspan")
+  assert ex.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  Ok(())
+}
+
+@test fn polar_plot() -> Result[Unit, String] {
+  let n = 73
+  let theta = (0..<n).map(fn(i: Int) { i.to_f64() * math.tau() / (n - 1).to_f64() }).collect()
+  let r1 = theta.iter().map(fn(a: F64) { 1.0 + 0.3 * (4.0 * a).cos() }).collect()
+  let r2 = theta.iter().map(fn(a: F64) { 0.8 + 0.2 * (2.0 * a).cos() }).collect()
+  let s1 = field.PolarSeries { name: "(001)", theta_rad: theta, r: r1, color: "#0072B2", dash: "" }
+  let s2 = field.PolarSeries { name: "(110)", theta_rad: theta, r: r2, color: "#D55E00", dash: "3 2" }
+  let svg = p.single(j.ApsSingle, fn(slot: p.Slot) { field.polar_panel(slot, "Anisotropy", 1.5, [s1, s2]) })?
+  assert svg.contains("Anisotropy") && svg.contains("90°") && svg.contains("(001)")
+  assert ex.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  Ok(())
+}

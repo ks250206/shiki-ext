@@ -1,0 +1,112 @@
+import journal as j
+import plate as p
+import chart
+import export as ex
+
+@test fn scales_clipping_and_nan_gaps() -> Result[Unit, String] {
+  let m = chart.ScaleMap.new(0.0, 10.0, -100.0, 100.0, chart.Linear, chart.SymLog(1.0), 40.0, 18.0, 140.0, 90.0)?
+  assert m.sy(0.0)? == 63.0
+  assert m.sy(10.0)? < m.sy(1.0)? && m.sy(-10.0)? > m.sy(-1.0)?
+  // NaN splits trace; out-of-range coordinates clip cleanly to the frame.
+  let path = chart.clipped_trace(m, [-5.0, 2.0, 0.0 / 0.0, 4.0, 15.0], [-200.0, 10.0, 0.0, -5.0, 200.0], "#0072B2", 1.0, "")?
+  assert path.split("M").len() >= 3
+  assert chart.ScaleMap.new(0.0, 10.0, 0.0, 10.0, chart.Log10, chart.Linear, 0.0, 0.0, 100.0, 100.0).is_err()
+  Ok(())
+}
+
+@test fn secondary_converted_broken_and_inset() -> Result[Unit, String] {
+  let svg = p.single(j.ApsDouble, fn(slot: p.Slot) {
+    let m = chart.ScaleMap.new(200.0, 800.0, 0.0, 10.0, chart.Linear, chart.Linear, 46.0, 30.0, slot.width - 96.0, slot.height - 62.0)?
+    let mut out = chart.draw_axes(slot, m, "Wavelength (nm)", "Absorbance", None, None, true)?
+    let (m2, right) = chart.secondary_y_axis(slot, m, 0.0, 100.0, chart.Linear, "Transmittance (%)", "#D55E00")?
+    let top = chart.converted_top_axis(slot, m, "Energy (eV)", [(2.0, "2"), (3.0, "3"), (4.0, "4")], fn(ev: F64) { Ok(1239.841984 / ev) })?
+    let (inner, box_svg) = chart.inset_region(m, 0.56, 0.08, 0.38, 0.38, (400.0, 600.0), (2.0, 6.0), true)?
+    out = out + right + top + box_svg
+    out = out + chart.clipped_trace(m, [200.0, 500.0, 800.0], [1.0, 5.0, 2.0], "#0072B2", 1.0, "")?
+    out = out + chart.clipped_trace(m2, [200.0, 500.0, 800.0], [80.0, 30.0, 65.0], "#D55E00", 1.0, "3 2")?
+    out = out + chart.clipped_trace(inner, [400.0, 500.0, 600.0], [3.0, 5.0, 3.5], "#0072B2", 0.9, "")?
+    Ok(out)
+  })?
+  assert svg.contains("Transmittance (%)") && svg.contains("Energy (eV)")
+  assert ex.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  let (b1, b2, marks) = chart.broken_x_maps(40.0, 18.0, 160.0, 90.0, (0.0, 10.0), (90.0, 100.0), 0.0, 1.0, 0.5, 8.0)?
+  assert b1.width > 0.0 && b2.width > 0.0 && marks.contains("M")
+  Ok(())
+}
+
+@test fn markers_annotations_step_stem_errors_fill() -> Result[Unit, String] {
+  let svg = p.single(j.ElsevierDouble, fn(slot: p.Slot) {
+    let m = chart.ScaleMap.new(0.0, 10.0, -2.0, 6.0, chart.Linear, chart.Linear, 42.0, 18.0, slot.width - 56.0, slot.height - 48.0)?
+    let xs = [1.0, 3.0, 5.0, 7.0, 9.0]
+    let ys = [0.5, 3.5, 1.5, 4.5, 2.5]
+    let base = [1.5, 2.0, 2.5, 3.0, 3.5]
+    let mut out = chart.hspan(m, 1.0, 3.0, "#4DBBD5", 0.12)? + chart.vspan(m, 4.0, 6.0, "#E69F00", 0.12)?
+    out = out + chart.fill_between_where(m, xs, ys, base, "#009E73", "#D55E00", 0.2)?
+    out = out + chart.hline(m, 0.0, "#666666", 0.5, "2 2")? + chart.vline(m, 5.0, "#666666", 0.5, "2 2")?
+    out = out + chart.step_trace(m, xs, ys, chart.Post, "#0072B2", 1.0, "")?
+    out = out + chart.stem_trace(m, [2.0, 6.0, 8.0], [2.0, 4.0, 1.0], 0.0, "#332288", 0.8, 1.6)?
+    out = out + chart.error_bars_xy(m, xs, ys, Some(([0.6, 2.6, 4.6, 6.6, 8.6], [1.4, 3.4, 5.4, 7.4, 9.4])), Some(([0.0, 3.0, 1.0, 4.0, 2.0], [1.0, 4.0, 2.0, 5.0, 3.0])), "#111111", 0.65, 2.0)?
+    for (k, kind) in [(0, chart.Circle), (1, chart.Square), (2, chart.TriangleUp), (3, chart.TriangleDown), (4, chart.Diamond), (5, chart.Cross), (6, chart.Plus), (7, chart.Star)] {
+      out = out + chart.draw_markers(m, [1.0 + k.to_f64()], [-1.0], kind, 2.2, "#0072B2", "#111111", 0.6, 1)?
+    }
+    out = out + chart.arrow_note(slot, m, 3.0, 3.5, 4.8, 5.2, "Peak A", "#D55E00", true)?
+    let leg = [
+      chart.LegendEntry { name: "Step", color: "#0072B2", sample: chart.Line("") },
+      chart.LegendEntry { name: "Point", color: "#D55E00", sample: chart.Marker(chart.Diamond) },
+      chart.LegendEntry { name: "Band", color: "#009E73", sample: chart.Swatch },
+    ]
+    out = out + chart.legend_grid(slot, m.left + 8.0, m.top + 6.0, leg, 2, 54.0, true)?
+    Ok(out + chart.draw_axes(slot, m, "x", "y", None, None, false)?)
+  })?
+  assert svg.contains("Peak A") && svg.contains("Band")
+  assert ex.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  Ok(())
+}
+
+@test fn statistical_bars_waterfall_and_gridspec() -> Result[Unit, String] {
+  let (ex_x, ex_y) = chart.ecdf([3.0, 1.0, 2.0, 4.0])?
+  assert ex_x == [1.0, 2.0, 3.0, 4.0] && ex_y == [0.25, 0.5, 0.75, 1.0]
+  let cells = [
+    chart.GridCell {
+      col: 0, row: 0, col_span: 2, row_span: 1,
+      render: fn(s: p.Slot) {
+        let c1 = p.Curve { name: "300 K", x: [10.0, 20.0, 30.0], y: [0.0, 2.0, 0.2], color: "#0072B2", dash: "" }
+        let c2 = p.Curve { name: "500 K", x: [10.0, 20.0, 30.0], y: [0.1, 1.8, 0.3], color: "#D55E00", dash: "" }
+        chart.waterfall(s, "Waterfall", "2θ (deg)", "Intensity", [c1, c2], 2.5)
+      },
+    },
+    chart.GridCell {
+      col: 0, row: 1, col_span: 1, row_span: 1,
+      render: fn(s: p.Slot) {
+        chart.boxplot_panel(s, "Boxplot", "Value", ["A", "B"], [[1.0, 2.0, 2.2, 2.5, 3.0, 9.0], [2.0, 3.0, 3.5, 4.0, 4.5]], "#0072B2")
+      },
+    },
+    chart.GridCell {
+      col: 1, row: 1, col_span: 1, row_span: 1,
+      render: fn(s: p.Slot) {
+        chart.violinplot_panel(s, "Violin", "Value", ["A", "B"], [[1.0, 2.0, 2.5, 3.0], [2.0, 3.0, 4.0, 5.0]], "#009E73")
+      },
+    },
+  ]
+  let grid = chart.compose_grid(j.ScienceDouble, [1.0, 1.0], [1.0, 1.2], cells)?
+  assert grid.contains(">A<") && grid.contains(">B<") && grid.contains(">C<")
+  assert ex.export_pdf(grid)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  let grouped = p.single(j.RscSingle, fn(s: p.Slot) { chart.bar_panel(s, "Bars", "Score", ["Al", "Cu"], [("Exp", [1.0, 2.0], "#0072B2"), ("DFT", [1.2, 1.9], "#D55E00")], false) })?
+  let stacked = p.single(j.RscSingle, fn(s: p.Slot) { chart.bar_panel(s, "Stacked", "Share", ["Al", "Cu"], [("A", [1.0, 2.0], "#0072B2"), ("B", [0.5, 1.0], "#009E73")], true) })?
+  let horiz = p.single(j.RscSingle, fn(s: p.Slot) { chart.horizontal_bar_panel(s, "Horiz", "MPa", ["Alloy A", "Alloy B"], [320.0, 480.0], "#3C5488") })?
+  assert grouped.contains("Score") && stacked.contains("Share") && horiz.contains("MPa")
+  Ok(())
+}
+
+@test fn text_width_and_auto_frame() -> Result[Unit, String] {
+  assert chart.estimate_text_width("iiii", 8.0) < chart.estimate_text_width("MMMM", 8.0)
+  assert chart.estimate_text_width("*{I}_{D}", 8.0) < chart.estimate_text_width("*{I}_{D}", 12.0)
+  assert chart.estimate_text_width("温度 (K)", 8.0) > chart.estimate_text_width("T (K)", 8.0)
+  let slot = p.Slot.single(j.PlotStyle.from_preset(j.ApsSingle, None))
+  let narrow = chart.auto_frame_rect(slot, ["0", "1"], true, true, true, 0.0, 0.0)?
+  let wide = chart.auto_frame_rect(slot, ["−10000", "10000"], true, true, true, 24.0, 12.0)?
+  assert wide.x > narrow.x
+  assert wide.w < narrow.w
+  assert wide.y > narrow.y
+  Ok(())
+}

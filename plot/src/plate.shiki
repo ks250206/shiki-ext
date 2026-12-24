@@ -34,16 +34,15 @@ pub fn compose(preset: j.JournalPreset, columns: Int, renderers: Array[fn(Slot) 
   if !(w >= 95.0 && h >= 95.0 && (w + h).is_finite()) {
     return Err("panels too small at publication size")
   }
-  let letters = "abcdefghijklmnopqrstuvwxyz".chars().collect()
   let mut blocks = [j.svg_begin(style)]
   for i in 0..<n {
     let x = margin + (i % columns).to_f64() * (w + gap)
     let y = margin + (i / columns).to_f64() * (h + gap)
     let slot = Slot { width: w, height: h, style: style, id: "panel" + i.to_string() }
-    let tag = if style.acs_panel_parens { "(" + letters[i].to_string() + ")" } else { letters[i].to_string() }
+    let tag = style.format_panel_label(i)
     let draw = renderers[i]
     let content = draw(slot)?
-    let label = text(1.5, style.panel_label_pt, style.panel_label_pt, "start", tag, style.palette.text, true)
+    let label = if tag.is_empty() { "" } else { text(1.5, style.panel_label_pt, style.panel_label_pt, "start", tag, style.palette.text, true) }
     blocks = blocks.push("<g id='" + slot.id + "' transform='translate(" + j.coord(x, y) + ")'>" + content + label + "</g>")
   }
   Ok(blocks.join("\n") + "</svg>")

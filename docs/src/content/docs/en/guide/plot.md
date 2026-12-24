@@ -18,16 +18,48 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 Use `plot.curve` for one panel or `comparison` for observations, model and signed residuals. Use `show` for interactive JSON and `svg` for an image. For fixed print dimensions, compose traces, axes and tiles with `publication`.
 
-## Prepare a figure for Nature or ACS
+## Prepare a figure for major journals
 
-`plot.paper` places panels on a page. `plot.paper_fit` aligns the residual Δ (observed minus fitted) below the fit. Both return SVG with editable text and vector strokes. These defaults reproduce the MoonBit presets. Check the target journal’s current dimensions and type requirements before submission.
+`plot.paper` places panels on a page. `plot.paper_fit` aligns the residual Δ (observed minus fitted) below the fit. Both return SVG with editable text and vector strokes. Nature and ACS defaults match the MoonBit presets, alongside presets for other major physics, chemistry and materials journals. Check the target journal’s current dimensions and type requirements before submission.
 
 | `plot.JournalPreset` | Width × height | Ticks / axis titles | Panel letters |
 | --- | --- | --- | --- |
-| `NatureSingle` | 89 × 72 mm | 6.8 / 7.8 pt | a |
-| `NatureDouble` | 183 × 88 mm | 7.5 / 8.5 pt | a |
-| `AcsSingle` | 84.7 × 68 mm | 6.6 / 7.6 pt | (a) |
-| `AcsDouble` | 177.8 × 86 mm | 7.4 / 8.4 pt | (a) |
+| `NatureSingle` / `NatureMedium` / `NatureDouble` | 89×72 / 120×80 / 183×88 mm | 6.8–7.5 / 7.8–8.5 pt | a |
+| `AcsSingle` / `AcsDouble` | 84.7×68 / 177.8×86 mm | 6.6–7.4 / 7.6–8.4 pt | (a) |
+| `ScienceSingle` / `ScienceMedium` / `ScienceDouble` | 55×52 / 120×78 / 184×88 mm | 6.2–7.5 / 7.0–8.5 pt | A |
+| `ApsSingle` / `ApsDouble` | 86×68 / 178×86 mm | 7.5–8.0 / 8.5–9.0 pt | (a) |
+| `AipSingle` / `AipDouble` | 85×68 / 170×86 mm | 8.0 / 9.0 pt | (a) |
+| `ElsevierSingle` / `ElsevierMedium` / `ElsevierDouble` | 90×72 / 140×82 / 190×90 mm | 7.0–7.5 / 8.0–8.5 pt | (a) |
+| `CellSingle` / `CellDouble` | 85×68 / 174×88 mm | 7.0–7.5 / 8.0–8.5 pt | A |
+| `WileySingle` / `WileyDouble` | 85×68 / 175×86 mm | 7.0–7.5 / 8.0–8.5 pt | a) |
+| `RscSingle` / `RscDouble` | 83×66 / 171×86 mm | 7.0–7.5 / 8.0–8.5 pt | (a) |
+| `IeeeSingle` / `IeeeDouble` | 88.9×68 / 181.9×88 mm | 8.0 / 9.0 pt | (a) |
+| `Presentation` / `Slide16x9` / `Poster` | 160×105 / 254×143 / 300×200 mm | 9–14 / 10.5–16 pt | a |
+
+Additional palettes include `Palette.okabe_ito()`, `tol_bright()`, `tol_muted()` and `grayscale()`. Use `PlotStyle.check()` to verify minimum type sizes and stroke widths, and `with_ticks_inward`, `with_box_spines` or `with_panel_label` to customize styling.
+
+For general scientific plotting, `plot.chart` provides `SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow annotations, waterfall stacks, step/stem traces, XY error bars, `fill_between`, grouped/stacked/horizontal bars, boxplots, violin plots, ECDFs and automatic margins (`auto_frame_rect`). `plot.field` adds `Plasma`/`Inferno`/`Magma`/`Cividis`/`RdBu`/`Coolwarm`/`Twilight` colormaps, linear/log/two-slope/discrete normalizations, vertical and horizontal colorbars, `pcolormesh`, Marching Squares `contour`, `quiver`, mapped scatter and `polar_panel`.
+
+```shiki
+import plot.chart as ch
+import plot.journal as j
+import plot.plate as p
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let svg = p.single(j.ApsSingle, fn(slot: p.Slot) {
+    let rect = ch.auto_frame_rect(slot, ["0", "50", "100"], true, true, true, 0.0, 0.0)?
+    let m = ch.ScaleMap.new(0.0, 4.0, 0.0, 100.0, ch.Linear, ch.Linear, rect.x, rect.y, rect.w, rect.h)?
+    let pal = j.Palette.okabe_ito()
+    let x = [0.0, 1.0, 2.0, 3.0, 4.0]
+    let y = [12.0, 48.0, 72.0, 86.0, 94.0]
+    Ok(p.title(slot, "Step & Markers") + ch.step_trace(m, x, y, ch.Post, pal.series[0], 1.1, "")? + ch.draw_markers(m, x, y, ch.Diamond, 2.0, "#FFFFFF", pal.series[0], 0.7, 1)? + ch.draw_axes(slot, m, "Cycle", "Yield (%)", None, None, true)?)
+  })?
+  println(svg)
+  Ok(())
+}
+```
+
+<img src="../../../plot_suite.svg" alt="Six-panel showcase: dual-Y with fill_between, waterfall spectra, violin distribution, non-uniform pcolormesh with contours, quiver vector field and polar anisotropy" />
 
 Wrap a panel with `plot.FigurePanel.new(panel)?` to add annotations and uncertainty. The bounds here are illustrative. Define error bars and sample counts in your caption.
 
