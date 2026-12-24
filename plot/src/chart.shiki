@@ -1,0 +1,1409 @@
+import std.math
+import journal as j
+import plate as p
+
+/// Axis coordinate transform: linear, base-10 logarithm, or symmetric log
+/// (linear inside `[-threshold, threshold]` and logarithmic outside).
+pub enum AxisScale {
+  Linear,
+  Log10,
+  SymLog(F64),
+}
+
+/// Marker symbol for scatter and line-with-marker traces.
+pub enum MarkerKind {
+  Circle,
+  Square,
+  TriangleUp,
+  TriangleDown,
+  Diamond,
+  Cross,
+  Plus,
+  Star,
+}
+
+/// Step-function connection rule (matplotlib `where` / Igor Pro cityscape).
+pub enum StepMode {
+  Pre,
+  Mid,
+  Post,
+}
+
+/// Legend sample style for multi-column and outside legends.
+pub enum LegendSample {
+  Line(String),
+  Marker(MarkerKind),
+  Swatch,
+}
+
+pub struct LegendEntry {
+  pub name: String,
+  pub color: String,
+  pub sample: LegendSample,
+}
+
+/// Mapping between data coordinates and SVG points, supporting Linear, Log10,
+/// and SymLog scales, axis reversal, and geometric clipping to the frame.
+pub struct ScaleMap {
+  pub x_low: F64,
+  pub x_high: F64,
+  pub y_low: F64,
+  pub y_high: F64,
+  pub x_scale: AxisScale,
+  pub y_scale: AxisScale,
+  pub left: F64,
+  pub top: F64,
+  pub width: F64,
+  pub height: F64,
+}
+
+fn log10(x: F64) -> F64 { x.ln() / 10.0.ln() }
+
+fn valid_scale(s: AxisScale) -> Bool {
+  match s {
+    Linear | Log10 => true,
+    SymLog(t) => t > 0.0 && t.is_finite(),
+  }
+}
+
+fn transform_value(v: F64, scale: AxisScale) -> Result[F64, String] {
+  if !v.is_finite() {
+    return Err("non-finite coordinate")
+  }
+  match scale {
+    Linear => Ok(v),
+    Log10 => {
+      if !(v > 0.0) {
+        return Err("log10 axis requires positive values")
+      }
+      Ok(log10(v))
+    },
+    SymLog(thresh) => {
+      if !(thresh > 0.0 && thresh.is_finite()) {
+        return Err("symlog threshold must be positive")
+      }
+      let a = v.abs()
+      let u = if a <= thresh { a / thresh } else { 1.0 + (a / thresh).ln() }
+      Ok(if v < 0.0 { -u } else { u })
+    },
+  }
+}
+
+impl ScaleMap {
+  pub fn new(x_low: F64, x_high: F64, y_low: F64, y_high: F64, x_scale: AxisScale, y_scale: AxisScale, left: F64, top: F64, width: F64, height: F64) -> Result[Self, String] {
+    if !valid_scale(x_scale) || !valid_scale(y_scale) || !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite() && left.is_finite() && top.is_finite()) {
+      return Err("invalid scale map dimensions")
+    }
+    let xl = transform_value(x_low, x_scale)?
+    let xh = transform_value(x_high, x_scale)?
+    let yl = transform_value(y_low, y_scale)?
+    let yh = transform_value(y_high, y_scale)?
+    if xl == xh || yl == yh || !(xh - xl).is_finite() || !(yh - yl).is_finite() {
+      return Err("axis bounds must be distinct and finite")
+    }
+    Ok(ScaleMap { x_low: x_low, x_high: x_high, y_low: y_low, y_high: y_high, x_scale: x_scale, y_scale: y_scale, left: left, top: top, width: width, height: height })
+  }
+
+  pub fn from_axis_map(m: j.AxisMap) -> Result[Self, String] {
+    let x0 = if m.log_x { 10.0.pow(m.x.low) } else { m.x.low }
+    let x1 = if m.log_x { 10.0.pow(m.x.high) } else { m.x.high }
+    let y0 = if m.log_y { 10.0.pow(m.y.low) } else { m.y.low }
+    let y1 = if m.log_y { 10.0.pow(m.y.high) } else { m.y.high }
+    ScaleMap.new(x0, x1, y0, y1, if m.log_x { Log10 } else { Linear }, if m.log_y { Log10 } else { Linear }, m.left, m.top, m.width, m.height)
+  }
+
+  pub fn sx(self: Self, v: F64) -> Result[F64, String] {
+    let a = transform_value(self.x_low, self.x_scale)?
+    let b = transform_value(self.x_high, self.x_scale)?
+    let t = transform_value(v, self.x_scale)?
+    Ok(self.left + self.width * (t - a) / (b - a))
+  }
+
+  pub fn sy(self: Self, v: F64) -> Result[F64, String] {
+    let a = transform_value(self.y_low, self.y_scale)?
+    let b = transform_value(self.y_high, self.y_scale)?
+    let t = transform_value(v, self.y_scale)?
+    Ok(self.top + self.height * (b - t) / (b - a))
+  }
+
+  pub fn contains_pt(self: Self, px: F64, py: F64) -> Bool {
+    px >= self.left - 1.0e-6 && px <= self.left + self.width + 1.0e-6 && py >= self.top - 1.0e-6 && py <= self.top + self.height + 1.0e-6
+  }
+
+  pub fn rect(self: Self) -> j.PlotRect {
+    j.PlotRect { x: self.left, y: self.top, w: self.width, h: self.height }
+  }
+}
+
+fn valid_stroke_width(w: F64) -> Result[Unit, String] {
+  if !(w >= 0.0 && w.is_finite()) {
+    return Err("stroke width must be non-negative and finite")
+  }
+  Ok(())
+}
+
+// Cohen-Sutherland 2D line clipping to a rectangle in SVG point coordinates.
+fn outcode(x: F64, y: F64, r: j.PlotRect) -> Int {
+  let mut code = 0
+  if x < r.x { code += 1 }
+  else if x > r.x + r.w { code += 2 }
+  if y < r.y { code += 4 }
+  else if y > r.y + r.h { code += 8 }
+  code
+}
+
+/// Clip a line segment in point coordinates to `r`. Returns None if outside
+/// or if any coordinate or frame dimension is non-finite.
+pub fn clip_segment(x0: F64, y0: F64, x1: F64, y1: F64, r: j.PlotRect) -> Option[(F64, F64, F64, F64)] {
+  if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() && r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() && r.w >= 0.0 && r.h >= 0.0) {
+    return None
+  }
+  let (mut ax, mut ay, mut bx, mut by) = (x0, y0, x1, y1)
+  let mut c0 = outcode(ax, ay, r)
+  let mut c1 = outcode(bx, by, r)
+  for _ in 0..<16 {
+    if c0 == 0 && c1 == 0 {
+      return Some((ax, ay, bx, by))
+    }
+    if (c0 % 2 == 1 && c1 % 2 == 1) || ((c0 / 2) % 2 == 1 && (c1 / 2) % 2 == 1) || ((c0 / 4) % 2 == 1 && (c1 / 4) % 2 == 1) || ((c0 / 8) % 2 == 1 && (c1 / 8) % 2 == 1) {
+      return None
+    }
+    let out = if c0 != 0 { c0 } else { c1 }
+    let mut nx = 0.0
+    let mut ny = 0.0
+    if (out / 8) % 2 == 1 {
+      ny = r.y + r.h
+      let denom = 0.5 * by - 0.5 * ay
+      if denom == 0.0 {
+        return None
+      }
+      let t = (0.5 * ny - 0.5 * ay) / denom
+      nx = if ax == bx { ax } else { ax * (1.0 - t) + bx * t }
+    } else if (out / 4) % 2 == 1 {
+      ny = r.y
+      let denom = 0.5 * by - 0.5 * ay
+      if denom == 0.0 {
+        return None
+      }
+      let t = (0.5 * ny - 0.5 * ay) / denom
+      nx = if ax == bx { ax } else { ax * (1.0 - t) + bx * t }
+    } else if (out / 2) % 2 == 1 {
+      nx = r.x + r.w
+      let denom = 0.5 * bx - 0.5 * ax
+      if denom == 0.0 {
+        return None
+      }
+      let t = (0.5 * nx - 0.5 * ax) / denom
+      ny = if ay == by { ay } else { ay * (1.0 - t) + by * t }
+    } else {
+      nx = r.x
+      let denom = 0.5 * bx - 0.5 * ax
+      if denom == 0.0 {
+        return None
+      }
+      let t = (0.5 * nx - 0.5 * ax) / denom
+      ny = if ay == by { ay } else { ay * (1.0 - t) + by * t }
+    }
+    if !(nx.is_finite() && ny.is_finite()) {
+      return None
+    }
+    if out == c0 {
+      ax = nx
+      ay = ny
+      c0 = outcode(ax, ay, r)
+    } else {
+      bx = nx
+      by = ny
+      c1 = outcode(bx, by, r)
+    }
+  }
+  None
+}
+
+/// Draw a polyline with NaN gap splitting and geometric frame clipping,
+/// compatible with `std.plot.export` (which does not support SVG `clip-path`).
+pub fn clipped_trace(m: ScaleMap, x: Array[F64], y: Array[F64], color: String, width: F64, dash: String) -> Result[String, String] {
+  valid_stroke_width(width)?
+  if x.len() != y.len() || x.is_empty() {
+    return Err("expected matching non-empty x and y arrays")
+  }
+  let r = m.rect()
+  let mut segs: Array[String] = []
+  let mut run: Array[String] = []
+  let mut prev: Option[(F64, F64)] = None
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || !y[i].is_finite() || (m.x_scale == Log10 && x[i] <= 0.0) || (m.y_scale == Log10 && y[i] <= 0.0) {
+      if run.len() >= 2 { segs = segs.push("M" + run.join("L")) }
+      run = []
+      prev = None
+      continue
+    }
+    let px = m.sx(x[i])?
+    let py = m.sy(y[i])?
+    if let Some((ax, ay)) = prev {
+      match clip_segment(ax, ay, px, py, r) {
+        Some((cx0, cy0, cx1, cy1)) => {
+          if run.is_empty() {
+            run = [j.coord(cx0, cy0), j.coord(cx1, cy1)]
+          } else {
+            let expected = j.coord(cx0, cy0)
+            if run[run.len() - 1] == expected {
+              run = run.push(j.coord(cx1, cy1))
+            } else {
+              if run.len() >= 2 { segs = segs.push("M" + run.join("L")) }
+              run = [expected, j.coord(cx1, cy1)]
+            }
+          }
+        },
+        None => {
+          if run.len() >= 2 { segs = segs.push("M" + run.join("L")) }
+          run = []
+        },
+      }
+    }
+    prev = Some((px, py))
+  }
+  if run.len() >= 2 { segs = segs.push("M" + run.join("L")) }
+  if segs.is_empty() {
+    return Ok("")
+  }
+  Ok(p.path(segs.join(""), color, width, dash))
+}
+
+fn fmt_symlog_tick(v: F64) -> String {
+  if v == 0.0 {
+    return "0"
+  }
+  let sign = if v < 0.0 { "−" } else { "" }
+  let av = v.abs()
+  let e_round = log10(av).round().to_int().unwrap_or(0)
+  let p10 = 10.0.pow(e_round.to_f64())
+  if ((av - p10) / p10).abs() < 1.0e-6 {
+    if e_round <= -3 || e_round >= 4 {
+      return sign + "10^{" + e_round.to_string().replace("-", "−") + "}"
+    }
+    return sign + j.fmt_tick(av, p10)
+  }
+  let e_fl = log10(av).floor().to_int().unwrap_or(0)
+  if e_fl <= -3 || e_fl >= 4 {
+    let mant = av / 10.0.pow(e_fl.to_f64())
+    return sign + j.fmt_tick(mant, 0.1) + "×10^{" + e_fl.to_string().replace("-", "−") + "}"
+  }
+  sign + j.fmt_tick(av, 10.0.pow((e_fl - 1).to_f64()))
+}
+
+fn auto_ticks(low: F64, high: F64, scale: AxisScale, count: Int) -> Array[(F64, String)] {
+  let lo = low.min(high)
+  let hi = low.max(high)
+  let target = count.max(2)
+  match scale {
+    Linear => {
+      let t = j.compute_nice_ticks(lo, hi, target, 4)
+      t.major.iter().map(fn(v: F64) { (v, j.fmt_tick(v, t.step)) }).collect()
+    },
+    Log10 => {
+      let a = log10(lo).ceil().to_int().unwrap_or(0)
+      let b = log10(hi).floor().to_int().unwrap_or(0)
+      if b - a >= 1 {
+        let step = (((b - a + 1).to_f64() / target.to_f64()).ceil().to_int().unwrap_or(1)).max(1)
+        let mut out: Array[(F64, String)] = []
+        let mut e = a
+        while e <= b {
+          out = out.push((10.0.pow(e.to_f64()), "10^{" + e.to_string().replace("-", "−") + "}"))
+          e += step
+        }
+        out
+      } else {
+        let t = j.compute_nice_ticks(lo, hi, target, 4)
+        t.major.iter().filter(fn(v: F64) { v > 0.0 }).map(fn(v: F64) { (v, j.fmt_tick(v, t.step)) }).collect()
+      }
+    },
+    SymLog(thresh) => {
+      if lo >= -thresh && hi <= thresh {
+        let t = j.compute_nice_ticks(lo, hi, target, 4)
+        return t.major.iter().map(fn(v: F64) { (v, j.fmt_tick(v, t.step)) }).collect()
+      }
+      let top = hi.abs().max(lo.abs())
+      let max_dec = if top > thresh { log10(top / thresh).floor().to_int().unwrap_or(0) } else { 0 }
+      let sides = (if lo < -thresh { 1 } else { 0 }) + (if hi > thresh { 1 } else { 0 })
+      let per_side = ((target - 1) / sides.max(1)).max(1)
+      let stride = (((max_dec + 1).to_f64() / per_side.to_f64()).ceil().to_int().unwrap_or(1)).max(1)
+      let mut out: Array[(F64, String)] = []
+      let mut d = (max_dec / stride) * stride
+      while d >= 0 {
+        let v = -thresh * 10.0.pow(d.to_f64())
+        if v >= lo && v <= hi { out = out.push((v, fmt_symlog_tick(v))) }
+        d -= stride
+      }
+      if lo <= 0.0 && hi >= 0.0 { out = out.push((0.0, "0")) }
+      let mut k = 0
+      while k <= max_dec {
+        let v = thresh * 10.0.pow(k.to_f64())
+        if v >= lo && v <= hi { out = out.push((v, fmt_symlog_tick(v))) }
+        k += stride
+      }
+      if out.len() < 2 {
+        let t = j.compute_nice_ticks(lo, hi, target, 4)
+        return t.major.iter().map(fn(v: F64) { (v, j.fmt_tick(v, t.step)) }).collect()
+      }
+      out
+    },
+  }
+}
+
+/// Draw major grid lines inside the frame for a `ScaleMap`.
+pub fn grid_lines(m: ScaleMap, x_ticks: Array[F64], y_ticks: Array[F64], color: String, width: F64, dash: String) -> Result[String, String] {
+  valid_stroke_width(width)?
+  let mut d = ""
+  for vx in x_ticks {
+    let px = m.sx(vx)?
+    if px > m.left + 0.5 && px < m.left + m.width - 0.5 { d = d + "M" + j.coord(px, m.top) + "v" + p.num(m.height) }
+  }
+  for vy in y_ticks {
+    let py = m.sy(vy)?
+    if py > m.top + 0.5 && py < m.top + m.height - 0.5 { d = d + "M" + j.coord(m.left, py) + "h" + p.num(m.width) }
+  }
+  if d.is_empty() { Ok("") } else { Ok(p.path(d, color, width, dash)) }
+}
+
+/// Estimate rendered text width in printer's points using character-class advance
+/// factors while accounting for `_{...}`, `^{...}`, and `*{...}` markup.
+/// Intended as a layout heuristic until `std.plot.export` exposes `measure_text`.
+pub fn estimate_text_width(text: String, size_pt: F64) -> F64 {
+  if !(size_pt > 0.0 && size_pt.is_finite()) || text.is_empty() {
+    return 0.0
+  }
+  let chars = text.chars().collect()
+  let n = chars.len()
+  let mut i = 0
+  let mut total = 0.0
+  let mut scale = 1.0
+  let mut in_markup = false
+  while i < n {
+    let c = chars[i].to_string()
+    if i + 1 < n && chars[i + 1].to_string() == "{" && (c == "_" || c == "^" || c == "*") {
+      scale = if c == "*" { 1.0 } else { 0.72 }
+      in_markup = true
+      i += 2
+      continue
+    }
+    if c == "}" && in_markup {
+      scale = 1.0
+      in_markup = false
+      i += 1
+      continue
+    }
+    let factor = if "ilI1.,:;|!'()[] jtf/-".contains(c) {
+      0.34
+    } else if "mwMW@%ΔΩΣΦΨΘΛΠ—".contains(c) {
+      0.84
+    } else if "ABCDEFGHJKNOPQRSTUVXYZ023456789".contains(c) {
+      0.62
+    } else if c.len() >= 3 && !("αβγδεζηθικλμνξοπρστυφχψω−×±°Å".contains(c)) {
+      0.95
+    } else {
+      0.54
+    }
+    total += factor * scale
+    i += 1
+  }
+  total * size_pt
+}
+
+/// Compute a tight plot frame rectangle inside `slot` based on tick label widths,
+/// tick orientation, axis titles, and extra space reserved for a right colorbar/axis
+/// or top converted axis.
+pub fn auto_frame_rect(slot: p.Slot, y_ticks: Array[String], has_title: Bool, has_x_label: Bool, has_y_label: Bool, right_extra_pt: F64, top_extra_pt: F64) -> Result[j.PlotRect, String] {
+  if !(right_extra_pt >= 0.0 && top_extra_pt >= 0.0 && right_extra_pt.is_finite() && top_extra_pt.is_finite()) {
+    return Err("extra frame margins must be non-negative and finite")
+  }
+  let s = slot.style
+  let tick_pad = if s.ticks_inward { 0.0 } else { s.tick_major_len_pt }
+  let max_y_w = y_ticks.iter().fold(2.6 * s.tick_font_pt, fn(w: F64, lbl: String) { w.max(estimate_text_width(lbl, s.tick_font_pt)) })
+  let left = max_y_w + tick_pad + 8.0 + (if has_y_label { s.label_font_pt + 6.0 } else { 0.0 })
+  let top = (if has_title { s.title_font_pt + 9.0 } else { 8.0 }) + top_extra_pt
+  let right = 8.0 + right_extra_pt
+  let bottom = s.tick_font_pt + tick_pad + 7.0 + (if has_x_label { s.label_font_pt + 8.0 } else { 2.0 })
+  let w = slot.width - left - right
+  let h = slot.height - top - bottom
+  if !(w >= 28.0 && h >= 24.0) {
+    return Err("slot too small for automatic frame margins")
+  }
+  Ok(j.PlotRect { x: left, y: top, w: w, h: h })
+}
+
+/// Draw frame, ticks (auto or custom), optional grid, and axis titles for a `ScaleMap`.
+pub fn draw_axes(slot: p.Slot, m: ScaleMap, x_label: String, y_label: String, x_ticks: Option[Array[(F64, String)]], y_ticks: Option[Array[(F64, String)]], show_grid: Bool) -> Result[String, String] {
+  draw_axes_ex(slot, m, x_label, y_label, x_ticks, y_ticks, show_grid, true, true)
+}
+
+/// Extended version of `draw_axes` allowing top and right mirrored ticks to be
+/// suppressed independently (useful with `converted_top_axis` or `secondary_y_axis`).
+pub fn draw_axes_ex(slot: p.Slot, m: ScaleMap, x_label: String, y_label: String, x_ticks: Option[Array[(F64, String)]], y_ticks: Option[Array[(F64, String)]], show_grid: Bool, mirror_top: Bool, mirror_right: Bool) -> Result[String, String] {
+  let s = slot.style
+  let ink = s.palette.frame
+  let xt = x_ticks.unwrap_or(auto_ticks(m.x_low, m.x_high, m.x_scale, 5))
+  let yt = y_ticks.unwrap_or(auto_ticks(m.y_low, m.y_high, m.y_scale, 5))
+  let mut out = ""
+  if show_grid {
+    out = out + grid_lines(m, xt.iter().map(fn(t: (F64, String)) { t.0 }).collect(), yt.iter().map(fn(t: (F64, String)) { t.0 }).collect(), "#D8DEE6", 0.45, "2 2")?
+  }
+  let frame = if s.box_spines {
+    "M" + j.coord(m.left, m.top) + "h" + p.num(m.width) + "v" + p.num(m.height) + "h-" + p.num(m.width) + "Z"
+  } else {
+    "M" + j.coord(m.left, m.top) + "v" + p.num(m.height) + "h" + p.num(m.width)
+  }
+  out = out + p.path(frame, ink, s.frame_stroke_pt, "")
+  let d = s.tick_major_len_pt
+  let pad = if s.ticks_inward { 0.0 } else { d }
+  let bottom = m.top + m.height
+  let right = m.left + m.width
+  let draw_top = s.box_spines && mirror_top
+  let draw_right = s.box_spines && mirror_right
+  let mut tlines = ""
+  for (v, lbl) in xt {
+    let px = m.sx(v)?
+    if px < m.left - 0.5 || px > right + 0.5 { continue }
+    if s.ticks_inward {
+      tlines = tlines + "M" + j.coord(px, bottom) + "v-" + p.num(d) + if draw_top { "M" + j.coord(px, m.top) + "v" + p.num(d) } else { "" }
+    } else {
+      tlines = tlines + "M" + j.coord(px, bottom) + "v" + p.num(d) + if draw_top { "M" + j.coord(px, m.top) + "v-" + p.num(d) } else { "" }
+    }
+    if !lbl.is_empty() { out = out + p.text(px, bottom + s.tick_font_pt + 2.4 + pad, s.tick_font_pt, "middle", lbl, ink, false) }
+  }
+  let mut max_y_w = 2.6 * s.tick_font_pt
+  for (v, lbl) in yt {
+    let py = m.sy(v)?
+    if py < m.top - 0.5 || py > bottom + 0.5 { continue }
+    if s.ticks_inward {
+      tlines = tlines + "M" + j.coord(m.left, py) + "h" + p.num(d) + if draw_right { "M" + j.coord(right, py) + "h-" + p.num(d) } else { "" }
+    } else {
+      tlines = tlines + "M" + j.coord(m.left, py) + "h-" + p.num(d) + if draw_right { "M" + j.coord(right, py) + "h" + p.num(d) } else { "" }
+    }
+    if !lbl.is_empty() {
+      max_y_w = max_y_w.max(estimate_text_width(lbl, s.tick_font_pt))
+      out = out + p.text(m.left - 4.0 - pad, py + s.tick_font_pt * 0.35, s.tick_font_pt, "end", lbl, ink, false)
+    }
+  }
+  if !tlines.is_empty() { out = out + p.path(tlines, ink, 0.65, "") }
+  if !x_label.is_empty() {
+    out = out + p.text(m.left + 0.5 * m.width, bottom + s.tick_font_pt + s.label_font_pt + 7.0 + pad, s.label_font_pt, "middle", x_label, ink, true)
+  }
+  if !y_label.is_empty() {
+    let lx = (m.left - max_y_w - 8.0 - pad).max(0.9 * s.label_font_pt)
+    out = out + "<g transform='translate(" + j.coord(lx, m.top + 0.5 * m.height) + ") rotate(-90)'>" + p.text(0.0, 0.0, s.label_font_pt, "middle", y_label, ink, true) + "</g>"
+  }
+  Ok(out)
+}
+
+/// Secondary right Y axis (`twinx`): returns a `ScaleMap` sharing X with `base`
+/// and the SVG ticks and rotated title on the right edge.
+pub fn secondary_y_axis(slot: p.Slot, base: ScaleMap, y_low: F64, y_high: F64, y_scale: AxisScale, y_label: String, color: String) -> Result[(ScaleMap, String), String] {
+  let m = ScaleMap.new(base.x_low, base.x_high, y_low, y_high, base.x_scale, y_scale, base.left, base.top, base.width, base.height)?
+  let s = slot.style
+  let right = m.left + m.width
+  let d = s.tick_major_len_pt
+  let pad = if s.ticks_inward { 0.0 } else { d }
+  let ticks = auto_ticks(y_low, y_high, y_scale, 5)
+  let mut out = p.line(right, m.top, right, m.top + m.height, color, s.frame_stroke_pt, "")
+  let mut tlines = ""
+  let mut max_w = 2.0 * s.tick_font_pt
+  for (v, lbl) in ticks {
+    let py = m.sy(v)?
+    if py < m.top - 0.5 || py > m.top + m.height + 0.5 { continue }
+    tlines = tlines + "M" + j.coord(right, py) + if s.ticks_inward { "h-" } else { "h" } + p.num(d)
+    if !lbl.is_empty() { max_w = max_w.max(estimate_text_width(lbl, s.tick_font_pt)) }
+    out = out + p.text(right + 4.0 + pad, py + s.tick_font_pt * 0.35, s.tick_font_pt, "start", lbl, color, false)
+  }
+  if !tlines.is_empty() { out = out + p.path(tlines, color, 0.65, "") }
+  if !y_label.is_empty() {
+    let lx = right + max_w + 8.5 + pad
+    out = out + "<g transform='translate(" + j.coord(lx, m.top + 0.5 * m.height) + ") rotate(90)'>" + p.text(0.0, 0.0, s.label_font_pt, "middle", y_label, color, true) + "</g>"
+  }
+  Ok((m, out))
+}
+
+/// Converted top X axis (`secondary_xaxis`), such as energy (eV) above
+/// wavelength (nm) or 1000/T above temperature (K). `inverse` maps each
+/// desired top-axis tick value back to the primary X coordinate.
+pub fn converted_top_axis(slot: p.Slot, base: ScaleMap, top_label: String, top_ticks: Array[(F64, String)], inverse: fn(F64) -> Result[F64, String]) -> Result[String, String] {
+  let s = slot.style
+  let ink = s.palette.frame
+  let d = s.tick_major_len_pt
+  let pad = if s.ticks_inward { 0.0 } else { d }
+  let mut out = p.line(base.left, base.top, base.left + base.width, base.top, ink, s.frame_stroke_pt, "")
+  let mut tlines = ""
+  for (tv, lbl) in top_ticks {
+    let x = inverse(tv)?
+    let px = base.sx(x)?
+    if px < base.left - 0.5 || px > base.left + base.width + 0.5 { continue }
+    tlines = tlines + "M" + j.coord(px, base.top) + if s.ticks_inward { "v" } else { "v-" } + p.num(d)
+    out = out + p.text(px, base.top - 3.2 - pad, s.tick_font_pt, "middle", lbl, ink, false)
+  }
+  if !tlines.is_empty() { out = out + p.path(tlines, ink, 0.65, "") }
+  if !top_label.is_empty() {
+    out = out + p.text(base.left + 0.5 * base.width, base.top - s.tick_font_pt - 6.0 - pad, s.label_font_pt, "middle", top_label, ink, true)
+  }
+  Ok(out)
+}
+
+/// Two side-by-side linear X maps with diagonal axis-break marks between them.
+pub fn broken_x_maps(left: F64, top: F64, width: F64, height: F64, left_range: (F64, F64), right_range: (F64, F64), y_low: F64, y_high: F64, split_ratio: F64, gap_pt: F64) -> Result[(ScaleMap, ScaleMap, String), String] {
+  if !(split_ratio > 0.1 && split_ratio < 0.9 && gap_pt > 0.0 && gap_pt < width * 0.4) {
+    return Err("invalid broken axis split or gap")
+  }
+  let w1 = (width - gap_pt) * split_ratio
+  let w2 = width - gap_pt - w1
+  let m1 = ScaleMap.new(left_range.0, left_range.1, y_low, y_high, Linear, Linear, left, top, w1, height)?
+  let m2 = ScaleMap.new(right_range.0, right_range.1, y_low, y_high, Linear, Linear, left + w1 + gap_pt, top, w2, height)?
+  let slash = fn(cx: F64, cy: F64) { p.line(cx - 2.2, cy + 3.0, cx + 2.2, cy - 3.0, "#1A1A1A", 0.75, "") }
+  let marks = slash(left + w1, top) + slash(left + w1, top + height) + slash(left + w1 + gap_pt, top) + slash(left + w1 + gap_pt, top + height)
+  Ok((m1, m2, marks))
+}
+
+/// One cell in a non-uniform `GridSpec` layout (`col`/`row` 0-based).
+pub struct GridCell {
+  pub col: Int,
+  pub row: Int,
+  pub col_span: Int,
+  pub row_span: Int,
+  pub render: fn(p.Slot) -> Result[String, String],
+}
+
+/// Non-uniform multi-panel layout (`GridSpec`) with column/row weight ratios
+/// and cell spanning, preserving print-size typography.
+pub fn compose_grid(preset: j.JournalPreset, col_ratios: Array[F64], row_ratios: Array[F64], cells: Array[GridCell]) -> Result[String, String] {
+  compose_grid_with_style(j.PlotStyle.from_preset(preset, None), col_ratios, row_ratios, cells)
+}
+
+/// Non-uniform multi-panel layout (`GridSpec`) using a customized `PlotStyle`.
+pub fn compose_grid_with_style(style: j.PlotStyle, col_ratios: Array[F64], row_ratios: Array[F64], cells: Array[GridCell]) -> Result[String, String] {
+  let nc = col_ratios.len()
+  let nr = row_ratios.len()
+  if nc < 1 || nr < 1 || cells.is_empty() || cells.len() > 26 || col_ratios.iter().any(fn(r: F64) { !(r > 0.0 && r.is_finite()) }) || row_ratios.iter().any(fn(r: F64) { !(r > 0.0 && r.is_finite()) }) {
+    return Err("invalid grid specification")
+  }
+  let margin = 2.0 * j.MM_TO_PT
+  let gap = 3.5 * j.MM_TO_PT
+  let avail_w = style.width_pt - 2.0 * margin - (nc - 1).to_f64() * gap
+  let avail_h = style.height_pt - 2.0 * margin - (nr - 1).to_f64() * gap
+  if !(avail_w > 0.0 && avail_h > 0.0 && avail_w.is_finite() && avail_h.is_finite()) {
+    return Err("page too small for grid gaps")
+  }
+  let sum_c = col_ratios.iter().fold(0.0, fn(a: F64, b: F64) { a + b })
+  let sum_r = row_ratios.iter().fold(0.0, fn(a: F64, b: F64) { a + b })
+  if !(sum_c > 0.0 && sum_r > 0.0 && sum_c.is_finite() && sum_r.is_finite()) {
+    return Err("grid ratio sum must be positive and finite")
+  }
+  let cw = col_ratios.iter().map(fn(r: F64) { avail_w * r / sum_c }).collect()
+  let rh = row_ratios.iter().map(fn(r: F64) { avail_h * r / sum_r }).collect()
+  let mut cx = [margin]
+  for i in 0..<nc { cx = cx.push(cx[i] + cw[i] + gap) }
+  let mut ry = [margin]
+  for i in 0..<nr { ry = ry.push(ry[i] + rh[i] + gap) }
+  let mut occupied: Array[Bool] = (0..<(nc * nr)).map(fn(_: Int) { false }).collect()
+  let mut blocks = [j.svg_begin(style)]
+  for i in 0..<cells.len() {
+    let cell = cells[i]
+    if cell.col < 0 || cell.row < 0 || cell.col_span < 1 || cell.row_span < 1 || cell.col + cell.col_span > nc || cell.row + cell.row_span > nr {
+      return Err("grid cell out of bounds")
+    }
+    for r_i in cell.row..<(cell.row + cell.row_span) {
+      for c_i in cell.col..<(cell.col + cell.col_span) {
+        let idx = r_i * nc + c_i
+        if occupied[idx] {
+          return Err("overlapping grid cells")
+        }
+        occupied = occupied.set(idx, true)
+      }
+    }
+    let x = cx[cell.col]
+    let y = ry[cell.row]
+    let w = cx[cell.col + cell.col_span] - x - gap
+    let h = ry[cell.row + cell.row_span] - y - gap
+    let slot = p.Slot { width: w, height: h, style: style, id: "grid" + i.to_string() }
+    let draw = cell.render
+    let content = draw(slot)?
+    let tag = if cells.len() == 1 { "" } else { style.format_panel_label(i) }
+    let label = if tag.is_empty() { "" } else { p.text(1.5, style.panel_label_pt, style.panel_label_pt, "start", tag, style.palette.text, true) }
+    blocks = blocks.push("<g id='" + slot.id + "' transform='translate(" + j.coord(x, y) + ")'>" + content + label + "</g>")
+  }
+  Ok(blocks.join("\n") + "</svg>")
+}
+
+/// Place an inset frame inside `parent` using fractional coordinates
+/// `(fx, fy, fw, fh)` in `[0, 1]`, and optionally connect a zoomed region
+/// `(zx0, zx1, zy0, zy1)` with dashed indicator lines (`mark_inset`).
+pub fn inset_region(parent: ScaleMap, fx: F64, fy: F64, fw: F64, fh: F64, zoom_x: (F64, F64), zoom_y: (F64, F64), connect: Bool) -> Result[(ScaleMap, String), String] {
+  if !(fx >= 0.0 && fy >= 0.0 && fw > 0.0 && fh > 0.0 && fx + fw <= 1.0 && fy + fh <= 1.0) {
+    return Err("inset box must lie within [0, 1]")
+  }
+  let ix = parent.left + fx * parent.width
+  let iy = parent.top + fy * parent.height
+  let iw = fw * parent.width
+  let ih = fh * parent.height
+  let inner = ScaleMap.new(zoom_x.0, zoom_x.1, zoom_y.0, zoom_y.1, parent.x_scale, parent.y_scale, ix, iy, iw, ih)?
+  let mut out = p.rect(ix, iy, iw, ih, "#FFFFFF")
+  if connect {
+    let x0 = parent.sx(zoom_x.0)?
+    let x1 = parent.sx(zoom_x.1)?
+    let y0 = parent.sy(zoom_y.0)?
+    let y1 = parent.sy(zoom_y.1)?
+    let bx = x0.min(x1)
+    let by = y0.min(y1)
+    let bw = (x1 - x0).abs()
+    let bh = (y1 - y0).abs()
+    out = p.path("M" + j.coord(bx, by) + "h" + p.num(bw) + "v" + p.num(bh) + "h-" + p.num(bw) + "Z", "#6B7280", 0.55, "2 2") + p.line(bx, by, ix, iy, "#6B7280", 0.45, "2 2") + p.line(bx + bw, by + bh, ix + iw, iy + ih, "#6B7280", 0.45, "2 2") + out
+  }
+  out = out + p.path("M" + j.coord(ix, iy) + "h" + p.num(iw) + "v" + p.num(ih) + "h-" + p.num(iw) + "Z", "#1A1A1A", 0.65, "")
+  Ok((inner, out))
+}
+
+fn marker_svg(kind: MarkerKind, cx: F64, cy: F64, r: F64, fill: String, stroke: String, sw: F64) -> String {
+  let f_attr = " fill='" + j.xml_escape(fill) + "'"
+  let s_attr = if stroke == "none" || sw <= 0.0 { " stroke='none'" } else { " stroke='" + j.xml_escape(stroke) + "' stroke-width='" + p.num(sw) + "'" }
+  match kind {
+    Circle => "<circle cx='" + p.num(cx) + "' cy='" + p.num(cy) + "' r='" + p.num(r) + "'" + f_attr + s_attr + "/>",
+    Square => "<rect x='" + p.num(cx - r) + "' y='" + p.num(cy - r) + "' width='" + p.num(2.0 * r) + "' height='" + p.num(2.0 * r) + "'" + f_attr + s_attr + "/>",
+    TriangleUp => {
+      let h = 1.15 * r
+      "<path d='M" + j.coord(cx, cy - h) + "L" + j.coord(cx + h, cy + 0.85 * r) + "L" + j.coord(cx - h, cy + 0.85 * r) + "Z'" + f_attr + s_attr + "/>"
+    },
+    TriangleDown => {
+      let h = 1.15 * r
+      "<path d='M" + j.coord(cx, cy + h) + "L" + j.coord(cx + h, cy - 0.85 * r) + "L" + j.coord(cx - h, cy - 0.85 * r) + "Z'" + f_attr + s_attr + "/>"
+    },
+    Diamond => {
+      let h = 1.2 * r
+      "<path d='M" + j.coord(cx, cy - h) + "L" + j.coord(cx + h, cy) + "L" + j.coord(cx, cy + h) + "L" + j.coord(cx - h, cy) + "Z'" + f_attr + s_attr + "/>"
+    },
+    Cross => {
+      let d = 0.85 * r
+      let col = if stroke == "none" { fill } else { stroke }
+      p.path("M" + j.coord(cx - d, cy - d) + "L" + j.coord(cx + d, cy + d) + "M" + j.coord(cx + d, cy - d) + "L" + j.coord(cx - d, cy + d), col, sw.max(0.75), "")
+    },
+    Plus => {
+      let col = if stroke == "none" { fill } else { stroke }
+      p.path("M" + j.coord(cx - r, cy) + "h" + p.num(2.0 * r) + "M" + j.coord(cx, cy - r) + "v" + p.num(2.0 * r), col, sw.max(0.75), "")
+    },
+    Star => {
+      let mut pts: Array[String] = []
+      for k in 0..<10 {
+        let a = -0.5 * math.pi() + k.to_f64() * math.pi() / 5.0
+        let rad = if k % 2 == 0 { 1.25 * r } else { 0.52 * r }
+        pts = pts.push(j.coord(cx + rad * a.cos(), cy + rad * a.sin()))
+      }
+      "<path d='M" + pts.join("L") + "Z'" + f_attr + s_attr + "/>"
+    },
+  }
+}
+
+/// Draw markers with selectable symbol, fill/stroke colors, and stride (`every >= 1`),
+/// skipping NaN points and points outside the axis frame.
+pub fn draw_markers(m: ScaleMap, x: Array[F64], y: Array[F64], kind: MarkerKind, radius: F64, fill: String, stroke: String, stroke_width: F64, every: Int) -> Result[String, String] {
+  valid_stroke_width(stroke_width)?
+  if x.len() != y.len() || !(radius >= 0.0005 && radius.is_finite()) || every < 1 {
+    return Err("invalid marker parameters")
+  }
+  let mut parts: Array[String] = []
+  let mut i = 0
+  while i < x.len() {
+    if x[i].is_finite() && y[i].is_finite() && (m.x_scale != Log10 || x[i] > 0.0) && (m.y_scale != Log10 || y[i] > 0.0) {
+      let px = m.sx(x[i])?
+      let py = m.sy(y[i])?
+      if m.contains_pt(px, py) {
+        parts = parts.push(marker_svg(kind, px, py, radius, fill, stroke, stroke_width))
+      }
+    }
+    i += every
+  }
+  Ok(parts.join(""))
+}
+
+/// Multi-column legend supporting lines, markers, and swatches, placed at `(x, y)` in pt
+/// (inside or outside the frame) with an optional background box.
+pub fn legend_grid(slot: p.Slot, x: F64, y: F64, entries: Array[LegendEntry], columns: Int, col_width: F64, framed_box: Bool) -> Result[String, String] {
+  if columns < 1 || !(col_width > 20.0 && col_width.is_finite()) {
+    return Err("invalid legend layout")
+  }
+  let named = entries.iter().filter(fn(e: LegendEntry) { !e.name.is_empty() }).collect()
+  if named.is_empty() {
+    return Ok("")
+  }
+  let size = slot.style.legend_font_pt
+  let row_h = size + 3.4
+  let rows = (named.len() + columns - 1) / columns
+  let mut out = ""
+  if framed_box {
+    let bw = columns.to_f64() * col_width + 6.0
+    let bh = rows.to_f64() * row_h + 6.0
+    out = out + "<rect x='" + p.num(x - 3.0) + "' y='" + p.num(y - 3.0) + "' width='" + p.num(bw) + "' height='" + p.num(bh) + "' fill='#FFFFFF' fill-opacity='0.92' stroke='" + j.xml_escape(slot.style.palette.frame) + "' stroke-width='0.5'/>"
+  }
+  for i in 0..<named.len() {
+    let e = named[i]
+    let c = i % columns
+    let r = i / columns
+    let ux = x + c.to_f64() * col_width
+    let uy = y + (r.to_f64() + 0.72) * row_h
+    let sample = match e.sample {
+      Line(dash) => p.line(ux, uy - 0.34 * size, ux + 12.0, uy - 0.34 * size, e.color, slot.style.data_stroke_pt, dash),
+      Marker(k) => marker_svg(k, ux + 6.0, uy - 0.34 * size, 2.0, e.color, e.color, 0.7),
+      Swatch => "<rect x='" + p.num(ux) + "' y='" + p.num(uy - 0.72 * size) + "' width='11.0' height='" + p.num(0.75 * size) + "' fill='" + j.xml_escape(e.color) + "' fill-opacity='0.35' stroke='" + j.xml_escape(e.color) + "' stroke-width='0.6'/>",
+    }
+    out = out + sample + p.text(ux + 15.0, uy, size, "start", e.name, slot.style.palette.text, false)
+  }
+  Ok(out)
+}
+
+/// Horizontal reference line (`axhline`) across the axis frame.
+pub fn hline(m: ScaleMap, y: F64, color: String, width: F64, dash: String) -> Result[String, String] {
+  valid_stroke_width(width)?
+  let py = m.sy(y)?
+  if py < m.top - 0.5 || py > m.top + m.height + 0.5 {
+    return Ok("")
+  }
+  Ok(p.line(m.left, py, m.left + m.width, py, color, width, dash))
+}
+
+/// Vertical reference line (`axvline`) across the axis frame.
+pub fn vline(m: ScaleMap, x: F64, color: String, width: F64, dash: String) -> Result[String, String] {
+  valid_stroke_width(width)?
+  let px = m.sx(x)?
+  if px < m.left - 0.5 || px > m.left + m.width + 0.5 {
+    return Ok("")
+  }
+  Ok(p.line(px, m.top, px, m.top + m.height, color, width, dash))
+}
+
+/// Horizontal shaded span (`axhspan`), clipped to the axis frame.
+pub fn hspan(m: ScaleMap, y0: F64, y1: F64, color: String, opacity: F64) -> Result[String, String] {
+  let a = m.sy(y0)?.max(m.top).min(m.top + m.height)
+  let b = m.sy(y1)?.max(m.top).min(m.top + m.height)
+  let top = a.min(b)
+  let h = (a - b).abs()
+  if h < 0.0005 || m.width < 0.0005 {
+    return Ok("")
+  }
+  Ok("<rect x='" + p.num(m.left) + "' y='" + p.num(top) + "' width='" + p.num(m.width) + "' height='" + p.num(h) + "' fill='" + j.xml_escape(color) + "' fill-opacity='" + p.num(opacity.max(0.0).min(1.0)) + "'/>")
+}
+
+/// Vertical shaded span (`axvspan`), clipped to the axis frame.
+pub fn vspan(m: ScaleMap, x0: F64, x1: F64, color: String, opacity: F64) -> Result[String, String] {
+  let a = m.sx(x0)?.max(m.left).min(m.left + m.width)
+  let b = m.sx(x1)?.max(m.left).min(m.left + m.width)
+  let left = a.min(b)
+  let w = (a - b).abs()
+  if w < 0.0005 || m.height < 0.0005 {
+    return Ok("")
+  }
+  Ok("<rect x='" + p.num(left) + "' y='" + p.num(m.top) + "' width='" + p.num(w) + "' height='" + p.num(m.height) + "' fill='" + j.xml_escape(color) + "' fill-opacity='" + p.num(opacity.max(0.0).min(1.0)) + "'/>")
+}
+
+/// Arrow annotation pointing to `(tx, ty)` from label at `(lx, ly)` in data
+/// coordinates, with an optional bordered text box.
+pub fn arrow_note(slot: p.Slot, m: ScaleMap, tx: F64, ty: F64, lx: F64, ly: F64, label_text: String, color: String, boxed: Bool) -> Result[String, String] {
+  let x1 = m.sx(tx)?
+  let y1 = m.sy(ty)?
+  let x0 = m.sx(lx)?
+  let y0 = m.sy(ly)?
+  let dx = x1 - x0
+  let dy = y1 - y0
+  let len = dx.hypot(dy)
+  let size = slot.style.annotation_font_pt
+  let mut out = ""
+  if len > 2.0 {
+    let ux = dx / len
+    let uy = dy / len
+    let head = 4.0.min(0.45 * len)
+    let bx = x1 - head * ux
+    let by = y1 - head * uy
+    let px = -uy * (0.45 * head)
+    let py = ux * (0.45 * head)
+    out = out + p.line(x0, y0, bx, by, color, 0.7, "")
+    out = out + "<path d='M" + j.coord(x1, y1) + "L" + j.coord(bx + px, by + py) + "L" + j.coord(bx - px, by - py) + "Z' fill='" + j.xml_escape(color) + "'/>"
+  }
+  let anchor = if dx > 2.0 { "end" } else if dx < -2.0 { "start" } else { "middle" }
+  let tx_pos = if boxed { if anchor == "start" { x0 + 2.5 } else if anchor == "end" { x0 - 2.5 } else { x0 } } else { x0 }
+  if boxed && !label_text.is_empty() {
+    let est = estimate_text_width(label_text, size) + 6.0
+    let rx = if anchor == "end" { x0 - est } else if anchor == "start" { x0 } else { x0 - 0.5 * est }
+    out = out + "<rect x='" + p.num(rx) + "' y='" + p.num(y0 - 0.9 * size - 2.2) + "' width='" + p.num(est) + "' height='" + p.num(size + 3.6) + "' fill='#FFFFFF' fill-opacity='0.94' stroke='" + j.xml_escape(color) + "' stroke-width='0.5'/>"
+  }
+  Ok(out + p.text(tx_pos, y0 - 1.2, size, anchor, label_text, color, false))
+}
+
+/// Waterfall / offset-stacked spectra (common in XRD, Raman, and IR series).
+pub fn waterfall(slot: p.Slot, name: String, x_label: String, y_label: String, curves: Array[p.Curve], offset: F64) -> Result[String, String] {
+  if curves.is_empty() || !(offset > 0.0 && offset.is_finite()) {
+    return Err("expected at least one curve and a positive vertical offset")
+  }
+  let (x0, x1) = p.extent(curves.iter().flat_map(fn(c: p.Curve) { c.x }).collect())?
+  if !(x1 > x0) {
+    return Err("expected a positive horizontal span")
+  }
+  let mut y_lo = F64.INFINITY
+  let mut y_hi = F64.NEG_INFINITY
+  for i in 0..<curves.len() {
+    let c = curves[i]
+    if c.x.len() != c.y.len() || c.x.is_empty() {
+      return Err("waterfall curves must have matching non-empty x and y arrays")
+    }
+    let shift = i.to_f64() * offset
+    for v in c.y {
+      if !v.is_finite() {
+        return Err("non-finite waterfall value")
+      }
+      y_lo = y_lo.min(v + shift)
+      y_hi = y_hi.max(v + shift)
+    }
+  }
+  let pad = 0.06 * (y_hi - y_lo).max(offset)
+  let yt = auto_ticks(y_lo - pad, y_hi + pad, Linear, 5)
+  let rect = auto_frame_rect(slot, yt.iter().map(fn(t: (F64, String)) { t.1 }).collect(), !name.is_empty(), !x_label.is_empty(), !y_label.is_empty(), 2.0, 0.0)?
+  let m = ScaleMap.new(x0, x1, y_lo - pad, y_hi + pad, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
+  let mut out = (if name.is_empty() { "" } else { p.title(slot, name) }) + draw_axes(slot, m, x_label, y_label, None, Some(yt), false)?
+  for i in 0..<curves.len() {
+    let c = curves[i]
+    let shift = i.to_f64() * offset
+    let ys = c.y.iter().map(fn(v: F64) { v + shift }).collect()
+    out = out + clipped_trace(m, c.x, ys, c.color, slot.style.data_stroke_pt, c.dash)?
+    if !c.name.is_empty() && !ys.is_empty() {
+      let mut right_idx = 0
+      for k in 1..<c.x.len() {
+        if c.x[k] > c.x[right_idx] { right_idx = k }
+      }
+      let ly = m.sy(ys[right_idx])? - 2.0
+      out = out + p.text(m.left + m.width - 3.0, ly, slot.style.annotation_font_pt, "end", c.name, c.color, false)
+    }
+  }
+  Ok(out)
+}
+
+/// Step-function trace (`Pre`, `Mid`, or `Post`).
+pub fn step_trace(m: ScaleMap, x: Array[F64], y: Array[F64], mode: StepMode, color: String, width: F64, dash: String) -> Result[String, String] {
+  if x.len() != y.len() || x.len() < 2 {
+    return Err("step trace requires at least two points")
+  }
+  let mut sx: Array[F64] = [x[0]]
+  let mut sy: Array[F64] = [y[0]]
+  for i in 1..<x.len() {
+    match mode {
+      Post => {
+        sx = sx.push(x[i]).push(x[i])
+        sy = sy.push(y[i - 1]).push(y[i])
+      },
+      Pre => {
+        sx = sx.push(x[i - 1]).push(x[i])
+        sy = sy.push(y[i]).push(y[i])
+      },
+      Mid => {
+        let mid = 0.5 * (x[i - 1] + x[i])
+        sx = sx.push(mid).push(mid).push(x[i])
+        sy = sy.push(y[i - 1]).push(y[i]).push(y[i])
+      },
+    }
+  }
+  clipped_trace(m, sx, sy, color, width, dash)
+}
+
+/// Stem / stick plot from `baseline` to each `(x[i], y[i])`.
+pub fn stem_trace(m: ScaleMap, x: Array[F64], y: Array[F64], baseline: F64, color: String, width: F64, radius: F64) -> Result[String, String] {
+  valid_stroke_width(width)?
+  if x.len() != y.len() || x.is_empty() || !(radius >= 0.0 && radius.is_finite()) {
+    return Err("stem trace requires matching non-empty arrays")
+  }
+  let r = m.rect()
+  let by = m.sy(baseline)?
+  let mut d = ""
+  let mut heads = ""
+  for i in 0..<x.len() {
+    let px = m.sx(x[i])?
+    let py = m.sy(y[i])?
+    if let Some((x0, y0, x1, y1)) = clip_segment(px, by, px, py, r) {
+      d = d + "M" + j.coord(x0, y0) + "L" + j.coord(x1, y1)
+    }
+    if radius >= 0.0005 && m.contains_pt(px, py) {
+      heads = heads + marker_svg(Circle, px, py, radius, color, color, 0.5)
+    }
+  }
+  Ok((if d.is_empty() { "" } else { p.path(d, color, width, "") }) + heads)
+}
+
+/// Symmetric or asymmetric X and Y error bars. Pass `None` for an axis without
+/// error bars, or `Some((lower_bounds, upper_bounds))` in absolute data units.
+pub fn error_bars_xy(m: ScaleMap, x: Array[F64], y: Array[F64], x_bounds: Option[(Array[F64], Array[F64])], y_bounds: Option[(Array[F64], Array[F64])], color: String, width: F64, cap: F64) -> Result[String, String] {
+  valid_stroke_width(width)?
+  let n = x.len()
+  if n == 0 || y.len() != n || !(cap >= 0.0 && cap.is_finite()) {
+    return Err("error bars require matching non-empty coordinates")
+  }
+  let r = m.rect()
+  let mut d = ""
+  if let Some((xlo, xhi)) = x_bounds {
+    if xlo.len() != n || xhi.len() != n {
+      return Err("x error bounds must match data length")
+    }
+    for i in 0..<n {
+      if !(xlo[i] <= x[i] && xhi[i] >= x[i]) {
+        return Err("invalid x error bounds")
+      }
+      let py = m.sy(y[i])?
+      let a = m.sx(xlo[i])?
+      let b = m.sx(xhi[i])?
+      if let Some((u0, v0, u1, v1)) = clip_segment(a, py, b, py, r) {
+        d = d + "M" + j.coord(u0, v0) + "L" + j.coord(u1, v1)
+      }
+      if cap > 0.0 {
+        for ex in [a, b] {
+          if m.contains_pt(ex, py) { d = d + "M" + j.coord(ex, py - cap) + "v" + p.num(2.0 * cap) }
+        }
+      }
+    }
+  }
+  if let Some((ylo, yhi)) = y_bounds {
+    if ylo.len() != n || yhi.len() != n {
+      return Err("y error bounds must match data length")
+    }
+    for i in 0..<n {
+      if !(ylo[i] <= y[i] && yhi[i] >= y[i]) {
+        return Err("invalid y error bounds")
+      }
+      let px = m.sx(x[i])?
+      let a = m.sy(ylo[i])?
+      let b = m.sy(yhi[i])?
+      if let Some((u0, v0, u1, v1)) = clip_segment(px, a, px, b, r) {
+        d = d + "M" + j.coord(u0, v0) + "L" + j.coord(u1, v1)
+      }
+      if cap > 0.0 {
+        for ey in [a, b] {
+          if m.contains_pt(px, ey) { d = d + "M" + j.coord(px - cap, ey) + "h" + p.num(2.0 * cap) }
+        }
+      }
+    }
+  }
+  if d.is_empty() { Ok("") } else { Ok(p.path(d, color, width, "")) }
+}
+
+fn clip_poly_halfplane(pts: Array[(F64, F64)], inside: fn((F64, F64)) -> Bool, intersect: fn((F64, F64), (F64, F64)) -> (F64, F64)) -> Array[(F64, F64)] {
+  let n = pts.len()
+  if n == 0 {
+    return []
+  }
+  let mut out: Array[(F64, F64)] = []
+  for i in 0..<n {
+    let a = pts[(i + n - 1) % n]
+    let b = pts[i]
+    let ia = inside(a)
+    let ib = inside(b)
+    if ib {
+      if !ia { out = out.push(intersect(a, b)) }
+      out = out.push(b)
+    } else if ia {
+      out = out.push(intersect(a, b))
+    }
+  }
+  out
+}
+
+// Sutherland-Hodgman polygon clipping against a plot rectangle.
+fn clip_polygon_rect(pts: Array[(F64, F64)], r: j.PlotRect) -> Array[(F64, F64)] {
+  let x_min = r.x
+  let x_max = r.x + r.w
+  let y_min = r.y
+  let y_max = r.y + r.h
+  let ix = fn(edge: F64) -> fn((F64, F64), (F64, F64)) -> (F64, F64) {
+    fn(a: (F64, F64), b: (F64, F64)) {
+      let denom = 0.5 * b.0 - 0.5 * a.0
+      let t = if denom == 0.0 { 0.5 } else { (0.5 * edge - 0.5 * a.0) / denom }
+      (edge, if a.1 == b.1 { a.1 } else { a.1 * (1.0 - t) + b.1 * t })
+    }
+  }
+  let iy = fn(edge: F64) -> fn((F64, F64), (F64, F64)) -> (F64, F64) {
+    fn(a: (F64, F64), b: (F64, F64)) {
+      let denom = 0.5 * b.1 - 0.5 * a.1
+      let t = if denom == 0.0 { 0.5 } else { (0.5 * edge - 0.5 * a.1) / denom }
+      (if a.0 == b.0 { a.0 } else { a.0 * (1.0 - t) + b.0 * t }, edge)
+    }
+  }
+  let p1 = clip_poly_halfplane(pts, fn(q: (F64, F64)) { q.0 >= x_min }, ix(x_min))
+  let p2 = clip_poly_halfplane(p1, fn(q: (F64, F64)) { q.0 <= x_max }, ix(x_max))
+  let p3 = clip_poly_halfplane(p2, fn(q: (F64, F64)) { q.1 >= y_min }, iy(y_min))
+  clip_poly_halfplane(p3, fn(q: (F64, F64)) { q.1 <= y_max }, iy(y_max))
+}
+
+fn render_band_polygon(top: Array[(F64, F64)], bot: Array[(F64, F64)], r: j.PlotRect, color: String, opacity: F64) -> String {
+  if top.len() < 2 || top.len() != bot.len() {
+    return ""
+  }
+  let mut poly: Array[(F64, F64)] = []
+  for pt in top { poly = poly.push(pt) }
+  let m = bot.len()
+  for k in 0..<m { poly = poly.push(bot[m - 1 - k]) }
+  let clipped = clip_polygon_rect(poly, r)
+  if clipped.len() < 3 {
+    return ""
+  }
+  let coords = clipped.iter().map(fn(q: (F64, F64)) { j.coord(q.0, q.1) }).collect()
+  "<path d='M" + coords.join("L") + "Z' fill='" + j.xml_escape(color) + "' fill-opacity='" + p.num(opacity.max(0.0).min(1.0)) + "' stroke='none'/>"
+}
+
+fn valid_band_point(m: ScaleMap, xv: F64, y1v: F64, y2v: F64) -> Bool {
+  xv.is_finite() && y1v.is_finite() && y2v.is_finite() && (m.x_scale != Log10 || xv > 0.0) && (m.y_scale != Log10 || (y1v > 0.0 && y2v > 0.0))
+}
+
+/// Fill the area between two curves `y1(x)` and `y2(x)`, splitting across NaN gaps
+/// and clipping polygons cleanly to the axis frame.
+pub fn fill_between(m: ScaleMap, x: Array[F64], y1: Array[F64], y2: Array[F64], color: String, opacity: F64) -> Result[String, String] {
+  let n = x.len()
+  if n < 2 || y1.len() != n || y2.len() != n || !opacity.is_finite() {
+    return Err("fill_between requires matching arrays with at least two points")
+  }
+  let r = m.rect()
+  let mut out = ""
+  let mut top: Array[(F64, F64)] = []
+  let mut bot: Array[(F64, F64)] = []
+  for i in 0..<n {
+    if !valid_band_point(m, x[i], y1[i], y2[i]) {
+      out = out + render_band_polygon(top, bot, r, color, opacity)
+      top = []
+      bot = []
+      continue
+    }
+    let px = m.sx(x[i])?
+    let py1 = m.sy(y1[i])?
+    let py2 = m.sy(y2[i])?
+    top = top.push((px, py1))
+    bot = bot.push((px, py2))
+  }
+  out = out + render_band_polygon(top, bot, r, color, opacity)
+  Ok(out)
+}
+
+/// Fill between `y1` and `y2`, coloring contiguous regions where `y1 >= y2` with
+/// `above_color` and `y1 < y2` with `below_color`, computing screen-space crossings
+/// and merging each same-sign run into a single clipped polygon without vertical seams.
+pub fn fill_between_where(m: ScaleMap, x: Array[F64], y1: Array[F64], y2: Array[F64], above_color: String, below_color: String, opacity: F64) -> Result[String, String] {
+  let n = x.len()
+  if n < 2 || y1.len() != n || y2.len() != n || !opacity.is_finite() {
+    return Err("fill_between_where requires matching arrays with at least two points")
+  }
+  let r = m.rect()
+  let mut out = ""
+  let mut top: Array[(F64, F64)] = []
+  let mut bot: Array[(F64, F64)] = []
+  let mut run_above: Option[Bool] = None
+  let mut prev: Option[(F64, F64, F64, F64)] = None
+  for i in 0..<n {
+    if !valid_band_point(m, x[i], y1[i], y2[i]) {
+      if let Some(ab) = run_above {
+        out = out + render_band_polygon(top, bot, r, if ab { above_color } else { below_color }, opacity)
+      }
+      top = []
+      bot = []
+      run_above = None
+      prev = None
+      continue
+    }
+    let px = m.sx(x[i])?
+    let py1 = m.sy(y1[i])?
+    let py2 = m.sy(y2[i])?
+    let d = y1[i] - y2[i]
+    if let Some((ax, ay1, ay2, da)) = prev {
+      if (da > 0.0 && d < 0.0) || (da < 0.0 && d > 0.0) {
+        let s0 = ay1 - ay2
+        let s1 = py1 - py2
+        let t = if (s0 - s1).abs() > 1.0e-30 { s0 / (s0 - s1) } else { 0.5 }
+        let mx = ax + t * (px - ax)
+        let my = ay1 + t * (py1 - ay1)
+        let cur_above = da > 0.0
+        if top.is_empty() {
+          top = [(ax, ay1)]
+          bot = [(ax, ay2)]
+        }
+        top = top.push((mx, my))
+        bot = bot.push((mx, my))
+        out = out + render_band_polygon(top, bot, r, if cur_above { above_color } else { below_color }, opacity)
+        top = [(mx, my), (px, py1)]
+        bot = [(mx, my), (px, py2)]
+        run_above = Some(d > 0.0)
+      } else {
+        let seg_above = da + d >= 0.0
+        match run_above {
+          Some(ab) if ab != seg_above => {
+            out = out + render_band_polygon(top, bot, r, if ab { above_color } else { below_color }, opacity)
+            top = [(ax, ay1), (px, py1)]
+            bot = [(ax, ay2), (px, py2)]
+            run_above = Some(seg_above)
+          },
+          Some(_) => {
+            top = top.push((px, py1))
+            bot = bot.push((px, py2))
+          },
+          None => {
+            top = [(ax, ay1), (px, py1)]
+            bot = [(ax, ay2), (px, py2)]
+            run_above = Some(seg_above)
+          },
+        }
+      }
+    }
+    prev = Some((px, py1, py2, d))
+  }
+  if let Some(ab) = run_above {
+    out = out + render_band_polygon(top, bot, r, if ab { above_color } else { below_color }, opacity)
+  }
+  Ok(out)
+}
+
+/// Grouped or stacked categorical bar chart panel.
+pub fn bar_panel(slot: p.Slot, name: String, y_label: String, categories: Array[String], series: Array[(String, Array[F64], String)], stacked: Bool) -> Result[String, String] {
+  let k = categories.len()
+  if k == 0 || series.is_empty() || series.iter().any(fn(s: (String, Array[F64], String)) { s.1.len() != k || s.1.iter().any(fn(v: F64) { !v.is_finite() }) }) {
+    return Err("bar panel requires matching finite category values")
+  }
+  let mut lo = 0.0
+  let mut hi = 0.0
+  for i in 0..<k {
+    if stacked {
+      let mut pos = 0.0
+      let mut neg = 0.0
+      for s in series {
+        if s.1[i] >= 0.0 { pos += s.1[i] } else { neg += s.1[i] }
+      }
+      hi = hi.max(pos)
+      lo = lo.min(neg)
+    } else {
+      for s in series {
+        hi = hi.max(s.1[i])
+        lo = lo.min(s.1[i])
+      }
+    }
+  }
+  if hi == lo { hi = lo + 1.0 }
+  let pad = 0.14 * (hi - lo)
+  let y_lo = if lo < 0.0 { lo - pad } else { 0.0 }
+  let y_hi = hi + pad
+  let yt = auto_ticks(y_lo, y_hi, Linear, 5)
+  let rect = auto_frame_rect(slot, yt.iter().map(fn(t: (F64, String)) { t.1 }).collect(), !name.is_empty(), false, !y_label.is_empty(), 2.0, 0.0)?
+  let m = ScaleMap.new(-0.5, k.to_f64() - 0.5, y_lo, y_hi, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
+  let x_ticks = (0..<k).map(fn(i: Int) { (i.to_f64(), categories[i]) }).collect()
+  let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  let ns = series.len()
+  let group_w = 0.72 * m.width / k.to_f64()
+  for i in 0..<k {
+    let cx = m.sx(i.to_f64())?
+    if stacked {
+      let mut pos = 0.0
+      let mut neg = 0.0
+      for s in series {
+        let v = s.1[i]
+        let a = if v >= 0.0 { pos } else { neg }
+        let b = a + v
+        if v >= 0.0 { pos = b } else { neg = b }
+        let y0 = m.sy(a)?
+        let y1 = m.sy(b)?
+        let bh = (y1 - y0).abs()
+        if bh >= 0.0005 && group_w >= 0.0005 {
+          out = out + "<rect x='" + p.num(cx - 0.5 * group_w) + "' y='" + p.num(y0.min(y1)) + "' width='" + p.num(group_w) + "' height='" + p.num(bh) + "' fill='" + j.xml_escape(s.2) + "'/>"
+        }
+      }
+    } else {
+      let bw = group_w / ns.to_f64()
+      for j_idx in 0..<ns {
+        let s = series[j_idx]
+        let y0 = m.sy(0.0)?
+        let y1 = m.sy(s.1[i])?
+        let bh = (y1 - y0).abs()
+        let rw = (bw - 0.6).max(0.5)
+        if bh >= 0.0005 && rw >= 0.0005 {
+          let bx = cx - 0.5 * group_w + j_idx.to_f64() * bw
+          out = out + "<rect x='" + p.num(bx) + "' y='" + p.num(y0.min(y1)) + "' width='" + p.num(rw) + "' height='" + p.num(bh) + "' fill='" + j.xml_escape(s.2) + "'/>"
+        }
+      }
+    }
+  }
+  out = out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), false)?
+  let entries = series.iter().map(fn(s: (String, Array[F64], String)) { LegendEntry { name: s.0, color: s.2, sample: Swatch } }).collect()
+  let max_entry_w = entries.iter().fold(22.0, fn(w: F64, e: LegendEntry) { w.max(estimate_text_width(e.name, slot.style.legend_font_pt) + 20.0) })
+  let col_w = max_entry_w.min((m.width - 10.0).max(22.0)).max(22.0)
+  let cols = ((m.width - 10.0) / col_w).floor().to_int().unwrap_or(1).max(1).min(ns.min(3))
+  out = out + legend_grid(slot, m.left + 5.0, m.top + 4.0, entries, cols, col_w, false)?
+  Ok(out)
+}
+
+/// Horizontal bar chart panel (`barh`).
+pub fn horizontal_bar_panel(slot: p.Slot, name: String, x_label: String, categories: Array[String], values: Array[F64], color: String) -> Result[String, String] {
+  let k = categories.len()
+  if k == 0 || values.len() != k || values.iter().any(fn(v: F64) { !v.is_finite() }) {
+    return Err("horizontal bar panel requires matching finite values")
+  }
+  let mut lo = 0.0
+  let mut hi = 0.0
+  for v in values {
+    lo = lo.min(v)
+    hi = hi.max(v)
+  }
+  if hi == lo { hi = lo + 1.0 }
+  let pad = 0.1 * (hi - lo)
+  let rect = auto_frame_rect(slot, categories, !name.is_empty(), !x_label.is_empty(), false, 2.0, 0.0)?
+  let m = ScaleMap.new(if lo < 0.0 { lo - pad } else { 0.0 }, hi + pad, k.to_f64() - 0.5, -0.5, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
+  let y_ticks = (0..<k).map(fn(i: Int) { (i.to_f64(), categories[i]) }).collect()
+  let bh = 0.65 * m.height / k.to_f64()
+  let x0 = m.sx(0.0)?
+  let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  for i in 0..<k {
+    let x1 = m.sx(values[i])?
+    let cy = m.sy(i.to_f64())?
+    let bw = (x1 - x0).abs()
+    if bw >= 0.0005 && bh >= 0.0005 {
+      out = out + "<rect x='" + p.num(x0.min(x1)) + "' y='" + p.num(cy - 0.5 * bh) + "' width='" + p.num(bw) + "' height='" + p.num(bh) + "' fill='" + j.xml_escape(color) + "'/>"
+    }
+  }
+  Ok(out + draw_axes(slot, m, x_label, "", None, Some(y_ticks), false)?)
+}
+
+fn quantile_sorted(s: Array[F64], q: F64) -> F64 {
+  let n = s.len()
+  let pos = q * (n - 1).to_f64()
+  let lo = pos.floor().to_int().unwrap_or(0).max(0).min(n - 1)
+  let hi = (lo + 1).min(n - 1)
+  let f = pos - lo.to_f64()
+  s[lo] * (1.0 - f) + s[hi] * f
+}
+
+/// Empirical cumulative distribution function coordinates `(x_sorted, F(x))`,
+/// ready for `step_trace(..., Post, ...)`.
+pub fn ecdf(values: Array[F64]) -> Result[(Array[F64], Array[F64]), String] {
+  if values.is_empty() || values.iter().any(fn(v: F64) { !v.is_finite() }) {
+    return Err("ecdf requires non-empty finite samples")
+  }
+  let s = values.sorted()
+  let n = s.len()
+  let y = (0..<n).map(fn(i: Int) { (i + 1).to_f64() / n.to_f64() }).collect()
+  Ok((s, y))
+}
+
+/// Box-and-whisker plot panel with 1.5*IQR whiskers and outlier markers.
+pub fn boxplot_panel(slot: p.Slot, name: String, y_label: String, labels: Array[String], groups: Array[Array[F64]], color: String) -> Result[String, String] {
+  let k = groups.len()
+  if k == 0 || labels.len() != k || groups.iter().any(fn(g: Array[F64]) { g.is_empty() || g.iter().any(fn(v: F64) { !v.is_finite() }) }) {
+    return Err("boxplot requires non-empty finite groups")
+  }
+  let (lo, hi) = p.extent(groups.flatten())?
+  let pad = if hi > lo { 0.1 * (hi - lo) } else { 1.0 }
+  let yt = auto_ticks(lo - pad, hi + pad, Linear, 5)
+  let rect = auto_frame_rect(slot, yt.iter().map(fn(t: (F64, String)) { t.1 }).collect(), !name.is_empty(), false, !y_label.is_empty(), 2.0, 0.0)?
+  let m = ScaleMap.new(-0.5, k.to_f64() - 0.5, lo - pad, hi + pad, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
+  let x_ticks = (0..<k).map(fn(i: Int) { (i.to_f64(), labels[i]) }).collect()
+  let bw = (0.45 * m.width / k.to_f64()).min(26.0)
+  let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  for i in 0..<k {
+    let s = groups[i].sorted()
+    let q1 = quantile_sorted(s, 0.25)
+    let med = quantile_sorted(s, 0.5)
+    let q3 = quantile_sorted(s, 0.75)
+    let iqr = q3 - q1
+    let mut w_lo = q1
+    let mut w_hi = q3
+    let mut outliers: Array[F64] = []
+    for v in s {
+      if v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr {
+        outliers = outliers.push(v)
+      } else {
+        w_lo = w_lo.min(v)
+        w_hi = w_hi.max(v)
+      }
+    }
+    let cx = m.sx(i.to_f64())?
+    let y1 = m.sy(q1)?
+    let ym = m.sy(med)?
+    let y3 = m.sy(q3)?
+    let yl = m.sy(w_lo)?
+    let yh = m.sy(w_hi)?
+    out = out + p.line(cx, yh, cx, y3, color, 0.75, "") + p.line(cx, y1, cx, yl, color, 0.75, "")
+    out = out + p.line(cx - 0.3 * bw, yh, cx + 0.3 * bw, yh, color, 0.75, "") + p.line(cx - 0.3 * bw, yl, cx + 0.3 * bw, yl, color, 0.75, "")
+    out = out + "<rect x='" + p.num(cx - 0.5 * bw) + "' y='" + p.num(y3) + "' width='" + p.num(bw.max(0.5)) + "' height='" + p.num((y1 - y3).max(0.5)) + "' fill='" + j.xml_escape(color) + "' fill-opacity='0.22' stroke='" + j.xml_escape(color) + "' stroke-width='0.85'/>"
+    out = out + p.line(cx - 0.5 * bw, ym, cx + 0.5 * bw, ym, slot.style.palette.calc, 1.2, "")
+    for o in outliers {
+      out = out + marker_svg(Circle, cx, m.sy(o)?, 1.6, "white", color, 0.7)
+    }
+  }
+  Ok(out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), false)?)
+}
+
+/// Violin plot panel using Gaussian kernel density estimation (Silverman's rule)
+/// over each group's data support (`cut = 0`) with an inner IQR bar and median dot.
+pub fn violinplot_panel(slot: p.Slot, name: String, y_label: String, labels: Array[String], groups: Array[Array[F64]], color: String) -> Result[String, String] {
+  let k = groups.len()
+  if k == 0 || labels.len() != k || groups.iter().any(fn(g: Array[F64]) { g.len() < 2 || g.iter().any(fn(v: F64) { !v.is_finite() }) }) {
+    return Err("violinplot requires at least two finite values per group")
+  }
+  let grid_n = 36
+  let mut sorted_groups: Array[Array[F64]] = []
+  let mut grids_y: Array[Array[F64]] = []
+  let mut grids_d: Array[Array[F64]] = []
+  let mut peaks: Array[F64] = []
+  let mut y_min = F64.INFINITY
+  let mut y_max = F64.NEG_INFINITY
+  for i in 0..<k {
+    let s = groups[i].sorted()
+    let n = s.len().to_f64()
+    let mean = s.iter().fold(0.0, fn(a: F64, b: F64) { a + b }) / n
+    let var = s.iter().fold(0.0, fn(a: F64, b: F64) { a + (b - mean) * (b - mean) }) / (n - 1.0)
+    let span = (s[s.len() - 1] - s[0]).max(1.0e-6)
+    let bw = (1.06 * var.sqrt() * n.pow(-0.2)).max(0.05 * span)
+    let g0 = s[0]
+    let g1 = s[s.len() - 1]
+    y_min = y_min.min(g0)
+    y_max = y_max.max(g1)
+    let mut ys: Array[F64] = []
+    let mut ds: Array[F64] = []
+    let mut peak = 1.0e-300
+    for step in 0..=grid_n {
+      let yv = g0 + (g1 - g0) * step.to_f64() / grid_n.to_f64()
+      let mut dens = 0.0
+      for v in s {
+        let u = (yv - v) / bw
+        dens += (-0.5 * u * u).exp()
+      }
+      ys = ys.push(yv)
+      ds = ds.push(dens)
+      peak = peak.max(dens)
+    }
+    sorted_groups = sorted_groups.push(s)
+    grids_y = grids_y.push(ys)
+    grids_d = grids_d.push(ds)
+    peaks = peaks.push(peak)
+  }
+  let pad = if y_max > y_min { 0.14 * (y_max - y_min) } else { 1.0 }
+  let yt = auto_ticks(y_min - pad, y_max + pad, Linear, 5)
+  let rect = auto_frame_rect(slot, yt.iter().map(fn(t: (F64, String)) { t.1 }).collect(), !name.is_empty(), false, !y_label.is_empty(), 2.0, 0.0)?
+  let m = ScaleMap.new(-0.5, k.to_f64() - 0.5, y_min - pad, y_max + pad, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
+  let x_ticks = (0..<k).map(fn(i: Int) { (i.to_f64(), labels[i]) }).collect()
+  let half_w = (0.36 * m.width / k.to_f64()).min(24.0)
+  let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  for i in 0..<k {
+    let s = sorted_groups[i]
+    let ys = grids_y[i]
+    let ds = grids_d[i]
+    let peak = peaks[i]
+    let cx = m.sx(i.to_f64())?
+    let mut right_pts: Array[String] = []
+    let mut left_pts: Array[String] = []
+    for idx in 0..<ys.len() {
+      let py = m.sy(ys[idx])?
+      let dx = half_w * ds[idx] / peak
+      right_pts = right_pts.push(j.coord(cx + dx, py))
+      left_pts = left_pts.push(j.coord(cx - dx, py))
+    }
+    let mut back: Array[String] = []
+    for idx in 0..<left_pts.len() { back = back.push(left_pts[left_pts.len() - 1 - idx]) }
+    out = out + "<path d='M" + right_pts.join("L") + "L" + back.join("L") + "Z' fill='" + j.xml_escape(color) + "' fill-opacity='0.28' stroke='" + j.xml_escape(color) + "' stroke-width='0.75'/>"
+    let q1 = quantile_sorted(s, 0.25)
+    let med = quantile_sorted(s, 0.5)
+    let q3 = quantile_sorted(s, 0.75)
+    out = out + p.line(cx, m.sy(q3)?, cx, m.sy(q1)?, color, 2.2, "")
+    out = out + marker_svg(Circle, cx, m.sy(med)?, 1.8, "#FFFFFF", color, 0.8)
+  }
+  Ok(out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), false)?)
+}

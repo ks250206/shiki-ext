@@ -19,16 +19,48 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 `plot.curve` は 1 枚のパネル、`plot.comparison` は測定点とモデル、残差の 2 枚を返します。対話表示の JSON には `plot.show` を使います。[式標準の作図](https://ks250206.github.io/shiki-lang/guide/plot/) も利用できます。 `trace`、`axes`、`tile` で組み立てて `publication` に渡します。
 
-## Nature・ACS 向けの図を仕上げる
+## 主要論文誌のスタイルで図を仕上げる
 
-`plot.paper` はパネルを並べ、`plot.paper_fit` は測定値とモデルの下に残差 Δ（測定値 − モデル）を配置します。どちらも編集可能な文字とベクトルの線を持つ SVG を返します。次の設定値は MoonBit 版の `JournalPreset` に合わせています。投稿先の最新の規定で幅と文字サイズを確認してください。
+`plot.paper` はパネルを並べ、`plot.paper_fit` は測定値とモデルの下に残差 Δ（測定値 − モデル）を配置します。どちらも編集可能な文字とベクトルの線を持つ SVG を返します。Nature・ACS の既定値は MoonBit 版の `JournalPreset` に合わせており、加えて主要論文誌・発表向けプリセットを用意しています。投稿先の最新の規定で幅と文字サイズを確認してください。
 
 | `plot.JournalPreset` | 仕上がり幅 × 高さ | 目盛り / 軸名 | パネル記号 |
 | --- | --- | --- | --- |
-| `NatureSingle` | 89 × 72 mm | 6.8 / 7.8 pt | a |
-| `NatureDouble` | 183 × 88 mm | 7.5 / 8.5 pt | a |
-| `AcsSingle` | 84.7 × 68 mm | 6.6 / 7.6 pt | (a) |
-| `AcsDouble` | 177.8 × 86 mm | 7.4 / 8.4 pt | (a) |
+| `NatureSingle` / `NatureMedium` / `NatureDouble` | 89×72 / 120×80 / 183×88 mm | 6.8〜7.5 / 7.8〜8.5 pt | a |
+| `AcsSingle` / `AcsDouble` | 84.7×68 / 177.8×86 mm | 6.6〜7.4 / 7.6〜8.4 pt | (a) |
+| `ScienceSingle` / `ScienceMedium` / `ScienceDouble` | 55×52 / 120×78 / 184×88 mm | 6.2〜7.5 / 7.0〜8.5 pt | A |
+| `ApsSingle` / `ApsDouble` | 86×68 / 178×86 mm | 7.5〜8.0 / 8.5〜9.0 pt | (a) |
+| `AipSingle` / `AipDouble` | 85×68 / 170×86 mm | 8.0 / 9.0 pt | (a) |
+| `ElsevierSingle` / `ElsevierMedium` / `ElsevierDouble` | 90×72 / 140×82 / 190×90 mm | 7.0〜7.5 / 8.0〜8.5 pt | (a) |
+| `CellSingle` / `CellDouble` | 85×68 / 174×88 mm | 7.0〜7.5 / 8.0〜8.5 pt | A |
+| `WileySingle` / `WileyDouble` | 85×68 / 175×86 mm | 7.0〜7.5 / 8.0〜8.5 pt | a) |
+| `RscSingle` / `RscDouble` | 83×66 / 171×86 mm | 7.0〜7.5 / 8.0〜8.5 pt | (a) |
+| `IeeeSingle` / `IeeeDouble` | 88.9×68 / 181.9×88 mm | 8.0 / 9.0 pt | (a) |
+| `Presentation` / `Slide16x9` / `Poster` | 160×105 / 254×143 / 300×200 mm | 9〜14 / 10.5〜16 pt | a |
+
+配色は `Palette.nature()`・`acs()` のほか、`okabe_ito()`・`tol_bright()`・`tol_muted()`・`grayscale()` を選べます。`PlotStyle.check()` で各誌の最小文字サイズ・最小線幅を満たすか検査でき、`with_ticks_inward(false)` や `with_box_spines(false)`、任意パネル記号の `with_panel_label(...)` も設定できます。なお `Aps*`・`Ieee*` は SVG でセリフ体を指定しますが、既定の PDF/PNG 変換はサンセリフ体（Plate Sans）を埋め込むため、セリフ体で書き出す場合は `--font` または `export_with_fonts` で TTF を指定してください。また `Poster`（300×200 mm）は既定の 600 dpi ラスタ出力だと 2400 万画素の上限を超えるため、PDF/EPS 出力または `--dpi 300` 以下を使用してください。
+
+より汎用的な作図には `plot.chart`（`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid` / `compose_grid_with_style`、インセット、8 種マーカー、参照線・帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、箱ひげ・バイオリン・ECDF・棒グラフ、自動余白 `auto_frame_rect`）、`plot.raster`（`Plasma`/`Inferno`/`Magma`/`Cividis`/`RdBu`/`Coolwarm`/`Twilight` を含む `ColorMap`、`plot.field` からも再公開）、および `plot.field`（対数・ゼロ中心・離散正規化、縦横カラーバー、`pcolormesh`、Marching Squares 等高線、`quiver`、多変量散布図、極座標）を使えます。
+
+```shiki
+import plot.chart as ch
+import plot.journal as j
+import plot.plate as p
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let svg = p.single(j.ApsSingle, fn(slot: p.Slot) {
+    let rect = ch.auto_frame_rect(slot, ["0", "50", "100"], true, true, true, 0.0, 0.0)?
+    let m = ch.ScaleMap.new(0.0, 4.0, 0.0, 100.0, ch.Linear, ch.Linear, rect.x, rect.y, rect.w, rect.h)?
+    let pal = j.Palette.okabe_ito()
+    let x = [0.0, 1.0, 2.0, 3.0, 4.0]
+    let y = [12.0, 48.0, 72.0, 86.0, 94.0]
+    Ok(p.title(slot, "Step & Markers") + ch.step_trace(m, x, y, ch.Post, pal.series[0], 1.1, "")? + ch.draw_markers(m, x, y, ch.Diamond, 2.0, "#FFFFFF", pal.series[0], 0.7, 1)? + ch.draw_axes(slot, m, "Cycle", "Yield (%)", None, None, true)?)
+  })?
+  println(svg)
+  Ok(())
+}
+```
+
+<img src="../../plot_suite.svg" alt="第 2 Y 軸と fill_between、Waterfall スペクトル、バイオリンプロット、非等間隔メッシュと等高線、ベクトル場、極座標の 6 パネル作例" />
 
 `plot.FigurePanel.new(panel)?` で図に注記や不確かさを追加できます。次の上下限は説明用です。実測値では誤差棒の意味と試料数をキャプションに記してください。
 

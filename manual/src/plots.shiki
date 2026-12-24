@@ -1,0 +1,121 @@
+import std.math
+import plot.chart as ch
+import plot.field as fd
+import plot.journal as j
+import plot.plate as p
+import plot.raster as r
+
+fn dual_y_panel(slot: p.Slot) -> Result[String, String] {
+  let pal = j.Palette.okabe_ito()
+  let rect = ch.auto_frame_rect(slot, ["0", "50", "100"], true, true, true, 30.0, 0.0)?
+  let m = ch.ScaleMap.new(0.0, 10.0, 0.0, 100.0, ch.Linear, ch.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let x = (0..=40).map(fn(i: Int) { i.to_f64() * 0.25 }).collect()
+  let y1 = x.iter().map(fn(t: F64) { 20.0 + 68.0 * (1.0 - (-0.35 * t).exp()) }).collect()
+  let y_ref = x.iter().map(fn(t: F64) { 45.0 + 3.0 * t }).collect()
+  let y2 = x.iter().map(fn(t: F64) { 0.2 + 2.4 * (-0.35 * t).exp() }).collect()
+  let (m2, right_axis) = ch.secondary_y_axis(slot, m, 0.0, 3.0, ch.Linear, "Rate (s^{−1})", pal.series[1])?
+  let mut out = p.title(slot, "Dual-Y & Fill")
+  out = out + ch.fill_between_where(m, x, y1, y_ref, pal.series[0], pal.series[2], 0.22)?
+  out = out + ch.clipped_trace(m, x, y1, pal.series[0], slot.style.data_stroke_pt, "")?
+  out = out + ch.clipped_trace(m, x, y_ref, "#64748B", 0.7, "3 2")?
+  out = out + ch.clipped_trace(m2, x, y2, pal.series[1], slot.style.data_stroke_pt, "4 2")?
+  out = out + ch.arrow_note(slot, m, 5.2, 74.0, 6.2, 42.0, "Yield", pal.text, true)?
+  out = out + ch.draw_axes_ex(slot, m, "Time (s)", "Conversion (%)", None, None, true, true, false)? + right_axis
+  out = out + ch.draw_markers(m, x, y1, ch.Circle, 1.5, "#FFFFFF", pal.series[0], 0.65, 8)?
+  Ok(out)
+}
+
+fn waterfall_panel(slot: p.Slot) -> Result[String, String] {
+  let pal = j.Palette.tol_bright()
+  let x = (0..=80).map(fn(i: Int) { 400.0 + i.to_f64() * 5.0 }).collect()
+  let lor = fn(x0: F64, w: F64, h: F64) -> Array[F64] {
+    x.iter().map(fn(v: F64) { h / (1.0 + ((v - x0) / w) * ((v - x0) / w)) }).collect()
+  }
+  let curves = [
+    p.Curve { name: "300 K", x: x, y: lor(520.0, 18.0, 0.9), color: pal.series[0], dash: "" },
+    p.Curve { name: "450 K", x: x, y: lor(535.0, 22.0, 0.85), color: pal.series[1], dash: "" },
+    p.Curve { name: "600 K", x: x, y: lor(555.0, 26.0, 0.82), color: pal.series[2], dash: "" },
+    p.Curve { name: "750 K", x: x, y: lor(580.0, 30.0, 0.8), color: pal.series[3], dash: "" },
+  ]
+  ch.waterfall(slot, "Waterfall Spectra", "Shift (cm^{−1})", "Intensity (arb.)", curves, 1.05)
+}
+
+fn distribution_panel(slot: p.Slot) -> Result[String, String] {
+  let pal = j.Palette.okabe_ito()
+  let g1 = [4.1, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 5.1, 5.3]
+  let g2 = [5.0, 5.4, 5.6, 5.7, 5.8, 5.9, 6.0, 6.2, 6.5]
+  let g3 = [4.7, 5.0, 5.2, 5.3, 5.5, 5.7, 6.1, 6.6, 7.1]
+  ch.violinplot_panel(slot, "Violin Distribution", "Strength (GPa)", ["A", "B", "C"], [g1, g2, g3], pal.series[0])
+}
+
+fn field_panel(slot: p.Slot) -> Result[String, String] {
+  let rect = ch.auto_frame_rect(slot, ["0", "2", "4"], true, true, true, 30.0, 0.0)?
+  let m = ch.ScaleMap.new(0.0, 4.0, 0.0, 4.0, ch.Linear, ch.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let xe = [0.0, 0.4, 0.9, 1.5, 2.1, 2.7, 3.3, 4.0]
+  let ye = [0.0, 0.5, 1.1, 1.8, 2.5, 3.2, 4.0]
+  let nx = xe.len() - 1
+  let ny = ye.len() - 1
+  let mut z_mesh: Array[F64] = []
+  for j_idx in 0..<ny {
+    let yc = 0.5 * (ye[j_idx] + ye[j_idx + 1])
+    for i_idx in 0..<nx {
+      let xc = 0.5 * (xe[i_idx] + xe[i_idx + 1])
+      z_mesh = z_mesh.push((xc - 2.0) * (yc - 2.0) / 3.2)
+    }
+  }
+  let gx = (0..=16).map(fn(i: Int) { i.to_f64() * 0.25 }).collect()
+  let gy = (0..=16).map(fn(i: Int) { i.to_f64() * 0.25 }).collect()
+  let mut gz: Array[F64] = []
+  for yv in gy {
+    for xv in gx { gz = gz.push((xv - 2.0) * (yv - 2.0) / 3.2) }
+  }
+  let norm = fd.TwoSlope(-1.2, 0.0, 1.2)
+  let mut out = p.title(slot, "Mesh & Contours")
+  out = out + fd.pcolormesh(m, xe, ye, z_mesh, r.RdBu, norm)?
+  out = out + fd.contour(m, gx, gy, gz, [-0.6, -0.2, 0.2, 0.6], "#1A1A1A", 0.55)?
+  out = out + ch.draw_axes(slot, m, "*{x} (mm)", "*{y} (mm)", None, None, false)?
+  out = out + fd.colorbar_vertical(slot, m.left + m.width + 4.5, m.top, 5.5, m.height, r.RdBu, norm, "Δ")?
+  Ok(out)
+}
+
+fn quiver_panel(slot: p.Slot) -> Result[String, String] {
+  let pal = j.Palette.okabe_ito()
+  let rect = ch.auto_frame_rect(slot, ["−2", "0", "2"], true, true, true, 0.0, 0.0)?
+  let m = ch.ScaleMap.new(-2.0, 2.0, -2.0, 2.0, ch.Linear, ch.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  let mut us: Array[F64] = []
+  let mut vs: Array[F64] = []
+  for iy in 0..<6 {
+    let yv = -1.6 + iy.to_f64() * 0.64
+    for ix in 0..<6 {
+      let xv = -1.6 + ix.to_f64() * 0.64
+      let r2 = (xv * xv + yv * yv + 0.35).sqrt()
+      xs = xs.push(xv)
+      ys = ys.push(yv)
+      us = us.push(-yv / r2)
+      vs = vs.push(xv / r2)
+    }
+  }
+  let mut out = p.title(slot, "Vector Field")
+  out = out + ch.hline(m, 0.0, "#CBD5E1", 0.45, "2 2")? + ch.vline(m, 0.0, "#CBD5E1", 0.45, "2 2")?
+  out = out + fd.quiver(m, xs, ys, us, vs, 8.5, pal.series[0], 0.65)?
+  out = out + ch.draw_axes(slot, m, "*{x}", "*{y}", None, None, false)?
+  Ok(out)
+}
+
+fn polar_showcase(slot: p.Slot) -> Result[String, String] {
+  let pal = j.Palette.okabe_ito()
+  let n = 73
+  let theta = (0..<n).map(fn(i: Int) { i.to_f64() * math.tau() / (n - 1).to_f64() }).collect()
+  let r1 = theta.iter().map(fn(a: F64) { 1.05 + 0.32 * (4.0 * a).cos() }).collect()
+  let r2 = theta.iter().map(fn(a: F64) { 0.85 + 0.22 * (2.0 * a).cos() }).collect()
+  let s1 = fd.PolarSeries { name: "(001)", theta_rad: theta, r: r1, color: pal.series[0], dash: "" }
+  let s2 = fd.PolarSeries { name: "(110)", theta_rad: theta, r: r2, color: pal.series[1], dash: "3 2" }
+  fd.polar_panel(slot, "Polar Response", 1.5, [s1, s2])
+}
+
+/// Six-panel showcase of general plotting primitives (`plot.chart` and `plot.field`).
+pub fn suite() -> Array[fn(p.Slot) -> Result[String, String]] {
+  [dual_y_panel, waterfall_panel, distribution_panel, field_panel, quiver_panel, polar_showcase]
+}

@@ -62,3 +62,59 @@ import lib as plot
   }
   Ok(())
 }
+
+@test fn major_journal_presets_and_preflight() -> Result[Unit, String] {
+  let presets = [
+    (j.NatureSingle, 89.0, "a"),
+    (j.NatureMedium, 120.0, "a"),
+    (j.NatureDouble, 183.0, "a"),
+    (j.AcsSingle, 84.7, "(a)"),
+    (j.AcsDouble, 177.8, "(a)"),
+    (j.ScienceSingle, 55.0, "A"),
+    (j.ScienceMedium, 120.0, "A"),
+    (j.ScienceDouble, 184.0, "A"),
+    (j.ApsSingle, 86.0, "(a)"),
+    (j.ApsDouble, 178.0, "(a)"),
+    (j.AipSingle, 85.0, "(a)"),
+    (j.AipDouble, 170.0, "(a)"),
+    (j.ElsevierSingle, 90.0, "(a)"),
+    (j.ElsevierMedium, 140.0, "(a)"),
+    (j.ElsevierDouble, 190.0, "(a)"),
+    (j.CellSingle, 85.0, "A"),
+    (j.CellDouble, 174.0, "A"),
+    (j.WileySingle, 85.0, "a)"),
+    (j.WileyDouble, 175.0, "a)"),
+    (j.RscSingle, 83.0, "(a)"),
+    (j.RscDouble, 171.0, "(a)"),
+    (j.IeeeSingle, 88.9, "(a)"),
+    (j.IeeeDouble, 181.9, "(a)"),
+    (j.Presentation, 160.0, "a"),
+    (j.Slide16x9, 254.0, "a"),
+    (j.Poster, 300.0, "a"),
+  ]
+  for (preset, width, tag) in presets {
+    let style = j.PlotStyle.from_preset(preset, None)
+    assert style.width_mm == width
+    assert style.format_panel_label(0) == tag
+    assert style.check().is_ok()
+  }
+  let tiny_font = j.PlotStyle { tick_font_pt: 4.0, ..j.PlotStyle.from_preset(j.ScienceDouble, None) }
+  assert tiny_font.check().is_err()
+  let thin_line = j.PlotStyle { data_stroke_pt: 0.2, ..j.PlotStyle.from_preset(j.ApsSingle, None) }
+  assert thin_line.check().is_err()
+  let nan_font = j.PlotStyle { label_font_pt: F64.NAN, ..j.PlotStyle.from_preset(j.NatureSingle, None) }
+  assert nan_font.check().is_err()
+  let inf_stroke = j.PlotStyle { data_stroke_pt: F64.INFINITY, ..j.PlotStyle.from_preset(j.NatureSingle, None) }
+  assert inf_stroke.check().is_err()
+  let bad_dims = j.PlotStyle { width_mm: 100.0, ..j.PlotStyle.from_preset(j.NatureSingle, None) }
+  assert bad_dims.check().is_err()
+  // PanelLabel, palettes, outward ticks, and open L-frame spines.
+  let p = j.FigurePanel.new(plot.curve("x", "y", "Fit", [0.0, 1.0], [0.0, 1.0])?)?
+  let style = j.PlotStyle.from_preset(j.WileyDouble, Some(j.Palette.okabe_ito())).with_ticks_inward(false).with_box_spines(false)
+  let svg = j.compose_figure_svg([p, p], 2, style, 3.0)?
+  assert svg.contains(">a)<") && svg.contains(">b)<") && svg.contains("175.000mm")
+  for pal in [j.Palette.okabe_ito(), j.Palette.tol_bright(), j.Palette.tol_muted(), j.Palette.grayscale()] {
+    assert pal.series_color(0).starts_with("#")
+  }
+  Ok(())
+}
