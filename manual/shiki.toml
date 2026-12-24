@@ -7,3 +7,4 @@ license = "MIT"
 [dependencies]
 plot = { path = "../plot" }
 matlib = { path = "../matlib" }
+tune = { path = "../tune" }

@@ -1,0 +1,534 @@
+import plot.journal as j
+import plot.plate as p
+import importance
+import viz as tplot
+import pruner
+import pruner.{Pruner}
+import sampler
+import sampler.{GridAxis, Sampler}
+import sampler.cmaes
+import sampler.gp
+import sampler.tpe
+import study.{DiscardPolicy, Study, StudyOptions, Trial}
+import trial
+import trial.{Direction, Distribution, IntermediateStep, NamedDist, NamedParam, Outcome, ParamValue, PersistedTrial, TrialState}
+
+@test fn distributions_and_validation() -> Result[Unit, String] {
+  let df = Distribution.Float { low: 0.0, high: 10.0, log: false, step: Some(0.5) }
+  df.validate()?
+  let pv = df.from_internal(0.33)?
+  assert pv.as_float().unwrap_or(-1.0) == 3.0
+  assert df.contains(ParamValue.Float(3.0))
+  assert !df.contains(ParamValue.Float(3.25))
+  // Exact bin-center round-trip on stepped float.
+  let df_u = df.to_internal(ParamValue.Float(3.5))?
+  assert df.from_internal(df_u)?.as_float().unwrap_or(-1.0) == 3.5
+
+  let dlog = Distribution.Float { low: 1.0e-4, high: 1.0, log: true, step: None }
+  let mid = dlog.from_internal(0.5)?.as_float().unwrap_or(0.0)
+  assert (mid - 0.01).abs() < 1.0e-6
+  let back = dlog.to_internal(ParamValue.Float(0.01))?
+  assert (back - 0.5).abs() < 1.0e-6
+
+  // Stepped int alignment + bin-center round-trip.
+  let di = Distribution.Int { low: 2, high: 10, log: false, step: 2 }
+  assert di.contains(ParamValue.Int(6))
+  assert !di.contains(ParamValue.Int(5))
+  for v in [2, 4, 6, 8, 10] {
+    let u = di.to_internal(ParamValue.Int(v))?
+    assert di.from_internal(u)?.as_int().unwrap_or(-1) == v
+  }
+
+  // Log-scaled int exact round-trip across every integer in [1, 10].
+  let di_log = Distribution.Int { low: 1, high: 10, log: true, step: 1 }
+  for v in 1..=10 {
+    let u = di_log.to_internal(ParamValue.Int(v))?
+    assert di_log.from_internal(u)?.as_int().unwrap_or(-1) == v
+  }
+
+  let dc = Distribution.Categorical(["sgd", "adam", "rmsprop"])
+  assert dc.contains(ParamValue.Categorical("adam"))
+  assert !dc.contains(ParamValue.Categorical("lbfgs"))
+
+  // Invalid distributions rejected in validate() and to_internal().
+  let bad_f = Distribution.Float { low: 5.0, high: 1.0, log: false, step: None }
+  assert bad_f.validate().is_err()
+  assert bad_f.to_internal(ParamValue.Float(3.0)).is_err()
+  assert Distribution.Float { low: 0.0, high: 1.0, log: true, step: None }.validate().is_err()
+  assert Distribution.Float { low: 1.0, high: 10.0, log: true, step: Some(1.0) }.validate().is_err()
+  assert Distribution.Int { low: 0, high: 5, log: true, step: 1 }.validate().is_err()
+  assert Distribution.Categorical([]).validate().is_err()
+  assert Distribution.Categorical(["a", "a"]).validate().is_err()
+
+  // dominates, crowding_distance (constant objective), and hypervolume_2d edge cases.
+  let nan = 0.0 / 0.0
+  assert !trial.dominates([nan, 1.0], [1.0, 2.0], [Direction.Minimize, Direction.Minimize])
+  let const_trials = [
+    PersistedTrial { number: 0, state: TrialState.Complete, values: [1.0, 2.0], params: [], distributions: [], intermediate_values: [], constraints: [], user_attrs: [], fail_reason: None },
+    PersistedTrial { number: 1, state: TrialState.Complete, values: [1.0, 2.0], params: [], distributions: [], intermediate_values: [], constraints: [], user_attrs: [], fail_reason: None },
+    PersistedTrial { number: 2, state: TrialState.Complete, values: [1.0, 2.0], params: [], distributions: [], intermediate_values: [], constraints: [], user_attrs: [], fail_reason: None },
+  ]
+  let cd = trial.crowding_distance(const_trials, [0, 1, 2], [Direction.Minimize, Direction.Minimize])
+  assert cd[0] == 0.0 && cd[1] == 0.0 && cd[2] == 0.0
+  assert trial.hypervolume_2d(const_trials, [Direction.Minimize, Direction.Minimize], [nan, 5.0]).is_err()
+  Ok(())
+}
+
+@test fn grid_and_enqueue_and_ask_tell_and_validation() -> Result[Unit, String] {
+  let axes = [
+    GridAxis { name: "x", values: [ParamValue.Float(0.0), ParamValue.Float(1.0), ParamValue.Float(2.0)] },
+    GridAxis { name: "mode", values: [ParamValue.Categorical("a"), ParamValue.Categorical("b")] },
+  ]
+  assert sampler.grid_size(axes)? == 6
+  // Reject invalid GridAxis definitions.
+  assert sampler.grid_size([GridAxis { name: "", values: [ParamValue.Int(1)] }]).is_err()
+  assert sampler.grid_size([
+    GridAxis { name: "x", values: [ParamValue.Int(1)] },
+    GridAxis { name: "x", values: [ParamValue.Int(2)] },
+  ]).is_err()
+  assert sampler.grid_size([GridAxis { name: "x", values: [ParamValue.Float(0.0 / 0.0)] }]).is_err()
+
+  let s0 = Study.create("grid_demo", Direction.Minimize, Sampler.Grid(axes), 42)?
+    .set_user_attr("author", "test")
+  assert s0.user_attr("author") == Some("test")
+  let s1 = s0.optimize(6, fn(t: Trial) {
+    let (t, x) = t.suggest_float("x", 0.0, 2.0)?
+    let (t, m) = t.suggest_categorical("mode", ["a", "b"])?
+    let bonus = if m == "b" { -1.0 } else { 0.0 }
+    let t = t.set_user_attr("tag", m)
+    Ok((t, Outcome.Value((x - 1.0) * (x - 1.0) + bonus)))
+  })?
+  assert s1.n_trials() == 6
+  let best = s1.best_trial()?
+  assert best.param_float("x") == Some(1.0)
+  assert best.param_categorical("mode") == Some("b")
+  assert best.user_attr("tag") == Some("b")
+  assert (s1.best_value()? - (-1.0)).abs() < 1.0e-12
+
+  // Ask-and-Tell + enqueue_trial + idempotent repeat suggest + duplicate tell rejection + Outcome.Fail.
+  let sa = Study.create("ask_tell", Direction.Minimize, Sampler.Random, 7)?
+    .enqueue_trial([NamedParam { name: "x", value: ParamValue.Float(2.5) }])
+  let (sb, t0) = sa.ask()?
+  let (t1, x1) = t0.suggest_float("x", 0.0, 5.0)?
+  let (t2, x2) = t1.suggest_float("x", 0.0, 5.0)?
+  assert x1 == 2.5 && x2 == 2.5
+  assert t2.suggest_float("x", 0.0, 10.0).is_err()
+  let sc = sb.tell(t2, Outcome.Value((x1 - 2.5) * (x1 - 2.5)))?
+  assert sc.best_value()? == 0.0
+  // Duplicate tell on same trial must fail.
+  assert sc.tell(t2, Outcome.Value(1.0)).is_err()
+  // Outcome.Fail recorded cleanly.
+  let (sd, tf) = sc.ask()?
+  let se = sd.tell(tf, Outcome.Fail("diverged"))?
+  assert se.trials()[1].fail_reason == Some("diverged")
+
+  // add_trial validation (valid + invalid cases).
+  let valid_ext = PersistedTrial {
+    number: 99,
+    state: TrialState.Complete,
+    values: [0.25],
+    params: [NamedParam { name: "x", value: ParamValue.Float(1.0) }],
+    distributions: [NamedDist { name: "x", dist: Distribution.Float { low: 0.0, high: 5.0, log: false, step: None } }],
+    intermediate_values: [],
+    constraints: [-0.5],
+    user_attrs: [],
+    fail_reason: None,
+  }
+  let sf = se.add_trial(valid_ext)?
+  assert sf.n_trials() == 3
+  let bad_nan = PersistedTrial { values: [0.0 / 0.0], ..valid_ext }
+  assert sf.add_trial(bad_nan).is_err()
+  let bad_oob = PersistedTrial { params: [NamedParam { name: "x", value: ParamValue.Float(9.0) }], ..valid_ext }
+  assert sf.add_trial(bad_oob).is_err()
+  let bad_pruned = PersistedTrial { state: TrialState.Pruned, values: [1.0], ..valid_ext }
+  assert sf.add_trial(bad_pruned).is_err()
+
+  // Study.with_options & from_json validation.
+  assert Study.with_options(StudyOptions {
+    name: "bad_disc",
+    directions: [Direction.Minimize],
+    sampler: Sampler.Random,
+    pruner: Pruner.Nop,
+    seed: 1,
+    discard_policy: DiscardPolicy.KeepRecent(0),
+  }).is_err()
+  assert Study.from_json("{\"format\":\"wrong\"}").is_err()
+  let bad_json = "{\"format\":\"shiki.tune.study.v1\",\"name\":\"x\",\"directions\":[\"Minimize\"],\"sampler\":\"Random\",\"pruner\":\"Nop\",\"rng_state\":1,\"discard_policy\":\"KeepAll\",\"next_number\":-1,\"grid_cursor\":0,\"discarded_count\":0,\"known_dists\":[],\"trials\":[],\"queue\":[],\"user_attrs\":[],\"cma_state\":null}"
+  assert Study.from_json(bad_json).is_err()
+  Ok(())
+}
+
+@test fn tpe_single_and_conditional() -> Result[Unit, String] {
+  // Single-objective TPE on 2D quadratic + categorical conditional branch.
+  let opts = tpe.TpeOptions { n_startup_trials: 10, ..tpe.default_options() }
+  let s = Study.create("tpe_quad", Direction.Minimize, Sampler.Tpe(opts), 123)?
+    .optimize(70, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -5.0, 5.0)?
+      let (t, y) = t.suggest_float("y", -5.0, 5.0)?
+      let (t, branch) = t.suggest_categorical("branch", ["good", "bad"])?
+      let (t, extra) = if branch == "good" {
+        let (t2, a) = t.suggest_float_log("alpha", 1.0e-3, 1.0)?
+        (t2, (a.log10() + 1.0) * (a.log10() + 1.0) * 0.2)
+      } else {
+        (t, 5.0)
+      }
+      let loss = (x - 1.5) * (x - 1.5) + (y + 2.0) * (y + 2.0) + extra
+      Ok((t, Outcome.Value(loss)))
+    })?
+  assert s.best_value()? < 0.35
+  assert s.best_trial()?.param_categorical("branch") == Some("good")
+  Ok(())
+}
+
+@test fn tpe_constrained_and_maximize() -> Result[Unit, String] {
+  let opts = tpe.TpeOptions { n_startup_trials: 10, ..tpe.default_options() }
+  // Constrained TPE: minimize (x - 3)^2 + (y - 3)^2 subject to x + y - 3 <= 0 (feasible min at (1.5, 1.5), value = 4.5).
+  let cs = Study.create("tpe_cons", Direction.Minimize, Sampler.Tpe(opts), 99)?
+    .optimize(60, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 4.0)?
+      let (t, y) = t.suggest_float("y", 0.0, 4.0)?
+      let t = t.with_constraints([x + y - 3.0])
+      let val = (x - 3.0) * (x - 3.0) + (y - 3.0) * (y - 3.0)
+      Ok((t, Outcome.Value(val)))
+    })?
+  let cbest = cs.best_trial()?
+  assert cbest.is_feasible()
+  assert cbest.value().unwrap_or(99.0) < 5.5
+
+  // Direction.Maximize single-objective TPE.
+  let ms = Study.create("tpe_max", Direction.Maximize, Sampler.Tpe(opts), 55)?
+    .optimize(40, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -4.0, 4.0)?
+      Ok((t, Outcome.Value(10.0 - (x - 1.25) * (x - 1.25))))
+    })?
+  assert ms.best_value()? > 9.7
+  Ok(())
+}
+
+@test fn cmaes_convergence_and_json_resume() -> Result[Unit, String] {
+  let cma_opts = cmaes.CmaEsOptions { n_startup_trials: 1, sigma0: 0.3, popsize: Some(8) }
+  // Multi-objective CmaEs must be rejected upfront.
+  assert Study.create_multi("bad_cma", [Direction.Minimize, Direction.Minimize], Sampler.CmaEs(cma_opts), 1).is_err()
+
+  let obj = fn(t: Trial) -> Result[(Trial, Outcome), String] {
+    let (t, x) = t.suggest_float("x", -5.0, 5.0)?
+    let (t, y) = t.suggest_float("y", -5.0, 5.0)?
+    let dx = x - 1.2
+    let dy = y + 0.8
+    // Coupled ellipse to exercise covariance adaptation.
+    let val = (dx + dy) * (dx + dy) + 5.0 * (dx - dy) * (dx - dy)
+    Ok((t, Outcome.Value(val)))
+  }
+  let s_full = Study.create("cma_full", Direction.Minimize, Sampler.CmaEs(cma_opts), 17)?
+    .optimize(80, obj)?
+  assert s_full.best_value()? < 0.05
+
+  // Split at 40 trials, serialize to JSON, restore, and continue 40 trials: must reproduce exact same best value!
+  let s_half = Study.create("cma_full", Direction.Minimize, Sampler.CmaEs(cma_opts), 17)?
+    .optimize(40, obj)?
+  let json_text = s_half.to_json()?
+  let s_resumed = Study.from_json(json_text)?.optimize(40, obj)?
+  assert (s_resumed.best_value()? - s_full.best_value()?).abs() < 1.0e-12
+  assert s_resumed.n_trials() == 80
+
+  // 1D CMA-ES + Pruned/Fail trials + outlier enqueue robustness.
+  let s_1d = Study.create("cma_1d", Direction.Minimize, Sampler.CmaEs(cma_opts), 31)?
+    .enqueue_trial([NamedParam { name: "x", value: ParamValue.Float(4.99) }])
+    .optimize(30, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -5.0, 5.0)?
+      if t.number == 5 {
+        return Ok((t, Outcome.Pruned))
+      }
+      if t.number == 6 {
+        return Ok((t, Outcome.Fail("skip")))
+      }
+      Ok((t, Outcome.Value((x + 1.5) * (x + 1.5))))
+    })?
+  assert s_1d.best_value()? < 0.05
+  Ok(())
+}
+
+@test fn multiobjective_nsgaii_and_motpe() -> Result[Unit, String] {
+  // Bi-objective problem: minimize f1 = x^2 + y^2, f2 = (x - 2)^2 + y^2 with constraint y >= 0 (i.e. -y <= 0).
+  let obj = fn(t: Trial) -> Result[(Trial, Outcome), String] {
+    let (t, x) = t.suggest_float("x", -1.0, 3.0)?
+    let (t, y) = t.suggest_float("y", -0.5, 1.5)?
+    let t = t.with_constraints([-y])
+    let f1 = x * x + y * y
+    let f2 = (x - 2.0) * (x - 2.0) + y * y
+    Ok((t, Outcome.Values([f1, f2])))
+  }
+  let s_nsga = Study.create_multi("nsga", [Direction.Minimize, Direction.Minimize], sampler.nsgaii_with_population(16), 21)?
+    .optimize(64, obj)?
+  let pf = s_nsga.best_trials()
+  assert pf.len() >= 4
+  for pt in pf {
+    assert pt.is_feasible()
+  }
+  let hv = s_nsga.hypervolume_2d([6.0, 6.0])?
+  assert hv > 25.0
+
+  // MOTPE on same problem.
+  let s_motpe = Study.create_multi("motpe", [Direction.Minimize, Direction.Minimize], sampler.tpe_default(), 33)?
+    .optimize(50, obj)?
+  assert s_motpe.best_trials().len() >= 3
+  assert s_motpe.hypervolume_2d([6.0, 6.0])? > 24.0
+  // Single-objective best_trial must fail on multi-objective study.
+  assert s_nsga.best_trial().is_err()
+
+  // Direction.Maximize bi-objective study + hypervolume_2d.
+  let s_max = Study.create_multi("mo_max", [Direction.Maximize, Direction.Maximize], sampler.nsgaii_with_population(12), 44)?
+    .optimize(36, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 2.0)?
+      Ok((t, Outcome.Values([4.0 - x * x, 4.0 - (x - 2.0) * (x - 2.0)])))
+    })?
+  assert s_max.best_trials().len() >= 3
+  assert s_max.hypervolume_2d([0.0, 0.0])? > 8.0
+  Ok(())
+}
+
+@test fn gp_sampler_single_and_constrained() -> Result[Unit, String] {
+  let gp_opts = gp.GpOptions { n_startup_trials: 8, acquisition: gp.GpAcquisition.ExpectedImprovement(0.01), n_candidates: 128, noise: 1.0e-4 }
+  let s = Study.create("gp_1d", Direction.Minimize, Sampler.Gp(gp_opts), 5)?
+    .optimize(24, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -3.0, 3.0)?
+      let (t, y) = t.suggest_float("y", -3.0, 3.0)?
+      Ok((t, Outcome.Value((x - 0.7) * (x - 0.7) + (y + 1.1) * (y + 1.1))))
+    })?
+  assert s.best_value()? < 0.2
+
+  // Constrained GP with UCB.
+  let gp_ucb = gp.GpOptions { n_startup_trials: 8, acquisition: gp.GpAcquisition.UpperConfidenceBound(1.5), n_candidates: 96, noise: 1.0e-4 }
+  let sc = Study.create("gp_cons", Direction.Minimize, Sampler.Gp(gp_ucb), 11)?
+    .optimize(22, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 4.0)?
+      let t = t.with_constraints([1.5 - x]) // feasible: x >= 1.5
+      Ok((t, Outcome.Value(x * x)))
+    })?
+  let best = sc.best_trial()?
+  assert best.is_feasible()
+  assert best.value().unwrap_or(99.0) < 3.5
+
+  // GP with ProbabilityOfImprovement, ParEGO multi-objective, constant constraint, and all-infeasible fallback.
+  let gp_pi = gp.GpOptions { n_startup_trials: 5, acquisition: gp.GpAcquisition.ProbabilityOfImprovement(0.01), n_candidates: 48, noise: 1.0e-4 }
+  let s_parego = Study.create_multi("gp_mo", [Direction.Minimize, Direction.Minimize], Sampler.Gp(gp_pi), 19)?
+    .optimize(12, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 2.0)?
+      let t = t.with_constraints([-1.0]) // constant feasible constraint
+      Ok((t, Outcome.Values([x * x, (x - 2.0) * (x - 2.0)])))
+    })?
+  assert s_parego.best_trials().len() >= 2
+
+  let s_infeas = Study.create("gp_infeas", Direction.Minimize, Sampler.Gp(gp_pi), 23)?
+    .optimize(10, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 2.0)?
+      let t = t.with_constraints([1.0, 0.5 + x]) // constant violated + variable violated
+      Ok((t, Outcome.Value(x * x)))
+    })?
+  assert s_infeas.n_trials() == 10
+  Ok(())
+}
+
+@test fn pruners_and_discard_policy() -> Result[Unit, String] {
+  let s_pruned = Study.create("prune_demo", Direction.Minimize, Sampler.Random, 13)?
+    .with_pruner(pruner.median())
+    .optimize(25, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 10.0)?
+      let mut cur = t
+      for step in 0..<5 {
+        let intermediate = x * x + (5 - step).to_f64() * 0.5
+        let (t2, should) = cur.report(step, intermediate)
+        cur = t2
+        if should {
+          return Ok((cur, Outcome.Pruned))
+        }
+      }
+      Ok((cur, Outcome.Value(x * x)))
+    })?
+  let mut n_pruned = 0
+  for tr in s_pruned.trials() {
+    match tr.state {
+      TrialState.Pruned => {
+        n_pruned += 1
+      }
+      _ => {}
+    }
+  }
+  assert n_pruned >= 3
+
+  // Percentile & SuccessiveHalving & Maximize Threshold pruners.
+  let s_pct = Study.create("pct_max", Direction.Maximize, Sampler.Random, 4)?
+    .with_pruner(pruner.percentile(50.0))
+    .optimize(15, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 10.0)?
+      let (t, stop) = t.report(0, x)
+      if stop {
+        return Ok((t, Outcome.Pruned))
+      }
+      Ok((t, Outcome.Value(x)))
+    })?
+  assert s_pct.n_trials() == 15
+
+  let s_asha = Study.create("asha", Direction.Minimize, Sampler.Random, 6)?
+    .with_pruner(pruner.successive_halving())
+    .optimize(16, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 5.0)?
+      let mut cur = t
+      for step in [1, 4] {
+        let (t2, stop) = cur.report(step, x * x / step.to_f64())
+        cur = t2
+        if stop {
+          return Ok((cur, Outcome.Pruned))
+        }
+      }
+      Ok((cur, Outcome.Value(x * x / 4.0)))
+    })?
+  assert s_asha.n_trials() == 16
+
+  let s_th = Study.create("thresh", Direction.Minimize, Sampler.Random, 1)?
+    .with_pruner(Pruner.Threshold { lower: None, upper: Some(5.0), n_warmup_steps: 1 })
+    .optimize(10, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 10.0)?
+      let (t, stop0) = t.report(0, 0.0 / 0.0) // NaN always prunes even before warmup
+      if t.number == 0 {
+        assert stop0
+      }
+      let (t, stop1) = t.report(1, x)
+      if stop1 {
+        return Ok((t, Outcome.Pruned))
+      }
+      Ok((t, Outcome.Value(x)))
+    })?
+  assert s_th.best_value()? <= 5.0
+
+  // Hyperband must NEVER prune at step >= max_resource, and isolates brackets.
+  let hb_pruner = pruner.hyperband(9)
+  let mut hb_hist: Array[PersistedTrial] = []
+  for i in 0..<12 {
+    hb_hist = hb_hist.push(PersistedTrial {
+      number: i,
+      state: TrialState.Complete,
+      values: [0.1],
+      params: [],
+      distributions: [],
+      intermediate_values: [
+        IntermediateStep { step: 1, value: 0.1 },
+        IntermediateStep { step: 3, value: 0.1 },
+        IntermediateStep { step: 9, value: 0.1 },
+      ],
+      constraints: [],
+      user_attrs: [],
+      fail_reason: None,
+    })
+  }
+  assert !pruner.should_prune(hb_pruner, hb_hist, [Direction.Minimize], 12, 9, 999.0)
+  assert !pruner.should_prune(hb_pruner, hb_hist, [Direction.Minimize], 12, 12, 999.0)
+  // Bracket 0 (trial_number % 3 == 0) has rungs 1, 3 (not 9); huge value at step 1 should prune.
+  assert pruner.should_prune(hb_pruner, hb_hist, [Direction.Minimize], 12, 1, 999.0)
+  // Bracket 1 (trial_number % 3 == 1) starts at rung 3, so step 1 must NOT prune.
+  assert !pruner.should_prune(hb_pruner, hb_hist, [Direction.Minimize], 13, 1, 999.0)
+
+  // Rustuna-style DiscardPolicy.KeepRecent preserves exact best trial while discarding old dominated trials.
+  let s_all = Study.create("disc", Direction.Minimize, Sampler.Random, 77)?
+    .optimize(40, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -5.0, 5.0)?
+      Ok((t, Outcome.Value((x - 1.0) * (x - 1.0))))
+    })?
+  let s_disc = Study.create("disc", Direction.Minimize, Sampler.Random, 77)?
+    .with_discard_policy(DiscardPolicy.KeepRecent(10))
+    .optimize(40, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -5.0, 5.0)?
+      Ok((t, Outcome.Value((x - 1.0) * (x - 1.0))))
+    })?
+  assert s_disc.n_trials() == 40
+  assert s_disc.n_discarded() >= 25
+  assert s_disc.trials().len() <= 11
+  assert (s_disc.best_value()? - s_all.best_value()?).abs() < 1.0e-12
+  Ok(())
+}
+
+@test fn importance_and_all_six_plot_panels() -> Result[Unit, String] {
+  // Parameter `x` dominates objective; `y` is moderate; `noise` is tiny; `const_p` is constant.
+  let s = Study.create("imp_demo", Direction.Minimize, Sampler.Random, 101)?
+    .with_pruner(pruner.median())
+    .optimize(40, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 10.0)?
+      let (t, y) = t.suggest_float("y", 0.0, 10.0)?
+      let (t, noise) = t.suggest_float("noise", 0.0, 10.0)?
+      let (t, _c) = t.suggest_float("const_p", 1.0, 1.0)?
+      let mut cur = t
+      for step in 0..<4 {
+        let v = 10.0 * x + 1.5 * y + 0.01 * noise + (4 - step).to_f64()
+        let (t2, stop) = cur.report(step, v)
+        cur = t2
+        if stop {
+          return Ok((cur, Outcome.Pruned))
+        }
+      }
+      Ok((cur, Outcome.Value(10.0 * x + 1.5 * y + 0.01 * noise)))
+    })?
+  let ped = importance.ped_anova(s, 0.25, 0)?
+  assert ped.len() == 4
+  assert ped[0].name == "x"
+  // Constant parameter must score 0.0 in PED-ANOVA.
+  for item in ped {
+    if item.name == "const_p" {
+      assert item.importance == 0.0
+    }
+  }
+  let mut sum_p = 0.0
+  for item in ped { sum_p += item.importance }
+  assert (sum_p - 1.0).abs() < 1.0e-9
+
+  let sp = importance.spearman(s, 0)?
+  assert sp[0].name == "x"
+  assert sp[0].importance > sp[2].importance
+
+  let mo = Study.create_multi("mo_plot", [Direction.Minimize, Direction.Minimize], sampler.nsgaii_with_population(12), 8)?
+    .optimize(30, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", 0.0, 2.0)?
+      let (t, y) = t.suggest_float("y", -0.2, 1.0)?
+      let t = t.with_constraints([-y])
+      Ok((t, Outcome.Values([x * x + y * y, (x - 2.0) * (x - 2.0) + y * y])))
+    })?
+
+  let svg = p.compose(j.JournalPreset.NatureDouble, 3, [
+    fn(slot: p.Slot) { tplot.optimization_history_panel(slot, "History", s, 0) },
+    fn(slot: p.Slot) { tplot.slice_panel(slot, "Slice (x)", s, "x", 0) },
+    fn(slot: p.Slot) { tplot.contour_panel(slot, "Contour", s, "x", "y", 0) },
+    fn(slot: p.Slot) { tplot.pareto_front_panel(slot, "Pareto Front", mo, 0, 1, "f1", "f2") },
+    fn(slot: p.Slot) { tplot.param_importances_panel(slot, "Importances", ped) },
+    fn(slot: p.Slot) { tplot.intermediate_values_panel(slot, "Pruning", s) },
+  ])?
+  assert svg.contains("<svg") && svg.contains("History") && svg.contains("Pareto Front") && svg.contains("Importances")
+
+  // Viz edge cases: out-of-order tell, Maximize, 1-step intermediate + Inf, log-scale contour, infeasible-only, obj_x == obj_y error.
+  let se0 = Study.create("edge_viz", Direction.Maximize, Sampler.Random, 9)?
+  let (se1, ta) = se0.ask()?
+  let (se2, tb) = se1.ask()?
+  let (ta, xa) = ta.suggest_float_log("lr", 1.0e-3, 1.0)?
+  let (ta, ya) = ta.suggest_float("wd", 0.0, 1.0)?
+  let (ta, _) = ta.report(0, 1.0)
+  let (ta, _) = ta.report(1, 1.0 / 0.0) // Inf skipped cleanly
+  let (tb, xb) = tb.suggest_float_log("lr", 1.0e-3, 1.0)?
+  let (tb, yb) = tb.suggest_float("wd", 0.0, 1.0)?
+  let (tb, _) = tb.report(0, 2.0)
+  // Tell out of order (trial 1 before trial 0).
+  let se3 = se2.tell(tb, Outcome.Value(xb + yb))?
+  let se4 = se3.tell(ta, Outcome.Value(xa + ya))?
+  let se5 = se4.optimize(3, fn(t: Trial) {
+    let (t, x) = t.suggest_float_log("lr", 1.0e-3, 1.0)?
+    let (t, y) = t.suggest_float("wd", 0.0, 1.0)?
+    Ok((t, Outcome.Value(x + y)))
+  })?
+  let edge_svg = p.compose(j.JournalPreset.NatureDouble, 3, [
+    fn(slot: p.Slot) { tplot.optimization_history_panel(slot, "MaxHist", se5, 0) },
+    fn(slot: p.Slot) { tplot.contour_panel(slot, "LogContour", se5, "lr", "wd", 0) },
+    fn(slot: p.Slot) { tplot.intermediate_values_panel(slot, "SingleStep", se5) },
+  ])?
+  assert edge_svg.contains("<svg") && edge_svg.contains("LogContour")
+  assert p.compose(j.JournalPreset.NatureSingle, 1, [
+    fn(slot: p.Slot) { tplot.pareto_front_panel(slot, "Bad", mo, 0, 0, "f1", "f1") },
+  ]).is_err()
+  Ok(())
+}

@@ -85,6 +85,7 @@ For general numerical work alone, import the Shiki standard library directly (`s
 | Relaxation, MD, EOS, elasticity, phonons, NEB, alloy CE/MC | `matlib.atomistic` | [Atomistic simulation](../atomistic/) | [matlib.atomistic](../../reference/matlib/atomistic/) |
 | TDB equilibrium, binary/ternary phase diagrams, Scheil solidification | `matlib.calphad` | [Phase diagrams](../calphad/) | [matlib.calphad](../../reference/matlib/calphad/) |
 | 2D spinodal decomposition, grain growth, dendritic solidification | `matlib.phasefield` | [Phase-field](../phasefield/) | [matlib.phasefield](../../reference/matlib/phasefield/) |
+| Black-box & hyperparameter optimization (TPE, CMA-ES, NSGA-II, GP, pruners) | `tune` | [Black-box optimization](../tune/) | [tune](../../reference/tune/) |
 | Publication figures, general 1D/2D charts, PDF/EPS/PNG export | `plot` | [Plotting](../plot/) | [plot](../../reference/plot/) |
 
 Keep the sibling directories inside `shiki-ext` intact because `matlib` references `plot` via a relative path.

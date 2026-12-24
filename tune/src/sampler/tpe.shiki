@@ -1,0 +1,282 @@
+import std.math
+import std.random.{Rng}
+import std.stats
+import trial.{Direction, Distribution, ParamValue, PersistedTrial, TrialState, argsort_asc, crowding_distance, fast_nondominated_sort, normalized_objective}
+
+/// Configuration options for the Tree-structured Parzen Estimator (`TPE` / `MOTPE`) sampler.
+pub struct TpeOptions {
+  /// Number of initial random trials before TPE modeling activates.
+  pub n_startup_trials: Int,
+  /// Number of candidate points drawn from the good density `l(x)` to maximize `l(x) / g(x)`.
+  pub n_ei_candidates: Int,
+  /// Prior weight assigned to the broad uniform/Gaussian prior component.
+  pub prior_weight: F64,
+  /// Fraction of completed trials placed into the good group `l(x)` (`0 < gamma < 1`).
+  pub gamma_fraction: F64,
+  /// Maximum number of trials placed in the good group `l(x)`.
+  pub max_below: Int,
+}
+
+/// Default `TpeOptions` (`n_startup_trials=10, n_ei_candidates=24, prior_weight=1.0, gamma_fraction=0.15, max_below=25`).
+pub fn default_options() -> TpeOptions {
+  TpeOptions { n_startup_trials: 10, n_ei_candidates: 24, prior_weight: 1.0, gamma_fraction: 0.15, max_below: 25 }
+}
+
+fn trunc_norm_log_const(mu: F64, sigma: F64) -> F64 {
+  let cdf_hi = stats.normal_cdf((1.0 - mu) / sigma).unwrap_or(0.5)
+  let cdf_lo = stats.normal_cdf((0.0 - mu) / sigma).unwrap_or(0.5)
+  let norm = (cdf_hi - cdf_lo).max(1.0e-12)
+  -sigma.ln() - 0.5 * (2.0 * math.pi()).ln() - norm.ln()
+}
+
+fn build_log_consts(obs: Array[F64], sigmas: Array[F64]) -> Array[F64] {
+  let mut out: Array[F64] = []
+  for i in 0..<obs.len() {
+    out = out.push(trunc_norm_log_const(obs[i], sigmas[i]))
+  }
+  out
+}
+
+fn build_sigmas(obs: Array[F64]) -> Array[F64] {
+  let n = obs.len()
+  if n == 0 {
+    return []
+  }
+  if n == 1 {
+    return [0.2]
+  }
+  let order = argsort_asc(obs)
+  let mut sorted: Array[F64] = []
+  for idx in order {
+    sorted = sorted.push(obs[idx])
+  }
+  let min_sig = math.clamp(1.0 / (n.to_f64() + 1.0).min(100.0), 0.02, 0.25).unwrap_or(0.05)
+  let scott = match stats.std(obs, 0) {
+    Ok(s) => (1.06 * s * (n.to_f64()).pow(-0.2)).max(min_sig),
+    Err(_) => 0.15,
+  }
+  let mut sigmas: Array[F64] = []
+  for _ in 0..<n {
+    sigmas = sigmas.push(0.15)
+  }
+  for r in 0..<n {
+    let neighbor = if r == 0 {
+      sorted[1] - sorted[0]
+    } else if r == n - 1 {
+      sorted[n - 1] - sorted[n - 2]
+    } else {
+      (sorted[r] - sorted[r - 1]).max(sorted[r + 1] - sorted[r])
+    }
+    let raw = neighbor.max(scott)
+    let clamped = math.clamp(raw, min_sig, 0.25).unwrap_or(min_sig)
+    sigmas = sigmas.set(order[r], clamped)
+  }
+  sigmas
+}
+
+fn eval_kde_logpdf(x: F64, obs: Array[F64], sigmas: Array[F64], log_consts: Array[F64], prior_log_const: F64, log_pw_ratio: F64, log_obs_ratio: F64) -> F64 {
+  let n = obs.len()
+  let zp = x - 0.5
+  let mut log_terms: Array[F64] = [log_pw_ratio - 0.5 * zp * zp + prior_log_const]
+  for i in 0..<n {
+    let z = (x - obs[i]) / sigmas[i]
+    log_terms = log_terms.push(log_obs_ratio - 0.5 * z * z + log_consts[i])
+  }
+  math.log_sum_exp(log_terms).unwrap_or(-1.0e300)
+}
+
+fn sample_truncated_normal(mu: F64, sigma: F64, rng: Rng) -> (F64, Rng) {
+  let mut r = rng
+  for _ in 0..<32 {
+    let (z, r2) = r.next_normal(mu, sigma).unwrap_or((mu, r))
+    r = r2
+    if z >= 0.0 && z <= 1.0 {
+      return (z, r)
+    }
+  }
+  let (u, r2) = r.next_f64()
+  (math.clamp(mu + (u - 0.5) * sigma, 0.0, 1.0).unwrap_or(0.0), r2)
+}
+
+/// Rank trials best-first for TPE splitting, handling single-objective, multi-objective (MOTPE), and constraints.
+fn rank_trials_best_first(trials: Array[PersistedTrial], directions: Array[Direction]) -> Array[Int] {
+  let n = trials.len()
+  if n == 0 {
+    return []
+  }
+  if directions.len() == 1 {
+    let dir = directions[0]
+    let mut feas_idx: Array[Int] = []
+    let mut feas_val: Array[F64] = []
+    let mut infeas_idx: Array[Int] = []
+    let mut infeas_viol: Array[F64] = []
+    for i in 0..<n {
+      if trials[i].is_feasible() {
+        feas_idx = feas_idx.push(i)
+        feas_val = feas_val.push(normalized_objective(trials[i].values[0], dir))
+      } else {
+        infeas_idx = infeas_idx.push(i)
+        infeas_viol = infeas_viol.push(trials[i].constraint_violation())
+      }
+    }
+    let mut ranked: Array[Int] = []
+    for k in argsort_asc(feas_val) {
+      ranked = ranked.push(feas_idx[k])
+    }
+    for k in argsort_asc(infeas_viol) {
+      ranked = ranked.push(infeas_idx[k])
+    }
+    return ranked
+  }
+  // Multi-objective (MOTPE): fast non-dominated sort (with Deb constraint-domination) + descending crowding distance.
+  let fronts = fast_nondominated_sort(trials, directions)
+  let mut ranked: Array[Int] = []
+  for front in fronts {
+    let cd = crowding_distance(trials, front, directions)
+    let neg_cd = cd.iter().map(fn(v: F64) { -v }).collect()
+    for pos in argsort_asc(neg_cd) {
+      ranked = ranked.push(front[pos])
+    }
+  }
+  ranked
+}
+
+/// Sample one parameter independently using TPE / MOTPE (with constraint awareness).
+pub fn sample_independent(history: Array[PersistedTrial], directions: Array[Direction], name: String, dist: Distribution, opts: TpeOptions, rng: Rng) -> Result[(ParamValue, Rng), String] {
+  dist.validate()?
+  let mut completed: Array[PersistedTrial] = []
+  let mut param_vals: Array[ParamValue] = []
+  for tr in history {
+    match tr.state {
+      TrialState.Complete => {
+        if tr.values.len() == directions.len() {
+          match tr.param(name) {
+            Some(pv) => {
+              if dist.contains(pv) {
+                completed = completed.push(tr)
+                param_vals = param_vals.push(pv)
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  let n = completed.len()
+  let startup = if opts.n_startup_trials < 2 { 2 } else { opts.n_startup_trials }
+  if n < startup {
+    let (u, r2) = rng.next_f64()
+    return Ok((dist.from_internal(u)?, r2))
+  }
+  let ranked = rank_trials_best_first(completed, directions)
+  let gamma = math.clamp(opts.gamma_fraction, 0.05, 0.5).unwrap_or(0.05)
+  let raw_below = (n.to_f64() * gamma).ceil().to_int().unwrap_or(0)
+  let cap = if opts.max_below < 1 { 1 } else { opts.max_below }
+  let mut n_below = if raw_below < 1 { 1 } else if raw_below > cap { cap } else if raw_below >= n { n - 1 } else { raw_below }
+  // When constrained and at least one feasible trial exists, never dilute the good group `l(x)` with infeasible trials.
+  let mut n_feasible = 0
+  for tr in completed {
+    if tr.is_feasible() {
+      n_feasible += 1
+    }
+  }
+  if n_feasible > 0 && n_feasible < n && n_below > n_feasible {
+    n_below = n_feasible
+  }
+  let n_cand = if opts.n_ei_candidates < 1 { 1 } else { opts.n_ei_candidates }
+  let pw = opts.prior_weight.max(1.0e-6)
+
+  match dist {
+    Distribution.Categorical(choices) => {
+      let k = choices.len()
+      let prior_each = pw / k.to_f64().max(1.0)
+      let mut below_w: Array[F64] = []
+      let mut above_w: Array[F64] = []
+      for _ in 0..<k {
+        below_w = below_w.push(prior_each)
+        above_w = above_w.push(prior_each)
+      }
+      for r in 0..<n {
+        let idx = ranked[r]
+        match param_vals[idx] {
+          ParamValue.Categorical(lbl) => {
+            for ci in 0..<k {
+              if choices[ci] == lbl {
+                if r < n_below {
+                  below_w = below_w.set(ci, below_w[ci] + 1.0)
+                } else {
+                  above_w = above_w.set(ci, above_w[ci] + 1.0)
+                }
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+      let sum_b = n_below.to_f64() + pw
+      let sum_a = (n - n_below).to_f64() + pw
+      // Bounded TPE Expected Improvement (Bergstra et al., 2011): EI(c) = p_b / (gamma * p_b + (1 - gamma) * p_a),
+      // weighted by (p_b + 1/k) to avoid both deterministic mode collapse and rare-category over-weighting.
+      let inv_k = 1.0 / k.to_f64().max(1.0)
+      let mut sample_w: Array[F64] = []
+      for ci in 0..<k {
+        let p_b = below_w[ci] / sum_b
+        let p_a = above_w[ci] / sum_a
+        let ei = p_b / (gamma * p_b + (1.0 - gamma) * p_a).max(1.0e-12)
+        sample_w = sample_w.push((ei * (p_b + inv_k)).max(1.0e-9))
+      }
+      let (chosen_ci, r_next) = rng.next_weighted_index(sample_w)?
+      Ok((ParamValue.Categorical(choices[chosen_ci]), r_next))
+    }
+    _ => {
+      let mut below_x: Array[F64] = []
+      let mut above_x: Array[F64] = []
+      for r in 0..<n {
+        let u = dist.to_internal(param_vals[ranked[r]])?
+        if r < n_below {
+          below_x = below_x.push(u)
+        } else {
+          above_x = above_x.push(u)
+        }
+      }
+      let below_s = build_sigmas(below_x)
+      let above_s = build_sigmas(above_x)
+      let below_lc = build_log_consts(below_x, below_s)
+      let above_lc = build_log_consts(above_x, above_s)
+      let prior_lc = trunc_norm_log_const(0.5, 1.0)
+      let total_b = below_x.len().to_f64() + pw
+      let total_a = above_x.len().to_f64() + pw
+      let log_pw_b = (pw / total_b).ln()
+      let log_obs_b = (1.0 / total_b).ln()
+      let log_pw_a = (pw / total_a).ln()
+      let log_obs_a = (1.0 / total_a).ln()
+      let mut weights: Array[F64] = [pw]
+      for _ in 0..<below_x.len() {
+        weights = weights.push(1.0)
+      }
+      let mut r_cur = rng
+      let mut best_u = 0.5
+      let mut best_score = -1.0e300
+      for _ in 0..<n_cand {
+        let (comp, r2) = r_cur.next_weighted_index(weights)?
+        r_cur = r2
+        let (cand, r3) = if comp == 0 {
+          sample_truncated_normal(0.5, 1.0, r_cur)
+        } else {
+          sample_truncated_normal(below_x[comp - 1], below_s[comp - 1], r_cur)
+        }
+        r_cur = r3
+        let l_lp = eval_kde_logpdf(cand, below_x, below_s, below_lc, prior_lc, log_pw_b, log_obs_b)
+        let g_lp = eval_kde_logpdf(cand, above_x, above_s, above_lc, prior_lc, log_pw_a, log_obs_a)
+        let score = l_lp - g_lp
+        if score > best_score {
+          best_score = score
+          best_u = cand
+        }
+      }
+      Ok((dist.from_internal(best_u)?, r_cur))
+    }
+  }
+}

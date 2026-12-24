@@ -1,0 +1,341 @@
+import std.gp
+import std.math
+import std.random.{Rng}
+import std.stats
+import trial.{Direction, NamedDist, NamedParam, PersistedTrial, TrialState, normalized_objective}
+
+/// Acquisition function used by the Gaussian Process (`GP`) Bayesian optimization sampler.
+pub enum GpAcquisition {
+  /// Expected Improvement (EI) with exploration offset `xi >= 0`.
+  ExpectedImprovement(F64),
+  /// Lower/Upper Confidence Bound (`mean - kappa * std` in minimization space) with `kappa >= 0`.
+  UpperConfidenceBound(F64),
+  /// Probability of Improvement (PI) with exploration offset `xi >= 0`.
+  ProbabilityOfImprovement(F64),
+}
+
+/// Configuration options for the Gaussian Process (`GP`) Bayesian optimization sampler built on `std.gp`.
+pub struct GpOptions {
+  /// Number of initial space-filling startup trials before fitting GP surrogate models.
+  pub n_startup_trials: Int,
+  /// Acquisition function balancing exploration and exploitation.
+  pub acquisition: GpAcquisition,
+  /// Number of random + local candidate points scored on the GP surrogate per trial.
+  pub n_candidates: Int,
+  /// Observation noise variance passed to the Matérn 5/2 GP kernel.
+  pub noise: F64,
+}
+
+/// Default `GpOptions` (`n_startup_trials=10, ExpectedImprovement(0.01), n_candidates=256, noise=1e-4`).
+pub fn default_options() -> GpOptions {
+  GpOptions { n_startup_trials: 10, acquisition: GpAcquisition.ExpectedImprovement(0.01), n_candidates: 256, noise: 1.0e-4 }
+}
+
+enum ConstraintModel {
+  Gp { model: gp.GpModel, mu: F64, sd: F64 },
+  Constant(F64),
+}
+
+fn fit_surrogate(xs: Array[Array[F64]], ys: Array[F64], noise: F64) -> Result[(gp.GpModel, F64, F64), String] {
+  let mu = stats.mean(ys)?
+  let sd_raw = match stats.std(ys, 0) {
+    Ok(s) => s,
+    Err(_) => 1.0,
+  }
+  let sd = if sd_raw > 1.0e-12 && sd_raw.is_finite() { sd_raw } else { 1.0 }
+  let z = ys.iter().map(fn(v: F64) { (v - mu) / sd }).collect()
+  let k0 = gp.matern52(0.5, 1.0)?
+  let n_var = noise.max(1.0e-6)
+  let model = match gp.fit_tuned(xs, z, k0, n_var) {
+    Ok(m) => m,
+    Err(_) => gp.fit(xs, z, k0, n_var)?,
+  }
+  Ok((model, mu, sd))
+}
+
+fn scalarize_parego(completed: Array[PersistedTrial], directions: Array[Direction], rng: Rng) -> (Array[F64], Rng) {
+  let m = directions.len()
+  let n = completed.len()
+  let mut r_cur = rng
+  let mut weights: Array[F64] = []
+  let mut w_sum = 0.0
+  for _ in 0..<m {
+    let (e, r2) = r_cur.next_exponential(1.0).unwrap_or((1.0, r_cur))
+    r_cur = r2
+    weights = weights.push(e)
+    w_sum += e
+  }
+  for i in 0..<m {
+    weights = weights.set(i, weights[i] / w_sum.max(1.0e-12))
+  }
+  let mut lo: Array[F64] = []
+  let mut hi: Array[F64] = []
+  for j in 0..<m {
+    let mut mn = 1.0e300
+    let mut mx = -1.0e300
+    for i in 0..<n {
+      let v = normalized_objective(completed[i].values[j], directions[j])
+      if v < mn { mn = v }
+      if v > mx { mx = v }
+    }
+    lo = lo.push(mn)
+    hi = hi.push(mx)
+  }
+  let mut out: Array[F64] = []
+  for i in 0..<n {
+    let mut max_term = -1.0e300
+    let mut sum_term = 0.0
+    for j in 0..<m {
+      let span = (hi[j] - lo[j]).max(1.0e-12)
+      let norm = (normalized_objective(completed[i].values[j], directions[j]) - lo[j]) / span
+      let term = weights[j] * norm
+      if term > max_term { max_term = term }
+      sum_term += term
+    }
+    out = out.push(max_term + 0.05 * sum_term)
+  }
+  (out, r_cur)
+}
+
+/// Propose the next parameter vector using Gaussian Process Bayesian Optimization (supporting constraints via PoF and multi-objective via ParEGO).
+pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Direction], dists: Array[NamedDist], opts: GpOptions, rng: Rng) -> Result[(Array[NamedParam], Rng), String] {
+  if dists.is_empty() {
+    return Ok(([], rng))
+  }
+  let d = dists.len()
+  let mut completed: Array[PersistedTrial] = []
+  let mut train_x: Array[Array[F64]] = []
+  for tr in history {
+    match tr.state {
+      TrialState.Complete => {
+        if tr.values.len() == directions.len() {
+          let mut x_vec: Array[F64] = []
+          let mut all_ok = true
+          for nd in dists {
+            match tr.param(nd.name) {
+              Some(pv) => {
+                if nd.dist.contains(pv) {
+                  x_vec = x_vec.push(nd.dist.to_internal(pv)?)
+                } else {
+                  all_ok = false
+                }
+              }
+              None => {
+                all_ok = false
+              }
+            }
+          }
+          if all_ok {
+            completed = completed.push(tr)
+            train_x = train_x.push(x_vec)
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  let startup = if opts.n_startup_trials < 3 { 3 } else { opts.n_startup_trials }
+  if completed.len() < startup {
+    return Ok(([], rng))
+  }
+
+  let (raw_y, r1) = if directions.len() == 1 {
+    let ys = completed.iter().map(fn(tr: PersistedTrial) { normalized_objective(tr.values[0], directions[0]) }).collect()
+    (ys, rng)
+  } else {
+    scalarize_parego(completed, directions, rng)
+  }
+
+  // Fit GP for objective (using all completed trials) and optional constraint models.
+  let (obj_gp, obj_mu, obj_sd) = fit_surrogate(train_x, raw_y, opts.noise)?
+
+  let mut n_cons = 0
+  for tr in completed {
+    if tr.constraints.len() > n_cons {
+      n_cons = tr.constraints.len()
+    }
+  }
+  let mut cons_models: Array[ConstraintModel] = []
+  for ci in 0..<n_cons {
+    let mut cx: Array[Array[F64]] = []
+    let mut cy: Array[F64] = []
+    for k in 0..<completed.len() {
+      if ci < completed[k].constraints.len() && completed[k].constraints[ci].is_finite() {
+        cx = cx.push(train_x[k])
+        cy = cy.push(completed[k].constraints[ci])
+      }
+    }
+    if cx.len() >= 3 {
+      let cmu = stats.mean(cy).unwrap_or(0.0)
+      let csd_raw = stats.std(cy, 0).unwrap_or(0.0)
+      if !csd_raw.is_finite() || csd_raw <= 1.0e-12 {
+        cons_models = cons_models.push(ConstraintModel.Constant(cmu))
+      } else {
+        match fit_surrogate(cx, cy, opts.noise) {
+          Ok((cm, mu_c, sd_c)) => {
+            cons_models = cons_models.push(ConstraintModel.Gp { model: cm, mu: mu_c, sd: sd_c })
+          }
+          Err(_) => {}
+        }
+      }
+    }
+  }
+
+  // Best feasible objective (or least-violating infeasible trial when none are feasible yet).
+  let mut has_feasible = false
+  let mut best_y = raw_y[0]
+  let mut best_x = train_x[0]
+  let mut best_infeas_viol = 1.0e300
+  let mut best_infeas_y = raw_y[0]
+  let mut best_infeas_x = train_x[0]
+  for k in 0..<completed.len() {
+    if completed[k].is_feasible() {
+      if !has_feasible || raw_y[k] < best_y {
+        has_feasible = true
+        best_y = raw_y[k]
+        best_x = train_x[k]
+      }
+    } else {
+      let viol = completed[k].constraint_violation()
+      if viol < best_infeas_viol || (viol == best_infeas_viol && raw_y[k] < best_infeas_y) {
+        best_infeas_viol = viol
+        best_infeas_y = raw_y[k]
+        best_infeas_x = train_x[k]
+      }
+    }
+  }
+  if !has_feasible {
+    best_y = best_infeas_y
+    best_x = best_infeas_x
+  }
+  let best_z = (best_y - obj_mu) / obj_sd
+
+  // Generate candidate pool: 75% global uniform + 25% local perturbations around best_x.
+  let n_cand = if opts.n_candidates < 16 { 16 } else { opts.n_candidates }
+  let n_local = n_cand / 4
+  let n_global = n_cand - n_local
+  let mut r_cur = r1
+  let mut cands: Array[Array[F64]] = []
+  for _ in 0..<n_global {
+    let mut pt: Array[F64] = []
+    for _ in 0..<d {
+      let (u, r2) = r_cur.next_f64()
+      r_cur = r2
+      pt = pt.push(u)
+    }
+    cands = cands.push(pt)
+  }
+  for _ in 0..<n_local {
+    let mut pt: Array[F64] = []
+    for j in 0..<d {
+      let (dz, r2) = r_cur.next_normal(0.0, 0.08)?
+      r_cur = r2
+      pt = pt.push(math.clamp(best_x[j] + dz, 0.0, 1.0).unwrap_or(0.0))
+    }
+    cands = cands.push(pt)
+  }
+
+  let obj_preds = gp.predict_many(obj_gp, cands)?
+  let mut cons_preds: Array[Option[Array[(F64, F64)]]] = []
+  for cm in cons_models {
+    match cm {
+      ConstraintModel.Gp { model, .. } => {
+        cons_preds = cons_preds.push(Some(gp.predict_many(model, cands)?))
+      }
+      ConstraintModel.Constant(_) => {
+        cons_preds = cons_preds.push(None)
+      }
+    }
+  }
+
+  let mut raw_acqs: Array[F64] = []
+  let mut pofs: Array[F64] = []
+  let mut min_acq = 1.0e300
+  let mut max_pof = 0.0
+  for i in 0..<cands.len() {
+    let (pm, pv) = obj_preds[i]
+    let var_safe = pv.max(1.0e-12)
+    let acq = match opts.acquisition {
+      GpAcquisition.ExpectedImprovement(xi) => gp.expected_improvement(pm, var_safe, best_z, xi.max(0.0))?,
+      GpAcquisition.ProbabilityOfImprovement(xi) => gp.probability_of_improvement(pm, var_safe, best_z, xi.max(0.0))?,
+      GpAcquisition.UpperConfidenceBound(kappa) => gp.upper_confidence_bound(pm, var_safe, kappa.max(0.0))?,
+    }
+    if acq < min_acq { min_acq = acq }
+    raw_acqs = raw_acqs.push(acq)
+
+    let mut pof = 1.0
+    for ci in 0..<cons_models.len() {
+      match cons_models[ci] {
+        ConstraintModel.Constant(cval) => {
+          if cval > 0.0 {
+            pof = 0.0
+          }
+        }
+        ConstraintModel.Gp { mu: cmu, sd: csd, .. } => {
+          match cons_preds[ci] {
+            Some(preds) => {
+              let (cm, cv) = preds[i]
+              let mean_raw = cm * csd + cmu
+              let std_raw = (cv.max(1.0e-12).sqrt()) * csd
+              pof *= stats.normal_cdf((0.0 - mean_raw) / std_raw.max(1.0e-12)).unwrap_or(0.5)
+            }
+            None => {}
+          }
+        }
+      }
+    }
+    if pof > max_pof { max_pof = pof }
+    pofs = pofs.push(pof)
+  }
+
+  let is_ucb = match opts.acquisition {
+    GpAcquisition.UpperConfidenceBound(_) => true,
+    _ => false,
+  }
+  let mut best_idx = 0
+  let mut best_score = -1.0e300
+  for i in 0..<cands.len() {
+    let score = if cons_models.is_empty() {
+      raw_acqs[i]
+    } else if !has_feasible {
+      pofs[i]
+    } else {
+      let pos_acq = if is_ucb {
+        raw_acqs[i] - min_acq + 1.0e-6
+      } else {
+        raw_acqs[i].max(0.0)
+      }
+      pos_acq * pofs[i]
+    }
+    if score > best_score {
+      best_score = score
+      best_idx = i
+    }
+  }
+  // Guard against all-zero tie collapse under constraints (e.g., zero EI/PI or infeasible constant constraint).
+  if !cons_models.is_empty() && best_score <= 0.0 {
+    let mut fb_idx = 0
+    let mut fb_pof = -1.0
+    let mut fb_acq = -1.0e300
+    for i in 0..<cands.len() {
+      if max_pof > 0.0 {
+        if pofs[i] > fb_pof || (pofs[i] == fb_pof && raw_acqs[i] > fb_acq) {
+          fb_pof = pofs[i]
+          fb_acq = raw_acqs[i]
+          fb_idx = i
+        }
+      } else if raw_acqs[i] > fb_acq {
+        fb_acq = raw_acqs[i]
+        fb_idx = i
+      }
+    }
+    best_idx = fb_idx
+  }
+
+  let chosen = cands[best_idx]
+  let mut out: Array[NamedParam] = []
+  for j in 0..<d {
+    out = out.push(NamedParam { name: dists[j].name, value: dists[j].dist.from_internal(chosen[j])? })
+  }
+  Ok((out, r_cur))
+}

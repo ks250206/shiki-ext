@@ -9,11 +9,12 @@
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
 | [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、[電池](https://ks250206.github.io/shiki-ext/guide/battery/)、顕微鏡、弾性、引張試験、多層膜、相図、[拡散と析出](https://ks250206.github.io/shiki-ext/guide/kinetics/)、[強度と寿命](https://ks250206.github.io/shiki-ext/guide/reliability/)、[EBSD](https://ks250206.github.io/shiki-ext/guide/texture/)、[高圧](https://ks250206.github.io/shiki-ext/guide/pressure/)、OPTIMADE 検索、[原子シミュレーション（`matlib.atomistic`）](https://ks250206.github.io/shiki-ext/guide/atomistic/)、[CALPHAD 状態図・凝固（`matlib.calphad`）](https://ks250206.github.io/shiki-ext/guide/calphad/)、[2D フェーズフィールド（`matlib.phasefield`）](https://ks250206.github.io/shiki-ext/guide/phasefield/) | 分野別の図に plot |
+| [tune](https://ks250206.github.io/shiki-ext/guide/tune/) | Optuna / Rustuna スタイルのブラックボックス最適化（Define-by-run、TPE/MOTPE・CMA-ES・NSGA-II・GP、多目的・不等式制約、プルーナー、履歴破棄、PED-ANOVA 重要度、`tune.viz` 可視化） | 可視化に plot |
 | [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線・残差図・2D 場、画像とカラーバー、主要論文誌の実寸 SVG、PDF/EPS/PNG 出力、対話表示 | 式標準のみ |
 
 従来の `science` パッケージは削除されました。数値計算・統計・信号処理・単位・不確かさは式の標準ライブラリ（`std.*`）を直接 import してください（[移行表](DESIGN.md#science-からの移行)）。
 
-[参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 2 パッケージは MoonBit なしで動きます。
+[参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上の 3 パッケージは MoonBit なしで動きます。
 
 ## 試す
 
@@ -65,10 +66,11 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 
 ```sh
 shiki add matlib --path ../shiki-ext/matlib
+shiki add tune --path ../shiki-ext/tune
 shiki add plot --path ../shiki-ext/plot
 ```
 
-`matlib` は兄弟パッケージを相対パスで参照します。リポジトリの配置を保ってください。計算には `import matlib.xrd` や `import matlib.atomistic`、その結果を描くときは `import matlib.xrd.plot as diffraction` を追加します。`import plot` だけでも描画できます。
+`matlib` と `tune` は兄弟パッケージの `plot` を相対パスで参照します。リポジトリの配置を保ってください。計算には `import matlib.xrd` や `import matlib.atomistic`、その結果を描くときは `import matlib.xrd.plot as diffraction` を追加します。`import plot` だけでも描画できます。
 
 ```shiki
 import matlib.xrd
@@ -88,7 +90,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 開発と検証
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
-- API 一覧　[matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
+- API 一覧　[matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
 - 式 CLI 0.9.0 の組み込み Stage 2 と Stage 0 で、全パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
 
 ```sh

@@ -1,0 +1,876 @@
+import std.random
+import std.random.{Rng}
+import pruner
+import pruner.{Pruner}
+import sampler
+import sampler.{Sampler}
+import sampler.cmaes
+import trial
+import trial.{Direction, Distribution, IntermediateStep, NamedDist, NamedParam, Outcome, ParamValue, PersistedTrial, TrialState, UserAttr, fast_nondominated_sort, is_better_single}
+
+const STUDY_FORMAT: String = "shiki.tune.study.v1"
+
+/// Memory-management policy for discarding dominated old trials (inspired by Rustuna's `apply_discard`).
+pub enum DiscardPolicy {
+  /// Retain every trial in memory.
+  KeepAll,
+  /// Keep the current best / Pareto-front trials plus the most recent `window` trials, discarding older dominated trials.
+  KeepRecent(Int),
+}
+
+/// Complete configuration used to construct a `Study`.
+pub struct StudyOptions {
+  /// Human-readable study name.
+  pub name: String,
+  /// One or more optimization directions (`Minimize` / `Maximize`).
+  pub directions: Array[Direction],
+  /// Sampling algorithm proposing hyperparameter values.
+  pub sampler: Sampler,
+  /// Early-stopping pruner evaluated on `Trial.report`.
+  pub pruner: Pruner,
+  /// Deterministic RNG seed.
+  pub seed: Int,
+  /// Trial history retention policy (`DiscardPolicy.KeepAll` by default).
+  pub discard_policy: DiscardPolicy,
+}
+
+/// Active trial handle returned by `Study.ask` or passed to `Study.optimize` objectives.
+pub struct Trial {
+  /// Zero-based sequential trial number.
+  pub number: Int,
+  /// Parameters sampled so far in this trial.
+  pub params: Array[NamedParam],
+  /// Parameter distributions registered so far in this trial.
+  pub distributions: Array[NamedDist],
+  /// Intermediate step metrics reported via `Trial.report`.
+  pub intermediate_values: Array[IntermediateStep],
+  /// Inequality constraints attached via `Trial.with_constraints` (`<= 0.0` is feasible).
+  pub constraints: Array[F64],
+  /// User-defined string metadata attached via `Trial.set_user_attr`.
+  pub user_attrs: Array[UserAttr],
+  enqueued: Array[NamedParam],
+  relative_params: Array[NamedParam],
+  history: Array[PersistedTrial],
+  directions: Array[Direction],
+  sampler: Sampler,
+  pruner: Pruner,
+  rng: Rng,
+  pruned_flag: Bool,
+}
+
+fn find_param(list: Array[NamedParam], name: String) -> Option[ParamValue] {
+  for p in list {
+    if p.name == name {
+      return Some(p.value)
+    }
+  }
+  None
+}
+
+fn find_dist(list: Array[NamedDist], name: String) -> Option[Distribution] {
+  for d in list {
+    if d.name == name {
+      return Some(d.dist)
+    }
+  }
+  None
+}
+
+fn upsert_dist(list: Array[NamedDist], name: String, dist: Distribution) -> Array[NamedDist] {
+  for i in 0..<list.len() {
+    if list[i].name == name {
+      return list.set(i, NamedDist { name: name, dist: dist })
+    }
+  }
+  list.push(NamedDist { name: name, dist: dist })
+}
+
+fn upsert_attr(list: Array[UserAttr], key: String, value: String) -> Array[UserAttr] {
+  for i in 0..<list.len() {
+    if list[i].key == key {
+      return list.set(i, UserAttr { key: key, value: value })
+    }
+  }
+  list.push(UserAttr { key: key, value: value })
+}
+
+impl Trial {
+  fn suggest_raw(self: Self, name: String, dist: Distribution) -> Result[(Trial, ParamValue), String] {
+    if name == "" {
+      return Err("parameter name must not be empty")
+    }
+    dist.validate()?
+    // Idempotent repeat suggestion within the same trial (Optuna define-by-run contract).
+    match (find_param(self.params, name), find_dist(self.distributions, name)) {
+      (Some(existing), Some(prev_dist)) => {
+        if !prev_dist.same_as(dist) {
+          return Err("parameter '" + name + "' re-suggested with a different distribution in the same trial")
+        }
+        return Ok((self, existing))
+      }
+      _ => {}
+    }
+    let (chosen, next_rng) = match find_param(self.enqueued, name) {
+      Some(pv) => {
+        if !dist.contains(pv) {
+          return Err("enqueued value for '" + name + "' is outside distribution")
+        }
+        (pv, self.rng)
+      }
+      None => {
+        match find_param(self.relative_params, name) {
+          Some(pv) => {
+            if dist.contains(pv) {
+              (pv, self.rng)
+            } else {
+              sampler.sample_independent(self.sampler, self.history, self.directions, name, dist, self.rng)?
+            }
+          }
+          None => sampler.sample_independent(self.sampler, self.history, self.directions, name, dist, self.rng)?,
+        }
+      }
+    }
+    let next_trial = Trial {
+      params: self.params.push(NamedParam { name: name, value: chosen }),
+      distributions: self.distributions.push(NamedDist { name: name, dist: dist }),
+      rng: next_rng,
+      ..self
+    }
+    Ok((next_trial, chosen))
+  }
+
+  /// Suggest a continuous floating-point parameter uniformly in `[low, high]`.
+  pub fn suggest_float(self: Self, name: String, low: F64, high: F64) -> Result[(Trial, F64), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Float { low: low, high: high, log: false, step: None })?
+    let v = pv.as_float().ok_or("expected float parameter")?
+    Ok((t, v))
+  }
+
+  /// Suggest a log-uniform floating-point parameter in `[low, high]` (`low > 0`).
+  pub fn suggest_float_log(self: Self, name: String, low: F64, high: F64) -> Result[(Trial, F64), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Float { low: low, high: high, log: true, step: None })?
+    let v = pv.as_float().ok_or("expected float parameter")?
+    Ok((t, v))
+  }
+
+  /// Suggest a quantized floating-point parameter in `[low, high]` spaced by `step > 0`.
+  pub fn suggest_float_step(self: Self, name: String, low: F64, high: F64, step: F64) -> Result[(Trial, F64), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Float { low: low, high: high, log: false, step: Some(step) })?
+    let v = pv.as_float().ok_or("expected float parameter")?
+    Ok((t, v))
+  }
+
+  /// Suggest an integer parameter uniformly in `[low, high]`.
+  pub fn suggest_int(self: Self, name: String, low: Int, high: Int) -> Result[(Trial, Int), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Int { low: low, high: high, log: false, step: 1 })?
+    let v = pv.as_int().ok_or("expected int parameter")?
+    Ok((t, v))
+  }
+
+  /// Suggest a log-scaled integer parameter in `[low, high]` (`low >= 1`).
+  pub fn suggest_int_log(self: Self, name: String, low: Int, high: Int) -> Result[(Trial, Int), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Int { low: low, high: high, log: true, step: 1 })?
+    let v = pv.as_int().ok_or("expected int parameter")?
+    Ok((t, v))
+  }
+
+  /// Suggest a stepped integer parameter in `[low, high]` with spacing `step >= 1`.
+  pub fn suggest_int_step(self: Self, name: String, low: Int, high: Int, step: Int) -> Result[(Trial, Int), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Int { low: low, high: high, log: false, step: step })?
+    let v = pv.as_int().ok_or("expected int parameter")?
+    Ok((t, v))
+  }
+
+  /// Suggest a categorical string choice from `choices`.
+  pub fn suggest_categorical(self: Self, name: String, choices: Array[String]) -> Result[(Trial, String), String] {
+    let (t, pv) = self.suggest_raw(name, Distribution.Categorical(choices))?
+    let v = pv.as_categorical().ok_or("expected categorical parameter")?
+    Ok((t, v))
+  }
+
+  /// Report an intermediate scalar metric at `step` and evaluate the study's pruner, returning `(updated_trial, should_prune)`.
+  pub fn report(self: Self, step: Int, value: F64) -> (Trial, Bool) {
+    let prune = pruner.should_prune(self.pruner, self.history, self.directions, self.number, step, value)
+    let next = Trial {
+      intermediate_values: self.intermediate_values.push(IntermediateStep { step: step, value: value }),
+      pruned_flag: self.pruned_flag || prune,
+      ..self
+    }
+    (next, prune)
+  }
+
+  /// Return true if any previous `Trial.report` triggered the pruner.
+  pub fn should_prune(self: Self) -> Bool {
+    self.pruned_flag
+  }
+
+  /// Attach inequality constraint values to the trial (`<= 0.0` indicates feasible).
+  pub fn with_constraints(self: Self, constraints: Array[F64]) -> Trial {
+    Trial { constraints: constraints, ..self }
+  }
+
+  /// Attach or update a user-defined string attribute on the trial.
+  pub fn set_user_attr(self: Self, key: String, value: String) -> Trial {
+    Trial { user_attrs: upsert_attr(self.user_attrs, key, value), ..self }
+  }
+}
+
+struct SavedStudy {
+  format: String,
+  name: String,
+  directions: Array[Direction],
+  sampler: Sampler,
+  pruner: Pruner,
+  rng_state: Int,
+  discard_policy: DiscardPolicy,
+  next_number: Int,
+  grid_cursor: Int,
+  discarded_count: Int,
+  known_dists: Array[NamedDist],
+  trials: Array[PersistedTrial],
+  queue: Array[Array[NamedParam]],
+  user_attrs: Array[UserAttr],
+  cma_state: Option[cmaes.CmaEsState],
+}
+
+/// Optimization session coordinating sampling, pruning, trial persistence, constraints, and multi-objective Pareto tracking.
+pub struct Study {
+  name_val: String,
+  dirs: Array[Direction],
+  sampler_val: Sampler,
+  pruner_val: Pruner,
+  rng_val: Rng,
+  discard_val: DiscardPolicy,
+  next_number: Int,
+  grid_cursor: Int,
+  discarded_count: Int,
+  known_dists: Array[NamedDist],
+  trials_val: Array[PersistedTrial],
+  queue: Array[Array[NamedParam]],
+  user_attrs_val: Array[UserAttr],
+  cma_state: Option[cmaes.CmaEsState],
+}
+
+fn apply_discard(trials: Array[PersistedTrial], directions: Array[Direction], policy: DiscardPolicy) -> (Array[PersistedTrial], Int) {
+  match policy {
+    DiscardPolicy.KeepAll => (trials, 0),
+    DiscardPolicy.KeepRecent(window) => {
+      let w = if window < 1 { 1 } else { window }
+      let n = trials.len()
+      if n <= w {
+        return (trials, 0)
+      }
+      // Protect current best / Pareto front trial numbers so `best_trial` and `best_trials` remain exact.
+      let mut completed: Array[PersistedTrial] = []
+      for tr in trials {
+        match tr.state {
+          TrialState.Complete => {
+            if tr.values.len() == directions.len() {
+              completed = completed.push(tr)
+            }
+          }
+          _ => {}
+        }
+      }
+      let mut protected_nums: Array[Int] = []
+      if !completed.is_empty() {
+        let fronts = fast_nondominated_sort(completed, directions)
+        if !fronts.is_empty() {
+          for idx in fronts[0] {
+            protected_nums = protected_nums.push(completed[idx].number)
+          }
+        }
+      }
+      let cutoff = n - w
+      let mut kept: Array[PersistedTrial] = []
+      let mut dropped = 0
+      for i in 0..<n {
+        let tr = trials[i]
+        let is_recent = i >= cutoff
+        let is_prot = protected_nums.iter().any(fn(num: Int) { num == tr.number })
+        if is_recent || is_prot {
+          kept = kept.push(tr)
+        } else {
+          dropped += 1
+        }
+      }
+      (kept, dropped)
+    }
+  }
+}
+
+fn validate_params_and_dists(params: Array[NamedParam], dists: Array[NamedDist]) -> Result[Unit, String] {
+  for nd in dists {
+    if nd.name == "" {
+      return Err("distribution parameter name must not be empty")
+    }
+    nd.dist.validate()?
+  }
+  for np in params {
+    if np.name == "" {
+      return Err("parameter name must not be empty")
+    }
+    match np.value {
+      ParamValue.Float(v) => {
+        if !v.is_finite() {
+          return Err("float parameter '" + np.name + "' must be finite")
+        }
+      }
+      _ => {}
+    }
+    match find_dist(dists, np.name) {
+      Some(d) => {
+        if !d.contains(np.value) {
+          return Err("parameter '" + np.name + "' value is outside its recorded distribution")
+        }
+      }
+      None => {}
+    }
+  }
+  Ok(())
+}
+
+fn validate_persisted_trial(tr: PersistedTrial, n_dirs: Int) -> Result[Unit, String] {
+  if tr.number < 0 {
+    return Err("trial number must be >= 0")
+  }
+  match tr.state {
+    TrialState.Complete => {
+      if tr.values.len() != n_dirs {
+        return Err("completed trial values length must match study directions")
+      }
+      for v in tr.values {
+        if !v.is_finite() {
+          return Err("completed trial objective values must be finite")
+        }
+      }
+    }
+    _ => {
+      if !tr.values.is_empty() {
+        return Err("non-complete trial must not carry objective values")
+      }
+    }
+  }
+  for c in tr.constraints {
+    if !c.is_finite() {
+      return Err("trial constraint values must be finite")
+    }
+  }
+  validate_params_and_dists(tr.params, tr.distributions)
+}
+
+fn validate_cma_state(st: cmaes.CmaEsState) -> Result[Unit, String] {
+  let d = st.param_names.len()
+  if d == 0 {
+    return Err("cma_state must have at least one parameter")
+  }
+  for name in st.param_names {
+    if name == "" {
+      return Err("cma_state parameter name must not be empty")
+    }
+  }
+  if st.mean.len() != d || st.pc.len() != d || st.ps.len() != d || st.cov.len() != d {
+    return Err("cma_state vector/matrix dimensions do not match param_names")
+  }
+  if !st.sigma.is_finite() || st.sigma <= 0.0 {
+    return Err("cma_state sigma must be finite and > 0")
+  }
+  if st.popsize < 4 {
+    return Err("cma_state popsize must be >= 4")
+  }
+  if st.generation < 0 {
+    return Err("cma_state generation must be >= 0")
+  }
+  for i in 0..<d {
+    if !st.mean[i].is_finite() || !st.pc[i].is_finite() || !st.ps[i].is_finite() {
+      return Err("cma_state vectors must be finite")
+    }
+    if st.cov[i].len() != d {
+      return Err("cma_state covariance matrix must be square")
+    }
+    for j in 0..<d {
+      if !st.cov[i][j].is_finite() {
+        return Err("cma_state covariance matrix entries must be finite")
+      }
+    }
+  }
+  if st.pending_x.len() != st.pending_trials.len() {
+    return Err("cma_state pending_x and pending_trials length mismatch")
+  }
+  for x in st.pending_x {
+    if x.len() != d {
+      return Err("cma_state pending_x vector length mismatch")
+    }
+    for v in x {
+      if !v.is_finite() {
+        return Err("cma_state pending_x entries must be finite")
+      }
+    }
+  }
+  Ok(())
+}
+
+impl Study {
+  /// Create a new single-objective study with the specified `direction`, `sampler`, and deterministic `seed`.
+  pub fn create(name: String, direction: Direction, sampler_choice: Sampler, seed: Int) -> Result[Study, String] {
+    Study.with_options(StudyOptions {
+      name: name,
+      directions: [direction],
+      sampler: sampler_choice,
+      pruner: Pruner.Nop,
+      seed: seed,
+      discard_policy: DiscardPolicy.KeepAll,
+    })
+  }
+
+  /// Create a new multi-objective study with two or more `directions`.
+  pub fn create_multi(name: String, directions: Array[Direction], sampler_choice: Sampler, seed: Int) -> Result[Study, String] {
+    Study.with_options(StudyOptions {
+      name: name,
+      directions: directions,
+      sampler: sampler_choice,
+      pruner: Pruner.Nop,
+      seed: seed,
+      discard_policy: DiscardPolicy.KeepAll,
+    })
+  }
+
+  /// Create a study from a full `StudyOptions` configuration.
+  pub fn with_options(opts: StudyOptions) -> Result[Study, String] {
+    if opts.directions.is_empty() {
+      return Err("study requires at least one optimization direction")
+    }
+    match opts.sampler {
+      Sampler.Grid(axes) => {
+        let _ = sampler.grid_size(axes)?
+      }
+      Sampler.CmaEs(_) => {
+        if opts.directions.len() != 1 {
+          return Err("CmaEs sampler only supports single-objective studies")
+        }
+      }
+      _ => {}
+    }
+    match opts.discard_policy {
+      DiscardPolicy.KeepRecent(w) => {
+        if w < 1 {
+          return Err("DiscardPolicy.KeepRecent window must be >= 1")
+        }
+      }
+      DiscardPolicy.KeepAll => {}
+    }
+    Ok(Study {
+      name_val: opts.name,
+      dirs: opts.directions,
+      sampler_val: opts.sampler,
+      pruner_val: opts.pruner,
+      rng_val: random.rng(opts.seed),
+      discard_val: opts.discard_policy,
+      next_number: 0,
+      grid_cursor: 0,
+      discarded_count: 0,
+      known_dists: [],
+      trials_val: [],
+      queue: [],
+      user_attrs_val: [],
+      cma_state: None,
+    })
+  }
+
+  /// Return a copy of this study using `pruner_choice` for intermediate-value pruning.
+  pub fn with_pruner(self: Self, pruner_choice: Pruner) -> Study {
+    Study { pruner_val: pruner_choice, ..self }
+  }
+
+  /// Return a copy of this study using `policy` for trial history retention/discarding.
+  /// When using `DiscardPolicy.KeepRecent(window)`, choose `window >= 1` (and ideally at least the sampler's startup or population size).
+  pub fn with_discard_policy(self: Self, policy: DiscardPolicy) -> Study {
+    let safe_policy = match policy {
+      DiscardPolicy.KeepRecent(w) => DiscardPolicy.KeepRecent(if w < 1 { 1 } else { w }),
+      DiscardPolicy.KeepAll => DiscardPolicy.KeepAll,
+    }
+    Study { discard_val: safe_policy, ..self }
+  }
+
+  /// Attach or update a study-level string metadata attribute.
+  pub fn set_user_attr(self: Self, key: String, value: String) -> Study {
+    Study { user_attrs_val: upsert_attr(self.user_attrs_val, key, value), ..self }
+  }
+
+  /// Enqueue a fixed parameter dictionary to be evaluated on a subsequent `ask` / `optimize` call.
+  pub fn enqueue_trial(self: Self, params: Array[NamedParam]) -> Study {
+    Study { queue: self.queue.push(params), ..self }
+  }
+
+  /// Return the study name.
+  pub fn name(self: Self) -> String {
+    self.name_val
+  }
+
+  /// Return the optimization directions.
+  pub fn directions(self: Self) -> Array[Direction] {
+    self.dirs
+  }
+
+  /// Return all retained trials in this study.
+  pub fn trials(self: Self) -> Array[PersistedTrial] {
+    self.trials_val
+  }
+
+  /// Return all retained `TrialState.Complete` trials.
+  pub fn completed_trials(self: Self) -> Array[PersistedTrial] {
+    let mut out: Array[PersistedTrial] = []
+    for tr in self.trials_val {
+      match tr.state {
+        TrialState.Complete => {
+          out = out.push(tr)
+        }
+        _ => {}
+      }
+    }
+    out
+  }
+
+  /// Return total number of trials ever created in this study (including any discarded trials).
+  pub fn n_trials(self: Self) -> Int {
+    self.next_number
+  }
+
+  /// Return the number of old trials discarded by `DiscardPolicy`.
+  pub fn n_discarded(self: Self) -> Int {
+    self.discarded_count
+  }
+
+  /// Look up a study-level user attribute by key.
+  pub fn user_attr(self: Self, key: String) -> Option[String] {
+    for a in self.user_attrs_val {
+      if a.key == key {
+        return Some(a.value)
+      }
+    }
+    None
+  }
+
+  /// Start a new trial (Ask-and-Tell API), returning `(updated_study, active_trial)`.
+  pub fn ask(self: Self) -> Result[(Study, Trial), String] {
+    let num = self.next_number
+    let (enq, next_queue) = if self.queue.is_empty() {
+      ([], self.queue)
+    } else {
+      (self.queue[0], self.queue.slice(1, self.queue.len()).unwrap_or([]))
+    }
+    let (rel_params, rng1, next_grid_cursor) = if !enq.is_empty() {
+      ([], self.rng_val, self.grid_cursor)
+    } else {
+      let (rp, r_after) = sampler.sample_relative(self.sampler_val, self.trials_val, self.dirs, self.known_dists, self.cma_state, self.grid_cursor, self.rng_val)?
+      let gc = match self.sampler_val {
+        Sampler.Grid(_) => self.grid_cursor + 1,
+        _ => self.grid_cursor,
+      }
+      (rp, r_after, gc)
+    }
+    // Fork a deterministic child RNG stream so batch `ask()` calls never collide.
+    let (child_seed, rng2) = rng1.next_u64()
+    let trial = Trial {
+      number: num,
+      params: [],
+      distributions: [],
+      intermediate_values: [],
+      constraints: [],
+      user_attrs: [],
+      enqueued: enq,
+      relative_params: rel_params,
+      history: self.trials_val,
+      directions: self.dirs,
+      sampler: self.sampler_val,
+      pruner: self.pruner_val,
+      rng: random.rng(child_seed),
+      pruned_flag: false,
+    }
+    let next_study = Study {
+      rng_val: rng2,
+      next_number: num + 1,
+      grid_cursor: next_grid_cursor,
+      queue: next_queue,
+      ..self
+    }
+    Ok((next_study, trial))
+  }
+
+  /// Record the outcome of an active `trial` (Ask-and-Tell API), returning the updated `Study`.
+  pub fn tell(self: Self, trial: Trial, outcome: Outcome) -> Result[Study, String] {
+    if trial.number < 0 || trial.number >= self.next_number {
+      return Err("trial number " + trial.number.to_string() + " does not belong to this study")
+    }
+    if self.trials_val.iter().any(fn(tr: PersistedTrial) { tr.number == trial.number }) {
+      return Err("trial number " + trial.number.to_string() + " has already been recorded")
+    }
+    for c in trial.constraints {
+      if !c.is_finite() {
+        return Err("trial constraint values must be finite")
+      }
+    }
+    let (state, vals, fail_msg) = match outcome {
+      Outcome.Value(v) => {
+        if self.dirs.len() != 1 {
+          return Err("Outcome.Value is only valid for single-objective studies; use Outcome.Values")
+        }
+        if !v.is_finite() {
+          return Err("objective value must be finite")
+        }
+        (TrialState.Complete, [v], None)
+      }
+      Outcome.Values(vs) => {
+        if vs.len() != self.dirs.len() {
+          return Err("Outcome.Values length must match number of study directions")
+        }
+        for v in vs {
+          if !v.is_finite() {
+            return Err("all objective values must be finite")
+          }
+        }
+        (TrialState.Complete, vs, None)
+      }
+      Outcome.Pruned => (TrialState.Pruned, [], None),
+      Outcome.Fail(msg) => (TrialState.Fail, [], Some(msg)),
+    }
+    let persisted = PersistedTrial {
+      number: trial.number,
+      state: state,
+      values: vals,
+      params: trial.params,
+      distributions: trial.distributions,
+      intermediate_values: trial.intermediate_values,
+      constraints: trial.constraints,
+      user_attrs: trial.user_attrs,
+      fail_reason: fail_msg,
+    }
+    self.record_persisted(persisted)
+  }
+
+  /// Append an externally evaluated `PersistedTrial` directly into the study history.
+  pub fn add_trial(self: Self, trial: PersistedTrial) -> Result[Study, String] {
+    let numbered = PersistedTrial { number: self.next_number, ..trial }
+    validate_persisted_trial(numbered, self.dirs.len())?
+    let s1 = Study { next_number: self.next_number + 1, ..self }
+    s1.record_persisted(numbered)
+  }
+
+  fn record_persisted(self: Self, persisted: PersistedTrial) -> Result[Study, String] {
+    let mut kd = self.known_dists
+    for nd in persisted.distributions {
+      kd = upsert_dist(kd, nd.name, nd.dist)
+    }
+    let all_trials = self.trials_val.push(persisted)
+
+    // Update persistent CMA-ES generation state if active.
+    let next_cma = match self.sampler_val {
+      Sampler.CmaEs(opts) => {
+        if self.dirs.len() == 1 {
+          match self.cma_state {
+            Some(st) => Some(cmaes.tell(st, persisted, self.dirs[0])?),
+            None => {
+              let mut comp: Array[PersistedTrial] = []
+              for tr in all_trials {
+                match tr.state {
+                  TrialState.Complete => {
+                    comp = comp.push(tr)
+                  }
+                  _ => {}
+                }
+              }
+              let startup = if opts.n_startup_trials < 1 { 1 } else { opts.n_startup_trials }
+              if comp.len() >= startup {
+                let mut best = comp[0]
+                for i in 1..<comp.len() {
+                  if is_better_single(comp[i], best, self.dirs[0]) {
+                    best = comp[i]
+                  }
+                }
+                cmaes.init_state(best, opts)?
+              } else {
+                None
+              }
+            }
+          }
+        } else {
+          None
+        }
+      }
+      _ => self.cma_state,
+    }
+
+    let (kept_trials, dropped) = apply_discard(all_trials, self.dirs, self.discard_val)
+    Ok(Study {
+      known_dists: kd,
+      trials_val: kept_trials,
+      discarded_count: self.discarded_count + dropped,
+      cma_state: next_cma,
+      ..self
+    })
+  }
+
+  /// Run `n_trials` sequential optimization trials using the define-by-run `objective` closure.
+  pub fn optimize(self: Self, n_trials: Int, objective: fn(Trial) -> Result[(Trial, Outcome), String]) -> Result[Study, String] {
+    if n_trials < 0 {
+      return Err("n_trials must be >= 0")
+    }
+    let mut cur = self
+    for _ in 0..<n_trials {
+      let (s1, t0) = cur.ask()?
+      let (t1, outcome) = objective(t0)?
+      cur = s1.tell(t1, outcome)?
+    }
+    Ok(cur)
+  }
+
+  /// Return the best completed trial in a single-objective study (preferring feasible trials over infeasible ones).
+  pub fn best_trial(self: Self) -> Result[PersistedTrial, String] {
+    if self.dirs.len() != 1 {
+      return Err("best_trial is only defined for single-objective studies; use best_trials for multi-objective studies")
+    }
+    let comp = self.completed_trials()
+    if comp.is_empty() {
+      return Err("study has no completed trials")
+    }
+    let dir = self.dirs[0]
+    let mut best = comp[0]
+    for i in 1..<comp.len() {
+      if is_better_single(comp[i], best, dir) {
+        best = comp[i]
+      }
+    }
+    Ok(best)
+  }
+
+  /// Return the best objective scalar in a single-objective study.
+  pub fn best_value(self: Self) -> Result[F64, String] {
+    let best = self.best_trial()?
+    best.value().ok_or("best trial has no value")
+  }
+
+  /// Return the parameter assignments of the best trial in a single-objective study.
+  pub fn best_params(self: Self) -> Result[Array[NamedParam], String] {
+    let best = self.best_trial()?
+    Ok(best.params)
+  }
+
+  /// Return the non-dominated Pareto-optimal trials (or `[best_trial]` for single-objective studies).
+  pub fn best_trials(self: Self) -> Array[PersistedTrial] {
+    let comp = self.completed_trials()
+    if comp.is_empty() {
+      return []
+    }
+    let fronts = fast_nondominated_sort(comp, self.dirs)
+    if fronts.is_empty() {
+      return []
+    }
+    let mut out: Array[PersistedTrial] = []
+    for idx in fronts[0] {
+      out = out.push(comp[idx])
+    }
+    out
+  }
+
+  /// Compute exact 2D Pareto hypervolume over feasible completed trials relative to `reference` (raw objective units).
+  pub fn hypervolume_2d(self: Self, reference: Array[F64]) -> Result[F64, String] {
+    trial.hypervolume_2d(self.trials_val, self.dirs, reference)
+  }
+
+  /// Serialize the complete study state (trials, RNG state, queue, attributes, CMA-ES state) to JSON.
+  pub fn to_json(self: Self) -> Result[String, String] {
+    Json.encode(SavedStudy {
+      format: STUDY_FORMAT,
+      name: self.name_val,
+      directions: self.dirs,
+      sampler: self.sampler_val,
+      pruner: self.pruner_val,
+      rng_state: self.rng_val.state(),
+      discard_policy: self.discard_val,
+      next_number: self.next_number,
+      grid_cursor: self.grid_cursor,
+      discarded_count: self.discarded_count,
+      known_dists: self.known_dists,
+      trials: self.trials_val,
+      queue: self.queue,
+      user_attrs: self.user_attrs_val,
+      cma_state: self.cma_state,
+    })
+  }
+
+  /// Restore a previously serialized `Study` from JSON so optimization can resume deterministically.
+  pub fn from_json(text: String) -> Result[Study, String] {
+    let s: SavedStudy = Json.decode(text)?
+    if s.format != STUDY_FORMAT {
+      return Err("unsupported study JSON format: " + s.format)
+    }
+    if s.directions.is_empty() {
+      return Err("saved study must have at least one direction")
+    }
+    if s.next_number < 0 || s.grid_cursor < 0 || s.discarded_count < 0 {
+      return Err("saved study counters must be non-negative")
+    }
+    match s.sampler {
+      Sampler.Grid(axes) => {
+        let _ = sampler.grid_size(axes)?
+      }
+      Sampler.CmaEs(_) => {
+        if s.directions.len() != 1 {
+          return Err("saved CmaEs study must be single-objective")
+        }
+      }
+      _ => {}
+    }
+    match s.discard_policy {
+      DiscardPolicy.KeepRecent(w) => {
+        if w < 1 {
+          return Err("saved DiscardPolicy.KeepRecent window must be >= 1")
+        }
+      }
+      DiscardPolicy.KeepAll => {}
+    }
+    for nd in s.known_dists {
+      if nd.name == "" {
+        return Err("saved known_dists entry has empty parameter name")
+      }
+      nd.dist.validate()?
+    }
+    for i in 0..<s.trials.len() {
+      let tr = s.trials[i]
+      validate_persisted_trial(tr, s.directions.len())?
+      if tr.number >= s.next_number {
+        return Err("saved trial number must be < next_number")
+      }
+      for j in (i + 1)..<s.trials.len() {
+        if s.trials[j].number == tr.number {
+          return Err("saved study contains duplicate trial number")
+        }
+      }
+    }
+    for q in s.queue {
+      validate_params_and_dists(q, [])?
+    }
+    match s.cma_state {
+      Some(st) => {
+        validate_cma_state(st)?
+      }
+      None => {}
+    }
+    Ok(Study {
+      name_val: s.name,
+      dirs: s.directions,
+      sampler_val: s.sampler,
+      pruner_val: s.pruner,
+      rng_val: random.rng(s.rng_state),
+      discard_val: s.discard_policy,
+      next_number: s.next_number,
+      grid_cursor: s.grid_cursor,
+      discarded_count: s.discarded_count,
+      known_dists: s.known_dists,
+      trials_val: s.trials,
+      queue: s.queue,
+      user_attrs_val: s.user_attrs,
+      cma_state: s.cma_state,
+    })
+  }
+}

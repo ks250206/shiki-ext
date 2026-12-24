@@ -96,6 +96,34 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "tune": {
+        "ja": {
+            "summary": "Optuna / Rustuna の設計思想に基づく純 Shiki ブラックボックス最適化パッケージ。Define-by-run 探索空間、TPE/MOTPE・CMA-ES・NSGA-II・GP サンプラー、多目的・不等式制約付き最適化、Median/Hyperband プルーニング、履歴破棄、JSON 保存再開、PED-ANOVA 重要度評価、論文品質可視化（`tune.viz`）を提供します。",
+            "guide": "[ブラックボックス最適化ガイド](../../guide/tune/)",
+            "install": "shiki add tune --path ../shiki-ext/tune",
+            "quickstart_note": "最小限の例：TPE サンプラーで 2 次関数の最小値を探索します。",
+        },
+        "en": {
+            "summary": "Pure-Shiki Optuna/Rustuna-style black-box optimization package featuring define-by-run search spaces, TPE/MOTPE, CMA-ES, NSGA-II and GP samplers, constrained multi-objective optimization, Median/Hyperband pruners, memory-bounded history discarding, JSON checkpointing, PED-ANOVA importance, and publication SVG plots (`tune.viz`).",
+            "guide": "[Black-box optimization guide](../../guide/tune/)",
+            "install": "shiki add tune --path ../shiki-ext/tune",
+            "quickstart_note": "Minimal example: minimize a 1D quadratic objective with the TPE sampler.",
+        },
+        "quickstart": """\
+import tune
+import tune.{Direction, Outcome, Study, Trial}
+import tune.sampler
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let s = Study.create("demo", Direction.Minimize, sampler.tpe_default(), 42)?
+    .optimize(40, fn(t: Trial) {
+      let (t, x) = t.suggest_float("x", -5.0, 5.0)?
+      Ok((t, Outcome.Value((x - 1.5) * (x - 1.5))))
+    })?
+  println("ok=" + (s.best_value()? < 0.2).to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -956,4 +984,60 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.phasefield.solidification",
     },
 
+    # ---------------- tune (11) ----------------
+    "tune": {
+        "ja": "`tune` パッケージのトップレベルハブ。`Study`・`Trial`・`Direction`・`Outcome`・`Sampler`・`Pruner`・`DiscardPolicy`・`ParamImportance` などの主要シンボルを再公開します。",
+        "en": "Top-level hub for `tune` re-exporting `Study`, `Trial`, `Direction`, `Outcome`, `Sampler`, `Pruner`, `DiscardPolicy`, and `ParamImportance`.",
+        "import": "import tune",
+    },
+    "tune.trial": {
+        "ja": "最適化方向（`Direction`）、試行状態（`TrialState`）、分布（`Distribution`）、型付きパラメータ（`ParamValue`）、永続試行（`PersistedTrial`）、Deb 制約優越・高速非劣ソート・混雑距離・2D パレート超体積を定義します。",
+        "en": "Core data structures (`Direction`, `TrialState`, `Distribution`, `ParamValue`, `PersistedTrial`) plus Deb constraint-domination, fast non-dominated sorting, crowding distance, and 2D Pareto hypervolume.",
+        "import": "import tune.trial",
+    },
+    "tune.study": {
+        "ja": "Define-by-run 試行ハンドル `Trial`（`suggest_*`・`report`・`with_constraints`・`set_user_attr`）と、`Study`（`optimize`・`ask`/`tell`・`enqueue_trial`・`DiscardPolicy`・`best_trial`/`best_trials`・JSON 保存再開）を実装します。",
+        "en": "Define-by-run `Trial` handle (`suggest_*`, `report`, `with_constraints`, `set_user_attr`) and `Study` coordinator (`optimize`, `ask`/`tell`, `enqueue_trial`, `DiscardPolicy`, `best_trial`/`best_trials`, and JSON checkpointing).",
+        "import": "import tune.study",
+    },
+    "tune.pruner": {
+        "ja": "反復途中の報告値（`Trial.report`）に基づき見込みの低い試行を早期打ち切りするプルーナー（`Nop`・`Median`・`Percentile`・`Threshold`・`SuccessiveHalving`・`Hyperband`）を提供します。",
+        "en": "Early-stopping pruners evaluated on `Trial.report`: `Nop`, `Median`, `Percentile`, `Threshold`, `SuccessiveHalving` (ASHA), and `Hyperband`.",
+        "import": "import tune.pruner",
+    },
+    "tune.sampler": {
+        "ja": "探索空間から次の候補点を提案するサンプラー統合インターフェース（`Random`・`Grid`・`Tpe`・`CmaEs`・`Nsgaii`・`Gp`）とグリッド走査ヘルパーを提供します。",
+        "en": "Unified sampler interface (`Random`, `Grid`, `Tpe`, `CmaEs`, `Nsgaii`, `Gp`) and Cartesian grid helpers.",
+        "import": "import tune.sampler",
+    },
+    "tune.sampler.tpe": {
+        "ja": "単目的 TPE・多目的 MOTPE・不等式制約対応の Tree-structured Parzen Estimator（1D 切断正規 Parzen KDE＋カテゴリカル密度比サンプリング）を実装します。",
+        "en": "Tree-structured Parzen Estimator supporting single-objective TPE, multi-objective MOTPE, and constraint-aware Parzen density-ratio sampling.",
+        "import": "import tune.sampler.tpe",
+    },
+    "tune.sampler.cmaes": {
+        "ja": "連続空間向けの共分散行列適応進化戦略（CMA-ES）。`std.linalg.jacobi_eigen` による固有分解と世代状態の `Study` 内保持により O(1) でサンプリングし、JSON 保存再開にも対応します。",
+        "en": "Covariance Matrix Adaptation Evolution Strategy (CMA-ES) using `std.linalg.jacobi_eigen` with O(1) per-trial generation state stored in `Study` and JSON checkpointing.",
+        "import": "import tune.sampler.cmaes",
+    },
+    "tune.sampler.nsgaii": {
+        "ja": "多目的・制約付き最適化向け進化計算サンプラー NSGA-II（高速非劣ソート・混雑距離・Deb 制約優越・バイナリトーナメント・SBX 交叉・多項式突然変異）を実装します。",
+        "en": "NSGA-II evolutionary sampler for constrained multi-objective optimization (fast non-dominated sorting, crowding distance, Deb constraint-domination, SBX crossover, and polynomial mutation).",
+        "import": "import tune.sampler.nsgaii",
+    },
+    "tune.sampler.gp": {
+        "ja": "`std.gp`（Matérn 5/2 カーネル）によるガウス過程ベイズ最適化サンプラー。EI/UCB/PI 獲得関数、制約の実行可能確率 PoF、ParEGO による多目的スカラー化を備えます。",
+        "en": "Gaussian Process Bayesian optimization sampler built on `std.gp` (Matérn 5/2) with EI/UCB/PI acquisitions, Probability of Feasibility constraints, and ParEGO multi-objective scalarization.",
+        "import": "import tune.sampler.gp",
+    },
+    "tune.importance": {
+        "ja": "探索結果から目的関数への寄与が大きいパラメータを定量化する重要度評価モジュール（PED-ANOVA および Spearman 順位相関ベース、合計 1.0 規格化）。",
+        "en": "Hyperparameter importance evaluators (PED-ANOVA Pearson divergence and squared Spearman rank correlation, normalized to sum to `1.0`).",
+        "import": "import tune.importance",
+    },
+    "tune.viz": {
+        "ja": "最適化履歴・スライス・2D 等高線・パレートフロント・パラメータ重要度・中間値推移（プルーニング）の 6 種の論文品質 SVG パネルを生成します。",
+        "en": "Six publication-quality `plot.plate`-compatible SVG panels: optimization history, 1D slice, 2D contour, Pareto front, parameter importances, and intermediate pruning curves.",
+        "import": "import tune.viz",
+    },
 }

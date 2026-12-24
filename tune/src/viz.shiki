@@ -1,0 +1,493 @@
+import plot.chart as ch
+import plot.chart.{AxisScale, LegendEntry, LegendSample, MarkerKind, ScaleMap}
+import plot.field as fd
+import plot.field.{ColorMap, Norm}
+import plot.journal as j
+import plot.plate as p
+import importance.{ParamImportance}
+import study.{Study}
+import trial.{Direction, Distribution, ParamValue, TrialState, argsort_asc, normalized_objective}
+
+fn pad_range(lo: F64, hi: F64, frac: F64) -> (F64, F64) {
+  let span = hi - lo
+  if span <= 0.0 || !span.is_finite() {
+    let half = lo.abs().max(1.0) * 0.1
+    (lo - half, hi + half)
+  } else {
+    (lo - span * frac, hi + span * frac)
+  }
+}
+
+fn fmt_tick(v: F64) -> String {
+  if v.abs() >= 100.0 {
+    j.fmt_fixed(v, 0)
+  } else if v.abs() >= 10.0 {
+    j.fmt_fixed(v, 1)
+  } else {
+    j.fmt_fixed(v, 2)
+  }
+}
+
+/// Plot objective values across trials together with the running best-value envelope.
+pub fn optimization_history_panel(slot: p.Slot, title: String, s: Study, objective_index: Int) -> Result[String, String] {
+  let dirs = s.directions()
+  if objective_index < 0 || objective_index >= dirs.len() {
+    return Err("objective_index out of range")
+  }
+  let dir = dirs[objective_index]
+  let comp = s.completed_trials()
+  if comp.is_empty() {
+    return Err("optimization_history_panel requires at least one completed trial")
+  }
+  let num_order = argsort_asc(comp.iter().map(fn(tr) { tr.number.to_f64() }).collect())
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  let mut best_xs: Array[F64] = []
+  let mut best_ys: Array[F64] = []
+  let mut best_norm = 1.0e300
+  let mut best_raw = 0.0
+  let mut has_best = false
+  let mut y_lo = 1.0e300
+  let mut y_hi = -1.0e300
+  for idx in num_order {
+    let tr = comp[idx]
+    let x = tr.number.to_f64()
+    let y = tr.values[objective_index]
+    xs = xs.push(x)
+    ys = ys.push(y)
+    if y < y_lo { y_lo = y }
+    if y > y_hi { y_hi = y }
+    if tr.is_feasible() {
+      let yn = normalized_objective(y, dir)
+      if !has_best || yn < best_norm {
+        has_best = true
+        best_norm = yn
+        best_raw = y
+      }
+      best_xs = best_xs.push(x)
+      best_ys = best_ys.push(best_raw)
+    }
+  }
+  let (xr0, xr1) = pad_range(xs[0], xs[xs.len() - 1], 0.04)
+  let (yr0, yr1) = pad_range(y_lo, y_hi, 0.08)
+  let rect = ch.auto_frame_rect(slot, [fmt_tick(yr0), fmt_tick(yr1)], title != "", true, true, 4.0, 2.0)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let c0 = slot.style.palette.series_color(0)
+  let c1 = slot.style.palette.series_color(1)
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, "Trial", "Objective", None, None, true)?
+  out += ch.draw_markers(m, xs, ys, MarkerKind.Circle, 2.0, "#ffffff", c0, 0.75, 1)?
+  if best_xs.len() >= 2 {
+    out += ch.clipped_trace(m, best_xs, best_ys, c1, slot.style.data_stroke_pt * 1.15, "")?
+  } else if best_xs.len() == 1 {
+    out += ch.draw_markers(m, best_xs, best_ys, MarkerKind.Diamond, 2.4, c1, c1, 0.7, 1)?
+  }
+  let entries = [
+    LegendEntry { name: "Trial", color: c0, sample: LegendSample.Marker(MarkerKind.Circle) },
+    LegendEntry { name: "Best", color: c1, sample: LegendSample.Line("") },
+  ]
+  let leg_h = entries.len().to_f64() * (slot.style.legend_font_pt * 1.45) + 6.0
+  let lx = rect.x + rect.w - 46.0
+  let ly = match dir {
+    Direction.Minimize => rect.y + 4.0,
+    Direction.Maximize => (rect.y + rect.h - leg_h - 4.0).max(rect.y + 4.0),
+  }
+  out += ch.legend_grid(slot, lx, ly, entries, 1, 42.0, true)?
+  Ok(out)
+}
+
+/// Plot a 1D slice showing objective values versus a single hyperparameter, colored by trial index.
+pub fn slice_panel(slot: p.Slot, title: String, s: Study, param_name: String, objective_index: Int) -> Result[String, String] {
+  let dirs = s.directions()
+  if objective_index < 0 || objective_index >= dirs.len() {
+    return Err("objective_index out of range")
+  }
+  let comp = s.completed_trials()
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  let mut cs: Array[F64] = []
+  let mut cat_labels: Option[Array[String]] = None
+  let mut is_log = false
+  for tr in comp {
+    match (tr.param(param_name), tr.distribution(param_name)) {
+      (Some(pv), Some(dist)) => {
+        let xv = match (pv, dist) {
+          (ParamValue.Float(v), Distribution.Float { log, .. }) => {
+            if log { is_log = true }
+            v
+          }
+          (ParamValue.Int(v), Distribution.Int { log, .. }) => {
+            if log { is_log = true }
+            v.to_f64()
+          }
+          (ParamValue.Categorical(lbl), Distribution.Categorical(choices)) => {
+            cat_labels = Some(choices)
+            let mut idx = 0.0
+            for ci in 0..<choices.len() {
+              if choices[ci] == lbl { idx = ci.to_f64() }
+            }
+            idx
+          }
+          _ => 0.0,
+        }
+        xs = xs.push(xv)
+        ys = ys.push(tr.values[objective_index])
+        cs = cs.push(tr.number.to_f64())
+      }
+      _ => {}
+    }
+  }
+  if xs.is_empty() {
+    return Err("no completed trials contain parameter '" + param_name + "'")
+  }
+  let mut x_lo = xs[0]
+  let mut x_hi = xs[0]
+  let mut y_lo = ys[0]
+  let mut y_hi = ys[0]
+  let mut c_hi = cs[0]
+  for i in 0..<xs.len() {
+    if xs[i] < x_lo { x_lo = xs[i] }
+    if xs[i] > x_hi { x_hi = xs[i] }
+    if ys[i] < y_lo { y_lo = ys[i] }
+    if ys[i] > y_hi { y_hi = ys[i] }
+    if cs[i] > c_hi { c_hi = cs[i] }
+  }
+  let (xr0, xr1, x_scale, x_ticks) = match cat_labels {
+    Some(choices) => {
+      let mut tks: Array[(F64, String)] = []
+      for ci in 0..<choices.len() {
+        tks = tks.push((ci.to_f64(), choices[ci]))
+      }
+      (-0.5, (choices.len() - 1).to_f64() + 0.5, AxisScale.Linear, Some(tks))
+    }
+    None => {
+      if is_log && x_lo > 0.0 {
+        let p0 = x_lo.log10().floor()
+        let p1 = x_hi.log10().ceil()
+        let lo_l = 10.0.pow(p0)
+        let hi_l = 10.0.pow(if p1 <= p0 { p0 + 1.0 } else { p1 })
+        (lo_l, hi_l, AxisScale.Log10, None)
+      } else {
+        let (a, b) = pad_range(x_lo, x_hi, 0.06)
+        (a, b, AxisScale.Linear, None)
+      }
+    }
+  }
+  let (yr0, yr1) = pad_range(y_lo, y_hi, 0.08)
+  let rect = ch.auto_frame_rect(slot, [fmt_tick(yr0), fmt_tick(yr1)], title != "", true, true, 24.0, 2.0)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, x_scale, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let norm = Norm.Linear(0.0, c_hi.max(1.0))
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, param_name, "Objective", x_ticks, None, true)?
+  let radii = xs.iter().map(fn(_: F64) { 2.3 }).collect()
+  out += fd.scatter_mapped(m, xs, ys, cs, radii, ColorMap.Viridis, norm)?
+  out += fd.colorbar_vertical(slot, rect.x + rect.w + 4.0, rect.y, 4.5, rect.h, ColorMap.Viridis, norm, "Trial")?
+  Ok(out)
+}
+
+fn is_log_dist(dist: Option[Distribution]) -> Bool {
+  match dist {
+    Some(Distribution.Float { log, .. }) => log,
+    Some(Distribution.Int { log, .. }) => log,
+    _ => false,
+  }
+}
+
+/// Plot a 2D interpolated objective contour surface over two numeric hyperparameters with observed trial markers.
+pub fn contour_panel(slot: p.Slot, title: String, s: Study, param_x: String, param_y: String, objective_index: Int) -> Result[String, String] {
+  let dirs = s.directions()
+  if objective_index < 0 || objective_index >= dirs.len() {
+    return Err("objective_index out of range")
+  }
+  let comp = s.completed_trials()
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  let mut zs: Array[F64] = []
+  let mut is_log_x = false
+  let mut is_log_y = false
+  for tr in comp {
+    match (tr.param(param_x), tr.param(param_y)) {
+      (Some(px), Some(py)) => {
+        let vx = match px {
+          ParamValue.Float(v) => Some(v),
+          ParamValue.Int(v) => Some(v.to_f64()),
+          _ => None,
+        }
+        let vy = match py {
+          ParamValue.Float(v) => Some(v),
+          ParamValue.Int(v) => Some(v.to_f64()),
+          _ => None,
+        }
+        match (vx, vy) {
+          (Some(a), Some(b)) => {
+            if is_log_dist(tr.distribution(param_x)) { is_log_x = true }
+            if is_log_dist(tr.distribution(param_y)) { is_log_y = true }
+            xs = xs.push(a)
+            ys = ys.push(b)
+            zs = zs.push(tr.values[objective_index])
+          }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+  if xs.len() < 3 {
+    return Err("contour_panel requires at least 3 completed trials with numeric parameters '" + param_x + "' and '" + param_y + "'")
+  }
+  let mut x_lo = xs[0]
+  let mut x_hi = xs[0]
+  let mut y_lo = ys[0]
+  let mut y_hi = ys[0]
+  let mut z_lo = zs[0]
+  let mut z_hi = zs[0]
+  for i in 0..<xs.len() {
+    if xs[i] < x_lo { x_lo = xs[i] }
+    if xs[i] > x_hi { x_hi = xs[i] }
+    if ys[i] < y_lo { y_lo = ys[i] }
+    if ys[i] > y_hi { y_hi = ys[i] }
+    if zs[i] < z_lo { z_lo = zs[i] }
+    if zs[i] > z_hi { z_hi = zs[i] }
+  }
+  let use_log_x = is_log_x && x_lo > 0.0
+  let use_log_y = is_log_y && y_lo > 0.0
+  let (xr0, xr1, x_scale) = if use_log_x {
+    let p0 = x_lo.log10().floor()
+    let p1 = x_hi.log10().ceil()
+    (10.0.pow(p0), 10.0.pow(if p1 <= p0 { p0 + 1.0 } else { p1 }), AxisScale.Log10)
+  } else {
+    let (a, b) = pad_range(x_lo, x_hi, 0.05)
+    (a, b, AxisScale.Linear)
+  }
+  let (yr0, yr1, y_scale) = if use_log_y {
+    let p0 = y_lo.log10().floor()
+    let p1 = y_hi.log10().ceil()
+    (10.0.pow(p0), 10.0.pow(if p1 <= p0 { p0 + 1.0 } else { p1 }), AxisScale.Log10)
+  } else {
+    let (a, b) = pad_range(y_lo, y_hi, 0.05)
+    (a, b, AxisScale.Linear)
+  }
+  let nx = 24
+  let ny = 24
+  let mut x_edges: Array[F64] = []
+  let mut y_edges: Array[F64] = []
+  let lx0 = if use_log_x { xr0.log10() } else { xr0 }
+  let lx1 = if use_log_x { xr1.log10() } else { xr1 }
+  let ly0 = if use_log_y { yr0.log10() } else { yr0 }
+  let ly1 = if use_log_y { yr1.log10() } else { yr1 }
+  for ix in 0..=nx {
+    let c = lx0 + (lx1 - lx0) * ix.to_f64() / nx.to_f64()
+    x_edges = x_edges.push(if use_log_x { 10.0.pow(c) } else { c })
+  }
+  for iy in 0..=ny {
+    let c = ly0 + (ly1 - ly0) * iy.to_f64() / ny.to_f64()
+    y_edges = y_edges.push(if use_log_y { 10.0.pow(c) } else { c })
+  }
+  let dx = (lx1 - lx0).max(1.0e-12)
+  let dy = (ly1 - ly0).max(1.0e-12)
+  let xs_c = xs.iter().map(fn(v: F64) { if use_log_x { v.log10() } else { v } }).collect()
+  let ys_c = ys.iter().map(fn(v: F64) { if use_log_y { v.log10() } else { v } }).collect()
+  let mut cell_vals: Array[F64] = []
+  for iy in 0..<ny {
+    let cy = ly0 + (ly1 - ly0) * (iy.to_f64() + 0.5) / ny.to_f64()
+    for ix in 0..<nx {
+      let cx = lx0 + (lx1 - lx0) * (ix.to_f64() + 0.5) / nx.to_f64()
+      let mut w_sum = 0.0
+      let mut wz_sum = 0.0
+      for k in 0..<xs_c.len() {
+        let rx = (cx - xs_c[k]) / dx
+        let ry = (cy - ys_c[k]) / dy
+        let w = 1.0 / (rx * rx + ry * ry + 0.008)
+        w_sum += w
+        wz_sum += w * zs[k]
+      }
+      cell_vals = cell_vals.push(wz_sum / w_sum.max(1.0e-12))
+    }
+  }
+  let rect = ch.auto_frame_rect(slot, [fmt_tick(yr0), fmt_tick(yr1)], title != "", true, true, 26.0, 2.0)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, x_scale, y_scale, rect.x, rect.y, rect.w, rect.h)?
+  let norm = Norm.Linear(z_lo, if z_hi > z_lo { z_hi } else { z_lo + 1.0 })
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += fd.pcolormesh(m, x_edges, y_edges, cell_vals, ColorMap.Viridis, norm)?
+  out += ch.draw_markers(m, xs, ys, MarkerKind.Circle, 1.5, "#ffffff", "#111111", 0.5, 1)?
+  out += ch.draw_axes(slot, m, param_x, param_y, None, None, false)?
+  out += fd.colorbar_vertical(slot, rect.x + rect.w + 4.0, rect.y, 4.5, rect.h, ColorMap.Viridis, norm, "Obj")?
+  Ok(out)
+}
+
+/// Plot a 2D Pareto front showing dominated feasible trials, infeasible trials, and the highlighted non-dominated Pareto front.
+pub fn pareto_front_panel(slot: p.Slot, title: String, s: Study, obj_x: Int, obj_y: Int, label_x: String, label_y: String) -> Result[String, String] {
+  let dirs = s.directions()
+  if obj_x < 0 || obj_x >= dirs.len() || obj_y < 0 || obj_y >= dirs.len() {
+    return Err("objective index out of range")
+  }
+  if obj_x == obj_y {
+    return Err("pareto_front_panel requires two distinct objective indices")
+  }
+  let comp = s.completed_trials()
+  if comp.is_empty() {
+    return Err("pareto_front_panel requires at least one completed trial")
+  }
+  let pareto = s.best_trials()
+  let mut p_nums: Array[Int] = []
+  for pt in pareto {
+    p_nums = p_nums.push(pt.number)
+  }
+  let mut dom_x: Array[F64] = []
+  let mut dom_y: Array[F64] = []
+  let mut inf_x: Array[F64] = []
+  let mut inf_y: Array[F64] = []
+  let mut pf_x: Array[F64] = []
+  let mut pf_y: Array[F64] = []
+  let mut x_lo = 1.0e300
+  let mut x_hi = -1.0e300
+  let mut y_lo = 1.0e300
+  let mut y_hi = -1.0e300
+  for tr in comp {
+    let vx = tr.values[obj_x]
+    let vy = tr.values[obj_y]
+    if vx < x_lo { x_lo = vx }
+    if vx > x_hi { x_hi = vx }
+    if vy < y_lo { y_lo = vy }
+    if vy > y_hi { y_hi = vy }
+    if !tr.is_feasible() {
+      inf_x = inf_x.push(vx)
+      inf_y = inf_y.push(vy)
+    } else if p_nums.iter().any(fn(n: Int) { n == tr.number }) {
+      pf_x = pf_x.push(vx)
+      pf_y = pf_y.push(vy)
+    } else {
+      dom_x = dom_x.push(vx)
+      dom_y = dom_y.push(vy)
+    }
+  }
+  let (xr0, xr1) = pad_range(x_lo, x_hi, 0.08)
+  let (yr0, yr1) = pad_range(y_lo, y_hi, 0.08)
+  let rect = ch.auto_frame_rect(slot, [fmt_tick(yr0), fmt_tick(yr1)], title != "", true, true, 4.0, 2.0)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let c0 = slot.style.palette.series_color(0)
+  let c1 = slot.style.palette.series_color(1)
+  let muted = slot.style.palette.muted
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, label_x, label_y, None, None, true)?
+  if !inf_x.is_empty() {
+    out += ch.draw_markers(m, inf_x, inf_y, MarkerKind.Cross, 2.0, muted, muted, 0.7, 1)?
+  }
+  if !dom_x.is_empty() {
+    out += ch.draw_markers(m, dom_x, dom_y, MarkerKind.Circle, 1.8, "#ffffff", c0, 0.65, 1)?
+  }
+  if !pf_x.is_empty() {
+    let order = argsort_asc(pf_x)
+    let mut sx: Array[F64] = []
+    let mut sy: Array[F64] = []
+    for k in order {
+      sx = sx.push(pf_x[k])
+      sy = sy.push(pf_y[k])
+    }
+    if dirs.len() == 2 && sx.len() >= 2 {
+      out += ch.clipped_trace(m, sx, sy, c1, slot.style.data_stroke_pt * 1.1, "")?
+    }
+    out += ch.draw_markers(m, sx, sy, MarkerKind.Diamond, 2.4, c1, c1, 0.7, 1)?
+  }
+  let mut entries: Array[LegendEntry] = [
+    LegendEntry { name: "Pareto", color: c1, sample: LegendSample.Marker(MarkerKind.Diamond) },
+    LegendEntry { name: "Feasible", color: c0, sample: LegendSample.Marker(MarkerKind.Circle) },
+  ]
+  if !inf_x.is_empty() {
+    entries = entries.push(LegendEntry { name: "Infeasible", color: muted, sample: LegendSample.Marker(MarkerKind.Cross) })
+  }
+  let leg_h = entries.len().to_f64() * (slot.style.legend_font_pt * 1.45) + 6.0
+  let lx = match dirs[obj_x] {
+    Direction.Minimize => rect.x + rect.w - 54.0,
+    Direction.Maximize => rect.x + 4.0,
+  }
+  let ly = match dirs[obj_y] {
+    Direction.Minimize => rect.y + 4.0,
+    Direction.Maximize => (rect.y + rect.h - leg_h - 4.0).max(rect.y + 4.0),
+  }
+  out += ch.legend_grid(slot, lx, ly, entries, 1, 50.0, true)?
+  Ok(out)
+}
+
+/// Plot normalized hyperparameter importances as an Optuna-style horizontal bar chart.
+pub fn param_importances_panel(slot: p.Slot, title: String, importances: Array[ParamImportance]) -> Result[String, String] {
+  if importances.is_empty() {
+    return Err("param_importances_panel requires at least one parameter importance")
+  }
+  let mut cats: Array[String] = []
+  let mut vals: Array[F64] = []
+  for imp in importances {
+    cats = cats.push(imp.name)
+    vals = vals.push(imp.importance)
+  }
+  let c0 = slot.style.palette.series_color(0)
+  ch.horizontal_bar_panel(slot, title, "Importance", cats, vals, c0)
+}
+
+/// Plot intermediate learning/convergence curves across steps, distinguishing completed and pruned trials.
+pub fn intermediate_values_panel(slot: p.Slot, title: String, s: Study) -> Result[String, String] {
+  let all = s.trials()
+  let mut x_lo = 1.0e300
+  let mut x_hi = -1.0e300
+  let mut y_lo = 1.0e300
+  let mut y_hi = -1.0e300
+  let mut has_any = false
+  for tr in all {
+    for st in tr.intermediate_values {
+      if st.value.is_finite() {
+        has_any = true
+        let sx = st.step.to_f64()
+        if sx < x_lo { x_lo = sx }
+        if sx > x_hi { x_hi = sx }
+        if st.value < y_lo { y_lo = st.value }
+        if st.value > y_hi { y_hi = st.value }
+      }
+    }
+  }
+  if !has_any {
+    return Err("intermediate_values_panel requires trials with finite reported intermediate values")
+  }
+  let (xr0, xr1) = pad_range(x_lo, x_hi, 0.04)
+  let (yr0, yr1) = pad_range(y_lo, y_hi, 0.08)
+  let rect = ch.auto_frame_rect(slot, [fmt_tick(yr0), fmt_tick(yr1)], title != "", true, true, 4.0, 2.0)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let c0 = slot.style.palette.series_color(0)
+  let muted = slot.style.palette.muted
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, "Step", "Intermediate value", None, None, true)?
+  for tr in all {
+    let mut xs: Array[F64] = []
+    let mut ys: Array[F64] = []
+    for st in tr.intermediate_values {
+      if st.value.is_finite() {
+        xs = xs.push(st.step.to_f64())
+        ys = ys.push(st.value)
+      }
+    }
+    if xs.len() >= 2 {
+      match tr.state {
+        TrialState.Pruned => {
+          out += ch.clipped_trace(m, xs, ys, muted, 0.65, "2,2")?
+        }
+        _ => {
+          out += ch.clipped_trace(m, xs, ys, c0, 0.9, "")?
+        }
+      }
+    } else if xs.len() == 1 {
+      match tr.state {
+        TrialState.Pruned => {
+          out += ch.draw_markers(m, xs, ys, MarkerKind.Cross, 1.8, muted, muted, 0.7, 1)?
+        }
+        _ => {
+          out += ch.draw_markers(m, xs, ys, MarkerKind.Circle, 1.8, "#ffffff", c0, 0.75, 1)?
+        }
+      }
+    }
+  }
+  let entries = [
+    LegendEntry { name: "Complete", color: c0, sample: LegendSample.Line("") },
+    LegendEntry { name: "Pruned", color: muted, sample: LegendSample.Line("2,2") },
+  ]
+  out += ch.legend_grid(slot, rect.x + rect.w - 54.0, rect.y + 4.0, entries, 1, 50.0, true)?
+  Ok(out)
+}

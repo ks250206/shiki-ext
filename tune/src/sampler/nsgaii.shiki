@@ -1,0 +1,201 @@
+import std.math
+import std.random.{Rng}
+import trial.{Direction, Distribution, NamedDist, NamedParam, ParamValue, PersistedTrial, TrialState, argsort_asc, crowding_distance, fast_nondominated_sort}
+
+/// Configuration options for the NSGA-II multi-objective evolutionary sampler.
+pub struct NsgaiiOptions {
+  /// Number of individuals per generation (`>= 4`).
+  pub population_size: Int,
+  /// Probability of applying crossover to a selected parent pair (`0.0..=1.0`).
+  pub crossover_prob: F64,
+  /// Per-parameter mutation probability (`None` defaults to `1.0 / dim`).
+  pub mutation_prob: Option[F64],
+  /// Distribution index `eta_c` for Simulated Binary Crossover (SBX).
+  pub crossover_eta: F64,
+  /// Distribution index `eta_m` for polynomial mutation.
+  pub mutation_eta: F64,
+}
+
+/// Default `NsgaiiOptions` (`population_size=50, crossover_prob=0.9, mutation_prob=None, crossover_eta=20.0, mutation_eta=20.0`).
+pub fn default_options() -> NsgaiiOptions {
+  NsgaiiOptions { population_size: 50, crossover_prob: 0.9, mutation_prob: None, crossover_eta: 20.0, mutation_eta: 20.0 }
+}
+
+fn sbx_crossover(p1: F64, p2: F64, eta: F64, rng: Rng) -> (F64, Rng) {
+  let (u, r2) = rng.next_f64()
+  let beta = if u <= 0.5 {
+    (2.0 * u).pow(1.0 / (eta + 1.0))
+  } else {
+    (1.0 / (2.0 * (1.0 - u)).max(1.0e-12)).pow(1.0 / (eta + 1.0))
+  }
+  let (pick, r3) = r2.next_bool()
+  let child = if pick {
+    0.5 * ((1.0 + beta) * p1 + (1.0 - beta) * p2)
+  } else {
+    0.5 * ((1.0 - beta) * p1 + (1.0 + beta) * p2)
+  }
+  (math.clamp(child, 0.0, 1.0).unwrap_or(0.0), r3)
+}
+
+fn poly_mutate(x: F64, eta: F64, rng: Rng) -> (F64, Rng) {
+  let (u, r2) = rng.next_f64()
+  let delta = if u < 0.5 {
+    (2.0 * u).pow(1.0 / (eta + 1.0)) - 1.0
+  } else {
+    1.0 - (2.0 * (1.0 - u)).pow(1.0 / (eta + 1.0))
+  }
+  (math.clamp(x + delta, 0.0, 1.0).unwrap_or(0.0), r2)
+}
+
+/// Select `pop_size` surviving parents using fast non-dominated sorting (with Deb constraint-domination) and crowding distance, returning `(indices, ranks, distances)`.
+fn select_parent_pool(completed: Array[PersistedTrial], directions: Array[Direction], pop_size: Int) -> (Array[Int], Array[Int], Array[F64]) {
+  let fronts = fast_nondominated_sort(completed, directions)
+  let mut pool: Array[Int] = []
+  let mut ranks: Array[Int] = []
+  let mut dists: Array[F64] = []
+  for f_idx in 0..<fronts.len() {
+    let front = fronts[f_idx]
+    let cd = crowding_distance(completed, front, directions)
+    if pool.len() + front.len() <= pop_size {
+      for k in 0..<front.len() {
+        pool = pool.push(front[k])
+        ranks = ranks.push(f_idx)
+        dists = dists.push(cd[k])
+      }
+    } else {
+      let neg_cd = cd.iter().map(fn(v: F64) { -v }).collect()
+      let order = argsort_asc(neg_cd)
+      let need = pop_size - pool.len()
+      for k in 0..<need {
+        let pos = order[k]
+        pool = pool.push(front[pos])
+        ranks = ranks.push(f_idx)
+        dists = dists.push(cd[pos])
+      }
+      break
+    }
+  }
+  (pool, ranks, dists)
+}
+
+fn tournament_select(pool_len: Int, ranks: Array[Int], dists: Array[F64], rng: Rng) -> Result[(Int, Rng), String] {
+  if pool_len <= 1 {
+    return Ok((0, rng))
+  }
+  let (a, r1) = rng.next_index(pool_len)?
+  let (b_raw, r2) = r1.next_index(pool_len - 1)?
+  let b = if b_raw >= a { b_raw + 1 } else { b_raw }
+  if ranks[a] < ranks[b] {
+    Ok((a, r2))
+  } else if ranks[b] < ranks[a] {
+    Ok((b, r2))
+  } else if dists[a] >= dists[b] {
+    Ok((a, r2))
+  } else {
+    Ok((b, r2))
+  }
+}
+
+/// Generate a child candidate parameter vector across the known search space using NSGA-II.
+pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Direction], dists: Array[NamedDist], opts: NsgaiiOptions, rng: Rng) -> Result[(Array[NamedParam], Rng), String] {
+  let pop_size = if opts.population_size < 4 { 4 } else { opts.population_size }
+  let mut completed: Array[PersistedTrial] = []
+  for tr in history {
+    match tr.state {
+      TrialState.Complete => {
+        if tr.values.len() == directions.len() {
+          completed = completed.push(tr)
+        }
+      }
+      _ => {}
+    }
+  }
+  if completed.len() < pop_size || dists.is_empty() {
+    return Ok(([], rng))
+  }
+  // Bound working pool size to keep non-dominated sorting O(pop_size^2) on long studies.
+  let max_window = if 4 * pop_size > 100 { 4 * pop_size } else { 100 }
+  let active = if completed.len() > max_window {
+    completed.slice(completed.len() - max_window, completed.len()).unwrap_or(completed)
+  } else {
+    completed
+  }
+  let (pool, ranks, crowd) = select_parent_pool(active, directions, pop_size)
+  if pool.len() < 2 {
+    return Ok(([], rng))
+  }
+  let (p1_slot, r1) = tournament_select(pool.len(), ranks, crowd, rng)?
+  let mut p2_slot = p1_slot
+  let mut r2 = r1
+  for _ in 0..<4 {
+    let (cand, rn) = tournament_select(pool.len(), ranks, crowd, r2)?
+    r2 = rn
+    if cand != p1_slot {
+      p2_slot = cand
+      break
+    }
+  }
+  if p2_slot == p1_slot {
+    p2_slot = (p1_slot + 1) % pool.len()
+  }
+  let parent1 = active[pool[p1_slot]]
+  let parent2 = active[pool[p2_slot]]
+
+  let dim = dists.len()
+  let mut_prob = match opts.mutation_prob {
+    Some(p) => math.clamp(p, 0.0, 1.0).unwrap_or(0.0),
+    None => 1.0 / dim.to_f64().max(1.0),
+  }
+  let cross_prob = math.clamp(opts.crossover_prob, 0.0, 1.0).unwrap_or(0.0)
+  let eta_c = opts.crossover_eta.max(1.0)
+  let eta_m = opts.mutation_eta.max(1.0)
+
+  let (do_cross, r3) = r2.next_bernoulli(cross_prob)?
+  let mut r_cur = r3
+  let mut out: Array[NamedParam] = []
+
+  for nd in dists {
+    match (parent1.param(nd.name), parent2.param(nd.name)) {
+      (Some(v1), Some(v2)) => {
+        if nd.dist.contains(v1) && nd.dist.contains(v2) {
+          match nd.dist {
+            Distribution.Categorical(choices) => {
+              let (pick_first, ra) = r_cur.next_bool()
+              r_cur = ra
+              let mut val = if do_cross && !pick_first { v2 } else { v1 }
+              let (do_mut, rb) = r_cur.next_bernoulli(mut_prob)?
+              r_cur = rb
+              if do_mut {
+                let (ci, rc) = r_cur.next_index(choices.len())?
+                r_cur = rc
+                val = ParamValue.Categorical(choices[ci])
+              }
+              out = out.push(NamedParam { name: nd.name, value: val })
+            }
+            _ => {
+              let u1 = nd.dist.to_internal(v1)?
+              let u2 = nd.dist.to_internal(v2)?
+              let (u_cross, ra) = if do_cross {
+                sbx_crossover(u1, u2, eta_c, r_cur)
+              } else {
+                (u1, r_cur)
+              }
+              r_cur = ra
+              let (do_mut, rb) = r_cur.next_bernoulli(mut_prob)?
+              r_cur = rb
+              let (u_final, rc) = if do_mut {
+                poly_mutate(u_cross, eta_m, r_cur)
+              } else {
+                (u_cross, r_cur)
+              }
+              r_cur = rc
+              out = out.push(NamedParam { name: nd.name, value: nd.dist.from_internal(u_final)? })
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  Ok((out, r_cur))
+}

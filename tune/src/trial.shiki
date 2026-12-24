@@ -1,0 +1,689 @@
+import std.math
+import std.optimize
+
+/// Optimization direction for a single objective.
+pub enum Direction {
+  /// Minimize the objective value.
+  Minimize,
+  /// Maximize the objective value.
+  Maximize,
+}
+
+/// Lifecycle state of a trial.
+pub enum TrialState {
+  /// Currently executing (returned by `Study.ask`).
+  Running,
+  /// Finished with objective value(s).
+  Complete,
+  /// Stopped early by a pruner or user decision.
+  Pruned,
+  /// Terminated with an error.
+  Fail,
+  /// Enqueued for future evaluation.
+  Waiting,
+}
+
+/// Typed hyperparameter value sampled during a trial.
+pub enum ParamValue {
+  /// Continuous or stepped floating-point parameter.
+  Float(F64),
+  /// Integer parameter.
+  Int(Int),
+  /// Categorical string choice.
+  Categorical(String),
+}
+
+impl ParamValue {
+  /// Extract the floating-point value if this is `ParamValue.Float`.
+  pub fn as_float(self: Self) -> Option[F64] {
+    match self {
+      ParamValue.Float(v) => Some(v),
+      _ => None,
+    }
+  }
+
+  /// Extract the integer value if this is `ParamValue.Int`.
+  pub fn as_int(self: Self) -> Option[Int] {
+    match self {
+      ParamValue.Int(v) => Some(v),
+      _ => None,
+    }
+  }
+
+  /// Extract the categorical string if this is `ParamValue.Categorical`.
+  pub fn as_categorical(self: Self) -> Option[String] {
+    match self {
+      ParamValue.Categorical(v) => Some(v),
+      _ => None,
+    }
+  }
+
+  /// Render the value as a short display string.
+  pub fn to_label(self: Self) -> String {
+    match self {
+      ParamValue.Float(v) => v.to_fixed(4).unwrap_or(v.to_string()),
+      ParamValue.Int(v) => v.to_string(),
+      ParamValue.Categorical(v) => v,
+    }
+  }
+}
+
+/// Search-space distribution for a single hyperparameter.
+pub enum Distribution {
+  /// Floating-point range `[low, high]`, optionally log-scaled or quantized by `step`.
+  Float { low: F64, high: F64, log: Bool, step: Option[F64] },
+  /// Integer range `[low, high]`, optionally log-scaled or quantized by `step >= 1`.
+  Int { low: Int, high: Int, log: Bool, step: Int },
+  /// Discrete set of categorical string choices.
+  Categorical(Array[String]),
+}
+
+impl Distribution {
+  /// Validate distribution bounds, log-scale positivity, step size, or non-empty choices.
+  pub fn validate(self: Self) -> Result[Unit, String] {
+    match self {
+      Distribution.Float { low, high, log, step } => {
+        if !low.is_finite() || !high.is_finite() || low > high {
+          return Err("float distribution requires finite low <= high")
+        }
+        if log && low <= 0.0 {
+          return Err("log-scale float distribution requires low > 0")
+        }
+        match step {
+          Some(s) => {
+            if !s.is_finite() || s <= 0.0 {
+              return Err("float step must be finite and > 0")
+            }
+            if log {
+              return Err("float distribution cannot combine log=true and step")
+            }
+          }
+          None => {}
+        }
+        Ok(())
+      }
+      Distribution.Int { low, high, log, step } => {
+        if low > high {
+          return Err("int distribution requires low <= high")
+        }
+        if step <= 0 {
+          return Err("int step must be >= 1")
+        }
+        if log && low <= 0 {
+          return Err("log-scale int distribution requires low >= 1")
+        }
+        if log && step != 1 {
+          return Err("int distribution cannot combine log=true and step != 1")
+        }
+        Ok(())
+      }
+      Distribution.Categorical(choices) => {
+        if choices.is_empty() {
+          return Err("categorical distribution requires at least one choice")
+        }
+        for i in 0..<choices.len() {
+          for j in (i + 1)..<choices.len() {
+            if choices[i] == choices[j] {
+              return Err("categorical distribution choices must be unique")
+            }
+          }
+        }
+        Ok(())
+      }
+    }
+  }
+
+  /// Return true if two distributions have identical type and domain.
+  pub fn same_as(self: Self, other: Distribution) -> Bool {
+    match (self, other) {
+      (Distribution.Float { low: l1, high: h1, log: lg1, step: s1 }, Distribution.Float { low: l2, high: h2, log: lg2, step: s2 }) => {
+        l1 == l2 && h1 == h2 && lg1 == lg2 && s1 == s2
+      }
+      (Distribution.Int { low: l1, high: h1, log: lg1, step: s1 }, Distribution.Int { low: l2, high: h2, log: lg2, step: s2 }) => {
+        l1 == l2 && h1 == h2 && lg1 == lg2 && s1 == s2
+      }
+      (Distribution.Categorical(c1), Distribution.Categorical(c2)) => {
+        if c1.len() != c2.len() {
+          return false
+        }
+        for i in 0..<c1.len() {
+          if c1[i] != c2[i] {
+            return false
+          }
+        }
+        true
+      }
+      _ => false,
+    }
+  }
+
+  /// Return true if `value` lies within this distribution's domain (including step alignment).
+  pub fn contains(self: Self, value: ParamValue) -> Bool {
+    match (self, value) {
+      (Distribution.Float { low, high, step, .. }, ParamValue.Float(v)) => {
+        if !v.is_finite() || v < low || v > high {
+          return false
+        }
+        match step {
+          Some(s) => {
+            if !s.is_finite() || s <= 0.0 {
+              return false
+            }
+            let k = ((v - low) / s).round()
+            if k < 0.0 {
+              return false
+            }
+            let snapped = low + k * s
+            let tol = (s * 1.0e-9).max(1.0e-12)
+            (v - snapped).abs() <= tol
+          }
+          None => true,
+        }
+      }
+      (Distribution.Int { low, high, step, .. }, ParamValue.Int(v)) => {
+        v >= low && v <= high && step > 0 && (v - low) % step == 0
+      }
+      (Distribution.Categorical(choices), ParamValue.Categorical(v)) => choices.iter().any(fn(c: String) { c == v }),
+      _ => false,
+    }
+  }
+
+  /// Map a valid parameter value into the normalized internal coordinate `[0, 1]`.
+  pub fn to_internal(self: Self, value: ParamValue) -> Result[F64, String] {
+    self.validate()?
+    match (self, value) {
+      (Distribution.Float { low, high, log, step }, ParamValue.Float(v)) => {
+        if !v.is_finite() {
+          return Err("non-finite float parameter value")
+        }
+        if high == low {
+          return Ok(0.5)
+        }
+        if log {
+          let lo = low.ln()
+          let hi = high.ln()
+          Ok(math.clamp((v.max(low).ln() - lo) / (hi - lo), 0.0, 1.0).unwrap_or(0.0))
+        } else {
+          match step {
+            Some(s) => {
+              let max_k = ((high - low) / s + 1.0e-12).floor()
+              if max_k <= 0.0 {
+                return Ok(0.5)
+              }
+              let k = math.clamp(((v - low) / s).round(), 0.0, max_k).unwrap_or(0.0)
+              Ok((k + 0.5) / (max_k + 1.0))
+            }
+            None => Ok(math.clamp((v - low) / (high - low), 0.0, 1.0).unwrap_or(0.0)),
+          }
+        }
+      }
+      (Distribution.Int { low, high, log, step }, ParamValue.Int(v)) => {
+        if high == low {
+          return Ok(0.5)
+        }
+        if log {
+          let lo = (low.to_f64() - 0.5).max(0.5).ln()
+          let hi = (high.to_f64() + 0.5).ln()
+          let clamped = if v < low { low } else if v > high { high } else { v }
+          Ok(math.clamp((clamped.to_f64().ln() - lo) / (hi - lo), 0.0, 1.0).unwrap_or(0.0))
+        } else {
+          let n_steps = (high - low) / step
+          if n_steps <= 0 {
+            return Ok(0.5)
+          }
+          let raw_k = (v - low) / step
+          let k = if raw_k < 0 { 0 } else if raw_k > n_steps { n_steps } else { raw_k }
+          Ok((k.to_f64() + 0.5) / (n_steps + 1).to_f64())
+        }
+      }
+      (Distribution.Categorical(choices), ParamValue.Categorical(v)) => {
+        let n = choices.len()
+        if n <= 1 {
+          return Ok(0.5)
+        }
+        for i in 0..<n {
+          if choices[i] == v {
+            return Ok((i.to_f64() + 0.5) / n.to_f64())
+          }
+        }
+        Err("categorical value not in distribution: " + v)
+      }
+      _ => Err("parameter value type does not match distribution"),
+    }
+  }
+
+  /// Map a normalized internal coordinate `u` in `[0, 1]` back into a valid `ParamValue`.
+  pub fn from_internal(self: Self, u_raw: F64) -> Result[ParamValue, String] {
+    self.validate()?
+    let u = if u_raw.is_finite() { math.clamp(u_raw, 0.0, 1.0).unwrap_or(0.0) } else { 0.5 }
+    match self {
+      Distribution.Float { low, high, log, step } => {
+        if high == low {
+          return Ok(ParamValue.Float(low))
+        }
+        if log {
+          let lo = low.ln()
+          let hi = high.ln()
+          let val = (lo + u * (hi - lo)).exp()
+          Ok(ParamValue.Float(math.clamp(val, low, high).unwrap_or(low)))
+        } else {
+          match step {
+            Some(s) => {
+              let max_k = ((high - low) / s + 1.0e-12).floor()
+              if max_k <= 0.0 {
+                return Ok(ParamValue.Float(low))
+              }
+              let k = math.clamp((u * (max_k + 1.0)).floor(), 0.0, max_k).unwrap_or(0.0)
+              let snapped = low + k * s
+              Ok(ParamValue.Float(math.clamp(snapped, low, high).unwrap_or(low)))
+            }
+            None => {
+              let raw = low + u * (high - low)
+              Ok(ParamValue.Float(math.clamp(raw, low, high).unwrap_or(low)))
+            }
+          }
+        }
+      }
+      Distribution.Int { low, high, log, step } => {
+        if high == low {
+          return Ok(ParamValue.Int(low))
+        }
+        if log {
+          let lo = (low.to_f64() - 0.5).max(0.5).ln()
+          let hi = (high.to_f64() + 0.5).ln()
+          let raw = (lo + u * (hi - lo)).exp().round().to_int().unwrap_or(0)
+          let clamped = if raw < low { low } else if raw > high { high } else { raw }
+          Ok(ParamValue.Int(clamped))
+        } else {
+          let n_steps = (high - low) / step
+          let idx = ((u * (n_steps + 1).to_f64()).floor()).to_int().unwrap_or(0)
+          let k = if idx < 0 { 0 } else if idx > n_steps { n_steps } else { idx }
+          Ok(ParamValue.Int(low + k * step))
+        }
+      }
+      Distribution.Categorical(choices) => {
+        let n = choices.len()
+        let raw = (u * n.to_f64()).floor().to_int().unwrap_or(0)
+        let idx = if raw < 0 { 0 } else if raw >= n { n - 1 } else { raw }
+        Ok(ParamValue.Categorical(choices[idx]))
+      }
+    }
+  }
+}
+
+/// Named parameter assignment inside a trial.
+pub struct NamedParam {
+  /// Parameter name.
+  pub name: String,
+  /// Assigned value.
+  pub value: ParamValue,
+}
+
+/// Named parameter distribution recorded during a trial.
+pub struct NamedDist {
+  /// Parameter name.
+  pub name: String,
+  /// Search-space distribution.
+  pub dist: Distribution,
+}
+
+/// Intermediate scalar metric reported at a given optimization step (e.g., training epoch).
+pub struct IntermediateStep {
+  /// Step index (non-negative).
+  pub step: Int,
+  /// Reported intermediate objective value.
+  pub value: F64,
+}
+
+/// Arbitrary key-value string metadata attached to a trial or study.
+pub struct UserAttr {
+  /// Attribute key.
+  pub key: String,
+  /// Attribute value.
+  pub value: String,
+}
+
+/// Result returned by an objective function or passed to `Study.tell`.
+pub enum Outcome {
+  /// Single-objective completed scalar value.
+  Value(F64),
+  /// Multi-objective completed values (one per study direction).
+  Values(Array[F64]),
+  /// Trial was pruned before completion.
+  Pruned,
+  /// Trial failed with a diagnostic message.
+  Fail(String),
+}
+
+/// Immutable storage-side record of a trial (analogous to Rustuna's `PersistedTrial`).
+pub struct PersistedTrial {
+  /// Zero-based sequential trial number.
+  pub number: Int,
+  /// Lifecycle state of the trial.
+  pub state: TrialState,
+  /// Evaluated objective values (empty unless `TrialState.Complete`).
+  pub values: Array[F64],
+  /// Sampled parameters in suggestion order.
+  pub params: Array[NamedParam],
+  /// Recorded distributions in suggestion order.
+  pub distributions: Array[NamedDist],
+  /// Intermediate values reported for pruning.
+  pub intermediate_values: Array[IntermediateStep],
+  /// Inequality constraint values (`<= 0.0` indicates feasible).
+  pub constraints: Array[F64],
+  /// User-defined string metadata attributes.
+  pub user_attrs: Array[UserAttr],
+  /// Failure reason if `state` is `TrialState.Fail`.
+  pub fail_reason: Option[String],
+}
+
+impl PersistedTrial {
+  /// Return the first objective value (convenience accessor for single-objective studies).
+  pub fn value(self: Self) -> Option[F64] {
+    if self.values.is_empty() { None } else { Some(self.values[0]) }
+  }
+
+  /// Look up a parameter value by name.
+  pub fn param(self: Self, name: String) -> Option[ParamValue] {
+    for p in self.params {
+      if p.name == name {
+        return Some(p.value)
+      }
+    }
+    None
+  }
+
+  /// Look up a float parameter by name.
+  pub fn param_float(self: Self, name: String) -> Option[F64] {
+    match self.param(name) {
+      Some(v) => v.as_float(),
+      None => None,
+    }
+  }
+
+  /// Look up an integer parameter by name.
+  pub fn param_int(self: Self, name: String) -> Option[Int] {
+    match self.param(name) {
+      Some(v) => v.as_int(),
+      None => None,
+    }
+  }
+
+  /// Look up a categorical parameter by name.
+  pub fn param_categorical(self: Self, name: String) -> Option[String] {
+    match self.param(name) {
+      Some(v) => v.as_categorical(),
+      None => None,
+    }
+  }
+
+  /// Look up a recorded distribution by parameter name.
+  pub fn distribution(self: Self, name: String) -> Option[Distribution] {
+    for d in self.distributions {
+      if d.name == name {
+        return Some(d.dist)
+      }
+    }
+    None
+  }
+
+  /// Look up a user attribute by key.
+  pub fn user_attr(self: Self, key: String) -> Option[String] {
+    for a in self.user_attrs {
+      if a.key == key {
+        return Some(a.value)
+      }
+    }
+    None
+  }
+
+  /// Look up the reported intermediate value at `step`.
+  pub fn intermediate(self: Self, step: Int) -> Option[F64] {
+    let mut found: Option[F64] = None
+    for s in self.intermediate_values {
+      if s.step == step {
+        found = Some(s.value)
+      }
+    }
+    found
+  }
+
+  /// Return true if every constraint value is finite and `<= 0.0` (always true when unconstrained).
+  pub fn is_feasible(self: Self) -> Bool {
+    for c in self.constraints {
+      if !c.is_finite() || c > 0.0 {
+        return false
+      }
+    }
+    true
+  }
+
+  /// Total positive inequality constraint violation `sum(max(0, c_i))`.
+  pub fn constraint_violation(self: Self) -> F64 {
+    let mut sum = 0.0
+    for c in self.constraints {
+      if !c.is_finite() {
+        return 1.0e300
+      }
+      if c > 0.0 {
+        sum += c
+      }
+    }
+    sum
+  }
+}
+
+/// Convert an objective value so that smaller is always better internally.
+pub fn normalized_objective(value: F64, dir: Direction) -> F64 {
+  match dir {
+    Direction.Minimize => value,
+    Direction.Maximize => -value,
+  }
+}
+
+/// Convert an objective vector so that smaller is better in every coordinate.
+pub fn normalized_values(values: Array[F64], directions: Array[Direction]) -> Array[F64] {
+  let mut out: Array[F64] = []
+  for i in 0..<values.len() {
+    out = out.push(normalized_objective(values[i], directions[i]))
+  }
+  out
+}
+
+/// Return true if objective vector `a` Pareto-dominates `b` under `directions`.
+pub fn dominates(a: Array[F64], b: Array[F64], directions: Array[Direction]) -> Bool {
+  if a.len() != b.len() || a.len() != directions.len() || a.is_empty() {
+    return false
+  }
+  let mut strictly_better = false
+  for i in 0..<a.len() {
+    if !a[i].is_finite() || !b[i].is_finite() {
+      return false
+    }
+    let va = normalized_objective(a[i], directions[i])
+    let vb = normalized_objective(b[i], directions[i])
+    if va > vb {
+      return false
+    }
+    if va < vb {
+      strictly_better = true
+    }
+  }
+  strictly_better
+}
+
+/// Constraint-domination rule (Deb et al.): feasible dominates infeasible; among infeasible, smaller violation dominates; among feasible, Pareto dominance applies.
+pub fn feasible_dominates(a: PersistedTrial, b: PersistedTrial, directions: Array[Direction]) -> Bool {
+  let fa = a.is_feasible()
+  let fb = b.is_feasible()
+  if fa && !fb {
+    return true
+  }
+  if !fa && fb {
+    return false
+  }
+  if !fa && !fb {
+    return a.constraint_violation() < b.constraint_violation()
+  }
+  dominates(a.values, b.values, directions)
+}
+
+/// Return true if single-objective trial `a` is strictly better than `b` considering constraints.
+pub fn is_better_single(a: PersistedTrial, b: PersistedTrial, dir: Direction) -> Bool {
+  let fa = a.is_feasible()
+  let fb = b.is_feasible()
+  if fa && !fb {
+    return true
+  }
+  if !fa && fb {
+    return false
+  }
+  if !fa && !fb {
+    return a.constraint_violation() < b.constraint_violation()
+  }
+  if a.values.is_empty() || b.values.is_empty() {
+    return false
+  }
+  normalized_objective(a.values[0], dir) < normalized_objective(b.values[0], dir)
+}
+
+/// Fast non-dominated sorting returning Pareto fronts as arrays of trial indices (`fronts[0]` is the Pareto front).
+pub fn fast_nondominated_sort(trials: Array[PersistedTrial], directions: Array[Direction]) -> Array[Array[Int]] {
+  let n = trials.len()
+  if n == 0 {
+    return []
+  }
+  let mut dominated_by: Array[Array[Int]] = []
+  let mut dom_count: Array[Int] = []
+  for _ in 0..<n {
+    dominated_by = dominated_by.push([])
+    dom_count = dom_count.push(0)
+  }
+  let mut current: Array[Int] = []
+  for i in 0..<n {
+    let mut s_i: Array[Int] = []
+    let mut n_i = 0
+    for j in 0..<n {
+      if i == j {
+        continue
+      }
+      if feasible_dominates(trials[i], trials[j], directions) {
+        s_i = s_i.push(j)
+      } else if feasible_dominates(trials[j], trials[i], directions) {
+        n_i += 1
+      }
+    }
+    dominated_by = dominated_by.set(i, s_i)
+    dom_count = dom_count.set(i, n_i)
+    if n_i == 0 {
+      current = current.push(i)
+    }
+  }
+  let mut fronts: Array[Array[Int]] = []
+  while !current.is_empty() {
+    fronts = fronts.push(current)
+    let mut next_front: Array[Int] = []
+    for p in current {
+      for q in dominated_by[p] {
+        let c = dom_count[q] - 1
+        dom_count = dom_count.set(q, c)
+        if c == 0 {
+          next_front = next_front.push(q)
+        }
+      }
+    }
+    current = next_front
+  }
+  fronts
+}
+
+/// Return indices `0..<vals.len()` sorted in ascending order of `vals[i]`.
+pub fn argsort_asc(vals: Array[F64]) -> Array[Int] {
+  let n = vals.len()
+  let mut idx: Array[Int] = []
+  for i in 0..<n {
+    idx = idx.push(i)
+  }
+  for i in 1..<n {
+    let key = idx[i]
+    let kv = vals[key]
+    let mut j = i
+    while j > 0 && vals[idx[j - 1]] > kv {
+      idx = idx.set(j, idx[j - 1])
+      j -= 1
+    }
+    idx = idx.set(j, key)
+  }
+  idx
+}
+
+/// Compute NSGA-II crowding distance for each member of `front` (same order as `front`).
+pub fn crowding_distance(trials: Array[PersistedTrial], front: Array[Int], directions: Array[Direction]) -> Array[F64] {
+  let m = front.len()
+  if m == 0 {
+    return []
+  }
+  if m <= 2 {
+    let mut infs: Array[F64] = []
+    for _ in 0..<m {
+      infs = infs.push(1.0e300)
+    }
+    return infs
+  }
+  let mut dist: Array[F64] = []
+  for _ in 0..<m {
+    dist = dist.push(0.0)
+  }
+  let n_obj = directions.len()
+  for obj in 0..<n_obj {
+    let mut obj_vals: Array[F64] = []
+    for k in 0..<m {
+      obj_vals = obj_vals.push(normalized_objective(trials[front[k]].values[obj], directions[obj]))
+    }
+    let order = argsort_asc(obj_vals)
+    let lo = obj_vals[order[0]]
+    let hi = obj_vals[order[m - 1]]
+    let span = hi - lo
+    if span > 0.0 {
+      dist = dist.set(order[0], 1.0e300)
+      dist = dist.set(order[m - 1], 1.0e300)
+      for r in 1..<(m - 1) {
+        let pos = order[r]
+        if dist[pos] < 1.0e299 {
+          let add = (obj_vals[order[r + 1]] - obj_vals[order[r - 1]]) / span
+          dist = dist.set(pos, dist[pos] + add)
+        }
+      }
+    }
+  }
+  dist
+}
+
+/// Compute exact 2D Pareto hypervolume over feasible completed trials relative to `reference` (in raw objective units).
+pub fn hypervolume_2d(trials: Array[PersistedTrial], directions: Array[Direction], reference: Array[F64]) -> Result[F64, String] {
+  if directions.len() != 2 || reference.len() != 2 {
+    return Err("hypervolume_2d requires exactly 2 objectives and a 2D reference point")
+  }
+  if !reference[0].is_finite() || !reference[1].is_finite() {
+    return Err("hypervolume_2d reference point must be finite")
+  }
+  let ref_norm = normalized_values(reference, directions)
+  let mut pts: Array[Array[F64]] = []
+  for tr in trials {
+    match tr.state {
+      TrialState.Complete => {
+        if tr.is_feasible() && tr.values.len() == 2 {
+          let v = normalized_values(tr.values, directions)
+          if v[0] < ref_norm[0] && v[1] < ref_norm[1] {
+            pts = pts.push(v)
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  if pts.is_empty() {
+    return Ok(0.0)
+  }
+  optimize.hypervolume_2d(pts, ref_norm)
+}
