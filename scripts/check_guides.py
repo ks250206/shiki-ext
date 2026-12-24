@@ -6,12 +6,16 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 seen = set()
-for guide in sorted((root / "docs/src/content/docs").glob("**/guide/*.md")):
+pages = sorted((root / "docs/src/content/docs").glob("**/guide/*.md")) + sorted((root / "docs/src/content/docs").glob("**/reference/*.md"))
+for guide in pages:
+    is_ref = guide.parent.name == "reference"
     text = guide.read_text()
     for source, output in re.findall(
         r"```shiki[^\n]*\n(.*?)```(?:\s*```sh\n.*?```)?(?:\s*```text[^\n]*\n(.*?)```)?",
         text, re.S
     ):
+        if is_ref and "fn main(" not in source:
+            continue
         if (source, output) in seen:
             continue
         seen.add((source, output))

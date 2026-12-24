@@ -22,6 +22,18 @@ hero:
 - [原子シミュレーション](./guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
 - [状態図と凝固](./guide/calphad/)、[組織の形成](./guide/phasefield/)、[拡散と析出](./guide/kinetics/) で合金と熱処理を検討する
 - [強度と寿命](./guide/reliability/)、[EBSD と集合組織](./guide/texture/)、[高圧実験の圧力](./guide/pressure/) で測定結果を解析する
-- [作図](./guide/plot/) で測定点とモデルを重ね、残差を SVG に保存する
+- [作図](./guide/plot/) で測定点とモデルを重ね、主要論文誌スタイルの SVG・PDF・PNG を出力する
 
-[式の言語ガイド](https://ks250206.github.io/shiki-lang/) · [matlib](./reference/matlib/) · [atomistic](./reference/atomistic/) · [calphad](./reference/calphad/) · [phasefield](./reference/phasefield/) · [plot](./reference/plot/)
+## API リファレンス
+
+各リファレンスページには導入コマンド、クイックスタートの実行例、式の型の読み方、モジュール一覧、引数・戻り値・フィールドの解説を載せています。
+
+| パッケージ | 主な内容 |
+| --- | --- |
+| [matlib](./reference/matlib/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡 |
+| [atomistic](./reference/atomistic/) | 原子構造構築・緩和・分子動力学（MD）・EOS・弾性定数・フォノン・NEB・合金・QE/POSCAR |
+| [calphad](./reference/calphad/) | TDB 読み込み・多成分平衡・2 元/3 元状態図・Scheil 凝固 |
+| [phasefield](./reference/phasefield/) | 2D スピノーダル分解・多結晶粒成長・デンドライト凝固 |
+| [plot](./reference/plot/) | 主要論文誌プリセット・汎用 1D/2D プロット・カラーマップ・PDF/EPS/PNG 出力 |
+
+[式の言語ガイド](https://ks250206.github.io/shiki-lang/) · [互換パッケージ science](./reference/science/)
