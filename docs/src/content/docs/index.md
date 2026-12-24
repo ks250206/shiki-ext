@@ -19,6 +19,7 @@ hero:
 ## 目的から選ぶ
 
 - [材料分析](./guide/materials/) で単位、モデルの仮定、解析区間を確認する
+- [電池解析・モデリング](./guide/battery/) で充放電サイクル分割、GITT/PITT、LLI/LAM 劣化診断、ECM/EKF/SPM、電池特化 EIS と作図を行う
 - [原子シミュレーション](./guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
 - [状態図と凝固](./guide/calphad/)、[組織の形成](./guide/phasefield/)、[拡散と析出](./guide/kinetics/) で合金と熱処理を検討する
 - [強度と寿命](./guide/reliability/)、[EBSD と集合組織](./guide/texture/)、[高圧実験の圧力](./guide/pressure/) で測定結果を解析する

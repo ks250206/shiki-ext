@@ -1,0 +1,521 @@
+import std.constants
+import std.math
+import plot.export as export
+import plot.journal as j
+import plot.plate as p
+import battery.cycling as cyc
+import battery.transport as tr
+import battery.degradation as deg
+import battery.design as des
+import battery.plot as bplot
+import eis
+
+fn approx(a: F64, b: F64, tol: F64) -> Bool {
+  (a - b).abs() <= tol
+}
+
+fn synthetic_cycle_trace() -> Array[cyc.TracePoint] {
+  // Two full cycles: ChargeCC + ChargeCV + Rest + DischargeCC + Rest
+  let mut pts: Array[cyc.TracePoint] = []
+  let mut t = 0.0
+  for cyc_idx in 0..<2 {
+    let cap_scale = if cyc_idx == 0 { 1.0 } else { 0.96 }
+    // Charge CC (-1.0 A for 1800 s -> 0.5 Ah)
+    for k in 0..<10 {
+      let f = k.to_f64() / 9.0
+      pts = pts.push(cyc.TracePoint { time_s: t, current_a: -1.0, voltage_v: 3.3 + 0.9 * f, temp_c: Some(25.0) })
+      t += 200.0
+    }
+    // Charge CV (4.20 V constant, current tapers from -0.8 A to -0.1 A)
+    for k in 0..<5 {
+      let f = k.to_f64() / 4.0
+      pts = pts.push(cyc.TracePoint { time_s: t, current_a: -0.8 + 0.7 * f, voltage_v: 4.2, temp_c: Some(25.0) })
+      t += 120.0
+    }
+    // Rest (0 A)
+    for _ in 0..<3 {
+      pts = pts.push(cyc.TracePoint { time_s: t, current_a: 0.0, voltage_v: 4.16, temp_c: Some(25.0) })
+      t += 100.0
+    }
+    // Discharge CC (+1.0 A)
+    let dt_d = 210.0 * cap_scale
+    for k in 0..<10 {
+      let f = k.to_f64() / 9.0
+      pts = pts.push(cyc.TracePoint { time_s: t, current_a: 1.0, voltage_v: 4.08 - 0.88 * f, temp_c: Some(25.5) })
+      t += dt_d
+    }
+    // Rest
+    for _ in 0..<3 {
+      pts = pts.push(cyc.TracePoint { time_s: t, current_a: 0.0, voltage_v: 3.28, temp_c: Some(25.0) })
+      t += 100.0
+    }
+  }
+  pts
+}
+
+@test fn battery_cycling_suite() -> Result[Unit, String] {
+  // Generic CSV parser
+  let csv = "# Arbin export\ntime_s,I_mA,V_V,T_C\n0,-1000,3.40,25.0\n600,-1000,3.85,25.1\n1200,0,3.82,25.0\n1800,1000,3.60,25.4\n"
+  let parsed = cyc.parse_cycler_table(csv, ",", 0, 1, 2, Some(3), 1.0, 0.001)?
+  assert parsed.len() == 4
+  assert approx(parsed[0].current_a, -1.0, 1.0e-9)
+  assert parsed[3].temp_c == Some(25.4)
+
+  // Bio-Logic MPT parser (note: Bio-Logic positive I = charge -> negated to positive = discharge)
+  let mpt = "EC-Lab ASCII FILE\nNb header lines : 4\n\ntime/s\tI/mA\tEwe/V\n0.0\t500.0\t3.50\n300.0\t500.0\t3.95\n600.0\t-500.0\t3.70\n"
+  let mpt_pts = cyc.parse_biologic_mpt(mpt)?
+  assert mpt_pts.len() == 3
+  assert approx(mpt_pts[0].current_a, -0.5, 1.0e-9)
+  assert approx(mpt_pts[2].current_a, 0.5, 1.0e-9)
+
+  // Split cycles (CC + CV detection, CE, EE)
+  let trace = synthetic_cycle_trace()
+  let split = cyc.split_cycles(trace, 0.02, 0.015)?
+  assert split.len() == 2
+  assert split[0].charge_ah > 0.5
+  assert split[0].discharge_ah > 0.45
+  assert split[0].charge_cv_ah > 0.0
+  assert split[0].cv_ratio > 0.0
+  let mut saw_cv = false
+  for s in split[0].steps {
+    match s.kind {
+      cyc.StepKind.ChargeCV => { saw_cv = true },
+      _ => (),
+    }
+  }
+  assert saw_cv
+
+  // Normalization (mass, area, CE, EE, retention)
+  let summary = cyc.normalize_cycles(split, cyc.NormalizationSpec {
+    active_mass_g: 3.0,
+    area_cm2: 150.0,
+    nominal_ah: 0.5,
+  })?
+  assert summary.cycles.len() == 2
+  assert approx(summary.cycles[0].discharge_mah_g, split[0].discharge_ah * 1000.0 / 3.0, 1.0e-6)
+  assert summary.cycles[0].coulombic_efficiency_pct > 75.0 && summary.cycles[0].coulombic_efficiency_pct <= 105.0
+  assert summary.cycles[0].energy_efficiency_pct > 65.0
+  assert summary.initial_coulombic_efficiency_pct > 75.0
+
+  // Rate capability & Ragone
+  let rates = cyc.rate_capability(summary.cycles)?
+  assert !rates.is_empty()
+  assert approx(rates[0].retention_vs_lowest_rate_pct, 100.0, 1.0e-6)
+  let rag = cyc.ragone_points(split, 0.02, 0.5)?
+  assert rag.len() == 2
+  assert rag[0].specific_energy_wh_kg > 50.0
+  assert rag[0].specific_power_w_kg > 50.0
+
+  // Peukert fit: exact C = C_ref * I^(1 - k) with k = 1.15, C_ref = 2.0
+  let cur = [0.5, 1.0, 2.0, 4.0, 8.0]
+  let cap = cur.iter().map(fn(i: F64) { 2.0 * i.pow(-0.15) }).collect()
+  let pk = cyc.fit_peukert(cur, cap)?
+  assert approx(pk.peukert_exponent, 1.15, 1.0e-6)
+  assert approx(pk.reference_capacity_ah, 2.0, 1.0e-6)
+  assert pk.r_squared > 0.9999
+  Ok(())
+}
+
+@test fn battery_transport_suite() -> Result[Unit, String] {
+  // Synthetic 4-pulse GITT trace with known D_chem = 1e-10 cm^2/s, L = 1e-3 cm, tau = 600 s
+  // Planar: D = (4 / (pi * tau)) * (L * dEs / dEt)^2 -> dEs / dEt = sqrt(D * pi * tau / 4) / L
+  let d_true = 1.0e-10
+  let l_cm = 1.0e-3
+  let tau = 600.0
+  let ratio = (d_true * math.pi() * tau / 4.0).sqrt() / l_cm
+  let d_es = 0.04
+  let d_et = d_es / ratio
+  let ir = 0.015
+  let mut gitt_pts: Array[cyc.TracePoint] = []
+  let mut t = 0.0
+  let mut v_ocv = 3.50
+  // Initial rest
+  gitt_pts = gitt_pts.push(cyc.TracePoint { time_s: t, current_a: 0.0, voltage_v: v_ocv, temp_c: None })
+  t += 60.0
+  gitt_pts = gitt_pts.push(cyc.TracePoint { time_s: t, current_a: 0.0, voltage_v: v_ocv, temp_c: None })
+  t += 10.0
+  for _ in 0..<4 {
+    // Pulse with V(t) = v_ocv + ir + d_et * sqrt(dt / tau)
+    for k in 0..<7 {
+      let dt = tau * k.to_f64() / 6.0
+      let v = v_ocv + ir + d_et * (dt / tau).sqrt()
+      gitt_pts = gitt_pts.push(cyc.TracePoint { time_s: t + dt, current_a: -0.05, voltage_v: v, temp_c: None })
+    }
+    t += tau + 10.0
+    v_ocv += d_es
+    // Rest
+    gitt_pts = gitt_pts.push(cyc.TracePoint { time_s: t, current_a: 0.0, voltage_v: v_ocv + 0.005, temp_c: None })
+    t += 1800.0
+    gitt_pts = gitt_pts.push(cyc.TracePoint { time_s: t, current_a: 0.0, voltage_v: v_ocv, temp_c: None })
+    t += 10.0
+  }
+  let g_planar = tr.analyze_gitt_series(gitt_pts, 0.005, tr.GittGeometry.Planar(l_cm))?
+  assert g_planar.points.len() == 4
+  assert approx(g_planar.points[0].diffusion_cm2_s, d_true, 1.0e-13)
+  assert approx(g_planar.points[0].ir_drop_v, ir, 1.0e-6)
+  assert g_planar.points[0].sqrt_t_r_squared > 0.9999
+  let g_sphere = tr.analyze_gitt_series(gitt_pts, 0.005, tr.GittGeometry.Spherical(l_cm))?
+  // Spherical uses (4/(9*pi)) vs Planar (4/pi) -> factor 1/9
+  assert approx(g_sphere.points[0].diffusion_cm2_s, d_true / 9.0, 1.0e-14)
+
+  // PITT short-time Cottrell & long-time decay
+  let d_pitt = 2.5e-10
+  let lp = 5.0e-4
+  let dq = 0.2
+  let t_short = [1.0, 4.0, 9.0, 16.0, 25.0]
+  let i_short = t_short.iter().map(fn(s: F64) { dq * d_pitt.sqrt() / (lp * (math.pi() * s).sqrt()) }).collect()
+  let cott = tr.analyze_pitt_cottrell(t_short, i_short, dq, lp)?
+  assert approx(cott.diffusion_cm2_s, d_pitt, 1.0e-14)
+
+  let t_long = [100.0, 200.0, 400.0, 600.0, 800.0]
+  let decay = math.pi() * math.pi() * d_pitt / (4.0 * lp * lp)
+  let i_long = t_long.iter().map(fn(s: F64) { 0.01 * (-decay * s).exp() }).collect()
+  let plt = tr.analyze_pitt_long_time(t_long, i_long, lp)?
+  assert approx(plt.diffusion_cm2_s, d_pitt, 1.0e-14)
+
+  // DCIR & HPPC
+  let dcir = tr.analyze_dcir_pulse([0.0, 0.1, 2.0, 10.0], [0.0, 10.0, 10.0, 10.0], [3.80, 3.65, 3.58, 3.50], 10.0)?
+  assert approx(dcir.r_ohmic_ohm, 0.015, 1.0e-6)
+  assert approx(dcir.r_total_ohm, 0.030, 1.0e-6)
+  assert approx(dcir.r_polarization_ohm, 0.015, 1.0e-6)
+  let hppc = tr.hppc_power_point(0.5, 3.80, 0.030, 0.025, 2.80, 4.20)?
+  assert hppc.discharge_power_w > 90.0
+  assert hppc.regen_power_w > 60.0
+
+  // Ionic conductivity + Arrhenius (exact Ea = 0.32 eV recovery)
+  let sig = tr.ionic_conductivity_s_cm(50.0, 0.1, 1.0)?
+  assert approx(sig, 0.002, 1.0e-9)
+  let ea_true = 0.32
+  let pre = 1.0e4
+  let temps = [273.15, 298.15, 323.15, 353.15, 373.15]
+  let kb_ev = constants.R().value() / constants.F().value()
+  let arr_pts = temps.iter().map(fn(tk: F64) {
+    tr.ConductivityPoint { temp_k: tk, sigma_s_cm: (pre / tk) * (-ea_true / (kb_ev * tk)).exp() }
+  }).collect()
+  let arr = tr.arrhenius_conductivity(arr_pts)?
+  assert approx(arr.activation_energy_ev, ea_true, 1.0e-6)
+  assert arr.r_squared > 0.99999
+
+  // Bruce-Vincent, Hebb-Wagner electronic conductivity, CCD
+  let bv = tr.bruce_vincent_transference(0.01, 1.0e-4, 4.5e-5, 20.0, 22.0)?
+  assert bv.t_li > 0.35 && bv.t_li < 0.55
+  let s_el = tr.electronic_conductivity_s_cm(0.5, 1.0e-9, 0.05, 1.0)?
+  assert approx(s_el, 1.0e-10, 1.0e-15)
+  let ccd = tr.critical_current_density([0.2, 0.4, 0.6, 0.8, 1.0], [false, false, false, false, true])?
+  assert approx(ccd, 0.8, 1.0e-9)
+  Ok(())
+}
+
+@test fn battery_degradation_suite() -> Result[Unit, String] {
+  // Synthetic half-cell OCV curves
+  let q_grid = (0..=40).map(fn(i: Int) { i.to_f64() * 5.0 }).collect()
+  let pe_v = q_grid.iter().map(fn(q: F64) {
+    let x = q / 200.0
+    3.55 + 0.65 * x + 0.12 * (3.0 * x).sin()
+  }).collect()
+  let ne_v = q_grid.iter().map(fn(q: F64) {
+    let x = q / 200.0
+    0.08 + 0.25 * (-4.5 * x).exp() + 0.06 * (1.0 - x)
+  }).collect()
+  // Aged full cell: LAM_PE = 10% (pe_scale = 0.9), LAM_NE = 15% (ne_scale = 0.85), shift = 12 mAh
+  let full_q = (2..=28).map(fn(i: Int) { i.to_f64() * 5.0 }).collect()
+  let mut full_v: Array[F64] = []
+  for q in full_q {
+    let xp = (q / 0.9) / 200.0
+    let xn = ((q + 12.0) / 0.85) / 200.0
+    let vp = 3.55 + 0.65 * xp + 0.12 * (3.0 * xp).sin()
+    let vn = 0.08 + 0.25 * (-4.5 * xn).exp() + 0.06 * (1.0 - xn)
+    full_v = full_v.push(vp - vn)
+  }
+  let dma = deg.fit_degradation_modes(full_q, full_v, q_grid, pe_v, q_grid, ne_v, 200.0)?
+  assert approx(dma.lam_pe_pct, 10.0, 1.5)
+  assert approx(dma.lam_ne_pct, 15.0, 2.5)
+  assert dma.r_squared > 0.999
+
+  // Linear, SqrtCycle, PowerLaw fade fits
+  let cyc_n = [1.0, 50.0, 100.0, 200.0, 300.0, 400.0, 500.0]
+  let ret_lin = cyc_n.iter().map(fn(n: F64) { 100.0 - 0.025 * n }).collect()
+  let fl = deg.fit_capacity_fade(cyc_n, ret_lin, deg.FadeModel.Linear)?
+  assert approx(fl.eol_cycle_80pct.unwrap_or(0.0), 800.0, 1.0e-3)
+
+  let ret_sqrt = cyc_n.iter().map(fn(n: F64) { 100.0 - 0.8 * n.sqrt() }).collect()
+  let fs = deg.fit_capacity_fade(cyc_n, ret_sqrt, deg.FadeModel.SqrtCycle)?
+  assert approx(fs.eol_cycle_80pct.unwrap_or(0.0), 625.0, 1.0e-2)
+
+  let ret_pow = cyc_n.iter().map(fn(n: F64) { 100.0 - 0.12 * n.pow(0.75) }).collect()
+  let fp = deg.fit_capacity_fade(cyc_n, ret_pow, deg.FadeModel.PowerLaw)?
+  assert approx(fp.b, 0.75, 1.0e-3)
+  assert fp.eol_cycle_80pct.is_some()
+
+  // Knee point detection (slope jumps at cycle 400)
+  let kc = [50.0, 100.0, 200.0, 300.0, 400.0, 450.0, 500.0, 550.0, 600.0]
+  let kr = [99.2, 98.4, 96.8, 95.2, 93.6, 89.6, 85.6, 81.6, 77.6]
+  let knee = deg.detect_knee_point(kc, kr)?
+  assert approx(knee.knee_cycle, 400.0, 1.0)
+  assert knee.post_knee_slope_pct_per_cycle < knee.initial_slope_pct_per_cycle
+
+  // Calendar aging retention
+  let cal_rt = deg.calendar_aging_retention(365.0, 298.15, 0.8, 5.0e5, 0.45, 0.5, 0.5)?
+  let cal_ht = deg.calendar_aging_retention(365.0, 333.15, 0.8, 5.0e5, 0.45, 0.5, 0.5)?
+  assert cal_ht < cal_rt && cal_rt < 100.0 && cal_ht > 0.0
+  Ok(())
+}
+
+@test fn battery_design_and_models_suite() -> Result[Unit, String] {
+  // Theoretical capacity of LiFePO4 (~169.9 mAh/g)
+  let lfp = des.theoretical_capacity("LiFePO4", 1.0, 3.42, Some(3.6))?
+  assert approx(lfp.gravimetric_mah_g, 169.9, 0.6)
+  assert approx(lfp.gravimetric_wh_kg, lfp.gravimetric_mah_g * 3.42, 1.0e-6)
+  assert lfp.volumetric_wh_l.unwrap_or(0.0) > 2000.0
+
+  // Cell stack design (NMC811 // Graphite)
+  let cell = des.design_cell(des.CellStackSpec {
+    cathode: des.ElectrodeSpec {
+      loading_mg_cm2: 20.0,
+      active_fraction: 0.94,
+      specific_capacity_mah_g: 200.0,
+      density_g_cm3: 4.7,
+      porosity: 0.30,
+      foil_thickness_um: 6.0,
+      foil_density_g_cm3: 2.7,
+    },
+    anode: des.ElectrodeSpec {
+      loading_mg_cm2: 12.0,
+      active_fraction: 0.95,
+      specific_capacity_mah_g: 355.0,
+      density_g_cm3: 2.24,
+      porosity: 0.32,
+      foil_thickness_um: 4.0,
+      foil_density_g_cm3: 8.96,
+    },
+    separator_thickness_um: 16.0,
+    separator_porosity: 0.40,
+    separator_areal_mass_mg_cm2: 1.0,
+    electrolyte_density_g_cm3: 1.2,
+    electrolyte_excess_ratio: 1.3,
+    nominal_voltage_v: 3.7,
+    casing_overhead_fraction: 0.12,
+  })?
+  assert cell.np_ratio > 1.05 && cell.np_ratio < 1.15
+  assert cell.gravimetric_wh_kg > 240.0 && cell.gravimetric_wh_kg < 350.0
+  assert cell.volumetric_wh_l > 600.0
+
+  // OCV curve, ECM 1RC/2RC simulation, pulse fit, and EKF SOC tracking
+  let ocv = des.OcvCurve.new([0.0, 0.25, 0.5, 0.75, 1.0], [3.20, 3.55, 3.72, 3.92, 4.20])?
+  assert approx(ocv.voltage_at(0.5), 3.72, 1.0e-9)
+  assert ocv.dudsoc(0.5) > 0.5
+
+  let ecm = des.EcmParams {
+    capacity_ah: 2.0,
+    r0_ohm: 0.025,
+    r1_ohm: 0.018,
+    c1_f: 800.0,
+    r2_ohm: 0.0,
+    c2_f: 0.0,
+    hysteresis_v: 0.0,
+    hysteresis_gamma: 0.0,
+  }
+  let ts = (0..=60).map(fn(i: Int) { i.to_f64() * 2.0 }).collect()
+  let cur = ts.iter().map(fn(t: F64) { if t >= 10.0 && t <= 70.0 { 2.0 } else { 0.0 } }).collect()
+  let tr_ecm = des.simulate_ecm(ecm, ocv, ts, cur, 0.90)?
+  assert tr_ecm.soc[60] < 0.90
+  assert tr_ecm.voltage_v[10] < tr_ecm.ocv_v[10]
+
+  // Fit 1RC ECM to fixed-OCV pulse trace
+  let mut v_pulse: Array[F64] = []
+  let mut v1_s = 0.0
+  for k in 0..<ts.len() {
+    if k > 0 {
+      let dt = ts[k] - ts[k - 1]
+      let a = (-dt / (0.018 * 800.0)).exp()
+      v1_s = a * v1_s + 0.018 * (1.0 - a) * cur[k - 1]
+    }
+    v_pulse = v_pulse.push(3.85 - cur[k] * 0.025 - v1_s)
+  }
+  let fit1 = des.fit_ecm_pulse(ts, cur, v_pulse, 3.85, 0.015, 0.01, 10.0)?
+  assert approx(fit1.r0_ohm, 0.025, 1.0e-4)
+  assert approx(fit1.r1_ohm, 0.018, 2.0e-4)
+  assert approx(fit1.tau1_s, 14.4, 0.3)
+
+  // EKF recovers true SOC = 0.90 starting from wrong initial guess 0.65
+  let ekf = des.estimate_soc_ekf(ecm, ocv, des.EkfConfig {
+    initial_soc: 0.65,
+    initial_soc_var: 0.05,
+    initial_v1_var: 1.0e-4,
+    process_var_soc: 1.0e-6,
+    process_var_v1: 1.0e-6,
+    measurement_var_v: 1.0e-5,
+  }, ts, cur, tr_ecm.voltage_v)?
+  assert (ekf.soc[60] - tr_ecm.soc[60]).abs() < 0.02
+
+  // Single Particle Model (spherical diffusion + Butler-Volmer)
+  let spm_t = (0..=40).map(fn(i: Int) { i.to_f64() * 15.0 }).collect()
+  let spm_i = spm_t.iter().map(fn(_: F64) { 2.0 }).collect()
+  let spm = des.simulate_spm(des.SpmParams {
+    capacity_ah: 2.0,
+    particle_radius_m: 8.0e-6,
+    solid_diffusivity_m2_s: 1.0e-14,
+    c_max_mol_m3: 51555.0,
+    electrolyte_conc_mol_m3: 1000.0,
+    reaction_rate_const: 2.0e-11,
+    film_resistance_ohm: 0.01,
+    temp_k: 298.15,
+    n_shells: 12,
+  }, ocv, spm_t, spm_i, 0.90)?
+  assert spm.surface_soc[40] < spm.bulk_soc[40]
+  assert spm.overpotential_v[40] > 0.0
+  assert spm.voltage_v[40] < spm.voltage_v[0]
+
+  // Lumped Bernardi thermal model
+  let th = des.simulate_lumped_thermal(des.ThermalParams {
+    heat_capacity_j_k: 45.0,
+    r_internal_ohm: 0.04,
+    dudt_v_k: -2.0e-4,
+    cooling_w_k: 0.15,
+    ambient_temp_k: 298.15,
+    initial_temp_k: 298.15,
+  }, spm_t, spm_i)?
+  assert th.temp_k[40] > 298.15
+  assert th.q_irrev_w[1] > 0.0 && th.q_rev_w[1] > 0.0
+
+  // Ab-initio convex-hull voltage profile (rejects above-hull point at x = 0.25)
+  let steps = des.intercalation_voltage_profile([0.0, 0.25, 0.5, 1.0], [-10.0, -11.0, -13.0, -15.5], -1.9, 1.0)?
+  assert steps.len() == 2
+  assert approx(steps[0].voltage_v, 4.1, 1.0e-9)
+  assert approx(steps[1].voltage_v, 3.1, 1.0e-9)
+
+  // Electrochemical stability window (e.g. solid electrolyte vs Li)
+  let phases = [
+    des.PhaseEntry { name: "Li2S+P", open_amount: 4.0, energy_per_host_ev: -20.0 },
+    des.PhaseEntry { name: "Li3PS4", open_amount: 3.0, energy_per_host_ev: -16.5 },
+    des.PhaseEntry { name: "P2S5+S", open_amount: 0.0, energy_per_host_ev: -4.2 },
+  ]
+  let esw = des.electrochemical_stability_window(phases, 1, -1.9, 1.0)?
+  assert esw.is_stable
+  assert approx(esw.reduction_v, 1.6, 1.0e-6)
+  assert approx(esw.oxidation_v, 2.2, 1.0e-6)
+  assert approx(esw.window_v, 0.6, 1.0e-6)
+
+  // Nernst-Einstein conductivity & Haven ratio
+  let s_ne = des.nernst_einstein_conductivity_s_cm(1.0e-8, 1.0e22, 1.0, 300.0)?
+  assert s_ne > 1.0e-4 && s_ne < 1.0e-2
+  let hr = des.haven_ratio(4.0e-9, 1.0e-8)?
+  assert approx(hr, 0.4, 1.0e-9)
+  Ok(())
+}
+
+@test fn battery_eis_elements_suite() -> Result[Unit, String] {
+  let freqs = eis.log_freq_grid(0.01, 1.0e4, 28)?
+  // 1. WarburgSpherical low-frequency limit: Re(Z) -> R_d / 5
+  let ws_true = eis.Circuit.Series(
+    eis.Circuit.R(Quantity[F64, Ohm](2.0)),
+    eis.Circuit.WarburgSpherical(Quantity[F64, Ohm](15.0), Quantity[F64, Second](4.0)),
+  )
+  let z_low = eis.impedance(ws_true, Quantity[F64, Hz](1.0e-4))?
+  assert approx(z_low.real().value(), 2.0 + 15.0 / 5.0, 0.05)
+  let spec_ws = eis.simulate(ws_true, freqs)?
+  let rows_ws = spec_ws.points.iter().map(fn(pt: eis.Point) {
+    eis.Row { frequency_hz: pt.frequency_hz, real_ohm: pt.real_ohm, imag_ohm: pt.imag_ohm }
+  }).collect()
+  let ws_init = eis.Circuit.Series(
+    eis.Circuit.R(Quantity[F64, Ohm](1.5)),
+    eis.Circuit.WarburgSpherical(Quantity[F64, Ohm](10.0), Quantity[F64, Second](2.5)),
+  )
+  let ws_fit = eis.fit(ws_init, rows_ws, eis.Weighting.Uniform)?
+  assert ws_fit.rms.value() < 1.0e-5
+
+  // 2. Gerischer fit
+  let g_true = eis.Circuit.Series(
+    eis.Circuit.R(Quantity[F64, Ohm](1.2)),
+    eis.Circuit.Gerischer(Quantity[F64, Ohm](8.0), Quantity[F64, Second](0.5)),
+  )
+  let spec_g = eis.simulate(g_true, freqs)?
+  let rows_g = spec_g.points.iter().map(fn(pt: eis.Point) {
+    eis.Row { frequency_hz: pt.frequency_hz, real_ohm: pt.real_ohm, imag_ohm: pt.imag_ohm }
+  }).collect()
+  let g_init = eis.Circuit.Series(
+    eis.Circuit.R(Quantity[F64, Ohm](1.0)),
+    eis.Circuit.Gerischer(Quantity[F64, Ohm](5.0), Quantity[F64, Second](0.2)),
+  )
+  let g_fit = eis.fit(g_init, rows_g, eis.Weighting.Uniform)?
+  assert g_fit.rms.value() < 1.0e-5
+
+  // 3. Porous electrode TransmissionLine: low-freq Re(Z) -> R_s + R_ion/3 + R_ct
+  let tlm_true = eis.Circuit.Series(
+    eis.Circuit.R(Quantity[F64, Ohm](1.0)),
+    eis.Circuit.TransmissionLine(
+      Quantity[F64, Ohm](9.0),
+      Quantity[F64, Ohm](20.0),
+      Quantity[F64, Siemens](5.0e-3),
+      Quantity[F64, One](0.9),
+    ),
+  )
+  let z_tlm_low = eis.impedance(tlm_true, Quantity[F64, Hz](1.0e-5))?
+  assert approx(z_tlm_low.real().value(), 1.0 + 9.0 / 3.0 + 20.0, 0.1)
+  let spec_tlm = eis.simulate(tlm_true, freqs)?
+  let rows_tlm = spec_tlm.points.iter().map(fn(pt: eis.Point) {
+    eis.Row { frequency_hz: pt.frequency_hz, real_ohm: pt.real_ohm, imag_ohm: pt.imag_ohm }
+  }).collect()
+  let tlm_init = eis.Circuit.Series(
+    eis.Circuit.R(Quantity[F64, Ohm](0.8)),
+    eis.Circuit.TransmissionLine(
+      Quantity[F64, Ohm](6.0),
+      Quantity[F64, Ohm](15.0),
+      Quantity[F64, Siemens](3.0e-3),
+      Quantity[F64, One](0.85),
+    ),
+  )
+  let tlm_fit = eis.fit(tlm_init, rows_tlm, eis.Weighting.Uniform)?
+  assert tlm_fit.rms.value() < 1.0e-4
+  Ok(())
+}
+
+@test fn battery_plot_panels_export_pdf() -> Result[Unit, String] {
+  let style = j.PlotStyle.from_preset(j.JournalPreset.Custom(183.0, 124.0), None)
+  let trace = synthetic_cycle_trace()
+  let split = cyc.split_cycles(trace, 0.02, 0.015)?
+  let summary = cyc.normalize_cycles(split, cyc.NormalizationSpec { active_mass_g: 3.0, area_cm2: 150.0, nominal_ah: 0.5 })?
+  let rates = cyc.rate_capability(summary.cycles)?
+  let rag = cyc.ragone_points(split, 0.02, 0.5)?
+  let arr = tr.arrhenius_conductivity([
+    tr.ConductivityPoint { temp_k: 273.15, sigma_s_cm: 1.5e-4 },
+    tr.ConductivityPoint { temp_k: 298.15, sigma_s_cm: 1.1e-3 },
+    tr.ConductivityPoint { temp_k: 333.15, sigma_s_cm: 5.8e-3 },
+    tr.ConductivityPoint { temp_k: 373.15, sigma_s_cm: 2.2e-2 },
+  ])?
+  let gitt = tr.GittProfile {
+    points: [
+      tr.GittProfilePoint { pulse_index: 0, soc: 0.15, ocv_v: 3.45, ir_drop_v: 0.01, overpotential_v: 0.02, delta_e_s_v: 0.04, delta_e_t_v: 0.06, diffusion_cm2_s: 3.0e-11, sqrt_t_r_squared: 0.99 },
+      tr.GittProfilePoint { pulse_index: 1, soc: 0.50, ocv_v: 3.72, ir_drop_v: 0.01, overpotential_v: 0.02, delta_e_s_v: 0.03, delta_e_t_v: 0.05, diffusion_cm2_s: 1.2e-10, sqrt_t_r_squared: 0.99 },
+      tr.GittProfilePoint { pulse_index: 2, soc: 0.85, ocv_v: 4.05, ir_drop_v: 0.01, overpotential_v: 0.02, delta_e_s_v: 0.04, delta_e_t_v: 0.07, diffusion_cm2_s: 5.0e-11, sqrt_t_r_squared: 0.99 },
+    ],
+    total_capacity_ah: 0.5,
+  }
+  let svg = p.compose_with_style(style, 3, [
+    fn(slot: p.Slot) {
+      bplot.voltage_curves_panel(slot, "Voltage curves", [
+        ("Cyc 1", [0.0, 50.0, 100.0, 160.0], [4.15, 3.85, 3.68, 3.10]),
+        ("Cyc 100", [0.0, 45.0, 90.0, 140.0], [4.12, 3.80, 3.60, 3.05]),
+      ], "Capacity (mAh g^-1)")
+    },
+    fn(slot: p.Slot) {
+      bplot.cycling_life_panel(slot, "Cycling life", [1.0, 20.0, 50.0, 100.0], [160.0, 156.0, 150.0, 141.0], [92.0, 99.6, 99.8, 99.7], "Capacity (mAh g^-1)")
+    },
+    fn(slot: p.Slot) {
+      bplot.dqdv_waterfall_panel(slot, "dQ/dV", [
+        ("Cyc 1", [3.4, 3.6, 3.75, 3.9, 4.1], [20.0, 60.0, 180.0, 75.0, 15.0]),
+        ("Cyc 50", [3.4, 3.6, 3.75, 3.9, 4.1], [18.0, 55.0, 155.0, 68.0, 14.0]),
+      ], 120.0)
+    },
+    fn(slot: p.Slot) { bplot.gitt_panel(slot, "GITT", gitt) },
+    fn(slot: p.Slot) { bplot.arrhenius_panel(slot, "Arrhenius", arr) },
+    fn(slot: p.Slot) { bplot.ragone_panel(slot, "Ragone", [("NMC811", rag)]) },
+  ])?
+  assert svg.contains("<svg")
+  assert export.export_pdf(svg)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  let svg_rate = p.single(j.JournalPreset.NatureSingle, fn(slot: p.Slot) {
+    bplot.rate_capability_panel(slot, "Rate", rates, "Capacity (mAh g^-1)")
+  })?
+  assert export.export_pdf(svg_rate)?.slice(0, 4).unwrap_or([]) == [37, 80, 68, 70]
+  Ok(())
+}

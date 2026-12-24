@@ -1,0 +1,275 @@
+import plot.chart as ch
+import plot.chart.{AxisScale, LegendEntry, LegendSample, MarkerKind, ScaleMap}
+import plot.journal as j
+import plot.plate as p
+import plot.plate.{Curve}
+import battery.cycling as cyc
+import battery.transport as tr
+
+fn padded_range(lo: F64, hi: F64, frac: F64) -> (F64, F64) {
+  let span = if hi > lo { hi - lo } else { lo.abs().max(1.0) }
+  (lo - span * frac, hi + span * frac)
+}
+
+fn log_bounds(vals: Array[F64]) -> Result[(F64, F64), String] {
+  if vals.is_empty() {
+    return Err("empty positive series for log axis")
+  }
+  let mut lo = vals[0]
+  let mut hi = vals[0]
+  for v in vals {
+    if !(v > 0.0 && v.is_finite()) {
+      return Err("log axis requires strictly positive finite values")
+    }
+    lo = lo.min(v)
+    hi = hi.max(v)
+  }
+  let d_lo = lo.log10().floor()
+  let d_hi = hi.log10().ceil()
+  let final_hi = if d_hi <= d_lo { d_lo + 1.0 } else { d_hi }
+  Ok((10.0.pow(d_lo), 10.0.pow(final_hi)))
+}
+
+/// Plot multiple charge/discharge voltage vs capacity curves with a publication legend.
+/// Each entry in `curves` is `(label, capacity, voltage_v)`.
+pub fn voltage_curves_panel(slot: p.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], x_label: String) -> Result[String, String] {
+  if curves.is_empty() {
+    return Err("voltage curves panel requires at least one curve")
+  }
+  let mut x_lo = 1.0e30
+  let mut x_hi = -1.0e30
+  let mut y_lo = 1.0e30
+  let mut y_hi = -1.0e30
+  for c in curves {
+    let (_, xs, ys) = c
+    if xs.len() < 2 || xs.len() != ys.len() {
+      return Err("each voltage curve requires at least two matching points")
+    }
+    let (xl, xh) = p.extent(xs)?
+    let (yl, yh) = p.extent(ys)?
+    x_lo = x_lo.min(xl)
+    x_hi = x_hi.max(xh)
+    y_lo = y_lo.min(yl)
+    y_hi = y_hi.max(yh)
+  }
+  let (xr0, xr1) = padded_range(x_lo, x_hi, 0.04)
+  let (yr0, yr1) = padded_range(y_lo, y_hi, 0.08)
+  let rect = ch.auto_frame_rect(slot, [j.fmt_fixed(yr0, 1), j.fmt_fixed(yr1, 1)], title != "", x_label != "", true, 4.0, 2.0)?
+  let m = ScaleMap.new(xr0.max(0.0), xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, x_label, "Voltage (V)", None, None, true)?
+  let mut entries: Array[LegendEntry] = []
+  for k in 0..<curves.len() {
+    let (name, xs, ys) = curves[k]
+    let col = slot.style.palette.series_color(k)
+    out += ch.clipped_trace(m, xs, ys, col, slot.style.data_stroke_pt, "")?
+    entries = entries.push(LegendEntry { name: name, color: col, sample: LegendSample.Line("") })
+  }
+  let leg_w = 48.0
+  out += ch.legend_grid(slot, rect.x + rect.w - leg_w - 4.0, rect.y + 4.0, entries, 1, leg_w, true)?
+  Ok(out)
+}
+
+/// Dual-Y cycling life panel: capacity (or retention) on the left axis and Coulombic
+/// efficiency (%) on the right axis, with markers and a compact legend.
+pub fn cycling_life_panel(slot: p.Slot, title: String, cycles: Array[F64], capacity: Array[F64], coulombic_eff_pct: Array[F64], y_label: String) -> Result[String, String] {
+  let n = cycles.len()
+  if n < 2 || capacity.len() != n || coulombic_eff_pct.len() != n {
+    return Err("cycling life panel requires at least two matching cycle, capacity, and CE points")
+  }
+  let (x_lo, x_hi) = p.extent(cycles)?
+  let (c_lo, c_hi) = p.extent(capacity)?
+  let (ce_lo, ce_hi) = p.extent(coulombic_eff_pct)?
+  let (xr0, xr1) = padded_range(x_lo, x_hi, 0.04)
+  let (yr0, yr1) = (0.0.min(c_lo * 0.9), c_hi * 1.12)
+  let ce_min = (ce_lo - 2.0).min(90.0).max(0.0)
+  let ce_max = (ce_hi + 1.5).max(101.0)
+  let rect = ch.auto_frame_rect(slot, [j.fmt_fixed(yr0, 0), j.fmt_fixed(yr1, 0)], title != "", true, true, 30.0, 2.0)?
+  let m = ScaleMap.new(xr0, xr1, yr0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let col_cap = slot.style.palette.series_color(0)
+  let col_ce = slot.style.palette.series_color(1)
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes_ex(slot, m, "Cycle number", y_label, None, None, true, true, false)?
+  let (m_right, right_svg) = ch.secondary_y_axis(slot, m, ce_min, ce_max, AxisScale.Linear, "Coulombic efficiency (%)", col_ce)?
+  out += right_svg
+  let step = (n / 14).max(1)
+  out += ch.clipped_trace(m, cycles, capacity, col_cap, slot.style.data_stroke_pt, "")?
+  out += ch.draw_markers(m, cycles, capacity, MarkerKind.Circle, 1.9, col_cap, col_cap, 0.6, step)?
+  out += ch.clipped_trace(m_right, cycles, coulombic_eff_pct, col_ce, slot.style.data_stroke_pt * 0.85, "3,2")?
+  out += ch.draw_markers(m_right, cycles, coulombic_eff_pct, MarkerKind.Square, 1.8, "#ffffff", col_ce, 0.75, step)?
+  let entries = [
+    LegendEntry { name: "Capacity", color: col_cap, sample: LegendSample.Marker(MarkerKind.Circle) },
+    LegendEntry { name: "CE (%)", color: col_ce, sample: LegendSample.Marker(MarkerKind.Square) },
+  ]
+  out += ch.legend_grid(slot, rect.x + 6.0, rect.y + rect.h - 25.0, entries, 1, 52.0, true)?
+  Ok(out)
+}
+
+/// Waterfall panel stacking differential capacity (`dQ/dV`) traces across cycles with vertical offset.
+/// Each entry in `curves` is `(label, voltage_v, dq_dv)`.
+pub fn dqdv_waterfall_panel(slot: p.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], offset: F64) -> Result[String, String] {
+  if curves.is_empty() {
+    return Err("dQ/dV waterfall panel requires at least one curve")
+  }
+  let mut list: Array[Curve] = []
+  for k in 0..<curves.len() {
+    let (name, v, dqdv) = curves[k]
+    list = list.push(Curve {
+      name: name,
+      x: v,
+      y: dqdv,
+      color: slot.style.palette.series_color(k),
+      dash: "",
+    })
+  }
+  ch.waterfall(slot, title, "Voltage (V)", "dQ/dV (offset)", list, offset)
+}
+
+/// Dual-Y GITT profile panel: chemical diffusivity `D_chem` (`cm^2 s^-1`, log10 left axis)
+/// and quasi-OCV (V, linear right axis) as a function of SOC.
+pub fn gitt_panel(slot: p.Slot, title: String, profile: tr.GittProfile) -> Result[String, String] {
+  let pts = profile.points
+  if pts.len() < 2 {
+    return Err("GITT panel requires at least two pulse points")
+  }
+  let soc = pts.iter().map(fn(pt: tr.GittProfilePoint) { pt.soc }).collect()
+  let diff = pts.iter().map(fn(pt: tr.GittProfilePoint) { pt.diffusion_cm2_s }).collect()
+  let ocv = pts.iter().map(fn(pt: tr.GittProfilePoint) { pt.ocv_v }).collect()
+  let (d_lo, d_hi) = log_bounds(diff)?
+  let (v_lo, v_hi) = p.extent(ocv)?
+  let (vr0, vr1) = padded_range(v_lo, v_hi, 0.1)
+  let rect = ch.auto_frame_rect(slot, ["1e-12", "1e-08"], title != "", true, true, 28.0, 2.0)?
+  let m = ScaleMap.new(0.0, 1.0, d_lo, d_hi, AxisScale.Linear, AxisScale.Log10, rect.x, rect.y, rect.w, rect.h)?
+  let col_d = slot.style.palette.series_color(0)
+  let col_v = slot.style.palette.series_color(2)
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes_ex(slot, m, "State of charge", "D_{chem} (cm^{2} s^{−1})", None, None, true, true, false)?
+  let (m_right, right_svg) = ch.secondary_y_axis(slot, m, vr0, vr1, AxisScale.Linear, "Quasi-OCV (V)", col_v)?
+  out += right_svg
+  out += ch.clipped_trace(m, soc, diff, col_d, slot.style.data_stroke_pt, "")?
+  out += ch.draw_markers(m, soc, diff, MarkerKind.Circle, 2.0, col_d, col_d, 0.6, 1)?
+  out += ch.clipped_trace(m_right, soc, ocv, col_v, slot.style.data_stroke_pt, "3,2")?
+  out += ch.draw_markers(m_right, soc, ocv, MarkerKind.TriangleUp, 2.0, "#ffffff", col_v, 0.75, 1)?
+  let entries = [
+    LegendEntry { name: "D_{chem}", color: col_d, sample: LegendSample.Marker(MarkerKind.Circle) },
+    LegendEntry { name: "OCV", color: col_v, sample: LegendSample.Marker(MarkerKind.TriangleUp) },
+  ]
+  let col_w = ((rect.w - 14.0) * 0.5).min(38.0).max(28.0)
+  out += ch.legend_grid(slot, rect.x + 4.0, rect.y + 4.0, entries, 2, col_w, true)?
+  Ok(out)
+}
+
+/// Arrhenius ionic conductivity panel (`sigma * T` on log10 Y vs `1000/T (K^-1)` on bottom X)
+/// with a converted top temperature axis in degrees Celsius and activation energy annotation.
+pub fn arrhenius_panel(slot: p.Slot, title: String, fit: tr.ArrheniusConductivity) -> Result[String, String] {
+  let inv_t = fit.fit.x
+  let n = inv_t.len()
+  if n < 2 || fit.fit.y.len() != n || fit.fit.predicted.len() != n {
+    return Err("Arrhenius panel requires at least two conductivity points")
+  }
+  let obs_st = fit.fit.y.iter().map(fn(v: F64) { v.exp() }).collect()
+  let pred_st = fit.fit.predicted.iter().map(fn(v: F64) { v.exp() }).collect()
+  let (x_lo, x_hi) = p.extent(inv_t)?
+  let (xr0, xr1) = padded_range(x_lo, x_hi, 0.08)
+  let (y_lo, y_hi) = log_bounds(obs_st.concat(pred_st))?
+  let rect = ch.auto_frame_rect(slot, ["1e-3", "1e+1"], title != "", true, true, 6.0, 23.0)?
+  let m = ScaleMap.new(xr0, xr1, y_lo, y_hi, AxisScale.Linear, AxisScale.Log10, rect.x, rect.y, rect.w, rect.h)?
+  let col_pt = slot.style.palette.series_color(0)
+  let col_fit = slot.style.palette.series_color(1)
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes_ex(slot, m, "1000 / T (K^{−1})", "σT (S K cm^{−1})", None, None, true, false, true)?
+  // Converted top axis in degrees Celsius for standard candidate temperatures inside range
+  let candidates = [-40.0, -20.0, 0.0, 25.0, 60.0, 100.0, 150.0, 200.0, 300.0]
+  let mut top_ticks: Array[(F64, String)] = []
+  for tc in candidates {
+    let inv = 1000.0 / (tc + 273.15)
+    if inv >= xr0 && inv <= xr1 {
+      top_ticks = top_ticks.push((tc, j.fmt_fixed(tc, 0)))
+    }
+  }
+  if !top_ticks.is_empty() {
+    out += ch.converted_top_axis(slot, m, "T (°C)", top_ticks, fn(tc: F64) { Ok(1000.0 / (tc + 273.15)) })?
+  }
+  out += ch.clipped_trace(m, inv_t, pred_st, col_fit, slot.style.data_stroke_pt, "")?
+  out += ch.draw_markers(m, inv_t, obs_st, MarkerKind.Circle, 2.2, col_pt, col_pt, 0.7, 1)?
+  let ea_text = "E_{a} = " + j.fmt_fixed(fit.activation_energy_ev, 2) + " eV"
+  out += p.text(rect.x + rect.w - 5.0, rect.y + 11.0, slot.style.tick_font_pt, "end", ea_text, slot.style.palette.text, false)
+  Ok(out)
+}
+
+/// Log-log Ragone plot (`Specific power (W kg^-1)` vs `Specific energy (Wh kg^-1)`)
+/// with diagonal constant-time reference lines (`t = E / P`).
+pub fn ragone_panel(slot: p.Slot, title: String, series: Array[(String, Array[cyc.RagonePoint])]) -> Result[String, String] {
+  if series.is_empty() {
+    return Err("Ragone panel requires at least one series")
+  }
+  let mut all_p: Array[F64] = []
+  let mut all_e: Array[F64] = []
+  for s in series {
+    let (_, pts) = s
+    if pts.is_empty() {
+      return Err("empty Ragone series")
+    }
+    for pt in pts {
+      all_p = all_p.push(pt.specific_power_w_kg)
+      all_e = all_e.push(pt.specific_energy_wh_kg)
+    }
+  }
+  let (p_lo, p_hi) = log_bounds(all_p)?
+  let (e_lo, e_hi) = log_bounds(all_e)?
+  let rect = ch.auto_frame_rect(slot, ["10", "1000"], title != "", true, true, 6.0, 2.0)?
+  let m = ScaleMap.new(p_lo, p_hi, e_lo, e_hi, AxisScale.Log10, AxisScale.Log10, rect.x, rect.y, rect.w, rect.h)?
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, "Specific power (W kg^{−1})", "Specific energy (Wh kg^{−1})", None, None, true)?
+  // Diagonal iso-time guidelines: E = P * t_h
+  let times_h = [0.1, 1.0, 10.0]
+  for th in times_h {
+    let p_a = p_lo.max(e_lo / th)
+    let p_b = p_hi.min(e_hi / th)
+    if p_b > p_a * 1.1 {
+      out += ch.clipped_trace(m, [p_a, p_b], [p_a * th, p_b * th], slot.style.palette.muted, 0.55, "2,2")?
+    }
+  }
+  let mut entries: Array[LegendEntry] = []
+  for k in 0..<series.len() {
+    let (name, pts) = series[k]
+    let xs = pts.iter().map(fn(pt: cyc.RagonePoint) { pt.specific_power_w_kg }).collect()
+    let ys = pts.iter().map(fn(pt: cyc.RagonePoint) { pt.specific_energy_wh_kg }).collect()
+    let col = slot.style.palette.series_color(k)
+    out += ch.clipped_trace(m, xs, ys, col, slot.style.data_stroke_pt, "")?
+    out += ch.draw_markers(m, xs, ys, MarkerKind.Diamond, 2.2, col, col, 0.6, 1)?
+    entries = entries.push(LegendEntry { name: name, color: col, sample: LegendSample.Marker(MarkerKind.Diamond) })
+  }
+  out += ch.legend_grid(slot, rect.x + 5.0, rect.y + 4.0, entries, 1, 52.0, true)?
+  Ok(out)
+}
+
+/// Rate-capability step plot displaying mean discharge capacity across sequential C-rate blocks.
+pub fn rate_capability_panel(slot: p.Slot, title: String, steps: Array[cyc.RateStep], y_label: String) -> Result[String, String] {
+  let n = steps.len()
+  if n == 0 {
+    return Err("rate capability panel requires at least one C-rate step")
+  }
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  let mut x_ticks: Array[(F64, String)] = []
+  let mut y_max = 0.0
+  for i in 0..<n {
+    let st = steps[i]
+    let x = (i + 1).to_f64()
+    xs = xs.push(x)
+    ys = ys.push(st.mean_discharge_mah_g)
+    let lbl = if st.c_rate >= 1.0 { j.fmt_fixed(st.c_rate, 0) + "C" } else { j.fmt_fixed(st.c_rate, 1) + "C" }
+    x_ticks = x_ticks.push((x, lbl))
+    y_max = y_max.max(st.mean_discharge_mah_g)
+  }
+  let yr1 = if y_max > 0.0 { y_max * 1.15 } else { 1.0 }
+  let rect = ch.auto_frame_rect(slot, ["0", j.fmt_fixed(yr1, 0)], title != "", true, true, 6.0, 2.0)?
+  let m = ScaleMap.new(0.4, n.to_f64() + 0.6, 0.0, yr1, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+  let col = slot.style.palette.series_color(0)
+  let mut out = if title != "" { p.title(slot, title) } else { "" }
+  out += ch.draw_axes(slot, m, "Discharge C-rate", y_label, Some(x_ticks), None, true)?
+  out += ch.clipped_trace(m, xs, ys, col, slot.style.data_stroke_pt, "")?
+  out += ch.draw_markers(m, xs, ys, MarkerKind.Circle, 2.2, "#ffffff", col, 0.9, 1)?
+  Ok(out)
+}

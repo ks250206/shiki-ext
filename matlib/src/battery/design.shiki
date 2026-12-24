@@ -1,0 +1,921 @@
+import std.constants
+import std.linalg as la
+import std.math
+import std.ml
+import composition
+
+/// Theoretical capacity and energy density calculated from a chemical formula.
+pub struct TheoreticalCapacity {
+  pub formula: String,
+  pub molar_mass_g_mol: F64,
+  pub electrons: F64,
+  pub gravimetric_mah_g: F64,
+  pub volumetric_mah_cm3: Option[F64],
+  pub gravimetric_wh_kg: F64,
+  pub volumetric_wh_l: Option[F64],
+}
+
+/// Coating and current-collector specification for one electrode side.
+/// For double-sided coatings, pass half of the total foil thickness as `foil_thickness_um`.
+pub struct ElectrodeSpec {
+  pub loading_mg_cm2: F64,
+  pub active_fraction: F64,
+  pub specific_capacity_mah_g: F64,
+  pub density_g_cm3: F64,
+  pub porosity: F64,
+  pub foil_thickness_um: F64,
+  pub foil_density_g_cm3: F64,
+}
+
+/// Full-cell unit stack specification for N/P ratio and energy-density estimation.
+pub struct CellStackSpec {
+  pub cathode: ElectrodeSpec,
+  pub anode: ElectrodeSpec,
+  pub separator_thickness_um: F64,
+  pub separator_porosity: F64,
+  pub separator_areal_mass_mg_cm2: F64,
+  pub electrolyte_density_g_cm3: F64,
+  pub electrolyte_excess_ratio: F64,
+  pub nominal_voltage_v: F64,
+  pub casing_overhead_fraction: F64,
+}
+
+/// Cell-level design balance and gravimetric/volumetric energy metrics.
+pub struct CellDesignResult {
+  pub cathode_areal_mah_cm2: F64,
+  pub anode_areal_mah_cm2: F64,
+  pub np_ratio: F64,
+  pub limiting_areal_mah_cm2: F64,
+  pub cathode_thickness_um: F64,
+  pub anode_thickness_um: F64,
+  pub stack_thickness_um: F64,
+  pub electrolyte_mass_mg_cm2: F64,
+  pub electrolyte_to_capacity_g_ah: F64,
+  pub total_areal_mass_mg_cm2: F64,
+  pub gravimetric_wh_kg: F64,
+  pub volumetric_wh_l: F64,
+}
+
+/// Open-circuit voltage curve `OCV(SOC)` defined on strictly increasing `soc` in `[0, 1]`.
+pub struct OcvCurve {
+  pub soc: Array[F64],
+  pub voltage_v: Array[F64],
+}
+
+/// Parameters for a 1RC or 2RC Thevenin equivalent circuit model with optional hysteresis.
+/// Set `r2_ohm = 0.0` for 1RC and `hysteresis_v = 0.0` to disable hysteresis.
+/// Positive current discharges the cell.
+pub struct EcmParams {
+  pub capacity_ah: F64,
+  pub r0_ohm: F64,
+  pub r1_ohm: F64,
+  pub c1_f: F64,
+  pub r2_ohm: F64,
+  pub c2_f: F64,
+  pub hysteresis_v: F64,
+  pub hysteresis_gamma: F64,
+}
+
+/// Time-domain simulation output of an equivalent circuit model.
+pub struct EcmTrace {
+  pub time_s: Array[F64],
+  pub soc: Array[F64],
+  pub voltage_v: Array[F64],
+  pub ocv_v: Array[F64],
+  pub v1_v: Array[F64],
+  pub v2_v: Array[F64],
+  pub hysteresis_state_v: Array[F64],
+}
+
+/// Fitted 1RC Thevenin parameters extracted from a current-pulse trace.
+pub struct EcmPulseFit {
+  pub r0_ohm: F64,
+  pub r1_ohm: F64,
+  pub c1_f: F64,
+  pub tau1_s: F64,
+  pub rmse_v: F64,
+  pub r_squared: F64,
+  pub predicted_v: Array[F64],
+}
+
+/// Tuning parameters for Extended Kalman Filter (EKF) SOC estimation on a 1RC ECM.
+pub struct EkfConfig {
+  pub initial_soc: F64,
+  pub initial_soc_var: F64,
+  pub initial_v1_var: F64,
+  pub process_var_soc: F64,
+  pub process_var_v1: F64,
+  pub measurement_var_v: F64,
+}
+
+/// Time-series output of EKF state-of-charge estimation.
+pub struct EkfTrace {
+  pub time_s: Array[F64],
+  pub soc: Array[F64],
+  pub soc_std: Array[F64],
+  pub voltage_pred_v: Array[F64],
+  pub innovation_v: Array[F64],
+}
+
+/// Parameters for a simplified Single Particle Model (SPM) with spherical Fickian
+/// solid-state diffusion and symmetric Butler-Volmer surface kinetics.
+pub struct SpmParams {
+  pub capacity_ah: F64,
+  pub particle_radius_m: F64,
+  pub solid_diffusivity_m2_s: F64,
+  pub c_max_mol_m3: F64,
+  pub electrolyte_conc_mol_m3: F64,
+  pub reaction_rate_const: F64,
+  pub film_resistance_ohm: F64,
+  pub temp_k: F64,
+  pub n_shells: Int,
+}
+
+/// Time-domain simulation output of the Single Particle Model.
+pub struct SpmTrace {
+  pub time_s: Array[F64],
+  pub bulk_soc: Array[F64],
+  pub surface_soc: Array[F64],
+  pub overpotential_v: Array[F64],
+  pub voltage_v: Array[F64],
+}
+
+/// Lumped Bernardi thermal model parameters for cell temperature evolution.
+pub struct ThermalParams {
+  pub heat_capacity_j_k: F64,
+  pub r_internal_ohm: F64,
+  pub dudt_v_k: F64,
+  pub cooling_w_k: F64,
+  pub ambient_temp_k: F64,
+  pub initial_temp_k: F64,
+}
+
+/// Time-domain thermal simulation output.
+pub struct ThermalTrace {
+  pub time_s: Array[F64],
+  pub temp_k: Array[F64],
+  pub q_irrev_w: Array[F64],
+  pub q_rev_w: Array[F64],
+  pub q_cool_w: Array[F64],
+}
+
+/// One voltage plateau from a convex-hull intercalation voltage profile.
+pub struct VoltageStep {
+  pub x_start: F64,
+  pub x_end: F64,
+  pub voltage_v: F64,
+}
+
+/// Candidate phase energy normalized per host formula unit for open-species stability analysis.
+pub struct PhaseEntry {
+  pub name: String,
+  pub open_amount: F64,
+  pub energy_per_host_ev: F64,
+}
+
+/// Electrochemical stability window (ESW) obtained from the grand-potential convex hull.
+pub struct StabilityWindow {
+  pub target_name: String,
+  pub is_stable: Bool,
+  pub reduction_v: F64,
+  pub oxidation_v: F64,
+  pub window_v: F64,
+  pub reduction_phase: Option[String],
+  pub oxidation_phase: Option[String],
+}
+
+fn pos(v: F64) -> Bool { v.is_finite() && v > 0.0 }
+
+fn clamp01(v: F64) -> F64 { v.max(0.0).min(1.0) }
+
+fn asinh(x: F64) -> F64 {
+  if x >= 0.0 { (x + (x * x + 1.0).sqrt()).ln() } else { -((-x) + (x * x + 1.0).sqrt()).ln() }
+}
+
+impl OcvCurve {
+  /// Construct an OCV curve from strictly increasing `soc` values in `[0, 1]`.
+  pub fn new(soc: Array[F64], voltage_v: Array[F64]) -> Result[Self, String] {
+    if soc.len() < 2 || soc.len() != voltage_v.len() {
+      return Err("OCV curve requires at least two matching SOC and voltage points")
+    }
+    for i in 0..<soc.len() {
+      if !(soc[i].is_finite() && soc[i] >= 0.0 && soc[i] <= 1.0 && voltage_v[i].is_finite()) {
+        return Err("invalid SOC or voltage in OCV curve")
+      }
+      if i > 0 && soc[i] <= soc[i - 1] {
+        return Err("OCV curve SOC grid must be strictly increasing")
+      }
+    }
+    Ok(OcvCurve { soc: soc, voltage_v: voltage_v })
+  }
+
+  /// Evaluate `OCV(soc)` by piecewise linear interpolation (clamped at endpoints).
+  pub fn voltage_at(self: Self, soc: F64) -> F64 {
+    let n = self.soc.len()
+    if soc <= self.soc[0] {
+      return self.voltage_v[0]
+    }
+    if soc >= self.soc[n - 1] {
+      return self.voltage_v[n - 1]
+    }
+    let mut lo = 0
+    let mut hi = n - 1
+    while hi - lo > 1 {
+      let mid = (lo + hi) / 2
+      if self.soc[mid] <= soc { lo = mid } else { hi = mid }
+    }
+    let frac = (soc - self.soc[lo]) / (self.soc[hi] - self.soc[lo])
+    self.voltage_v[lo] + frac * (self.voltage_v[hi] - self.voltage_v[lo])
+  }
+
+  /// Evaluate the local slope `dOCV/dSOC` (V per unit SOC).
+  pub fn dudsoc(self: Self, soc: F64) -> F64 {
+    let n = self.soc.len()
+    let mut idx = 0
+    if soc <= self.soc[0] {
+      idx = 0
+    } else if soc >= self.soc[n - 1] {
+      idx = n - 2
+    } else {
+      let mut lo = 0
+      let mut hi = n - 1
+      while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if self.soc[mid] <= soc { lo = mid } else { hi = mid }
+      }
+      idx = lo
+    }
+    (self.voltage_v[idx + 1] - self.voltage_v[idx]) / (self.soc[idx + 1] - self.soc[idx])
+  }
+}
+
+/// Calculate theoretical gravimetric/volumetric capacity and energy density from a chemical formula
+/// using `matlib.composition` molar mass and Faraday's constant.
+pub fn theoretical_capacity(formula: String, electrons: F64, avg_voltage_v: F64, crystal_density_g_cm3: Option[F64]) -> Result[TheoreticalCapacity, String] {
+  if !pos(electrons) || !pos(avg_voltage_v) {
+    return Err("electrons and average voltage must be positive")
+  }
+  let comp = composition.Composition.parse(formula)?
+  let mm = comp.molar_mass_g_mol
+  let f = constants.F().value()
+  let q_g = electrons * f / (3.6 * mm)
+  let e_g = q_g * avg_voltage_v
+  let (q_v, e_v) = match crystal_density_g_cm3 {
+    Some(rho) => {
+      if !pos(rho) {
+        return Err("crystal density must be positive")
+      }
+      (Some(q_g * rho), Some(q_g * rho * avg_voltage_v))
+    },
+    None => (None, None),
+  }
+  Ok(TheoreticalCapacity {
+    formula: formula,
+    molar_mass_g_mol: mm,
+    electrons: electrons,
+    gravimetric_mah_g: q_g,
+    volumetric_mah_cm3: q_v,
+    gravimetric_wh_kg: e_g,
+    volumetric_wh_l: e_v,
+  })
+}
+
+fn validate_electrode(e: ElectrodeSpec) -> Result[Unit, String] {
+  if !pos(e.loading_mg_cm2) || !(e.active_fraction > 0.0 && e.active_fraction <= 1.0) || !pos(e.specific_capacity_mah_g) || !pos(e.density_g_cm3) {
+    return Err("invalid electrode loading, active fraction, capacity, or density")
+  }
+  if !(e.porosity >= 0.0 && e.porosity < 1.0 && e.foil_thickness_um >= 0.0 && e.foil_density_g_cm3 >= 0.0) {
+    return Err("invalid electrode porosity or foil specification")
+  }
+  Ok(())
+}
+
+/// Evaluate full-cell N/P ratio, coating thicknesses, electrolyte E/C ratio, and
+/// stack-level gravimetric (Wh/kg) and volumetric (Wh/L) energy densities.
+pub fn design_cell(spec: CellStackSpec) -> Result[CellDesignResult, String] {
+  validate_electrode(spec.cathode)?
+  validate_electrode(spec.anode)?
+  if !(spec.separator_thickness_um > 0.0 && spec.separator_porosity >= 0.0 && spec.separator_porosity < 1.0 && spec.separator_areal_mass_mg_cm2 > 0.0) {
+    return Err("invalid separator specification")
+  }
+  if !pos(spec.electrolyte_density_g_cm3) || !pos(spec.electrolyte_excess_ratio) || !pos(spec.nominal_voltage_v) {
+    return Err("invalid electrolyte or nominal voltage specification")
+  }
+  if !(spec.casing_overhead_fraction >= 0.0 && spec.casing_overhead_fraction < 0.9) {
+    return Err("casing overhead fraction must be in [0, 0.9)")
+  }
+  let q_cat = spec.cathode.loading_mg_cm2 * 1.0e-3 * spec.cathode.active_fraction * spec.cathode.specific_capacity_mah_g
+  let q_an = spec.anode.loading_mg_cm2 * 1.0e-3 * spec.anode.active_fraction * spec.anode.specific_capacity_mah_g
+  let np = q_an / q_cat
+  let q_lim = q_cat.min(q_an)
+  let t_cat_cm = (spec.cathode.loading_mg_cm2 * 1.0e-3) / (spec.cathode.density_g_cm3 * (1.0 - spec.cathode.porosity))
+  let t_an_cm = (spec.anode.loading_mg_cm2 * 1.0e-3) / (spec.anode.density_g_cm3 * (1.0 - spec.anode.porosity))
+  let t_sep_cm = spec.separator_thickness_um * 1.0e-4
+  let t_cat_um = t_cat_cm * 1.0e4
+  let t_an_um = t_an_cm * 1.0e4
+  let stack_um = t_cat_um + t_an_um + spec.cathode.foil_thickness_um + spec.anode.foil_thickness_um + spec.separator_thickness_um
+  let pore_vol_cm3_cm2 = t_cat_cm * spec.cathode.porosity + t_an_cm * spec.anode.porosity + t_sep_cm * spec.separator_porosity
+  let elec_mg = pore_vol_cm3_cm2 * spec.electrolyte_excess_ratio * spec.electrolyte_density_g_cm3 * 1.0e3
+  let foil_cat_mg = spec.cathode.foil_thickness_um * 0.1 * spec.cathode.foil_density_g_cm3
+  let foil_an_mg = spec.anode.foil_thickness_um * 0.1 * spec.anode.foil_density_g_cm3
+  let active_stack_mg = spec.cathode.loading_mg_cm2 + spec.anode.loading_mg_cm2 + foil_cat_mg + foil_an_mg + spec.separator_areal_mass_mg_cm2 + elec_mg
+  let total_mg = active_stack_mg / (1.0 - spec.casing_overhead_fraction)
+  let areal_mwh = q_lim * spec.nominal_voltage_v
+  let wh_kg = areal_mwh * 1000.0 / total_mg
+  let wh_l = areal_mwh * (1.0 - spec.casing_overhead_fraction) / (stack_um * 1.0e-4)
+  let ec_ratio = elec_mg / q_lim
+  Ok(CellDesignResult {
+    cathode_areal_mah_cm2: q_cat,
+    anode_areal_mah_cm2: q_an,
+    np_ratio: np,
+    limiting_areal_mah_cm2: q_lim,
+    cathode_thickness_um: t_cat_um,
+    anode_thickness_um: t_an_um,
+    stack_thickness_um: stack_um,
+    electrolyte_mass_mg_cm2: elec_mg,
+    electrolyte_to_capacity_g_ah: ec_ratio,
+    total_areal_mass_mg_cm2: total_mg,
+    gravimetric_wh_kg: wh_kg,
+    volumetric_wh_l: wh_l,
+  })
+}
+
+/// Simulate a 1RC or 2RC Thevenin equivalent circuit model (with optional hysteresis)
+/// under a time-ordered current profile (`current_a > 0` discharges the cell).
+pub fn simulate_ecm(params: EcmParams, ocv: OcvCurve, time_s: Array[F64], current_a: Array[F64], initial_soc: F64) -> Result[EcmTrace, String] {
+  let n = time_s.len()
+  if n < 2 || current_a.len() != n {
+    return Err("ECM simulation requires at least two matching time and current samples")
+  }
+  if !pos(params.capacity_ah) || !(params.r0_ohm >= 0.0 && params.r1_ohm >= 0.0 && params.c1_f >= 0.0 && params.r2_ohm >= 0.0 && params.c2_f >= 0.0) {
+    return Err("invalid ECM parameters")
+  }
+  if !(initial_soc >= 0.0 && initial_soc <= 1.0 && initial_soc.is_finite()) {
+    return Err("initial SOC must be in [0, 1]")
+  }
+  let has_rc1 = params.r1_ohm > 0.0 && params.c1_f > 0.0
+  let has_rc2 = params.r2_ohm > 0.0 && params.c2_f > 0.0
+  let tau1 = if has_rc1 { params.r1_ohm * params.c1_f } else { 1.0 }
+  let tau2 = if has_rc2 { params.r2_ohm * params.c2_f } else { 1.0 }
+  let mut soc = initial_soc
+  let mut v1 = 0.0
+  let mut v2 = 0.0
+  let mut hyst = 0.0
+  let mut soc_arr: Array[F64] = []
+  let mut v_arr: Array[F64] = []
+  let mut ocv_arr: Array[F64] = []
+  let mut v1_arr: Array[F64] = []
+  let mut v2_arr: Array[F64] = []
+  let mut h_arr: Array[F64] = []
+  for k in 0..<n {
+    if !(time_s[k].is_finite() && current_a[k].is_finite()) {
+      return Err("non-finite time or current sample")
+    }
+    if k > 0 {
+      let dt = time_s[k] - time_s[k - 1]
+      if !(dt > 0.0 && dt.is_finite()) {
+        return Err("time samples must be strictly increasing")
+      }
+      let ip = current_a[k - 1]
+      soc = clamp01(soc - ip * dt / (3600.0 * params.capacity_ah))
+      if has_rc1 {
+        let a1 = (-dt / tau1).exp()
+        v1 = a1 * v1 + params.r1_ohm * (1.0 - a1) * ip
+      }
+      if has_rc2 {
+        let a2 = (-dt / tau2).exp()
+        v2 = a2 * v2 + params.r2_ohm * (1.0 - a2) * ip
+      }
+      if params.hysteresis_v > 0.0 && params.hysteresis_gamma > 0.0 && ip.abs() > 0.0 {
+        let ah = (-(ip.abs() * params.hysteresis_gamma * dt / (3600.0 * params.capacity_ah))).exp()
+        let target = if ip > 0.0 { params.hysteresis_v } else { -params.hysteresis_v }
+        hyst = ah * hyst + (1.0 - ah) * target
+      }
+    }
+    let u = ocv.voltage_at(soc)
+    let vt = u - current_a[k] * params.r0_ohm - v1 - v2 - hyst
+    soc_arr = soc_arr.push(soc)
+    ocv_arr = ocv_arr.push(u)
+    v1_arr = v1_arr.push(v1)
+    v2_arr = v2_arr.push(v2)
+    h_arr = h_arr.push(hyst)
+    v_arr = v_arr.push(vt)
+  }
+  Ok(EcmTrace {
+    time_s: time_s,
+    soc: soc_arr,
+    voltage_v: v_arr,
+    ocv_v: ocv_arr,
+    v1_v: v1_arr,
+    v2_v: v2_arr,
+    hysteresis_state_v: h_arr,
+  })
+}
+
+fn eval_1rc_pulse(time_s: Array[F64], current_a: Array[F64], ocv_v: F64, r0: F64, r1: F64, tau1: F64) -> Array[F64] {
+  let n = time_s.len()
+  let mut v1 = 0.0
+  let mut out: Array[F64] = []
+  for k in 0..<n {
+    if k > 0 {
+      let dt = time_s[k] - time_s[k - 1]
+      let a1 = (-dt / tau1).exp()
+      v1 = a1 * v1 + r1 * (1.0 - a1) * current_a[k - 1]
+    }
+    out = out.push(ocv_v - current_a[k] * r0 - v1)
+  }
+  out
+}
+
+/// Fit 1RC Thevenin parameters `(R0, R1, C1)` to a single current-pulse voltage response
+/// at fixed open-circuit voltage `ocv_v` via damped Gauss-Newton / Levenberg-Marquardt.
+pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], ocv_v: F64, initial_r0: F64, initial_r1: F64, initial_tau1_s: F64) -> Result[EcmPulseFit, String] {
+  let n = time_s.len()
+  if n < 4 || current_a.len() != n || voltage_v.len() != n {
+    return Err("ECM pulse fit requires at least four matching samples")
+  }
+  if !(ocv_v.is_finite() && pos(initial_r0) && pos(initial_r1) && pos(initial_tau1_s)) {
+    return Err("invalid initial parameters for ECM pulse fit")
+  }
+  for k in 0..<n {
+    if !(time_s[k].is_finite() && current_a[k].is_finite() && voltage_v[k].is_finite()) {
+      return Err("non-finite sample in ECM pulse fit")
+    }
+    if k > 0 && time_s[k] <= time_s[k - 1] {
+      return Err("time samples must be strictly increasing")
+    }
+  }
+  // Optimize in log-space [ln(r0), ln(r1), ln(tau1)] to enforce positivity
+  let mut p = [initial_r0.ln(), initial_r1.ln(), initial_tau1_s.ln()]
+  let mut pred = eval_1rc_pulse(time_s, current_a, ocv_v, p[0].exp(), p[1].exp(), p[2].exp())
+  let mut cost = 0.0
+  for k in 0..<n {
+    let e = voltage_v[k] - pred[k]
+    cost += e * e
+  }
+  let mut lambda = 1.0e-3
+  let eps = 1.0e-5
+  for _ in 0..<80 {
+    let r0 = p[0].exp()
+    let r1 = p[1].exp()
+    let tau1 = p[2].exp()
+    let p_r0 = eval_1rc_pulse(time_s, current_a, ocv_v, (p[0] + eps).exp(), r1, tau1)
+    let p_r1 = eval_1rc_pulse(time_s, current_a, ocv_v, r0, (p[1] + eps).exp(), tau1)
+    let p_t1 = eval_1rc_pulse(time_s, current_a, ocv_v, r0, r1, (p[2] + eps).exp())
+    let mut jtj = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let mut jtr = [0.0, 0.0, 0.0]
+    for k in 0..<n {
+      let r = voltage_v[k] - pred[k]
+      let g = [(p_r0[k] - pred[k]) / eps, (p_r1[k] - pred[k]) / eps, (p_t1[k] - pred[k]) / eps]
+      for a in 0..<3 {
+        jtr[a] = jtr[a] + g[a] * r
+        for b in 0..<3 {
+          jtj[a * 3 + b] = jtj[a * 3 + b] + g[a] * g[b]
+        }
+      }
+    }
+    let mut max_g = 0.0
+    for a in 0..<3 { max_g = max_g.max(jtr[a].abs()) }
+    if max_g < 1.0e-11 || cost < 1.0e-18 {
+      break
+    }
+    for a in 0..<3 {
+      let diag = jtj[a * 3 + a].max(1.0e-12)
+      jtj[a * 3 + a] = jtj[a * 3 + a] + lambda * diag
+    }
+    match la.solve(la.from_flat(3, 3, jtj)?, jtr) {
+      Ok(step) => {
+        let cand = [p[0] + step[0], p[1] + step[1], p[2] + step[2]]
+        let c_r0 = cand[0].exp()
+        let c_r1 = cand[1].exp()
+        let c_t1 = cand[2].exp()
+        if c_r0.is_finite() && c_r1.is_finite() && c_t1.is_finite() && c_t1 > 1.0e-6 {
+          let c_pred = eval_1rc_pulse(time_s, current_a, ocv_v, c_r0, c_r1, c_t1)
+          let mut c_cost = 0.0
+          for k in 0..<n {
+            let e = voltage_v[k] - c_pred[k]
+            c_cost += e * e
+          }
+          if c_cost < cost {
+            p = cand
+            pred = c_pred
+            cost = c_cost
+            lambda = (lambda / 3.0).max(1.0e-12)
+          } else {
+            lambda = (lambda * 10.0).min(1.0e12)
+          }
+        } else {
+          lambda = (lambda * 10.0).min(1.0e12)
+        }
+      },
+      Err(_) => { lambda = (lambda * 10.0).min(1.0e12) },
+    }
+  }
+  let r0_fit = p[0].exp()
+  let r1_fit = p[1].exp()
+  let tau1_fit = p[2].exp()
+  let c1_fit = tau1_fit / r1_fit
+  let rmse = (cost / n.to_f64()).sqrt()
+  let r2 = ml.r2(voltage_v, pred)?
+  Ok(EcmPulseFit {
+    r0_ohm: r0_fit,
+    r1_ohm: r1_fit,
+    c1_f: c1_fit,
+    tau1_s: tau1_fit,
+    rmse_v: rmse,
+    r_squared: r2,
+    predicted_v: pred,
+  })
+}
+
+/// Estimate state of charge (SOC) from measured current and terminal voltage using an
+/// Extended Kalman Filter (EKF) over the 1RC Thevenin model (`state = [SOC, V1]`).
+pub fn estimate_soc_ekf(params: EcmParams, ocv: OcvCurve, config: EkfConfig, time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64]) -> Result[EkfTrace, String] {
+  let n = time_s.len()
+  if n < 2 || current_a.len() != n || voltage_v.len() != n {
+    return Err("EKF requires at least two matching time, current, and voltage samples")
+  }
+  if !pos(params.capacity_ah) || !(params.r0_ohm >= 0.0 && params.r1_ohm >= 0.0 && params.c1_f >= 0.0) {
+    return Err("invalid ECM parameters for EKF")
+  }
+  if !(config.initial_soc >= 0.0 && config.initial_soc <= 1.0 && pos(config.initial_soc_var) && pos(config.initial_v1_var) && pos(config.measurement_var_v)) {
+    return Err("invalid EKF configuration")
+  }
+  let has_rc1 = params.r1_ohm > 0.0 && params.c1_f > 0.0
+  let tau1 = if has_rc1 { params.r1_ohm * params.c1_f } else { 1.0 }
+  let mut soc = config.initial_soc
+  let mut v1 = 0.0
+  let mut p00 = config.initial_soc_var
+  let mut p01 = 0.0
+  let mut p11 = config.initial_v1_var
+  let mut soc_arr: Array[F64] = []
+  let mut std_arr: Array[F64] = []
+  let mut vpred_arr: Array[F64] = []
+  let mut innov_arr: Array[F64] = []
+  for k in 0..<n {
+    if !(time_s[k].is_finite() && current_a[k].is_finite() && voltage_v[k].is_finite()) {
+      return Err("non-finite measurement in EKF")
+    }
+    let mut a1 = 1.0
+    if k > 0 {
+      let dt = time_s[k] - time_s[k - 1]
+      if !(dt > 0.0 && dt.is_finite()) {
+        return Err("time samples must be strictly increasing")
+      }
+      let ip = current_a[k - 1]
+      soc = clamp01(soc - ip * dt / (3600.0 * params.capacity_ah))
+      if has_rc1 {
+        a1 = (-dt / tau1).exp()
+        v1 = a1 * v1 + params.r1_ohm * (1.0 - a1) * ip
+      } else {
+        a1 = 0.0
+        v1 = 0.0
+      }
+      // Covariance prediction: P = F * P * F^T + Q
+      p00 = p00 + config.process_var_soc
+      p01 = a1 * p01
+      p11 = a1 * a1 * p11 + config.process_var_v1
+    }
+    let v_pred = ocv.voltage_at(soc) - current_a[k] * params.r0_ohm - v1
+    let innov = voltage_v[k] - v_pred
+    let h0 = ocv.dudsoc(soc)
+    let h1 = -1.0
+    let s = h0 * h0 * p00 + 2.0 * h0 * h1 * p01 + h1 * h1 * p11 + config.measurement_var_v
+    let k0 = (p00 * h0 + p01 * h1) / s
+    let k1 = (p01 * h0 + p11 * h1) / s
+    soc = clamp01(soc + k0 * innov)
+    v1 = v1 + k1 * innov
+    // Joseph-form covariance update for numerical stability
+    let i00 = 1.0 - k0 * h0
+    let i01 = -k0 * h1
+    let i10 = -k1 * h0
+    let i11 = 1.0 - k1 * h1
+    let np00 = i00 * (i00 * p00 + i01 * p01) + i01 * (i00 * p01 + i01 * p11) + k0 * k0 * config.measurement_var_v
+    let np01 = i00 * (i10 * p00 + i11 * p01) + i01 * (i10 * p01 + i11 * p11) + k0 * k1 * config.measurement_var_v
+    let np11 = i10 * (i10 * p00 + i11 * p01) + i11 * (i10 * p01 + i11 * p11) + k1 * k1 * config.measurement_var_v
+    p00 = np00.max(1.0e-15)
+    p01 = np01
+    p11 = np11.max(1.0e-15)
+    soc_arr = soc_arr.push(soc)
+    std_arr = std_arr.push(p00.sqrt())
+    vpred_arr = vpred_arr.push(v_pred)
+    innov_arr = innov_arr.push(innov)
+  }
+  Ok(EkfTrace {
+    time_s: time_s,
+    soc: soc_arr,
+    soc_std: std_arr,
+    voltage_pred_v: vpred_arr,
+    innovation_v: innov_arr,
+  })
+}
+
+fn solve_tridiagonal(lower: Array[F64], diag: Array[F64], upper: Array[F64], rhs: Array[F64]) -> Array[F64] {
+  let n = diag.len()
+  let mut c_prime = upper
+  let mut d_prime = rhs
+  let mut b = diag[0]
+  c_prime[0] = upper[0] / b
+  d_prime[0] = rhs[0] / b
+  for i in 1..<n {
+    b = diag[i] - lower[i] * c_prime[i - 1]
+    if i < n - 1 {
+      c_prime[i] = upper[i] / b
+    }
+    d_prime[i] = (rhs[i] - lower[i] * d_prime[i - 1]) / b
+  }
+  let mut x = d_prime
+  let mut i = n - 2
+  while i >= 0 {
+    x[i] = d_prime[i] - c_prime[i] * x[i + 1]
+    i -= 1
+  }
+  x
+}
+
+/// Simulate a simplified Single Particle Model (SPM) using unconditionally stable
+/// implicit backward-Euler spherical finite-volume diffusion and Butler-Volmer kinetics.
+/// Positive current discharges (intercalates) the representative cathode particle.
+pub fn simulate_spm(params: SpmParams, ocv: OcvCurve, time_s: Array[F64], current_a: Array[F64], initial_soc: F64) -> Result[SpmTrace, String] {
+  let nt = time_s.len()
+  if nt < 2 || current_a.len() != nt {
+    return Err("SPM simulation requires at least two matching time and current samples")
+  }
+  if !pos(params.capacity_ah) || !pos(params.particle_radius_m) || !pos(params.solid_diffusivity_m2_s) || !pos(params.c_max_mol_m3) {
+    return Err("invalid SPM geometric or transport parameters")
+  }
+  if !pos(params.electrolyte_conc_mol_m3) || !pos(params.reaction_rate_const) || !(params.film_resistance_ohm >= 0.0) || !pos(params.temp_k) || params.n_shells < 3 {
+    return Err("invalid SPM kinetic parameters or shell count (expected >= 3)")
+  }
+  if !(initial_soc >= 0.0 && initial_soc <= 1.0 && initial_soc.is_finite()) {
+    return Err("initial SOC must be in [0, 1]")
+  }
+  let f = constants.F().value()
+  let r_gas = constants.R().value()
+  let n_shells = params.n_shells
+  let r_s = params.particle_radius_m
+  let dr = r_s / n_shells.to_f64()
+  // Active surface area consistent with capacity_ah and c_max_mol_m3
+  let n_max_mol = 3600.0 * params.capacity_ah / f
+  let v_solid = n_max_mol / params.c_max_mol_m3
+  let a_active = 3.0 * v_solid / r_s
+  let four_pi = 4.0 * math.pi()
+  let mut vol: Array[F64] = []
+  let mut area_out: Array[F64] = []
+  let mut total_vol = 0.0
+  for i in 0..<n_shells {
+    let r_in = i.to_f64() * dr
+    let r_out = (i + 1).to_f64() * dr
+    let vi = (four_pi / 3.0) * (r_out * r_out * r_out - r_in * r_in * r_in)
+    vol = vol.push(vi)
+    area_out = area_out.push(four_pi * r_out * r_out)
+    total_vol += vi
+  }
+  let init_theta = 1.0 - initial_soc
+  let mut c = (0..<n_shells).map(fn(_: Int) { init_theta * params.c_max_mol_m3 }).collect()
+  let mut bulk_soc_arr: Array[F64] = []
+  let mut surf_soc_arr: Array[F64] = []
+  let mut eta_arr: Array[F64] = []
+  let mut v_arr: Array[F64] = []
+  for k in 0..<nt {
+    if !(time_s[k].is_finite() && current_a[k].is_finite()) {
+      return Err("non-finite time or current in SPM")
+    }
+    if k > 0 {
+      let dt = time_s[k] - time_s[k - 1]
+      if !(dt > 0.0 && dt.is_finite()) {
+        return Err("time samples must be strictly increasing")
+      }
+      let ip = current_a[k - 1]
+      // Inward molar flux at particle surface (mol/(m^2*s))
+      let j_in = ip / (f * a_active)
+      let mut lower: Array[F64] = []
+      let mut diag: Array[F64] = []
+      let mut upper: Array[F64] = []
+      let mut rhs: Array[F64] = []
+      for i in 0..<n_shells {
+        let g_in = if i == 0 { 0.0 } else { dt * params.solid_diffusivity_m2_s * area_out[i - 1] / (vol[i] * dr) }
+        let g_out = if i == n_shells - 1 { 0.0 } else { dt * params.solid_diffusivity_m2_s * area_out[i] / (vol[i] * dr) }
+        lower = lower.push(-g_in)
+        diag = diag.push(1.0 + g_in + g_out)
+        upper = upper.push(-g_out)
+        let src = if i == n_shells - 1 { dt * area_out[i] * j_in / vol[i] } else { 0.0 }
+        rhs = rhs.push(c[i] + src)
+      }
+      c = solve_tridiagonal(lower, diag, upper, rhs)
+      for i in 0..<n_shells {
+        c[i] = c[i].max(0.0).min(params.c_max_mol_m3)
+      }
+    }
+    let mut sum_cv = 0.0
+    for i in 0..<n_shells { sum_cv += c[i] * vol[i] }
+    let bulk_theta = sum_cv / (total_vol * params.c_max_mol_m3)
+    let surf_theta = c[n_shells - 1] / params.c_max_mol_m3
+    let bulk_soc = clamp01(1.0 - bulk_theta)
+    let surf_soc = clamp01(1.0 - surf_theta)
+    let c_eff = (surf_theta.max(1.0e-5).min(1.0 - 1.0e-5)) * params.c_max_mol_m3
+    let i0 = params.reaction_rate_const * f * (params.electrolyte_conc_mol_m3 * c_eff * (params.c_max_mol_m3 - c_eff)).sqrt()
+    let i_loc = current_a[k] / a_active
+    let eta = (2.0 * r_gas * params.temp_k / f) * asinh(i_loc / (2.0 * i0))
+    let vt = ocv.voltage_at(surf_soc) - eta - current_a[k] * params.film_resistance_ohm
+    bulk_soc_arr = bulk_soc_arr.push(bulk_soc)
+    surf_soc_arr = surf_soc_arr.push(surf_soc)
+    eta_arr = eta_arr.push(eta)
+    v_arr = v_arr.push(vt)
+  }
+  Ok(SpmTrace {
+    time_s: time_s,
+    bulk_soc: bulk_soc_arr,
+    surface_soc: surf_soc_arr,
+    overpotential_v: eta_arr,
+    voltage_v: v_arr,
+  })
+}
+
+/// Simulate cell temperature using the lumped Bernardi energy balance:
+/// `C_th * dT/dt = I^2 * R_int - I * T * (dU/dT) - h*A*(T - T_amb)` (`I > 0` for discharge).
+pub fn simulate_lumped_thermal(params: ThermalParams, time_s: Array[F64], current_a: Array[F64]) -> Result[ThermalTrace, String] {
+  let n = time_s.len()
+  if n < 2 || current_a.len() != n {
+    return Err("thermal simulation requires at least two matching time and current samples")
+  }
+  if !pos(params.heat_capacity_j_k) || !(params.r_internal_ohm >= 0.0 && params.cooling_w_k >= 0.0 && pos(params.ambient_temp_k) && pos(params.initial_temp_k)) {
+    return Err("invalid thermal model parameters")
+  }
+  let mut t_k = params.initial_temp_k
+  let mut t_arr: Array[F64] = []
+  let mut qi_arr: Array[F64] = []
+  let mut qr_arr: Array[F64] = []
+  let mut qc_arr: Array[F64] = []
+  for k in 0..<n {
+    if !(time_s[k].is_finite() && current_a[k].is_finite()) {
+      return Err("non-finite time or current in thermal simulation")
+    }
+    if k > 0 {
+      let dt = time_s[k] - time_s[k - 1]
+      if !(dt > 0.0 && dt.is_finite()) {
+        return Err("time samples must be strictly increasing")
+      }
+      let ip = current_a[k - 1]
+      // Linear ODE over step: dT/dt = a * T + b
+      let a = -(params.cooling_w_k + ip * params.dudt_v_k) / params.heat_capacity_j_k
+      let b = (ip * ip * params.r_internal_ohm + params.cooling_w_k * params.ambient_temp_k) / params.heat_capacity_j_k
+      if a.abs() > 1.0e-12 {
+        let eq = -b / a
+        t_k = eq + (t_k - eq) * (a * dt).exp()
+      } else {
+        t_k = t_k + b * dt
+      }
+    }
+    let ik = current_a[k]
+    t_arr = t_arr.push(t_k)
+    qi_arr = qi_arr.push(ik * ik * params.r_internal_ohm)
+    qr_arr = qr_arr.push(-ik * t_k * params.dudt_v_k)
+    qc_arr = qc_arr.push(params.cooling_w_k * (t_k - params.ambient_temp_k))
+  }
+  Ok(ThermalTrace {
+    time_s: time_s,
+    temp_k: t_arr,
+    q_irrev_w: qi_arr,
+    q_rev_w: qr_arr,
+    q_cool_w: qc_arr,
+  })
+}
+
+/// Compute the 0 K equilibrium intercalation voltage profile from ab-initio energies `E(x)`
+/// (per host formula unit) using the lower convex hull in `(x, E)` space.
+pub fn intercalation_voltage_profile(x_values: Array[F64], energies_ev: Array[F64], mu_ref_ev: F64, valence: F64) -> Result[Array[VoltageStep], String] {
+  let n = x_values.len()
+  if n < 2 || energies_ev.len() != n || !mu_ref_ev.is_finite() || !pos(valence) {
+    return Err("voltage profile requires at least two (x, energy) points and positive valence")
+  }
+  // Sort by x ascending, keeping lowest energy for duplicate x
+  let mut idx = (0..<n).collect()
+  for i in 0..<n {
+    if !(x_values[i].is_finite() && energies_ev[i].is_finite()) {
+      return Err("non-finite intercalation composition or energy")
+    }
+  }
+  for i in 1..<n {
+    let key = idx[i]
+    let mut j = i - 1
+    while j >= 0 && (x_values[idx[j]] > x_values[key] || (x_values[idx[j]] == x_values[key] && energies_ev[idx[j]] > energies_ev[key])) {
+      idx[j + 1] = idx[j]
+      j -= 1
+    }
+    idx[j + 1] = key
+  }
+  let mut ux: Array[F64] = []
+  let mut ue: Array[F64] = []
+  for k in 0..<n {
+    let xk = x_values[idx[k]]
+    let ek = energies_ev[idx[k]]
+    if ux.is_empty() || (xk - ux[ux.len() - 1]).abs() > 1.0e-12 {
+      ux = ux.push(xk)
+      ue = ue.push(ek)
+    }
+  }
+  if ux.len() < 2 {
+    return Err("voltage profile requires at least two distinct compositions")
+  }
+  // Andrew's monotone chain for the lower convex hull
+  let mut hx: Array[F64] = []
+  let mut he: Array[F64] = []
+  for k in 0..<ux.len() {
+    while hx.len() >= 2 {
+      let m = hx.len()
+      let cross = (hx[m - 1] - hx[m - 2]) * (ue[k] - he[m - 2]) - (he[m - 1] - he[m - 2]) * (ux[k] - hx[m - 2])
+      if cross <= 0.0 {
+        hx = hx.slice(0, m - 1).unwrap_or([])
+        he = he.slice(0, m - 1).unwrap_or([])
+      } else {
+        break
+      }
+    }
+    hx = hx.push(ux[k])
+    he = he.push(ue[k])
+  }
+  let mut steps: Array[VoltageStep] = []
+  for k in 0..<(hx.len() - 1) {
+    let dx = hx[k + 1] - hx[k]
+    let de = he[k + 1] - he[k]
+    let v = -(de - dx * mu_ref_ev) / (dx * valence)
+    steps = steps.push(VoltageStep { x_start: hx[k], x_end: hx[k + 1], voltage_v: v })
+  }
+  Ok(steps)
+}
+
+/// Compute the thermodynamic electrochemical stability window (ESW) of `phases[target_index]`
+/// against competing phases in open-species grand-potential space (`mu(V) = mu_ref - valence * V`).
+pub fn electrochemical_stability_window(phases: Array[PhaseEntry], target_index: Int, mu_ref_ev: F64, valence: F64) -> Result[StabilityWindow, String] {
+  if phases.len() < 2 || target_index < 0 || target_index >= phases.len() || !mu_ref_ev.is_finite() || !pos(valence) {
+    return Err("invalid phases, target index, or reference potential for stability window")
+  }
+  let target = phases[target_index]
+  if !(target.open_amount.is_finite() && target.energy_per_host_ev.is_finite()) {
+    return Err("non-finite target phase energy or stoichiometry")
+  }
+  let mut v_red = -1.0e30
+  let mut v_ox = 1.0e30
+  let mut red_phase: Option[String] = None
+  let mut ox_phase: Option[String] = None
+  let mut dominated = false
+  for i in 0..<phases.len() {
+    if i == target_index { continue }
+    let p = phases[i]
+    if !(p.open_amount.is_finite() && p.energy_per_host_ev.is_finite()) {
+      return Err("non-finite competing phase energy or stoichiometry")
+    }
+    let dn = p.open_amount - target.open_amount
+    let de = p.energy_per_host_ev - target.energy_per_host_ev
+    if dn.abs() <= 1.0e-12 {
+      if de < -1.0e-12 { dominated = true }
+    } else if dn > 0.0 {
+      // More lithiated phase -> sets lower voltage limit (reduction potential)
+      let v = (mu_ref_ev - de / dn) / valence
+      if v > v_red {
+        v_red = v
+        red_phase = Some(p.name)
+      }
+    } else {
+      // Less lithiated phase -> sets upper voltage limit (oxidation potential)
+      let v = (mu_ref_ev - de / dn) / valence
+      if v < v_ox {
+        v_ox = v
+        ox_phase = Some(p.name)
+      }
+    }
+  }
+  let stable = !dominated && v_ox >= v_red
+  let width = if stable && v_red > -1.0e29 && v_ox < 1.0e29 { v_ox - v_red } else { 0.0 }
+  Ok(StabilityWindow {
+    target_name: target.name,
+    is_stable: stable,
+    reduction_v: v_red,
+    oxidation_v: v_ox,
+    window_v: width,
+    reduction_phase: red_phase,
+    oxidation_phase: ox_phase,
+  })
+}
+
+/// Compute Nernst-Einstein ionic conductivity `sigma = n * (z * e)^2 * D / (k_B * T)` in S/cm
+/// from diffusivity `D` (cm^2/s), mobile ion number density `n` (cm^-3), charge `z`, and temperature `T` (K).
+pub fn nernst_einstein_conductivity_s_cm(diffusivity_cm2_s: F64, carrier_density_cm3: F64, charge_z: F64, temp_k: F64) -> Result[F64, String] {
+  if !pos(diffusivity_cm2_s) || !pos(carrier_density_cm3) || !pos(charge_z.abs()) || !pos(temp_k) {
+    return Err("Nernst-Einstein conductivity requires positive diffusivity, carrier density, temperature, and nonzero charge")
+  }
+  let qe = constants.e().value()
+  let kb = constants.k_B().value()
+  let q = charge_z * qe
+  Ok(carrier_density_cm3 * q * q * diffusivity_cm2_s / (kb * temp_k))
+}
+
+/// Compute the Haven ratio `H_R = D_tracer / D_sigma` quantifying ion-ion correlation
+/// (`H_R < 1` indicates concerted/correlated superionic diffusion).
+pub fn haven_ratio(d_tracer_cm2_s: F64, d_sigma_cm2_s: F64) -> Result[F64, String] {
+  if !pos(d_tracer_cm2_s) || !pos(d_sigma_cm2_s) {
+    return Err("Haven ratio requires positive tracer and conductivity diffusivities")
+  }
+  Ok(d_tracer_cm2_s / d_sigma_cm2_s)
+}

@@ -163,6 +163,9 @@ pub enum Circuit {
   Warburg(Quantity[F64, Ohm]),
   WarburgFiniteShort(Quantity[F64, Ohm], Quantity[F64, Second]),
   WarburgFiniteOpen(Quantity[F64, Ohm], Quantity[F64, Second]),
+  WarburgSpherical(Quantity[F64, Ohm], Quantity[F64, Second]),
+  Gerischer(Quantity[F64, Ohm], Quantity[F64, Second]),
+  TransmissionLine(Quantity[F64, Ohm], Quantity[F64, Ohm], Quantity[F64, Siemens], Quantity[F64, One]),
   Series(Circuit, Circuit),
   Parallel(Circuit, Circuit),
 }
@@ -206,6 +209,9 @@ fn plan(circuit: Circuit) -> Result[Plan, String] {
     Warburg(w) => Ok(Plan { ops: [4], values: [w.value()] }),
     WarburgFiniteShort(r, t) => Ok(Plan { ops: [7], values: [r.value(), t.value()] }),
     WarburgFiniteOpen(r, t) => Ok(Plan { ops: [8], values: [r.value(), t.value()] }),
+    WarburgSpherical(r, t) => Ok(Plan { ops: [9], values: [r.value(), t.value()] }),
+    Gerischer(r, t) => Ok(Plan { ops: [10], values: [r.value(), t.value()] }),
+    TransmissionLine(r_ion, r_ct, q_dl, alpha) => Ok(Plan { ops: [11], values: [r_ion.value(), r_ct.value(), q_dl.value(), alpha.value()] }),
     Series(a, b) => join(a, b, 5),
     Parallel(a, b) => join(a, b, 6),
   }
@@ -221,6 +227,17 @@ fn restore(circuit: Circuit, values: Array[F64], i: Int) -> (Circuit, Int) {
     Warburg(_) => (Warburg(Quantity[F64, Ohm](values[i])), i + 1),
     WarburgFiniteShort(_, _) => (WarburgFiniteShort(Quantity[F64, Ohm](values[i]), Quantity[F64, Second](values[i + 1])), i + 2),
     WarburgFiniteOpen(_, _) => (WarburgFiniteOpen(Quantity[F64, Ohm](values[i]), Quantity[F64, Second](values[i + 1])), i + 2),
+    WarburgSpherical(_, _) => (WarburgSpherical(Quantity[F64, Ohm](values[i]), Quantity[F64, Second](values[i + 1])), i + 2),
+    Gerischer(_, _) => (Gerischer(Quantity[F64, Ohm](values[i]), Quantity[F64, Second](values[i + 1])), i + 2),
+    TransmissionLine(_, _, _, _) => (
+      TransmissionLine(
+        Quantity[F64, Ohm](values[i]),
+        Quantity[F64, Ohm](values[i + 1]),
+        Quantity[F64, Siemens](values[i + 2]),
+        Quantity[F64, One](values[i + 3]),
+      ),
+      i + 4,
+    ),
     Series(a, b) => {
       let (left, j) = restore(a, values, i)
       let (right, k) = restore(b, values, j)
@@ -232,6 +249,13 @@ fn restore(circuit: Circuit, values: Array[F64], i: Int) -> (Circuit, Int) {
       (Parallel(left, right), k)
     },
   }
+}
+
+fn csqrt_first_quadrant(z: Complex[F64]) -> Complex[F64] {
+  let r = z.abs()
+  let re = (0.5 * (r + z.real()).max(0.0)).sqrt()
+  let im = (0.5 * (r - z.real()).max(0.0)).sqrt()
+  Complex(re, if z.imag() < 0.0 { -im } else { im })
 }
 
 // Sensitivities are with respect to log(value), except for the CPE exponent.
@@ -251,7 +275,7 @@ fn response(p: Plan, hz: F64) -> Result[Response, String] {
   for op in p.ops {
     let mut z = Complex(0.0, 0.0)
     let mut dz: Array[Complex[F64]] = []
-    if op >= 7 {
+    if op == 7 || op == 8 {
       let r = p.values[index]
       let tau = p.values[index + 1]
       if !(r > 0.0 && tau > 0.0 && r.is_finite() && (omega * tau).is_finite()) {
@@ -265,6 +289,82 @@ fn response(p: Plan, hz: F64) -> Result[Response, String] {
       let slope = ((Complex.one() - f * f).scale(r) - z).scale(0.5)
       dz = [z, slope]
       index += 2
+    } else if op == 9 {
+      let r = p.values[index]
+      let tau = p.values[index + 1]
+      if !(r > 0.0 && tau > 0.0 && r.is_finite() && (omega * tau).is_finite()) {
+        return Err("invalid spherical diffusion resistance or time")
+      }
+      let u = (0.5 * omega * tau).sqrt()
+      let s = Complex(u, u)
+      if u < 1.0e-3 {
+        let s2 = Complex(0.0, omega * tau)
+        let f = Complex(3.0, 0.0) / s2 + Complex(0.2, 0.0) - s2.scale(1.0 / 175.0)
+        z = f.scale(r)
+        let s_df = (Complex(-6.0, 0.0) / s2 - s2.scale(2.0 / 175.0)).scale(0.5 * r)
+        dz = [z, s_df]
+      } else if u > 20.0 {
+        let denom = s - Complex.one()
+        z = (Complex.one() / denom).scale(r)
+        let slope = (s / (denom * denom)).scale(-0.5 * r)
+        dz = [z, slope]
+      } else {
+        let t = s.tanh()
+        let denom = s - t
+        z = (t / denom).scale(r)
+        let df_ds = (s * (Complex.one() - t * t) - t) / (denom * denom)
+        dz = [z, (s * df_ds).scale(0.5 * r)]
+      }
+      index += 2
+    } else if op == 10 {
+      let r = p.values[index]
+      let tau = p.values[index + 1]
+      if !(r > 0.0 && tau > 0.0 && r.is_finite() && (omega * tau).is_finite()) {
+        return Err("invalid Gerischer resistance or time constant")
+      }
+      let w = Complex(1.0, omega * tau)
+      let q = csqrt_first_quadrant(w)
+      z = Complex(r, 0.0) / q
+      let slope = (z * Complex(0.0, omega * tau) / w).scale(-0.5)
+      dz = [z, slope]
+      index += 2
+    } else if op == 11 {
+      let r_ion = p.values[index]
+      let r_ct = p.values[index + 1]
+      let q_dl = p.values[index + 2]
+      let alpha = p.values[index + 3]
+      if !(r_ion > 0.0 && r_ct > 0.0 && q_dl > 0.0 && r_ion.is_finite() && r_ct.is_finite() && q_dl.is_finite()) {
+        return Err("expected finite positive transmission-line parameters")
+      }
+      if !(alpha > 0.0 && alpha <= 1.0) {
+        return Err("expected transmission-line CPE exponent in (0,1]")
+      }
+      let angle = alpha * math.pi() / 2.0
+      let mag = (q_dl.ln() + alpha * omega.ln()).exp()
+      let y_cpe = Complex(mag * angle.cos(), mag * angle.sin())
+      let y_s = Complex(1.0 / r_ct, 0.0) + y_cpe
+      let gamma2 = y_s.scale(r_ion)
+      let gamma = csqrt_first_quadrant(gamma2)
+      let g_abs = gamma.abs()
+      let mut m_term = Complex(0.0, 0.0)
+      if g_abs < 1.0e-3 {
+        let g = Complex.one() / gamma2 + Complex(1.0 / 3.0, 0.0) - gamma2.scale(1.0 / 45.0)
+        z = g.scale(r_ion)
+        m_term = (Complex(-2.0, 0.0) / gamma2 - gamma2.scale(2.0 / 45.0)).scale(0.5 * r_ion)
+      } else if gamma.real() > 20.0 {
+        z = (Complex.one() / gamma).scale(r_ion)
+        m_term = z.scale(-0.5)
+      } else {
+        let coth = gamma.tanh().inv()
+        z = (coth / gamma).scale(r_ion)
+        m_term = ((Complex.one() - coth * coth).scale(r_ion) - z).scale(0.5)
+      }
+      let dz_rion = z + m_term
+      let dz_rct = (m_term / y_s).scale(-1.0 / r_ct)
+      let dz_qdl = m_term * y_cpe / y_s
+      let dz_alpha = dz_qdl * Complex(omega.ln(), math.pi() / 2.0)
+      dz = [dz_rion, dz_rct, dz_qdl, dz_alpha]
+      index += 4
     } else if op <= 4 {
       let v = p.values[index]
       if !v.is_finite() || v <= 0.0 {
@@ -411,9 +511,14 @@ pub fn fit(initial: Circuit, rows: Array[Row], weighting: Weighting) -> Result[E
   }
   let mut exponent: Array[Bool] = []
   for op in p.ops {
-    if op >= 7 { exponent = exponent.push(false).push(false) }
-    if op <= 4 { exponent = exponent.push(false) }
-    if op == 3 { exponent = exponent.push(true) }
+    if op == 11 {
+      exponent = exponent.push(false).push(false).push(false).push(true)
+    } else if op >= 7 {
+      exponent = exponent.push(false).push(false)
+    } else if op <= 4 {
+      exponent = exponent.push(false)
+      if op == 3 { exponent = exponent.push(true) }
+    }
   }
   let mut state = normal(p, rows, weights)?
   let mut damping = 0.001

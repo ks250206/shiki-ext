@@ -52,14 +52,19 @@ fn main() -> Result[Unit, String] effects { Console } {
 | --- | --- |
 | [`matlib.afm`](#matlibafm) | Atomic force microscopy (AFM) height-map parsing (GSF / ASCII), plane leveling (`level_plane`), and surface roughness parameters (Sa, Sq, Sz). |
 | [`matlib.afm.plot`](#matlibafmplot) | Publication SVG rendering for AFM topography maps with colorbars and scale bars. |
-| [`matlib.battery`](#matlibbattery) | Battery cycling analysis including charge/discharge curves, differential capacity (dQ/dV), Coulombic efficiency, and capacity retention. |
+| [`matlib.battery`](#matlibbattery) | Core battery trace module providing exact piecewise quadratic charge/discharge capacity (Ah) and energy (Wh) integration. |
+| [`matlib.battery.cycling`](#matlibbatterycycling) | Cycler log parsing (CSV/TSV and Bio-Logic `.mpt`), automatic CC/CV/Rest cycle splitting, mass/area normalization, rate capability, Peukert fitting, and Ragone analysis. |
+| [`matlib.battery.degradation`](#matlibbatterydegradation) | Battery degradation diagnostics: degradation mode analysis (LLI, LAM_PE, LAM_NE) from half-cell OCV curves, linear/sqrt/power-law capacity-fade fitting with 80% EOL prediction, knee-point detection, and calendar aging. |
+| [`matlib.battery.design`](#matlibbatterydesign) | Cell design and multiphysics modeling: theoretical capacity, N/P ratio and stack Wh/kg & Wh/L, 1RC/2RC Thevenin ECM simulation and pulse fitting, EKF SOC estimation, Single Particle Model (SPM), Bernardi lumped thermal model, and ab-initio/MD bridges (convex-hull OCV, ESW, Nernst–Einstein, Haven ratio). |
+| [`matlib.battery.plot`](#matlibbatteryplot) | Publication SVG panels for battery research: multi-cycle voltage curves, dual-Y cycling life and CE, dQ/dV waterfall, dual-Y GITT diffusivity and OCV, Arrhenius with top Celsius axis, log–log Ragone, and rate capability. |
+| [`matlib.battery.transport`](#matlibbatterytransport) | Transport and kinetic analysis: multi-pulse planar/spherical GITT, short/long-time PITT, DCIR/HPPC power, ionic conductivity and Arrhenius activation energy, Bruce–Vincent transference number, electronic conductivity, and CCD. |
 | [`matlib.composition`](#matlibcomposition) | Chemical formula parsing and composition calculations: atomic/mass fractions, molar mass, ideal mixing entropy, and valence electron concentration. |
 | [`matlib.crystal`](#matlibcrystal) | Core crystallography module covering all 230 space groups, lattice geometry, symmetry expansion, CIF I/O, theoretical density, coordination analysis, and diffraction simulation. |
 | [`matlib.crystal.plot`](#matlibcrystalplot) | 3D crystal structure projection SVG renderer supporting bonds, coordination polyhedra, and thermal ellipsoids. |
 | [`matlib.crystal.reduction`](#matlibcrystalreduction) | Lattice reduction algorithms such as Niggli cell reduction for standardizing unit cells. |
 | [`matlib.discovery`](#matlibdiscovery) | Multi-objective materials discovery utilities including Pareto front (non-dominated set) extraction and ranking. |
 | [`matlib.discovery.plot`](#matlibdiscoveryplot) | Pareto front and trade-off plotting for multi-objective materials discovery. |
-| [`matlib.eis`](#matlibeis) | Electrochemical impedance spectroscopy (EIS) equivalent-circuit modeling, fitting, and Kramers–Kronig validation. |
+| [`matlib.eis`](#matlibeis) | Electrochemical impedance spectroscopy (EIS) equivalent-circuit modeling and fitting (including spherical Warburg, Gerischer, and porous-electrode transmission line), DRT, and Kramers–Kronig validation. |
 | [`matlib.eis.plot`](#matlibeisplot) | Publication-grade equal-aspect Nyquist and Bode plot renderers for EIS spectra. |
 | [`matlib.electrochem`](#matlibelectrochem) | Electrochemistry analysis including Tafel slope fitting, Butler–Volmer kinetics, exchange current density, and overpotential models. |
 | [`matlib.electrochem.plot`](#matlibelectrochemplot) | SVG plot helpers for Tafel plots and polarization curves. |
@@ -679,9 +684,24 @@ pub fn default() -> Self
 
 ## `matlib.battery`
 
-Battery cycling analysis including charge/discharge curves, differential capacity (dQ/dV), Coulombic efficiency, and capacity retention.
+Core battery trace module providing exact piecewise quadratic charge/discharge capacity (Ah) and energy (Wh) integration.
 
 - **Import:** `import matlib.battery`
+
+**Example:**
+
+```shiki
+import matlib.battery as bat
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let th = bat.integrate([
+    bat.Sample { time_s: 0.0, current_a: 1.0, voltage_v: 4.1 },
+    bat.Sample { time_s: 3600.0, current_a: 1.0, voltage_v: 3.3 },
+  ])?
+  println("Q=" + th.discharge_ah.to_fixed(2).unwrap_or("?") + " Ah, E=" + th.discharge_wh.to_fixed(2).unwrap_or("?") + " Wh")
+  Ok(())
+}
+```
 
 ### `Sample`
 
@@ -733,6 +753,1847 @@ pub fn integrate(samples: Array[Sample]) -> Result[Throughput, String]
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `samples` | `Array[Sample]` | array of `Sample` value |
+
+## `matlib.battery.cycling`
+
+Cycler log parsing (CSV/TSV and Bio-Logic `.mpt`), automatic CC/CV/Rest cycle splitting, mass/area normalization, rate capability, Peukert fitting, and Ragone analysis.
+
+- **Import:** `import matlib.battery.cycling as cyc`
+
+**Example:**
+
+```shiki
+import matlib.battery.cycling as cyc
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let pk = cyc.fit_peukert([0.5, 1.0, 2.0, 4.0], [2.22, 2.0, 1.80, 1.62])?
+  println("Peukert k = " + pk.peukert_exponent.to_fixed(2).unwrap_or("?"))
+  Ok(())
+}
+```
+
+### `StepKind`
+
+Step mode detected from current and voltage traces.
+
+```shiki
+pub enum StepKind {
+  ChargeCC,
+  ChargeCV,
+  DischargeCC,
+  Rest,
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `ChargeCC` | none | `StepKind.ChargeCC` |
+| `ChargeCV` | none | `StepKind.ChargeCV` |
+| `DischargeCC` | none | `StepKind.DischargeCC` |
+| `Rest` | none | `StepKind.Rest` |
+
+### `TracePoint`
+
+Time-ordered battery cycler data point with optional cell temperature.
+Sign convention follows `matlib.battery`: positive current discharges the cell,
+negative current charges the cell.
+
+```shiki
+pub struct TracePoint {
+  pub time_s: F64,
+  pub current_a: F64,
+  pub voltage_v: F64,
+  pub temp_c: Option[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `time_s` | `F64` | 64-bit float |
+| `current_a` | `F64` | 64-bit float |
+| `voltage_v` | `F64` | 64-bit float |
+| `temp_c` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+
+### `StepSegment`
+
+Contiguous constant-mode step extracted from a raw cycler trace.
+
+```shiki
+pub struct StepSegment {
+  pub kind: StepKind,
+  pub start_index: Int,
+  pub end_index: Int,
+  pub duration_s: F64,
+  pub capacity_ah: F64,
+  pub energy_wh: F64,
+  pub mean_current_a: F64,
+  pub mean_voltage_v: F64,
+  pub end_voltage_v: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `kind` | `StepKind` | Variant / format selector |
+| `start_index` | `Int` | integer |
+| `end_index` | `Int` | integer |
+| `duration_s` | `F64` | 64-bit float |
+| `capacity_ah` | `F64` | 64-bit float |
+| `energy_wh` | `F64` | 64-bit float |
+| `mean_current_a` | `F64` | 64-bit float |
+| `mean_voltage_v` | `F64` | 64-bit float |
+| `end_voltage_v` | `F64` | 64-bit float |
+
+### `SplitCycle`
+
+Automatically segmented charge/discharge cycle extracted from raw traces.
+
+```shiki
+pub struct SplitCycle {
+  pub cycle_number: Int,
+  pub charge_cc_ah: F64,
+  pub charge_cv_ah: F64,
+  pub charge_ah: F64,
+  pub discharge_ah: F64,
+  pub charge_wh: F64,
+  pub discharge_wh: F64,
+  pub cv_ratio: F64,
+  pub rest_ocv_after_charge_v: Option[F64],
+  pub rest_ocv_after_discharge_v: Option[F64],
+  pub charge_voltage_v: Array[F64],
+  pub charge_capacity_ah: Array[F64],
+  pub discharge_voltage_v: Array[F64],
+  pub discharge_capacity_ah: Array[F64],
+  pub mean_discharge_current_a: F64,
+  pub steps: Array[StepSegment],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cycle_number` | `Int` | integer |
+| `charge_cc_ah` | `F64` | 64-bit float |
+| `charge_cv_ah` | `F64` | 64-bit float |
+| `charge_ah` | `F64` | 64-bit float |
+| `discharge_ah` | `F64` | 64-bit float |
+| `charge_wh` | `F64` | 64-bit float |
+| `discharge_wh` | `F64` | 64-bit float |
+| `cv_ratio` | `F64` | 64-bit float |
+| `rest_ocv_after_charge_v` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+| `rest_ocv_after_discharge_v` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+| `charge_voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `charge_capacity_ah` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `discharge_voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `discharge_capacity_ah` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `mean_discharge_current_a` | `F64` | 64-bit float |
+| `steps` | `Array[StepSegment]` | Number of subdivisions or iterations |
+
+### `NormalizationSpec`
+
+Electrode and nominal capacity specification for cycle normalization.
+
+```shiki
+pub struct NormalizationSpec {
+  pub active_mass_g: F64,
+  pub area_cm2: F64,
+  pub nominal_ah: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `active_mass_g` | `F64` | 64-bit float |
+| `area_cm2` | `F64` | 64-bit float |
+| `nominal_ah` | `F64` | 64-bit float |
+
+### `NormalizedCycle`
+
+Mass- and area-normalized metrics for one cycle.
+
+```shiki
+pub struct NormalizedCycle {
+  pub cycle_number: Int,
+  pub charge_mah_g: F64,
+  pub discharge_mah_g: F64,
+  pub charge_mah_cm2: F64,
+  pub discharge_mah_cm2: F64,
+  pub charge_wh_kg: F64,
+  pub discharge_wh_kg: F64,
+  pub coulombic_efficiency_pct: F64,
+  pub energy_efficiency_pct: F64,
+  pub c_rate: F64,
+  pub cv_ratio: F64,
+  pub cycle_data: matlib.electrochem.CycleData,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cycle_number` | `Int` | integer |
+| `charge_mah_g` | `F64` | 64-bit float |
+| `discharge_mah_g` | `F64` | 64-bit float |
+| `charge_mah_cm2` | `F64` | 64-bit float |
+| `discharge_mah_cm2` | `F64` | 64-bit float |
+| `charge_wh_kg` | `F64` | 64-bit float |
+| `discharge_wh_kg` | `F64` | 64-bit float |
+| `coulombic_efficiency_pct` | `F64` | 64-bit float |
+| `energy_efficiency_pct` | `F64` | 64-bit float |
+| `c_rate` | `F64` | 64-bit float |
+| `cv_ratio` | `F64` | 64-bit float |
+| `cycle_data` | `matlib.electrochem.CycleData` | `CycleData` value |
+
+### `SplitCyclingSummary`
+
+Summary of an automatically split and normalized cycling dataset.
+
+```shiki
+pub struct SplitCyclingSummary {
+  pub cycles: Array[NormalizedCycle],
+  pub initial_coulombic_efficiency_pct: F64,
+  pub cumulative_coulombic_inefficiency_pct: F64,
+  pub capacity_retention_pct: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cycles` | `Array[NormalizedCycle]` | array of `NormalizedCycle` value |
+| `initial_coulombic_efficiency_pct` | `F64` | 64-bit float |
+| `cumulative_coulombic_inefficiency_pct` | `F64` | 64-bit float |
+| `capacity_retention_pct` | `F64` | 64-bit float |
+
+### `RateStep`
+
+Aggregated discharge capacity at one nominal C-rate step.
+
+```shiki
+pub struct RateStep {
+  pub c_rate: F64,
+  pub mean_discharge_mah_g: F64,
+  pub retention_vs_lowest_rate_pct: F64,
+  pub count: Int,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `c_rate` | `F64` | 64-bit float |
+| `mean_discharge_mah_g` | `F64` | 64-bit float |
+| `retention_vs_lowest_rate_pct` | `F64` | 64-bit float |
+| `count` | `Int` | integer |
+
+### `PeukertFit`
+
+Peukert empirical rate-capacity law fit: `C(I) = C_ref * (I_ref / I)^(k - 1)`.
+
+```shiki
+pub struct PeukertFit {
+  pub peukert_exponent: F64,
+  pub reference_capacity_ah: F64,
+  pub r_squared: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `peukert_exponent` | `F64` | 64-bit float |
+| `reference_capacity_ah` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+
+### `RagonePoint`
+
+Specific energy and specific power coordinates for a Ragone plot.
+
+```shiki
+pub struct RagonePoint {
+  pub cycle_number: Int,
+  pub c_rate: F64,
+  pub specific_energy_wh_kg: F64,
+  pub specific_power_w_kg: F64,
+  pub discharge_time_h: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cycle_number` | `Int` | integer |
+| `c_rate` | `F64` | 64-bit float |
+| `specific_energy_wh_kg` | `F64` | 64-bit float |
+| `specific_power_w_kg` | `F64` | 64-bit float |
+| `discharge_time_h` | `F64` | 64-bit float |
+
+### `parse_cycler_table`
+
+Parse a generic delimited cycler file (CSV or TSV, e.g. Arbin, Neware, Maccor, Landt)
+into `TracePoint` records. `current_scale` converts file current to Amperes (pass `-0.001`
+if file current is in mA with positive = charge), and `time_scale` converts file time to seconds.
+
+```shiki
+pub fn parse_cycler_table(text: String, delimiter: String, time_col: Int, current_col: Int, voltage_col: Int, temp_col: Option[Int], time_scale: F64, current_scale: F64) -> Result[Array[TracePoint], String]
+```
+
+- **Call (function):** `cycling.parse_cycler_table(text, delimiter, time_col, current_col, voltage_col, temp_col, time_scale, current_scale)`
+- **Returns:** `Result[Array[TracePoint], String]` — `Ok` with array of `TracePoint` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+| `delimiter` | `String` | string |
+| `time_col` | `Int` | integer |
+| `current_col` | `Int` | integer |
+| `voltage_col` | `Int` | integer |
+| `temp_col` | `Option[Int]` | optional (`Some(...)` or `None`; inner: integer) |
+| `time_scale` | `F64` | 64-bit float |
+| `current_scale` | `F64` | 64-bit float |
+
+### `parse_biologic_mpt`
+
+Parse a BioLogic EC-Lab `.mpt` tab-delimited export (`time/s`, `Ewe/V`, `<I>/mA` or `I/mA`).
+Automatically converts EC-Lab positive-charge mA into `matlib.battery` positive-discharge A.
+
+```shiki
+pub fn parse_biologic_mpt(text: String) -> Result[Array[TracePoint], String]
+```
+
+- **Call (function):** `cycling.parse_biologic_mpt(text)`
+- **Returns:** `Result[Array[TracePoint], String]` — `Ok` with array of `TracePoint` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+
+### `split_cycles`
+
+Automatically classify steps (`ChargeCC`, `ChargeCV`, `DischargeCC`, `Rest`) and
+segment a raw time-ordered cycler trace into charge/discharge cycles.
+
+```shiki
+pub fn split_cycles(points: Array[TracePoint], rest_threshold_a: F64, cv_voltage_tol_v: F64) -> Result[Array[SplitCycle], String]
+```
+
+- **Call (function):** `cycling.split_cycles(points, rest_threshold_a, cv_voltage_tol_v)`
+- **Returns:** `Result[Array[SplitCycle], String]` — `Ok` with array of `SplitCycle` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `points` | `Array[TracePoint]` | array of `TracePoint` value |
+| `rest_threshold_a` | `F64` | 64-bit float |
+| `cv_voltage_tol_v` | `F64` | 64-bit float |
+
+### `normalize_cycles`
+
+Normalize automatically split cycles by active mass (g), electrode area (cm²),
+and nominal capacity (Ah), producing specific capacities, C-rates, ICE, and `electrochem.CycleData`.
+
+```shiki
+pub fn normalize_cycles(cycles: Array[SplitCycle], spec: NormalizationSpec) -> Result[SplitCyclingSummary, String]
+```
+
+- **Call (function):** `cycling.normalize_cycles(cycles, spec)`
+- **Returns:** `Result[SplitCyclingSummary, String]` — `Ok` with `SplitCyclingSummary` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `cycles` | `Array[SplitCycle]` | array of `SplitCycle` value |
+| `spec` | `NormalizationSpec` | `NormalizationSpec` value |
+
+### `rate_capability`
+
+Group normalized cycles by rounded C-rate (tolerance 10%) to summarize rate capability.
+
+```shiki
+pub fn rate_capability(cycles: Array[NormalizedCycle]) -> Result[Array[RateStep], String]
+```
+
+- **Call (function):** `cycling.rate_capability(cycles)`
+- **Returns:** `Result[Array[RateStep], String]` — `Ok` with array of `RateStep` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `cycles` | `Array[NormalizedCycle]` | array of `NormalizedCycle` value |
+
+### `fit_peukert`
+
+Fit Peukert's law `log(t) = log(C_p) - k * log(I)` where `t = C / I`.
+
+```shiki
+pub fn fit_peukert(currents_a: Array[F64], capacities_ah: Array[F64]) -> Result[PeukertFit, String]
+```
+
+- **Call (function):** `cycling.fit_peukert(currents_a, capacities_ah)`
+- **Returns:** `Result[PeukertFit, String]` — `Ok` with `PeukertFit` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `currents_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `capacities_ah` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `ragone_points`
+
+Compute Ragone coordinates (specific energy in Wh/kg vs specific power in W/kg)
+from split cycles given total cell (or active electrode) mass in kg.
+
+```shiki
+pub fn ragone_points(cycles: Array[SplitCycle], mass_kg: F64, nominal_ah: F64) -> Result[Array[RagonePoint], String]
+```
+
+- **Call (function):** `cycling.ragone_points(cycles, mass_kg, nominal_ah)`
+- **Returns:** `Result[Array[RagonePoint], String]` — `Ok` with array of `RagonePoint` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `cycles` | `Array[SplitCycle]` | array of `SplitCycle` value |
+| `mass_kg` | `F64` | 64-bit float |
+| `nominal_ah` | `F64` | 64-bit float |
+
+## `matlib.battery.degradation`
+
+Battery degradation diagnostics: degradation mode analysis (LLI, LAM_PE, LAM_NE) from half-cell OCV curves, linear/sqrt/power-law capacity-fade fitting with 80% EOL prediction, knee-point detection, and calendar aging.
+
+- **Import:** `import matlib.battery.degradation as deg`
+
+**Example:**
+
+```shiki
+import matlib.battery.degradation as deg
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let fit = deg.fit_capacity_fade([1.0, 100.0, 200.0, 400.0], [100.0, 96.0, 92.0, 84.0], deg.FadeModel.Linear)?
+  println("EOL80 = " + fit.eol_cycle_80pct.unwrap_or(0.0).to_fixed(0).unwrap_or("?") + " cycles")
+  Ok(())
+}
+```
+
+### `DegradationModes`
+
+Degradation Mode Analysis (DMA) result separating loss of lithium inventory (LLI)
+and loss of active material in the positive/negative electrodes (LAM_PE, LAM_NE).
+
+```shiki
+pub struct DegradationModes {
+  pub lli_pct: F64,
+  pub lam_pe_pct: F64,
+  pub lam_ne_pct: F64,
+  pub pe_scale: F64,
+  pub ne_scale: F64,
+  pub ne_shift_mah: F64,
+  pub rms_v: F64,
+  pub r_squared: F64,
+  pub predicted_v: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `lli_pct` | `F64` | 64-bit float |
+| `lam_pe_pct` | `F64` | 64-bit float |
+| `lam_ne_pct` | `F64` | 64-bit float |
+| `pe_scale` | `F64` | 64-bit float |
+| `ne_scale` | `F64` | 64-bit float |
+| `ne_shift_mah` | `F64` | 64-bit float |
+| `rms_v` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+| `predicted_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `FadeModel`
+
+Empirical capacity fade model family against cycle count `N`.
+
+```shiki
+pub enum FadeModel {
+  Linear,
+  SqrtCycle,
+  PowerLaw,
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `Linear` | none | `FadeModel.Linear` |
+| `SqrtCycle` | none | `FadeModel.SqrtCycle` |
+| `PowerLaw` | none | `FadeModel.PowerLaw` |
+
+### `FadeFit`
+
+Fitted capacity retention curve (`%` of initial capacity) and estimated 80% EOL cycle.
+
+```shiki
+pub struct FadeFit {
+  pub model: FadeModel,
+  pub a: F64,
+  pub b: F64,
+  pub r_squared: F64,
+  pub predicted_retention_pct: Array[F64],
+  pub eol_cycle_80pct: Option[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `model` | `FadeModel` | Energy/force calculator model |
+| `a` | `F64` | 64-bit float |
+| `b` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+| `predicted_retention_pct` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `eol_cycle_80pct` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+
+### `KneePoint`
+
+Detected sudden-degradation knee point via two-segment piecewise linear break fit.
+
+```shiki
+pub struct KneePoint {
+  pub knee_cycle: F64,
+  pub knee_retention_pct: F64,
+  pub initial_slope_pct_per_cycle: F64,
+  pub post_knee_slope_pct_per_cycle: F64,
+  pub r_squared: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `knee_cycle` | `F64` | 64-bit float |
+| `knee_retention_pct` | `F64` | 64-bit float |
+| `initial_slope_pct_per_cycle` | `F64` | 64-bit float |
+| `post_knee_slope_pct_per_cycle` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+
+### `fit_degradation_modes`
+
+Estimate LLI, LAM_PE, and LAM_NE by fitting a full-cell voltage curve `V_cell(Q)` to
+half-cell positive (`pe_q, pe_v`) and negative (`ne_q, ne_v`) reference curves:
+`V_model(Q) = U_PE(Q / s_PE) - U_NE((Q + shift) / s_NE)`.
+`s_PE = 1 - LAM_PE`, `s_NE = 1 - LAM_NE`, and `LLI ≈ max(0, shift / q_nominal)`.
+
+```shiki
+pub fn fit_degradation_modes(full_q: Array[F64], full_v: Array[F64], pe_q: Array[F64], pe_v: Array[F64], ne_q: Array[F64], ne_v: Array[F64], q_nominal: F64) -> Result[DegradationModes, String]
+```
+
+- **Call (function):** `degradation.fit_degradation_modes(full_q, full_v, pe_q, pe_v, ne_q, ne_v, q_nominal)`
+- **Returns:** `Result[DegradationModes, String]` — `Ok` with `DegradationModes` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `full_q` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `full_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `pe_q` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `pe_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `ne_q` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `ne_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `q_nominal` | `F64` | 64-bit float |
+
+### `fit_capacity_fade`
+
+Fit an empirical capacity retention fade model (`Linear`, `SqrtCycle`, or `PowerLaw`)
+to `(cycles, retention_pct)` and estimate the 80% end-of-life (EOL) cycle count.
+
+```shiki
+pub fn fit_capacity_fade(cycles: Array[F64], retention_pct: Array[F64], model: FadeModel) -> Result[FadeFit, String]
+```
+
+- **Call (function):** `degradation.fit_capacity_fade(cycles, retention_pct, model)`
+- **Returns:** `Result[FadeFit, String]` — `Ok` with `FadeFit` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `cycles` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `retention_pct` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `model` | `FadeModel` | Energy/force calculator model |
+
+### `detect_knee_point`
+
+Detect the sudden-degradation knee point by finding the continuous two-segment
+piecewise linear fit `y(x) = y_k + s1*(x - x_k) [x <= x_k]`, `y_k + s2*(x - x_k) [x > x_k]`
+that minimizes total squared residual with accelerated post-knee fade (`s2 < s1`).
+
+```shiki
+pub fn detect_knee_point(cycles: Array[F64], retention_pct: Array[F64]) -> Result[KneePoint, String]
+```
+
+- **Call (function):** `degradation.detect_knee_point(cycles, retention_pct)`
+- **Returns:** `Result[KneePoint, String]` — `Ok` with `KneePoint` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `cycles` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `retention_pct` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `calendar_aging_retention`
+
+Empirical Arrhenius + SOC calendar aging retention model:
+`Q_loss(%) = a_factor * exp(-E_a / (k_B * T)) * exp(soc_coeff * soc) * days^time_exp`.
+
+```shiki
+pub fn calendar_aging_retention(days: F64, temp_k: F64, soc: F64, a_factor: F64, ea_ev: F64, soc_coeff: F64, time_exp: F64) -> Result[F64, String]
+```
+
+- **Call (function):** `degradation.calendar_aging_retention(days, temp_k, soc, a_factor, ea_ev, soc_coeff, time_exp)`
+- **Returns:** `Result[F64, String]` — `Ok` with 64-bit float, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `days` | `F64` | 64-bit float |
+| `temp_k` | `F64` | 64-bit float |
+| `soc` | `F64` | 64-bit float |
+| `a_factor` | `F64` | 64-bit float |
+| `ea_ev` | `F64` | 64-bit float |
+| `soc_coeff` | `F64` | 64-bit float |
+| `time_exp` | `F64` | 64-bit float |
+
+## `matlib.battery.design`
+
+Cell design and multiphysics modeling: theoretical capacity, N/P ratio and stack Wh/kg & Wh/L, 1RC/2RC Thevenin ECM simulation and pulse fitting, EKF SOC estimation, Single Particle Model (SPM), Bernardi lumped thermal model, and ab-initio/MD bridges (convex-hull OCV, ESW, Nernst–Einstein, Haven ratio).
+
+- **Import:** `import matlib.battery.design as des`
+
+**Example:**
+
+```shiki
+import matlib.battery.design as des
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cap = des.theoretical_capacity("LiFePO4", 1.0, 3.42, Some(3.6))?
+  println("LiFePO4 = " + cap.gravimetric_mah_g.to_fixed(1).unwrap_or("?") + " mAh/g")
+  Ok(())
+}
+```
+
+### `TheoreticalCapacity`
+
+Theoretical capacity and energy density calculated from a chemical formula.
+
+```shiki
+pub struct TheoreticalCapacity {
+  pub formula: String,
+  pub molar_mass_g_mol: F64,
+  pub electrons: F64,
+  pub gravimetric_mah_g: F64,
+  pub volumetric_mah_cm3: Option[F64],
+  pub gravimetric_wh_kg: F64,
+  pub volumetric_wh_l: Option[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `formula` | `String` | string |
+| `molar_mass_g_mol` | `F64` | 64-bit float |
+| `electrons` | `F64` | 64-bit float |
+| `gravimetric_mah_g` | `F64` | 64-bit float |
+| `volumetric_mah_cm3` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+| `gravimetric_wh_kg` | `F64` | 64-bit float |
+| `volumetric_wh_l` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+
+### `ElectrodeSpec`
+
+Coating and current-collector specification for one electrode side.
+For double-sided coatings, pass half of the total foil thickness as `foil_thickness_um`.
+
+```shiki
+pub struct ElectrodeSpec {
+  pub loading_mg_cm2: F64,
+  pub active_fraction: F64,
+  pub specific_capacity_mah_g: F64,
+  pub density_g_cm3: F64,
+  pub porosity: F64,
+  pub foil_thickness_um: F64,
+  pub foil_density_g_cm3: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `loading_mg_cm2` | `F64` | 64-bit float |
+| `active_fraction` | `F64` | 64-bit float |
+| `specific_capacity_mah_g` | `F64` | 64-bit float |
+| `density_g_cm3` | `F64` | 64-bit float |
+| `porosity` | `F64` | 64-bit float |
+| `foil_thickness_um` | `F64` | 64-bit float |
+| `foil_density_g_cm3` | `F64` | 64-bit float |
+
+### `CellStackSpec`
+
+Full-cell unit stack specification for N/P ratio and energy-density estimation.
+
+```shiki
+pub struct CellStackSpec {
+  pub cathode: ElectrodeSpec,
+  pub anode: ElectrodeSpec,
+  pub separator_thickness_um: F64,
+  pub separator_porosity: F64,
+  pub separator_areal_mass_mg_cm2: F64,
+  pub electrolyte_density_g_cm3: F64,
+  pub electrolyte_excess_ratio: F64,
+  pub nominal_voltage_v: F64,
+  pub casing_overhead_fraction: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cathode` | `ElectrodeSpec` | `ElectrodeSpec` value |
+| `anode` | `ElectrodeSpec` | `ElectrodeSpec` value |
+| `separator_thickness_um` | `F64` | 64-bit float |
+| `separator_porosity` | `F64` | 64-bit float |
+| `separator_areal_mass_mg_cm2` | `F64` | 64-bit float |
+| `electrolyte_density_g_cm3` | `F64` | 64-bit float |
+| `electrolyte_excess_ratio` | `F64` | 64-bit float |
+| `nominal_voltage_v` | `F64` | 64-bit float |
+| `casing_overhead_fraction` | `F64` | 64-bit float |
+
+### `CellDesignResult`
+
+Cell-level design balance and gravimetric/volumetric energy metrics.
+
+```shiki
+pub struct CellDesignResult {
+  pub cathode_areal_mah_cm2: F64,
+  pub anode_areal_mah_cm2: F64,
+  pub np_ratio: F64,
+  pub limiting_areal_mah_cm2: F64,
+  pub cathode_thickness_um: F64,
+  pub anode_thickness_um: F64,
+  pub stack_thickness_um: F64,
+  pub electrolyte_mass_mg_cm2: F64,
+  pub electrolyte_to_capacity_g_ah: F64,
+  pub total_areal_mass_mg_cm2: F64,
+  pub gravimetric_wh_kg: F64,
+  pub volumetric_wh_l: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cathode_areal_mah_cm2` | `F64` | 64-bit float |
+| `anode_areal_mah_cm2` | `F64` | 64-bit float |
+| `np_ratio` | `F64` | 64-bit float |
+| `limiting_areal_mah_cm2` | `F64` | 64-bit float |
+| `cathode_thickness_um` | `F64` | 64-bit float |
+| `anode_thickness_um` | `F64` | 64-bit float |
+| `stack_thickness_um` | `F64` | 64-bit float |
+| `electrolyte_mass_mg_cm2` | `F64` | 64-bit float |
+| `electrolyte_to_capacity_g_ah` | `F64` | 64-bit float |
+| `total_areal_mass_mg_cm2` | `F64` | 64-bit float |
+| `gravimetric_wh_kg` | `F64` | 64-bit float |
+| `volumetric_wh_l` | `F64` | 64-bit float |
+
+### `OcvCurve`
+
+Open-circuit voltage curve `OCV(SOC)` defined on strictly increasing `soc` in `[0, 1]`.
+
+```shiki
+pub struct OcvCurve {
+  pub soc: Array[F64],
+  pub voltage_v: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `soc` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `EcmParams`
+
+Parameters for a 1RC or 2RC Thevenin equivalent circuit model with optional hysteresis.
+Set `r2_ohm = 0.0` for 1RC and `hysteresis_v = 0.0` to disable hysteresis.
+Positive current discharges the cell.
+
+```shiki
+pub struct EcmParams {
+  pub capacity_ah: F64,
+  pub r0_ohm: F64,
+  pub r1_ohm: F64,
+  pub c1_f: F64,
+  pub r2_ohm: F64,
+  pub c2_f: F64,
+  pub hysteresis_v: F64,
+  pub hysteresis_gamma: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `capacity_ah` | `F64` | 64-bit float |
+| `r0_ohm` | `F64` | 64-bit float |
+| `r1_ohm` | `F64` | 64-bit float |
+| `c1_f` | `F64` | 64-bit float |
+| `r2_ohm` | `F64` | 64-bit float |
+| `c2_f` | `F64` | 64-bit float |
+| `hysteresis_v` | `F64` | 64-bit float |
+| `hysteresis_gamma` | `F64` | 64-bit float |
+
+### `EcmTrace`
+
+Time-domain simulation output of an equivalent circuit model.
+
+```shiki
+pub struct EcmTrace {
+  pub time_s: Array[F64],
+  pub soc: Array[F64],
+  pub voltage_v: Array[F64],
+  pub ocv_v: Array[F64],
+  pub v1_v: Array[F64],
+  pub v2_v: Array[F64],
+  pub hysteresis_state_v: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `soc` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `ocv_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `v1_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `v2_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `hysteresis_state_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `EcmPulseFit`
+
+Fitted 1RC Thevenin parameters extracted from a current-pulse trace.
+
+```shiki
+pub struct EcmPulseFit {
+  pub r0_ohm: F64,
+  pub r1_ohm: F64,
+  pub c1_f: F64,
+  pub tau1_s: F64,
+  pub rmse_v: F64,
+  pub r_squared: F64,
+  pub predicted_v: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `r0_ohm` | `F64` | 64-bit float |
+| `r1_ohm` | `F64` | 64-bit float |
+| `c1_f` | `F64` | 64-bit float |
+| `tau1_s` | `F64` | 64-bit float |
+| `rmse_v` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+| `predicted_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `EkfConfig`
+
+Tuning parameters for Extended Kalman Filter (EKF) SOC estimation on a 1RC ECM.
+
+```shiki
+pub struct EkfConfig {
+  pub initial_soc: F64,
+  pub initial_soc_var: F64,
+  pub initial_v1_var: F64,
+  pub process_var_soc: F64,
+  pub process_var_v1: F64,
+  pub measurement_var_v: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `initial_soc` | `F64` | 64-bit float |
+| `initial_soc_var` | `F64` | 64-bit float |
+| `initial_v1_var` | `F64` | 64-bit float |
+| `process_var_soc` | `F64` | 64-bit float |
+| `process_var_v1` | `F64` | 64-bit float |
+| `measurement_var_v` | `F64` | 64-bit float |
+
+### `EkfTrace`
+
+Time-series output of EKF state-of-charge estimation.
+
+```shiki
+pub struct EkfTrace {
+  pub time_s: Array[F64],
+  pub soc: Array[F64],
+  pub soc_std: Array[F64],
+  pub voltage_pred_v: Array[F64],
+  pub innovation_v: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `soc` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `soc_std` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_pred_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `innovation_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `SpmParams`
+
+Parameters for a simplified Single Particle Model (SPM) with spherical Fickian
+solid-state diffusion and symmetric Butler-Volmer surface kinetics.
+
+```shiki
+pub struct SpmParams {
+  pub capacity_ah: F64,
+  pub particle_radius_m: F64,
+  pub solid_diffusivity_m2_s: F64,
+  pub c_max_mol_m3: F64,
+  pub electrolyte_conc_mol_m3: F64,
+  pub reaction_rate_const: F64,
+  pub film_resistance_ohm: F64,
+  pub temp_k: F64,
+  pub n_shells: Int,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `capacity_ah` | `F64` | 64-bit float |
+| `particle_radius_m` | `F64` | 64-bit float |
+| `solid_diffusivity_m2_s` | `F64` | 64-bit float |
+| `c_max_mol_m3` | `F64` | 64-bit float |
+| `electrolyte_conc_mol_m3` | `F64` | 64-bit float |
+| `reaction_rate_const` | `F64` | 64-bit float |
+| `film_resistance_ohm` | `F64` | 64-bit float |
+| `temp_k` | `F64` | 64-bit float |
+| `n_shells` | `Int` | integer |
+
+### `SpmTrace`
+
+Time-domain simulation output of the Single Particle Model.
+
+```shiki
+pub struct SpmTrace {
+  pub time_s: Array[F64],
+  pub bulk_soc: Array[F64],
+  pub surface_soc: Array[F64],
+  pub overpotential_v: Array[F64],
+  pub voltage_v: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `bulk_soc` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `surface_soc` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `overpotential_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `ThermalParams`
+
+Lumped Bernardi thermal model parameters for cell temperature evolution.
+
+```shiki
+pub struct ThermalParams {
+  pub heat_capacity_j_k: F64,
+  pub r_internal_ohm: F64,
+  pub dudt_v_k: F64,
+  pub cooling_w_k: F64,
+  pub ambient_temp_k: F64,
+  pub initial_temp_k: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `heat_capacity_j_k` | `F64` | 64-bit float |
+| `r_internal_ohm` | `F64` | 64-bit float |
+| `dudt_v_k` | `F64` | 64-bit float |
+| `cooling_w_k` | `F64` | 64-bit float |
+| `ambient_temp_k` | `F64` | 64-bit float |
+| `initial_temp_k` | `F64` | 64-bit float |
+
+### `ThermalTrace`
+
+Time-domain thermal simulation output.
+
+```shiki
+pub struct ThermalTrace {
+  pub time_s: Array[F64],
+  pub temp_k: Array[F64],
+  pub q_irrev_w: Array[F64],
+  pub q_rev_w: Array[F64],
+  pub q_cool_w: Array[F64],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `temp_k` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `q_irrev_w` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `q_rev_w` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `q_cool_w` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `VoltageStep`
+
+One voltage plateau from a convex-hull intercalation voltage profile.
+
+```shiki
+pub struct VoltageStep {
+  pub x_start: F64,
+  pub x_end: F64,
+  pub voltage_v: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x_start` | `F64` | 64-bit float |
+| `x_end` | `F64` | 64-bit float |
+| `voltage_v` | `F64` | 64-bit float |
+
+### `PhaseEntry`
+
+Candidate phase energy normalized per host formula unit for open-species stability analysis.
+
+```shiki
+pub struct PhaseEntry {
+  pub name: String,
+  pub open_amount: F64,
+  pub energy_per_host_ev: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | `String` | Panel title or series name |
+| `open_amount` | `F64` | 64-bit float |
+| `energy_per_host_ev` | `F64` | 64-bit float |
+
+### `StabilityWindow`
+
+Electrochemical stability window (ESW) obtained from the grand-potential convex hull.
+
+```shiki
+pub struct StabilityWindow {
+  pub target_name: String,
+  pub is_stable: Bool,
+  pub reduction_v: F64,
+  pub oxidation_v: F64,
+  pub window_v: F64,
+  pub reduction_phase: Option[String],
+  pub oxidation_phase: Option[String],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `target_name` | `String` | string |
+| `is_stable` | `Bool` | boolean (`true` / `false`) |
+| `reduction_v` | `F64` | 64-bit float |
+| `oxidation_v` | `F64` | 64-bit float |
+| `window_v` | `F64` | 64-bit float |
+| `reduction_phase` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+| `oxidation_phase` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+
+### `theoretical_capacity`
+
+Calculate theoretical gravimetric/volumetric capacity and energy density from a chemical formula
+using `matlib.composition` molar mass and Faraday's constant.
+
+```shiki
+pub fn theoretical_capacity(formula: String, electrons: F64, avg_voltage_v: F64, crystal_density_g_cm3: Option[F64]) -> Result[TheoreticalCapacity, String]
+```
+
+- **Call (function):** `design.theoretical_capacity(formula, electrons, avg_voltage_v, crystal_density_g_cm3)`
+- **Returns:** `Result[TheoreticalCapacity, String]` — `Ok` with `TheoreticalCapacity` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `formula` | `String` | string |
+| `electrons` | `F64` | 64-bit float |
+| `avg_voltage_v` | `F64` | 64-bit float |
+| `crystal_density_g_cm3` | `Option[F64]` | optional (`Some(...)` or `None`; inner: 64-bit float) |
+
+### `design_cell`
+
+Evaluate full-cell N/P ratio, coating thicknesses, electrolyte E/C ratio, and
+stack-level gravimetric (Wh/kg) and volumetric (Wh/L) energy densities.
+
+```shiki
+pub fn design_cell(spec: CellStackSpec) -> Result[CellDesignResult, String]
+```
+
+- **Call (function):** `design.design_cell(spec)`
+- **Returns:** `Result[CellDesignResult, String]` — `Ok` with `CellDesignResult` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `spec` | `CellStackSpec` | `CellStackSpec` value |
+
+### `simulate_ecm`
+
+Simulate a 1RC or 2RC Thevenin equivalent circuit model (with optional hysteresis)
+under a time-ordered current profile (`current_a > 0` discharges the cell).
+
+```shiki
+pub fn simulate_ecm(params: EcmParams, ocv: OcvCurve, time_s: Array[F64], current_a: Array[F64], initial_soc: F64) -> Result[EcmTrace, String]
+```
+
+- **Call (function):** `design.simulate_ecm(params, ocv, time_s, current_a, initial_soc)`
+- **Returns:** `Result[EcmTrace, String]` — `Ok` with `EcmTrace` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `params` | `EcmParams` | `EcmParams` value |
+| `ocv` | `OcvCurve` | `OcvCurve` value |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `initial_soc` | `F64` | 64-bit float |
+
+### `fit_ecm_pulse`
+
+Fit 1RC Thevenin parameters `(R0, R1, C1)` to a single current-pulse voltage response
+at fixed open-circuit voltage `ocv_v` via damped Gauss-Newton / Levenberg-Marquardt.
+
+```shiki
+pub fn fit_ecm_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], ocv_v: F64, initial_r0: F64, initial_r1: F64, initial_tau1_s: F64) -> Result[EcmPulseFit, String]
+```
+
+- **Call (function):** `design.fit_ecm_pulse(time_s, current_a, voltage_v, ocv_v, initial_r0, initial_r1, initial_tau1_s)`
+- **Returns:** `Result[EcmPulseFit, String]` — `Ok` with `EcmPulseFit` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `ocv_v` | `F64` | 64-bit float |
+| `initial_r0` | `F64` | 64-bit float |
+| `initial_r1` | `F64` | 64-bit float |
+| `initial_tau1_s` | `F64` | 64-bit float |
+
+### `estimate_soc_ekf`
+
+Estimate state of charge (SOC) from measured current and terminal voltage using an
+Extended Kalman Filter (EKF) over the 1RC Thevenin model (`state = [SOC, V1]`).
+
+```shiki
+pub fn estimate_soc_ekf(params: EcmParams, ocv: OcvCurve, config: EkfConfig, time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64]) -> Result[EkfTrace, String]
+```
+
+- **Call (function):** `design.estimate_soc_ekf(params, ocv, config, time_s, current_a, voltage_v)`
+- **Returns:** `Result[EkfTrace, String]` — `Ok` with `EkfTrace` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `params` | `EcmParams` | `EcmParams` value |
+| `ocv` | `OcvCurve` | `OcvCurve` value |
+| `config` | `EkfConfig` | `EkfConfig` value |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `simulate_spm`
+
+Simulate a simplified Single Particle Model (SPM) using unconditionally stable
+implicit backward-Euler spherical finite-volume diffusion and Butler-Volmer kinetics.
+Positive current discharges (intercalates) the representative cathode particle.
+
+```shiki
+pub fn simulate_spm(params: SpmParams, ocv: OcvCurve, time_s: Array[F64], current_a: Array[F64], initial_soc: F64) -> Result[SpmTrace, String]
+```
+
+- **Call (function):** `design.simulate_spm(params, ocv, time_s, current_a, initial_soc)`
+- **Returns:** `Result[SpmTrace, String]` — `Ok` with `SpmTrace` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `params` | `SpmParams` | `SpmParams` value |
+| `ocv` | `OcvCurve` | `OcvCurve` value |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `initial_soc` | `F64` | 64-bit float |
+
+### `simulate_lumped_thermal`
+
+Simulate cell temperature using the lumped Bernardi energy balance:
+`C_th * dT/dt = I^2 * R_int - I * T * (dU/dT) - h*A*(T - T_amb)` (`I > 0` for discharge).
+
+```shiki
+pub fn simulate_lumped_thermal(params: ThermalParams, time_s: Array[F64], current_a: Array[F64]) -> Result[ThermalTrace, String]
+```
+
+- **Call (function):** `design.simulate_lumped_thermal(params, time_s, current_a)`
+- **Returns:** `Result[ThermalTrace, String]` — `Ok` with `ThermalTrace` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `params` | `ThermalParams` | `ThermalParams` value |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `intercalation_voltage_profile`
+
+Compute the 0 K equilibrium intercalation voltage profile from ab-initio energies `E(x)`
+(per host formula unit) using the lower convex hull in `(x, E)` space.
+
+```shiki
+pub fn intercalation_voltage_profile(x_values: Array[F64], energies_ev: Array[F64], mu_ref_ev: F64, valence: F64) -> Result[Array[VoltageStep], String]
+```
+
+- **Call (function):** `design.intercalation_voltage_profile(x_values, energies_ev, mu_ref_ev, valence)`
+- **Returns:** `Result[Array[VoltageStep], String]` — `Ok` with array of `VoltageStep` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `x_values` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `energies_ev` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `mu_ref_ev` | `F64` | 64-bit float |
+| `valence` | `F64` | 64-bit float |
+
+### `electrochemical_stability_window`
+
+Compute the thermodynamic electrochemical stability window (ESW) of `phases[target_index]`
+against competing phases in open-species grand-potential space (`mu(V) = mu_ref - valence * V`).
+
+```shiki
+pub fn electrochemical_stability_window(phases: Array[PhaseEntry], target_index: Int, mu_ref_ev: F64, valence: F64) -> Result[StabilityWindow, String]
+```
+
+- **Call (function):** `design.electrochemical_stability_window(phases, target_index, mu_ref_ev, valence)`
+- **Returns:** `Result[StabilityWindow, String]` — `Ok` with `StabilityWindow` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `phases` | `Array[PhaseEntry]` | Phase names to include (empty array `[]` uses all phases) |
+| `target_index` | `Int` | integer |
+| `mu_ref_ev` | `F64` | 64-bit float |
+| `valence` | `F64` | 64-bit float |
+
+### `nernst_einstein_conductivity_s_cm`
+
+Compute Nernst-Einstein ionic conductivity `sigma = n * (z * e)^2 * D / (k_B * T)` in S/cm
+from diffusivity `D` (cm^2/s), mobile ion number density `n` (cm^-3), charge `z`, and temperature `T` (K).
+
+```shiki
+pub fn nernst_einstein_conductivity_s_cm(diffusivity_cm2_s: F64, carrier_density_cm3: F64, charge_z: F64, temp_k: F64) -> Result[F64, String]
+```
+
+- **Call (function):** `design.nernst_einstein_conductivity_s_cm(diffusivity_cm2_s, carrier_density_cm3, charge_z, temp_k)`
+- **Returns:** `Result[F64, String]` — `Ok` with 64-bit float, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `diffusivity_cm2_s` | `F64` | 64-bit float |
+| `carrier_density_cm3` | `F64` | 64-bit float |
+| `charge_z` | `F64` | 64-bit float |
+| `temp_k` | `F64` | 64-bit float |
+
+### `haven_ratio`
+
+Compute the Haven ratio `H_R = D_tracer / D_sigma` quantifying ion-ion correlation
+(`H_R < 1` indicates concerted/correlated superionic diffusion).
+
+```shiki
+pub fn haven_ratio(d_tracer_cm2_s: F64, d_sigma_cm2_s: F64) -> Result[F64, String]
+```
+
+- **Call (function):** `design.haven_ratio(d_tracer_cm2_s, d_sigma_cm2_s)`
+- **Returns:** `Result[F64, String]` — `Ok` with 64-bit float, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `d_tracer_cm2_s` | `F64` | 64-bit float |
+| `d_sigma_cm2_s` | `F64` | 64-bit float |
+
+## `matlib.battery.design.OcvCurve`
+
+Associated functions (`OcvCurve.fn_name(...)`) and methods (`value.method(...)`) on `OcvCurve`.
+
+### `new`
+
+Construct an OCV curve from strictly increasing `soc` values in `[0, 1]`.
+
+```shiki
+pub fn new(soc: Array[F64], voltage_v: Array[F64]) -> Result[Self, String]
+```
+
+- **Call (associated function):** `OcvCurve.new(soc, voltage_v)`
+- **Returns:** `Result[Self, String]` — `Ok` with value of this type, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `soc` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+
+### `voltage_at`
+
+Evaluate `OCV(soc)` by piecewise linear interpolation (clamped at endpoints).
+
+```shiki
+pub fn voltage_at(self: Self, soc: F64) -> F64
+```
+
+- **Call (method):** `value.voltage_at(soc)`
+- **Returns:** `F64` — 64-bit float
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `soc` | `F64` | 64-bit float |
+
+### `dudsoc`
+
+Evaluate the local slope `dOCV/dSOC` (V per unit SOC).
+
+```shiki
+pub fn dudsoc(self: Self, soc: F64) -> F64
+```
+
+- **Call (method):** `value.dudsoc(soc)`
+- **Returns:** `F64` — 64-bit float
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `soc` | `F64` | 64-bit float |
+
+## `matlib.battery.plot`
+
+Publication SVG panels for battery research: multi-cycle voltage curves, dual-Y cycling life and CE, dQ/dV waterfall, dual-Y GITT diffusivity and OCV, Arrhenius with top Celsius axis, log–log Ragone, and rate capability.
+
+- **Import:** `import matlib.battery.plot as bplot`
+
+**Example:**
+
+```shiki
+import plot.journal as j
+import plot.plate as p
+import matlib.battery.plot as bplot
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let svg = p.single(j.JournalPreset.NatureSingle, fn(slot: p.Slot) {
+    bplot.voltage_curves_panel(slot, "Discharge", [("Cyc 1", [0.0, 80.0, 160.0], [4.15, 3.72, 3.15])], "Capacity (mAh g^{−1})")
+  })?
+  println(svg.len().to_string())
+  Ok(())
+}
+```
+
+### `voltage_curves_panel`
+
+Plot multiple charge/discharge voltage vs capacity curves with a publication legend.
+Each entry in `curves` is `(label, capacity, voltage_v)`.
+
+```shiki
+pub fn voltage_curves_panel(slot: plot.plate.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], x_label: String) -> Result[String, String]
+```
+
+- **Call (function):** `plot.voltage_curves_panel(slot, title, curves, x_label)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `curves` | `Array[(String, Array[F64], Array[F64])]` | Curves to draw |
+| `x_label` | `String` | X-axis title (empty string hides the title) |
+
+### `cycling_life_panel`
+
+Dual-Y cycling life panel: capacity (or retention) on the left axis and Coulombic
+efficiency (%) on the right axis, with markers and a compact legend.
+
+```shiki
+pub fn cycling_life_panel(slot: plot.plate.Slot, title: String, cycles: Array[F64], capacity: Array[F64], coulombic_eff_pct: Array[F64], y_label: String) -> Result[String, String]
+```
+
+- **Call (function):** `plot.cycling_life_panel(slot, title, cycles, capacity, coulombic_eff_pct, y_label)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `cycles` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `capacity` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `coulombic_eff_pct` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `y_label` | `String` | Y-axis title (empty string hides the title) |
+
+### `dqdv_waterfall_panel`
+
+Waterfall panel stacking differential capacity (`dQ/dV`) traces across cycles with vertical offset.
+Each entry in `curves` is `(label, voltage_v, dq_dv)`.
+
+```shiki
+pub fn dqdv_waterfall_panel(slot: plot.plate.Slot, title: String, curves: Array[(String, Array[F64], Array[F64])], offset: F64) -> Result[String, String]
+```
+
+- **Call (function):** `plot.dqdv_waterfall_panel(slot, title, curves, offset)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `curves` | `Array[(String, Array[F64], Array[F64])]` | Curves to draw |
+| `offset` | `F64` | Vertical spacing between stacked curves |
+
+### `gitt_panel`
+
+Dual-Y GITT profile panel: chemical diffusivity `D_chem` (`cm^2 s^-1`, log10 left axis)
+and quasi-OCV (V, linear right axis) as a function of SOC.
+
+```shiki
+pub fn gitt_panel(slot: plot.plate.Slot, title: String, profile: matlib.battery.transport.GittProfile) -> Result[String, String]
+```
+
+- **Call (function):** `plot.gitt_panel(slot, title, profile)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `profile` | `matlib.battery.transport.GittProfile` | `GittProfile` value |
+
+### `arrhenius_panel`
+
+Arrhenius ionic conductivity panel (`sigma * T` on log10 Y vs `1000/T (K^-1)` on bottom X)
+with a converted top temperature axis in degrees Celsius and activation energy annotation.
+
+```shiki
+pub fn arrhenius_panel(slot: plot.plate.Slot, title: String, fit: matlib.battery.transport.ArrheniusConductivity) -> Result[String, String]
+```
+
+- **Call (function):** `plot.arrhenius_panel(slot, title, fit)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `fit` | `matlib.battery.transport.ArrheniusConductivity` | `ArrheniusConductivity` value |
+
+### `ragone_panel`
+
+Log-log Ragone plot (`Specific power (W kg^-1)` vs `Specific energy (Wh kg^-1)`)
+with diagonal constant-time reference lines (`t = E / P`).
+
+```shiki
+pub fn ragone_panel(slot: plot.plate.Slot, title: String, series: Array[(String, Array[matlib.battery.cycling.RagonePoint])]) -> Result[String, String]
+```
+
+- **Call (function):** `plot.ragone_panel(slot, title, series)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `series` | `Array[(String, Array[matlib.battery.cycling.RagonePoint])]` | Input data series |
+
+### `rate_capability_panel`
+
+Rate-capability step plot displaying mean discharge capacity across sequential C-rate blocks.
+
+```shiki
+pub fn rate_capability_panel(slot: plot.plate.Slot, title: String, steps: Array[matlib.battery.cycling.RateStep], y_label: String) -> Result[String, String]
+```
+
+- **Call (function):** `plot.rate_capability_panel(slot, title, steps, y_label)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `title` | `String` | Figure or panel title |
+| `steps` | `Array[matlib.battery.cycling.RateStep]` | Number of subdivisions or iterations |
+| `y_label` | `String` | Y-axis title (empty string hides the title) |
+
+## `matlib.battery.transport`
+
+Transport and kinetic analysis: multi-pulse planar/spherical GITT, short/long-time PITT, DCIR/HPPC power, ionic conductivity and Arrhenius activation energy, Bruce–Vincent transference number, electronic conductivity, and CCD.
+
+- **Import:** `import matlib.battery.transport as tr`
+
+**Example:**
+
+```shiki
+import matlib.battery.transport as tr
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let fit = tr.arrhenius_conductivity([
+    tr.ConductivityPoint { temp_k: 273.15, sigma_s_cm: 1.5e-4 },
+    tr.ConductivityPoint { temp_k: 298.15, sigma_s_cm: 1.1e-3 },
+    tr.ConductivityPoint { temp_k: 333.15, sigma_s_cm: 5.8e-3 },
+  ])?
+  println("Ea = " + fit.activation_energy_ev.to_fixed(3).unwrap_or("?") + " eV")
+  Ok(())
+}
+```
+
+### `GittGeometry`
+
+Diffusion geometry for GITT analysis: planar characteristic length `L` (cm)
+or spherical active particle radius `R_s` (cm).
+
+```shiki
+pub enum GittGeometry {
+  Planar(F64),
+  Spherical(F64),
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `Planar` | `(F64)` | `GittGeometry.Planar(...)` (64-bit float) |
+| `Spherical` | `(F64)` | `GittGeometry.Spherical(...)` (64-bit float) |
+
+### `GittProfilePoint`
+
+Chemical diffusivity and quasi-OCV extracted from one GITT pulse + relaxation pair.
+
+```shiki
+pub struct GittProfilePoint {
+  pub pulse_index: Int,
+  pub soc: F64,
+  pub ocv_v: F64,
+  pub ir_drop_v: F64,
+  pub overpotential_v: F64,
+  pub delta_e_s_v: F64,
+  pub delta_e_t_v: F64,
+  pub diffusion_cm2_s: F64,
+  pub sqrt_t_r_squared: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `pulse_index` | `Int` | integer |
+| `soc` | `F64` | 64-bit float |
+| `ocv_v` | `F64` | 64-bit float |
+| `ir_drop_v` | `F64` | 64-bit float |
+| `overpotential_v` | `F64` | 64-bit float |
+| `delta_e_s_v` | `F64` | 64-bit float |
+| `delta_e_t_v` | `F64` | 64-bit float |
+| `diffusion_cm2_s` | `F64` | 64-bit float |
+| `sqrt_t_r_squared` | `F64` | 64-bit float |
+
+### `GittProfile`
+
+Full multi-pulse GITT profile across state of charge.
+
+```shiki
+pub struct GittProfile {
+  pub points: Array[GittProfilePoint],
+  pub total_capacity_ah: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `points` | `Array[GittProfilePoint]` | array of `GittProfilePoint` value |
+| `total_capacity_ah` | `F64` | 64-bit float |
+
+### `PittResult`
+
+Result of Potentiostatic Intermittent Titration Technique (PITT) analysis.
+
+```shiki
+pub struct PittResult {
+  pub diffusion_cm2_s: F64,
+  pub slope: F64,
+  pub r_squared: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `diffusion_cm2_s` | `F64` | 64-bit float |
+| `slope` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+
+### `DcirResult`
+
+Direct-current internal resistance (DCIR) decomposed into instantaneous ohmic
+and polarization components.
+
+```shiki
+pub struct DcirResult {
+  pub r_ohmic_ohm: F64,
+  pub r_polarization_ohm: F64,
+  pub r_total_ohm: F64,
+  pub delta_v_ohmic_v: F64,
+  pub delta_v_total_v: F64,
+  pub delta_i_a: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `r_ohmic_ohm` | `F64` | 64-bit float |
+| `r_polarization_ohm` | `F64` | 64-bit float |
+| `r_total_ohm` | `F64` | 64-bit float |
+| `delta_v_ohmic_v` | `F64` | 64-bit float |
+| `delta_v_total_v` | `F64` | 64-bit float |
+| `delta_i_a` | `F64` | 64-bit float |
+
+### `HppcPoint`
+
+Hybrid Pulse Power Characterization (HPPC) metrics at one SOC level.
+
+```shiki
+pub struct HppcPoint {
+  pub soc: F64,
+  pub ocv_v: F64,
+  pub r_discharge_ohm: F64,
+  pub r_regen_ohm: F64,
+  pub discharge_power_w: F64,
+  pub regen_power_w: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `soc` | `F64` | 64-bit float |
+| `ocv_v` | `F64` | 64-bit float |
+| `r_discharge_ohm` | `F64` | 64-bit float |
+| `r_regen_ohm` | `F64` | 64-bit float |
+| `discharge_power_w` | `F64` | 64-bit float |
+| `regen_power_w` | `F64` | 64-bit float |
+
+### `ConductivityPoint`
+
+Ionic conductivity measurement at one temperature.
+
+```shiki
+pub struct ConductivityPoint {
+  pub temp_k: F64,
+  pub sigma_s_cm: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `temp_k` | `F64` | 64-bit float |
+| `sigma_s_cm` | `F64` | 64-bit float |
+
+### `ArrheniusConductivity`
+
+Arrhenius conductivity fit: `ln(sigma * T) = ln(sigma_0) - E_a / (k_B * T)`.
+
+```shiki
+pub struct ArrheniusConductivity {
+  pub activation_energy_ev: F64,
+  pub activation_energy_kj_mol: F64,
+  pub prefactor_s_k_cm: F64,
+  pub r_squared: F64,
+  pub fit: matlib.regression.Line,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `activation_energy_ev` | `F64` | 64-bit float |
+| `activation_energy_kj_mol` | `F64` | 64-bit float |
+| `prefactor_s_k_cm` | `F64` | 64-bit float |
+| `r_squared` | `F64` | 64-bit float |
+| `fit` | `matlib.regression.Line` | `Line` value |
+
+### `BruceVincentResult`
+
+Bruce–Vincent steady-state lithium-ion transference number result.
+
+```shiki
+pub struct BruceVincentResult {
+  pub t_li: F64,
+  pub delta_v_v: F64,
+  pub i_0_a: F64,
+  pub i_ss_a: F64,
+  pub r_0_ohm: F64,
+  pub r_ss_ohm: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `t_li` | `F64` | 64-bit float |
+| `delta_v_v` | `F64` | 64-bit float |
+| `i_0_a` | `F64` | 64-bit float |
+| `i_ss_a` | `F64` | 64-bit float |
+| `r_0_ohm` | `F64` | 64-bit float |
+| `r_ss_ohm` | `F64` | 64-bit float |
+
+### `analyze_gitt_series`
+
+Analyze a raw multi-pulse GITT trace (`TracePoint` series of alternating current pulses
+and rest intervals). Separates instantaneous IR drop, computes planar or spherical
+Weppner–Huggins diffusivity `D_chem(SOC)`, and extracts the quasi-OCV curve.
+
+```shiki
+pub fn analyze_gitt_series(points: Array[matlib.battery.cycling.TracePoint], rest_threshold_a: F64, geometry: GittGeometry) -> Result[GittProfile, String]
+```
+
+- **Call (function):** `transport.analyze_gitt_series(points, rest_threshold_a, geometry)`
+- **Returns:** `Result[GittProfile, String]` — `Ok` with `GittProfile` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `points` | `Array[matlib.battery.cycling.TracePoint]` | array of `TracePoint` value |
+| `rest_threshold_a` | `F64` | 64-bit float |
+| `geometry` | `GittGeometry` | `GittGeometry` value |
+
+### `analyze_pitt_cottrell`
+
+PITT short-time Cottrell diffusion analysis: `I(t) = (Delta Q * sqrt(D)) / (L * sqrt(pi * t))`.
+Fits `I` vs `1 / sqrt(t)` over the Cottrell window (`t > 0`).
+
+```shiki
+pub fn analyze_pitt_cottrell(time_s: Array[F64], current_a: Array[F64], delta_q_c: F64, length_cm: F64) -> Result[PittResult, String]
+```
+
+- **Call (function):** `transport.analyze_pitt_cottrell(time_s, current_a, delta_q_c, length_cm)`
+- **Returns:** `Result[PittResult, String]` — `Ok` with `PittResult` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `delta_q_c` | `F64` | 64-bit float |
+| `length_cm` | `F64` | 64-bit float |
+
+### `analyze_pitt_long_time`
+
+PITT long-time exponential decay analysis: `ln|I(t)| = const - (pi^2 * D / (4 * L^2)) * t`.
+
+```shiki
+pub fn analyze_pitt_long_time(time_s: Array[F64], current_a: Array[F64], length_cm: F64) -> Result[PittResult, String]
+```
+
+- **Call (function):** `transport.analyze_pitt_long_time(time_s, current_a, length_cm)`
+- **Returns:** `Result[PittResult, String]` — `Ok` with `PittResult` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `length_cm` | `F64` | 64-bit float |
+
+### `analyze_dcir_pulse`
+
+Compute DC internal resistance (DCIR) from a single current pulse trace containing
+a pre-pulse baseline point at index 0 followed by the loaded pulse samples.
+`r_ohmic_ohm` uses the immediate step `index 0 -> 1`; `r_total_ohm` evaluates at `pulse_duration_s`.
+
+```shiki
+pub fn analyze_dcir_pulse(time_s: Array[F64], current_a: Array[F64], voltage_v: Array[F64], pulse_duration_s: F64) -> Result[DcirResult, String]
+```
+
+- **Call (function):** `transport.analyze_dcir_pulse(time_s, current_a, voltage_v, pulse_duration_s)`
+- **Returns:** `Result[DcirResult, String]` — `Ok` with `DcirResult` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `time_s` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `current_a` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `voltage_v` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `pulse_duration_s` | `F64` | 64-bit float |
+
+### `hppc_power_point`
+
+Evaluate HPPC discharge and regenerative pulse power capabilities from measured
+OCV, discharge DCIR, and regen DCIR at a given SOC within `[v_min, v_max]`.
+
+```shiki
+pub fn hppc_power_point(soc: F64, ocv_v: F64, r_discharge_ohm: F64, r_regen_ohm: F64, v_min: F64, v_max: F64) -> Result[HppcPoint, String]
+```
+
+- **Call (function):** `transport.hppc_power_point(soc, ocv_v, r_discharge_ohm, r_regen_ohm, v_min, v_max)`
+- **Returns:** `Result[HppcPoint, String]` — `Ok` with `HppcPoint` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `soc` | `F64` | 64-bit float |
+| `ocv_v` | `F64` | 64-bit float |
+| `r_discharge_ohm` | `F64` | 64-bit float |
+| `r_regen_ohm` | `F64` | 64-bit float |
+| `v_min` | `F64` | 64-bit float |
+| `v_max` | `F64` | 64-bit float |
+
+### `ionic_conductivity_s_cm`
+
+Bulk/total ionic conductivity `sigma = thickness_cm / (resistance_ohm * area_cm2)` in S/cm.
+
+```shiki
+pub fn ionic_conductivity_s_cm(resistance_ohm: F64, thickness_cm: F64, area_cm2: F64) -> Result[F64, String]
+```
+
+- **Call (function):** `transport.ionic_conductivity_s_cm(resistance_ohm, thickness_cm, area_cm2)`
+- **Returns:** `Result[F64, String]` — `Ok` with 64-bit float, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `resistance_ohm` | `F64` | 64-bit float |
+| `thickness_cm` | `F64` | 64-bit float |
+| `area_cm2` | `F64` | 64-bit float |
+
+### `arrhenius_conductivity`
+
+Arrhenius fit of ionic conductivity: `ln(sigma * T) = ln(sigma_0) - E_a / (k_B * T)`
+regressed against `1000 / T` (K⁻¹), returning activation energy in eV and kJ/mol.
+
+```shiki
+pub fn arrhenius_conductivity(points: Array[ConductivityPoint]) -> Result[ArrheniusConductivity, String]
+```
+
+- **Call (function):** `transport.arrhenius_conductivity(points)`
+- **Returns:** `Result[ArrheniusConductivity, String]` — `Ok` with `ArrheniusConductivity` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `points` | `Array[ConductivityPoint]` | array of `ConductivityPoint` value |
+
+### `bruce_vincent_transference`
+
+Bruce–Vincent lithium-ion transference number:
+`t_Li+ = I_ss * (Delta V - I_0 * R_0) / (I_0 * (Delta V - I_ss * R_ss))`.
+
+```shiki
+pub fn bruce_vincent_transference(delta_v_v: F64, i_0_a: F64, i_ss_a: F64, r_0_ohm: F64, r_ss_ohm: F64) -> Result[BruceVincentResult, String]
+```
+
+- **Call (function):** `transport.bruce_vincent_transference(delta_v_v, i_0_a, i_ss_a, r_0_ohm, r_ss_ohm)`
+- **Returns:** `Result[BruceVincentResult, String]` — `Ok` with `BruceVincentResult` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `delta_v_v` | `F64` | 64-bit float |
+| `i_0_a` | `F64` | 64-bit float |
+| `i_ss_a` | `F64` | 64-bit float |
+| `r_0_ohm` | `F64` | 64-bit float |
+| `r_ss_ohm` | `F64` | 64-bit float |
+
+### `electronic_conductivity_s_cm`
+
+Steady-state DC polarization electronic conductivity `sigma_e = I_ss * L / (Delta V * A)` in S/cm.
+
+```shiki
+pub fn electronic_conductivity_s_cm(delta_v_v: F64, i_ss_a: F64, thickness_cm: F64, area_cm2: F64) -> Result[F64, String]
+```
+
+- **Call (function):** `transport.electronic_conductivity_s_cm(delta_v_v, i_ss_a, thickness_cm, area_cm2)`
+- **Returns:** `Result[F64, String]` — `Ok` with 64-bit float, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `delta_v_v` | `F64` | 64-bit float |
+| `i_ss_a` | `F64` | 64-bit float |
+| `thickness_cm` | `F64` | 64-bit float |
+| `area_cm2` | `F64` | 64-bit float |
+
+### `critical_current_density`
+
+Determine Critical Current Density (CCD) in mA/cm² as the highest current step
+completed prior to the first short-circuit event (`shorted[i] == true`).
+
+```shiki
+pub fn critical_current_density(steps_ma_cm2: Array[F64], shorted: Array[Bool]) -> Result[F64, String]
+```
+
+- **Call (function):** `transport.critical_current_density(steps_ma_cm2, shorted)`
+- **Returns:** `Result[F64, String]` — `Ok` with 64-bit float, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `steps_ma_cm2` | `Array[F64]` | array of floats (e.g. `[1.0, 2.0]`) |
+| `shorted` | `Array[Bool]` | array of boolean (`true` / `false`) |
 
 ## `matlib.composition`
 
@@ -4439,7 +6300,7 @@ pub fn pareto(values: Array[Array[F64]], front: matlib.discovery.ParetoResult, x
 
 ## `matlib.eis`
 
-Electrochemical impedance spectroscopy (EIS) equivalent-circuit modeling, fitting, and Kramers–Kronig validation.
+Electrochemical impedance spectroscopy (EIS) equivalent-circuit modeling and fitting (including spherical Warburg, Gerischer, and porous-electrode transmission line), DRT, and Kramers–Kronig validation.
 
 - **Import:** `import matlib.eis`
 
@@ -4529,6 +6390,9 @@ pub enum Circuit {
   Warburg(Quantity[F64, Ohm]),
   WarburgFiniteShort(Quantity[F64, Ohm], Quantity[F64, Second]),
   WarburgFiniteOpen(Quantity[F64, Ohm], Quantity[F64, Second]),
+  WarburgSpherical(Quantity[F64, Ohm], Quantity[F64, Second]),
+  Gerischer(Quantity[F64, Ohm], Quantity[F64, Second]),
+  TransmissionLine(Quantity[F64, Ohm], Quantity[F64, Ohm], Quantity[F64, Siemens], Quantity[F64, One]),
   Series(Circuit, Circuit),
   Parallel(Circuit, Circuit),
 }
@@ -4543,6 +6407,9 @@ pub enum Circuit {
 | `Warburg` | `(Quantity[F64, Ohm])` | `Circuit.Warburg(...)` (`(Quantity[F64, Ohm])` value) |
 | `WarburgFiniteShort` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.WarburgFiniteShort(...)` (2-element tuple) |
 | `WarburgFiniteOpen` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.WarburgFiniteOpen(...)` (2-element tuple) |
+| `WarburgSpherical` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.WarburgSpherical(...)` (2-element tuple) |
+| `Gerischer` | `(Quantity[F64, Ohm], Quantity[F64, Second])` | `Circuit.Gerischer(...)` (2-element tuple) |
+| `TransmissionLine` | `(Quantity[F64, Ohm], Quantity[F64, Ohm], Quantity[F64, Siemens], Quantity[F64, One])` | `Circuit.TransmissionLine(...)` (4-element tuple) |
 | `Series` | `(Circuit, Circuit)` | `Circuit.Series(...)` (2-element tuple) |
 | `Parallel` | `(Circuit, Circuit)` | `Circuit.Parallel(...)` (2-element tuple) |
 

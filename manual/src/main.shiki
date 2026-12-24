@@ -15,6 +15,7 @@ import matlib.tem.plot as tp
 import matlib.xrd as xrd
 import matlib.xrd.plot as xp
 import matlib.xps.plot as photo
+import battery
 import data as d
 import materials
 import plots
@@ -69,7 +70,8 @@ async fn main() -> Result[Unit, String] effects { Async, Console } {
     "alloy_suite" => p.compose(plot.JournalPreset.Custom(183.0, 122.0), 3, materials.alloys()?)?,
     "properties_suite" => p.compose(plot.JournalPreset.Custom(183.0, 122.0), 3, materials.properties()?)?,
     "plot_suite" => p.compose(plot.JournalPreset.Custom(183.0, 124.0), 3, plots.suite())?,
-    _ => return Err("expected rietveld_xps, crystal_tem_pdf, characterization_suite, atomistic_suite, alloy_suite, properties_suite or plot_suite"),
+    "battery_suite" => p.compose(plot.JournalPreset.Custom(183.0, 124.0), 3, battery.suite())?,
+    _ => return Err("expected rietveld_xps, crystal_tem_pdf, characterization_suite, atomistic_suite, alloy_suite, properties_suite, plot_suite or battery_suite"),
   }
   println(svg)
   Ok(())
