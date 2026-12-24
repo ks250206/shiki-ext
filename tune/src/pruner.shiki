@@ -38,7 +38,11 @@ pub fn hyperband(max_resource: Int) -> Pruner {
   Pruner.Hyperband { min_resource: 1, max_resource: max_resource, reduction_factor: 3 }
 }
 
-fn collect_step_values(history: Array[PersistedTrial], step: Int, dir: Direction) -> Array[F64] {
+fn bracket_of(trial_number: Int, n_brackets: Int) -> Int {
+  ((trial_number % n_brackets) + n_brackets) % n_brackets
+}
+
+fn collect_step_values(history: Array[PersistedTrial], step: Int, dir: Direction, bracket_filter: Option[(Int, Int)]) -> Array[F64] {
   let mut vals: Array[F64] = []
   for tr in history {
     let keep = match tr.state {
@@ -46,7 +50,11 @@ fn collect_step_values(history: Array[PersistedTrial], step: Int, dir: Direction
       TrialState.Pruned => true,
       _ => false,
     }
-    if keep {
+    let in_bracket = match bracket_filter {
+      Some((n_brackets, target)) => bracket_of(tr.number, n_brackets) == target,
+      None => true,
+    }
+    if keep && in_bracket {
       match tr.intermediate(step) {
         Some(v) => {
           if v.is_finite() {
@@ -83,7 +91,7 @@ fn should_prune_percentile(history: Array[PersistedTrial], step: Int, value: F64
   if completed_count < n_startup {
     return false
   }
-  let vals = collect_step_values(history, step, dir)
+  let vals = collect_step_values(history, step, dir, None)
   if vals.is_empty() {
     return false
   }
@@ -94,30 +102,31 @@ fn should_prune_percentile(history: Array[PersistedTrial], step: Int, value: F64
   }
 }
 
-fn pow_int(base: Int, exp: Int) -> Int {
-  let mut out = 1
-  for _ in 0..<exp {
-    out *= base
-  }
-  out
-}
-
-fn should_prune_asha(history: Array[PersistedTrial], step: Int, value: F64, dir: Direction, min_resource: Int, reduction_factor: Int, min_early_stopping_rate: Int) -> Bool {
+fn should_prune_asha(history: Array[PersistedTrial], step: Int, value: F64, dir: Direction, min_resource: Int, reduction_factor: Int, min_early_stopping_rate: Int, bracket_filter: Option[(Int, Int)]) -> Bool {
   if !value.is_finite() {
     return true
+  }
+  if step <= 0 {
+    return false
   }
   let mr = if min_resource <= 0 { 1 } else { min_resource }
   let rf = if reduction_factor < 2 { 2 } else { reduction_factor }
   let s0 = if min_early_stopping_rate < 0 { 0 } else { min_early_stopping_rate }
-  // Check whether `step` matches a geometric rung mr * rf^(s0 + k)
-  let mut rung = mr * pow_int(rf, s0)
+  // Check whether `step` matches a geometric rung mr * rf^(s0 + k) without integer overflow.
+  let mut rung = mr
+  for _ in 0..<s0 {
+    if rung > step / rf {
+      return false
+    }
+    rung *= rf
+  }
   let mut matched = false
   while rung <= step {
     if rung == step {
       matched = true
       break
     }
-    if rung > 1000000000 / rf {
+    if rung > step / rf {
       break
     }
     rung *= rf
@@ -125,7 +134,7 @@ fn should_prune_asha(history: Array[PersistedTrial], step: Int, value: F64, dir:
   if !matched {
     return false
   }
-  let vals = collect_step_values(history, step, dir)
+  let vals = collect_step_values(history, step, dir, bracket_filter)
   if vals.len() < rf {
     return false
   }
@@ -151,11 +160,11 @@ pub fn should_prune(pruner: Pruner, history: Array[PersistedTrial], directions: 
       should_prune_percentile(history, step, value, dir, percentile, n_startup_trials, n_warmup_steps, interval_steps)
     }
     Pruner.Threshold { lower, upper, n_warmup_steps } => {
-      if step < n_warmup_steps {
-        return false
-      }
       if !value.is_finite() {
         return true
+      }
+      if step < n_warmup_steps {
+        return false
       }
       let low_bad = match lower {
         Some(lo) => value < lo,
@@ -168,20 +177,26 @@ pub fn should_prune(pruner: Pruner, history: Array[PersistedTrial], directions: 
       low_bad || high_bad
     }
     Pruner.SuccessiveHalving { min_resource, reduction_factor, min_early_stopping_rate } => {
-      should_prune_asha(history, step, value, dir, min_resource, reduction_factor, min_early_stopping_rate)
+      should_prune_asha(history, step, value, dir, min_resource, reduction_factor, min_early_stopping_rate, None)
     }
     Pruner.Hyperband { min_resource, max_resource, reduction_factor } => {
+      if !value.is_finite() {
+        return true
+      }
       let mr = if min_resource <= 0 { 1 } else { min_resource }
       let rf = if reduction_factor < 2 { 2 } else { reduction_factor }
       let mx = if max_resource < mr { mr } else { max_resource }
+      if step >= mx {
+        return false
+      }
       let mut n_brackets = 1
       let mut cap = mr
-      while cap * rf <= mx {
+      while cap <= mx / rf {
         cap *= rf
         n_brackets += 1
       }
-      let bracket = trial_number % n_brackets
-      should_prune_asha(history, step, value, dir, mr, rf, bracket)
+      let bracket = bracket_of(trial_number, n_brackets)
+      should_prune_asha(history, step, value, dir, mr, rf, bracket, Some((n_brackets, bracket)))
     }
   }
 }

@@ -53,6 +53,7 @@ pub fn ped_anova(s: Study, quantile: F64, objective_index: Int) -> Result[Array[
 ### `spearman`
 
 Evaluate hyperparameter importances via squared Spearman rank correlation (`rho^2`), normalized to sum to `1.0`.
+Note: categorical parameters are mapped by choice index order, so `ped_anova` is preferred for unordered categorical spaces.
 
 ```shiki
 pub fn spearman(s: Study, objective_index: Int) -> Result[Array[ParamImportance], String]

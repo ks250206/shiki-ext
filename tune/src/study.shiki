@@ -299,6 +299,117 @@ fn apply_discard(trials: Array[PersistedTrial], directions: Array[Direction], po
   }
 }
 
+fn validate_params_and_dists(params: Array[NamedParam], dists: Array[NamedDist]) -> Result[Unit, String] {
+  for nd in dists {
+    if nd.name == "" {
+      return Err("distribution parameter name must not be empty")
+    }
+    nd.dist.validate()?
+  }
+  for np in params {
+    if np.name == "" {
+      return Err("parameter name must not be empty")
+    }
+    match np.value {
+      ParamValue.Float(v) => {
+        if !v.is_finite() {
+          return Err("float parameter '" + np.name + "' must be finite")
+        }
+      }
+      _ => {}
+    }
+    match find_dist(dists, np.name) {
+      Some(d) => {
+        if !d.contains(np.value) {
+          return Err("parameter '" + np.name + "' value is outside its recorded distribution")
+        }
+      }
+      None => {}
+    }
+  }
+  Ok(())
+}
+
+fn validate_persisted_trial(tr: PersistedTrial, n_dirs: Int) -> Result[Unit, String] {
+  if tr.number < 0 {
+    return Err("trial number must be >= 0")
+  }
+  match tr.state {
+    TrialState.Complete => {
+      if tr.values.len() != n_dirs {
+        return Err("completed trial values length must match study directions")
+      }
+      for v in tr.values {
+        if !v.is_finite() {
+          return Err("completed trial objective values must be finite")
+        }
+      }
+    }
+    _ => {
+      if !tr.values.is_empty() {
+        return Err("non-complete trial must not carry objective values")
+      }
+    }
+  }
+  for c in tr.constraints {
+    if !c.is_finite() {
+      return Err("trial constraint values must be finite")
+    }
+  }
+  validate_params_and_dists(tr.params, tr.distributions)
+}
+
+fn validate_cma_state(st: cmaes.CmaEsState) -> Result[Unit, String] {
+  let d = st.param_names.len()
+  if d == 0 {
+    return Err("cma_state must have at least one parameter")
+  }
+  for name in st.param_names {
+    if name == "" {
+      return Err("cma_state parameter name must not be empty")
+    }
+  }
+  if st.mean.len() != d || st.pc.len() != d || st.ps.len() != d || st.cov.len() != d {
+    return Err("cma_state vector/matrix dimensions do not match param_names")
+  }
+  if !st.sigma.is_finite() || st.sigma <= 0.0 {
+    return Err("cma_state sigma must be finite and > 0")
+  }
+  if st.popsize < 4 {
+    return Err("cma_state popsize must be >= 4")
+  }
+  if st.generation < 0 {
+    return Err("cma_state generation must be >= 0")
+  }
+  for i in 0..<d {
+    if !st.mean[i].is_finite() || !st.pc[i].is_finite() || !st.ps[i].is_finite() {
+      return Err("cma_state vectors must be finite")
+    }
+    if st.cov[i].len() != d {
+      return Err("cma_state covariance matrix must be square")
+    }
+    for j in 0..<d {
+      if !st.cov[i][j].is_finite() {
+        return Err("cma_state covariance matrix entries must be finite")
+      }
+    }
+  }
+  if st.pending_x.len() != st.pending_trials.len() {
+    return Err("cma_state pending_x and pending_trials length mismatch")
+  }
+  for x in st.pending_x {
+    if x.len() != d {
+      return Err("cma_state pending_x vector length mismatch")
+    }
+    for v in x {
+      if !v.is_finite() {
+        return Err("cma_state pending_x entries must be finite")
+      }
+    }
+  }
+  Ok(())
+}
+
 impl Study {
   /// Create a new single-objective study with the specified `direction`, `sampler`, and deterministic `seed`.
   pub fn create(name: String, direction: Direction, sampler_choice: Sampler, seed: Int) -> Result[Study, String] {
@@ -333,7 +444,20 @@ impl Study {
       Sampler.Grid(axes) => {
         let _ = sampler.grid_size(axes)?
       }
+      Sampler.CmaEs(_) => {
+        if opts.directions.len() != 1 {
+          return Err("CmaEs sampler only supports single-objective studies")
+        }
+      }
       _ => {}
+    }
+    match opts.discard_policy {
+      DiscardPolicy.KeepRecent(w) => {
+        if w < 1 {
+          return Err("DiscardPolicy.KeepRecent window must be >= 1")
+        }
+      }
+      DiscardPolicy.KeepAll => {}
     }
     Ok(Study {
       name_val: opts.name,
@@ -359,8 +483,13 @@ impl Study {
   }
 
   /// Return a copy of this study using `policy` for trial history retention/discarding.
+  /// When using `DiscardPolicy.KeepRecent(window)`, choose `window >= 1` (and ideally at least the sampler's startup or population size).
   pub fn with_discard_policy(self: Self, policy: DiscardPolicy) -> Study {
-    Study { discard_val: policy, ..self }
+    let safe_policy = match policy {
+      DiscardPolicy.KeepRecent(w) => DiscardPolicy.KeepRecent(if w < 1 { 1 } else { w }),
+      DiscardPolicy.KeepAll => DiscardPolicy.KeepAll,
+    }
+    Study { discard_val: safe_policy, ..self }
   }
 
   /// Attach or update a study-level string metadata attribute.
@@ -470,6 +599,17 @@ impl Study {
 
   /// Record the outcome of an active `trial` (Ask-and-Tell API), returning the updated `Study`.
   pub fn tell(self: Self, trial: Trial, outcome: Outcome) -> Result[Study, String] {
+    if trial.number < 0 || trial.number >= self.next_number {
+      return Err("trial number " + trial.number.to_string() + " does not belong to this study")
+    }
+    if self.trials_val.iter().any(fn(tr: PersistedTrial) { tr.number == trial.number }) {
+      return Err("trial number " + trial.number.to_string() + " has already been recorded")
+    }
+    for c in trial.constraints {
+      if !c.is_finite() {
+        return Err("trial constraint values must be finite")
+      }
+    }
     let (state, vals, fail_msg) = match outcome {
       Outcome.Value(v) => {
         if self.dirs.len() != 1 {
@@ -510,15 +650,8 @@ impl Study {
 
   /// Append an externally evaluated `PersistedTrial` directly into the study history.
   pub fn add_trial(self: Self, trial: PersistedTrial) -> Result[Study, String] {
-    match trial.state {
-      TrialState.Complete => {
-        if trial.values.len() != self.dirs.len() {
-          return Err("completed trial values length must match study directions")
-        }
-      }
-      _ => {}
-    }
     let numbered = PersistedTrial { number: self.next_number, ..trial }
+    validate_persisted_trial(numbered, self.dirs.len())?
     let s1 = Study { next_number: self.next_number + 1, ..self }
     s1.record_persisted(numbered)
   }
@@ -673,6 +806,55 @@ impl Study {
     }
     if s.directions.is_empty() {
       return Err("saved study must have at least one direction")
+    }
+    if s.next_number < 0 || s.grid_cursor < 0 || s.discarded_count < 0 {
+      return Err("saved study counters must be non-negative")
+    }
+    match s.sampler {
+      Sampler.Grid(axes) => {
+        let _ = sampler.grid_size(axes)?
+      }
+      Sampler.CmaEs(_) => {
+        if s.directions.len() != 1 {
+          return Err("saved CmaEs study must be single-objective")
+        }
+      }
+      _ => {}
+    }
+    match s.discard_policy {
+      DiscardPolicy.KeepRecent(w) => {
+        if w < 1 {
+          return Err("saved DiscardPolicy.KeepRecent window must be >= 1")
+        }
+      }
+      DiscardPolicy.KeepAll => {}
+    }
+    for nd in s.known_dists {
+      if nd.name == "" {
+        return Err("saved known_dists entry has empty parameter name")
+      }
+      nd.dist.validate()?
+    }
+    for i in 0..<s.trials.len() {
+      let tr = s.trials[i]
+      validate_persisted_trial(tr, s.directions.len())?
+      if tr.number >= s.next_number {
+        return Err("saved trial number must be < next_number")
+      }
+      for j in (i + 1)..<s.trials.len() {
+        if s.trials[j].number == tr.number {
+          return Err("saved study contains duplicate trial number")
+        }
+      }
+    }
+    for q in s.queue {
+      validate_params_and_dists(q, [])?
+    }
+    match s.cma_state {
+      Some(st) => {
+        validate_cma_state(st)?
+      }
+      None => {}
     }
     Ok(Study {
       name_val: s.name,

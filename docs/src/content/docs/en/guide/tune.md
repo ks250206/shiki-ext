@@ -75,7 +75,7 @@ pareto >= 4: true, hv > 20: true
 
 ## 4. Ask-and-Tell, enqueued trials, JSON checkpointing, and history discarding
 
-Drive external loops or batch experiments with `study.ask()` and `study.tell()`. Seed prior guesses via `enqueue_trial`, save and deterministically resume complete study state (including RNG and CMA-ES covariance state) with `to_json()` / `Study.from_json()`, and bound memory on long runs with Rustuna-style `DiscardPolicy.KeepRecent(window)` while protecting the best/Pareto front.
+Drive external loops or batch experiments with `study.ask()` and `study.tell()`. Seed prior guesses via `enqueue_trial`, save and deterministically resume complete study state (including RNG and CMA-ES covariance state) with `to_json()` / `Study.from_json()`, and bound memory on long runs with Rustuna-style `DiscardPolicy.KeepRecent(window)` while protecting the best/Pareto front (set `window` to at least `n_startup_trials` or `population_size` so surrogate/evolutionary samplers retain sufficient history).
 
 ```shiki
 import tune
@@ -101,7 +101,7 @@ best = 0.00
 
 ## 5. Pruning and hyperparameter importance
 
-Report intermediate steps with `t.report(step, value)` to stop unpromising trials early using `Median`, `Percentile`, `Threshold`, `SuccessiveHalving`, or `Hyperband` pruners. Afterward, quantify which parameters mattered most with `tune.importance.ped_anova` or `spearman`.
+Report intermediate steps with `t.report(step, value)` to stop unpromising trials early using `Median`, `Percentile`, `Threshold`, `SuccessiveHalving`, or `Hyperband` pruners (use 1-based positive steps with `SuccessiveHalving` and `Hyperband`, since rungs are evaluated at `min_resource * reduction_factor^k`). Afterward, quantify which parameters mattered most with `tune.importance.ped_anova` or `spearman`.
 
 ```shiki
 import tune

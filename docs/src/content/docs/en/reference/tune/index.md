@@ -15,7 +15,7 @@ Pure-Shiki Optuna/Rustuna-style black-box optimization package featuring define-
 
 ## Quickstart
 
-Minimal example: minimize a 2D quadratic objective with the TPE sampler.
+Minimal example: minimize a 1D quadratic objective with the TPE sampler.
 
 ```shiki
 import tune

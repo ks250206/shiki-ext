@@ -445,7 +445,7 @@ pub fn same_as(self: Self, other: Distribution) -> Bool
 
 ### `contains`
 
-`value` がこの分布の定義域内に収まっていれば `true` を返します。
+`value` がこの分布の定義域内（`step` の刻み整合を含む）に収まっていれば `true` を返します。
 
 ```shiki
 pub fn contains(self: Self, value: ParamValue) -> Bool

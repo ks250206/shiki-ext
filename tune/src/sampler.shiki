@@ -55,11 +55,34 @@ pub fn grid_size(axes: Array[GridAxis]) -> Result[Int, String] {
     return Err("grid search space must have at least one axis")
   }
   let mut total = 1
-  for ax in axes {
+  for i in 0..<axes.len() {
+    let ax = axes[i]
+    if ax.name == "" {
+      return Err("grid axis name must not be empty")
+    }
+    for j in (i + 1)..<axes.len() {
+      if axes[j].name == ax.name {
+        return Err("duplicate grid axis name: '" + ax.name + "'")
+      }
+    }
     if ax.values.is_empty() {
       return Err("grid axis '" + ax.name + "' must have at least one value")
     }
-    total *= ax.values.len()
+    for pv in ax.values {
+      match pv {
+        ParamValue.Float(v) => {
+          if !v.is_finite() {
+            return Err("grid axis '" + ax.name + "' contains a non-finite float value")
+          }
+        }
+        _ => {}
+      }
+    }
+    let k = ax.values.len()
+    if total > 1000000000 / k {
+      return Err("grid search space size exceeds maximum supported limit")
+    }
+    total *= k
   }
   Ok(total)
 }

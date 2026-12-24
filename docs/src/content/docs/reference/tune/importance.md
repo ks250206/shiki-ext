@@ -53,6 +53,7 @@ pub fn ped_anova(s: Study, quantile: F64, objective_index: Int) -> Result[Array[
 ### `spearman`
 
 Spearman 順位相関係数の 2 乗（`rho^2`）によりハイパーパラメータ重要度を算出し、合計 `1.0` に正規化します。
+注意: カテゴリパラメータは選択肢のインデックス順で数値化されるため、順序のないカテゴリ空間には `ped_anova` の利用を推奨します。
 
 ```shiki
 pub fn spearman(s: Study, objective_index: Int) -> Result[Array[ParamImportance], String]

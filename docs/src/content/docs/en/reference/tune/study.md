@@ -181,6 +181,7 @@ pub fn with_pruner(self: Self, pruner_choice: Pruner) -> Study
 ### `with_discard_policy`
 
 Return a copy of this study using `policy` for trial history retention/discarding.
+When using `DiscardPolicy.KeepRecent(window)`, choose `window >= 1` (and ideally at least the sampler's startup or population size).
 
 ```shiki
 pub fn with_discard_policy(self: Self, policy: DiscardPolicy) -> Study

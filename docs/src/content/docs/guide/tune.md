@@ -75,7 +75,7 @@ pareto >= 4: true, hv > 20: true
 
 ## 4. Ask-and-Tell・初期点投入・JSON 保存再開・履歴破棄
 
-外部シミュレータやバッチ実験と組み合わせる場合は `study.ask()` / `study.tell()` を使用します。また、`enqueue_trial` で既知の有力点を優先評価し、`to_json()` / `Study.from_json()` で乱数状態や CMA-ES 世代状態ごと保存・再開できます。大規模探索では Rustuna 流の `DiscardPolicy.KeepRecent(window)` により、最良解・パレート解を保護しつつ古い劣解をメモリから破棄できます。
+外部シミュレータやバッチ実験と組み合わせる場合は `study.ask()` / `study.tell()` を使用します。また、`enqueue_trial` で既知の有力点を優先評価し、`to_json()` / `Study.from_json()` で乱数状態や CMA-ES 世代状態ごと保存・再開できます。大規模探索では Rustuna 流の `DiscardPolicy.KeepRecent(window)` により、最良解・パレート解を保護しつつ古い劣解をメモリから破棄できます（TPE や NSGA-II のモデリング精度を保つため、`window` は `n_startup_trials` や `population_size` 以上を推奨します）。
 
 ```shiki
 import tune
@@ -101,7 +101,7 @@ best = 0.00
 
 ## 5. プルーニングとパラメータ重要度
 
-反復計算の途中経過を `t.report(step, value)` で報告すると、設定した `Pruner`（`Median`・`Percentile`・`Threshold`・`SuccessiveHalving`・`Hyperband`）が見込みの低い試行を早期打ち切りできます。探索後は `tune.importance.ped_anova` や `spearman` で影響の大きいパラメータを定量化できます。
+反復計算の途中経過を `t.report(step, value)` で報告すると、設定した `Pruner`（`Median`・`Percentile`・`Threshold`・`SuccessiveHalving`・`Hyperband`）が見込みの低い試行を早期打ち切りできます（`SuccessiveHalving` / `Hyperband` は `min_resource >= 1` の幾何ラングで評価されるため、1 始まりのステップ番号を報告してください）。探索後は `tune.importance.ped_anova` や `spearman` で影響の大きいパラメータを定量化できます。
 
 ```shiki
 import tune

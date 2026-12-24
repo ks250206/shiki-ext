@@ -181,6 +181,7 @@ pub fn with_pruner(self: Self, pruner_choice: Pruner) -> Study
 ### `with_discard_policy`
 
 試行履歴の保持・破棄ポリシーに `policy` を用いる新しい `Study` を返します。
+`DiscardPolicy.KeepRecent(window)` を使う場合は `window >= 1`（サンプラーの `n_startup_trials` や `population_size` 以上を推奨）を指定してください。
 
 ```shiki
 pub fn with_discard_policy(self: Self, policy: DiscardPolicy) -> Study

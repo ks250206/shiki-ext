@@ -22,16 +22,19 @@ pub fn default_options() -> TpeOptions {
   TpeOptions { n_startup_trials: 10, n_ei_candidates: 24, prior_weight: 1.0, gamma_fraction: 0.15, max_below: 25 }
 }
 
-fn log_norm_pdf(x: F64, mu: F64, sigma: F64) -> F64 {
-  let z = (x - mu) / sigma
-  -0.5 * z * z - sigma.ln() - 0.5 * (2.0 * math.pi()).ln()
-}
-
-fn log_trunc_norm_pdf(x: F64, mu: F64, sigma: F64) -> F64 {
+fn trunc_norm_log_const(mu: F64, sigma: F64) -> F64 {
   let cdf_hi = stats.normal_cdf((1.0 - mu) / sigma).unwrap_or(0.5)
   let cdf_lo = stats.normal_cdf((0.0 - mu) / sigma).unwrap_or(0.5)
   let norm = (cdf_hi - cdf_lo).max(1.0e-12)
-  log_norm_pdf(x, mu, sigma) - norm.ln()
+  -sigma.ln() - 0.5 * (2.0 * math.pi()).ln() - norm.ln()
+}
+
+fn build_log_consts(obs: Array[F64], sigmas: Array[F64]) -> Array[F64] {
+  let mut out: Array[F64] = []
+  for i in 0..<obs.len() {
+    out = out.push(trunc_norm_log_const(obs[i], sigmas[i]))
+  }
+  out
 }
 
 fn build_sigmas(obs: Array[F64]) -> Array[F64] {
@@ -71,13 +74,13 @@ fn build_sigmas(obs: Array[F64]) -> Array[F64] {
   sigmas
 }
 
-fn eval_kde_logpdf(x: F64, obs: Array[F64], sigmas: Array[F64], prior_weight: F64) -> F64 {
+fn eval_kde_logpdf(x: F64, obs: Array[F64], sigmas: Array[F64], log_consts: Array[F64], prior_log_const: F64, log_pw_ratio: F64, log_obs_ratio: F64) -> F64 {
   let n = obs.len()
-  let pw = prior_weight.max(1.0e-6)
-  let total_w = n.to_f64() + pw
-  let mut log_terms: Array[F64] = [(pw / total_w).ln() + log_trunc_norm_pdf(x, 0.5, 1.0)]
+  let zp = x - 0.5
+  let mut log_terms: Array[F64] = [log_pw_ratio - 0.5 * zp * zp + prior_log_const]
   for i in 0..<n {
-    log_terms = log_terms.push((1.0 / total_w).ln() + log_trunc_norm_pdf(x, obs[i], sigmas[i]))
+    let z = (x - obs[i]) / sigmas[i]
+    log_terms = log_terms.push(log_obs_ratio - 0.5 * z * z + log_consts[i])
   }
   math.log_sum_exp(log_terms).unwrap_or(-1.0e300)
 }
@@ -171,18 +174,29 @@ pub fn sample_independent(history: Array[PersistedTrial], directions: Array[Dire
   let gamma = math.clamp(opts.gamma_fraction, 0.05, 0.5).unwrap_or(0.05)
   let raw_below = (n.to_f64() * gamma).ceil().to_int().unwrap_or(0)
   let cap = if opts.max_below < 1 { 1 } else { opts.max_below }
-  let n_below = if raw_below < 1 { 1 } else if raw_below > cap { cap } else if raw_below >= n { n - 1 } else { raw_below }
+  let mut n_below = if raw_below < 1 { 1 } else if raw_below > cap { cap } else if raw_below >= n { n - 1 } else { raw_below }
+  // When constrained and at least one feasible trial exists, never dilute the good group `l(x)` with infeasible trials.
+  let mut n_feasible = 0
+  for tr in completed {
+    if tr.is_feasible() {
+      n_feasible += 1
+    }
+  }
+  if n_feasible > 0 && n_feasible < n && n_below > n_feasible {
+    n_below = n_feasible
+  }
   let n_cand = if opts.n_ei_candidates < 1 { 1 } else { opts.n_ei_candidates }
   let pw = opts.prior_weight.max(1.0e-6)
 
   match dist {
     Distribution.Categorical(choices) => {
       let k = choices.len()
+      let prior_each = pw / k.to_f64().max(1.0)
       let mut below_w: Array[F64] = []
       let mut above_w: Array[F64] = []
       for _ in 0..<k {
-        below_w = below_w.push(pw)
-        above_w = above_w.push(pw)
+        below_w = below_w.push(prior_each)
+        above_w = above_w.push(prior_each)
       }
       for r in 0..<n {
         let idx = ranked[r]
@@ -201,20 +215,19 @@ pub fn sample_independent(history: Array[PersistedTrial], directions: Array[Dire
           _ => {}
         }
       }
-      let mut sum_b = 0.0
-      let mut sum_a = 0.0
-      for ci in 0..<k {
-        sum_b += below_w[ci]
-        sum_a += above_w[ci]
-      }
-      let mut ratio_w: Array[F64] = []
+      let sum_b = n_below.to_f64() + pw
+      let sum_a = (n - n_below).to_f64() + pw
+      // Bounded TPE Expected Improvement (Bergstra et al., 2011): EI(c) = p_b / (gamma * p_b + (1 - gamma) * p_a),
+      // weighted by (p_b + 1/k) to avoid both deterministic mode collapse and rare-category over-weighting.
+      let inv_k = 1.0 / k.to_f64().max(1.0)
+      let mut sample_w: Array[F64] = []
       for ci in 0..<k {
         let p_b = below_w[ci] / sum_b
         let p_a = above_w[ci] / sum_a
-        let r = p_b / p_a.max(1.0e-12)
-        ratio_w = ratio_w.push((r * r).max(1.0e-6))
+        let ei = p_b / (gamma * p_b + (1.0 - gamma) * p_a).max(1.0e-12)
+        sample_w = sample_w.push((ei * (p_b + inv_k)).max(1.0e-9))
       }
-      let (chosen_ci, r_next) = rng.next_weighted_index(ratio_w)?
+      let (chosen_ci, r_next) = rng.next_weighted_index(sample_w)?
       Ok((ParamValue.Categorical(choices[chosen_ci]), r_next))
     }
     _ => {
@@ -230,6 +243,15 @@ pub fn sample_independent(history: Array[PersistedTrial], directions: Array[Dire
       }
       let below_s = build_sigmas(below_x)
       let above_s = build_sigmas(above_x)
+      let below_lc = build_log_consts(below_x, below_s)
+      let above_lc = build_log_consts(above_x, above_s)
+      let prior_lc = trunc_norm_log_const(0.5, 1.0)
+      let total_b = below_x.len().to_f64() + pw
+      let total_a = above_x.len().to_f64() + pw
+      let log_pw_b = (pw / total_b).ln()
+      let log_obs_b = (1.0 / total_b).ln()
+      let log_pw_a = (pw / total_a).ln()
+      let log_obs_a = (1.0 / total_a).ln()
       let mut weights: Array[F64] = [pw]
       for _ in 0..<below_x.len() {
         weights = weights.push(1.0)
@@ -246,8 +268,8 @@ pub fn sample_independent(history: Array[PersistedTrial], directions: Array[Dire
           sample_truncated_normal(below_x[comp - 1], below_s[comp - 1], r_cur)
         }
         r_cur = r3
-        let l_lp = eval_kde_logpdf(cand, below_x, below_s, pw)
-        let g_lp = eval_kde_logpdf(cand, above_x, above_s, pw)
+        let l_lp = eval_kde_logpdf(cand, below_x, below_s, below_lc, prior_lc, log_pw_b, log_obs_b)
+        let g_lp = eval_kde_logpdf(cand, above_x, above_s, above_lc, prior_lc, log_pw_a, log_obs_a)
         let score = l_lp - g_lp
         if score > best_score {
           best_score = score

@@ -107,7 +107,7 @@ fn main() -> Result[Unit, String] effects { Console } {
             "summary": "Pure-Shiki Optuna/Rustuna-style black-box optimization package featuring define-by-run search spaces, TPE/MOTPE, CMA-ES, NSGA-II and GP samplers, constrained multi-objective optimization, Median/Hyperband pruners, memory-bounded history discarding, JSON checkpointing, PED-ANOVA importance, and publication SVG plots (`tune.viz`).",
             "guide": "[Black-box optimization guide](../../guide/tune/)",
             "install": "shiki add tune --path ../shiki-ext/tune",
-            "quickstart_note": "Minimal example: minimize a 2D quadratic objective with the TPE sampler.",
+            "quickstart_note": "Minimal example: minimize a 1D quadratic objective with the TPE sampler.",
         },
         "quickstart": """\
 import tune

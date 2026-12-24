@@ -23,29 +23,53 @@ fn collect_param_names(trials: Array[PersistedTrial]) -> Array[String] {
   names
 }
 
-fn norm_pdf_trunc(x: F64, mu: F64, sigma: F64) -> F64 {
-  let z = (x - mu) / sigma
-  let raw = (-0.5 * z * z).exp() / (sigma * (2.0 * math.pi()).sqrt())
-  let norm = (stats.normal_cdf((1.0 - mu) / sigma).unwrap_or(0.5) - stats.normal_cdf((0.0 - mu) / sigma).unwrap_or(0.5)).max(1.0e-12)
-  raw / norm
-}
-
 fn kde_density_grid(xs: Array[F64], grid: Array[F64], prior_w: F64) -> Array[F64] {
   let n = xs.len()
   let bw = match stats.std(xs, 0) {
     Ok(s) => math.clamp(1.06 * s * (n.to_f64().max(1.0)).pow(-0.2), 0.05, 0.35).unwrap_or(0.05),
     Err(_) => 0.15,
   }
+  let inv_sqrt_2pi_bw = 1.0 / (bw * (2.0 * math.pi()).sqrt())
+  let mut scales: Array[F64] = []
+  for x in xs {
+    let norm = (stats.normal_cdf((1.0 - x) / bw).unwrap_or(0.5) - stats.normal_cdf((0.0 - x) / bw).unwrap_or(0.5)).max(1.0e-12)
+    scales = scales.push(inv_sqrt_2pi_bw / norm)
+  }
   let denom = n.to_f64() + prior_w
   let mut dens: Array[F64] = []
   for g in grid {
     let mut sum = prior_w * 1.0 // uniform prior density on [0, 1]
-    for x in xs {
-      sum += norm_pdf_trunc(g, x, bw)
+    for i in 0..<n {
+      let z = (g - xs[i]) / bw
+      sum += (-0.5 * z * z).exp() * scales[i]
     }
     dens = dens.push((sum / denom).max(1.0e-12))
   }
   dens
+}
+
+fn rank_indices_feas_first(is_feas: Array[Bool], objs: Array[F64], viols: Array[F64]) -> Array[Int] {
+  let mut f_idx: Array[Int] = []
+  let mut f_val: Array[F64] = []
+  let mut i_idx: Array[Int] = []
+  let mut i_viol: Array[F64] = []
+  for k in 0..<objs.len() {
+    if is_feas[k] {
+      f_idx = f_idx.push(k)
+      f_val = f_val.push(objs[k])
+    } else {
+      i_idx = i_idx.push(k)
+      i_viol = i_viol.push(viols[k])
+    }
+  }
+  let mut out: Array[Int] = []
+  for pos in argsort_asc(f_val) {
+    out = out.push(f_idx[pos])
+  }
+  for pos in argsort_asc(i_viol) {
+    out = out.push(i_idx[pos])
+  }
+  out
 }
 
 fn sort_importances_desc(names: Array[String], raw: Array[F64]) -> Array[ParamImportance] {
@@ -105,14 +129,25 @@ pub fn ped_anova(s: Study, quantile: F64, objective_index: Int) -> Result[Array[
   let mut raw_scores: Array[F64] = []
   for pname in names {
     let mut vals: Array[ParamValue] = []
+    let mut dists: Array[Distribution] = []
     let mut objs: Array[F64] = []
-    let mut dist_opt: Option[Distribution] = None
+    let mut is_feas: Array[Bool] = []
+    let mut viols: Array[F64] = []
+    let mut is_cat = false
     for tr in comp {
       match (tr.param(pname), tr.distribution(pname)) {
         (Some(pv), Some(dist)) => {
           vals = vals.push(pv)
+          dists = dists.push(dist)
           objs = objs.push(normalized_objective(tr.values[objective_index], dir))
-          dist_opt = Some(dist)
+          is_feas = is_feas.push(tr.is_feasible())
+          viols = viols.push(tr.constraint_violation())
+          match dist {
+            Distribution.Categorical(_) => {
+              is_cat = true
+            }
+            _ => {}
+          }
         }
         _ => {}
       }
@@ -122,74 +157,93 @@ pub fn ped_anova(s: Study, quantile: F64, objective_index: Int) -> Result[Array[
       raw_scores = raw_scores.push(0.0)
       continue
     }
-    let order = argsort_asc(objs)
+    let order = rank_indices_feas_first(is_feas, objs, viols)
     let raw_top = (m.to_f64() * quantile).ceil().to_int().unwrap_or(0)
     let n_top = if raw_top < 2 { 2 } else if raw_top >= m { m - 1 } else { raw_top }
-    match dist_opt {
-      Some(Distribution.Categorical(choices)) => {
-        let k = choices.len()
-        let pw = 0.5
-        let mut all_c: Array[F64] = []
-        let mut top_c: Array[F64] = []
-        for _ in 0..<k {
-          all_c = all_c.push(pw)
-          top_c = top_c.push(pw)
+    if is_cat {
+      let mut observed_choices: Array[String] = []
+      for pv in vals {
+        match pv {
+          ParamValue.Categorical(lbl) => {
+            if !observed_choices.iter().any(fn(c: String) { c == lbl }) {
+              observed_choices = observed_choices.push(lbl)
+            }
+          }
+          _ => {}
         }
-        for r in 0..<m {
-          match vals[order[r]] {
-            ParamValue.Categorical(lbl) => {
-              for ci in 0..<k {
-                if choices[ci] == lbl {
-                  all_c = all_c.set(ci, all_c[ci] + 1.0)
-                  if r < n_top {
-                    top_c = top_c.set(ci, top_c[ci] + 1.0)
-                  }
+      }
+      if observed_choices.len() <= 1 {
+        raw_scores = raw_scores.push(0.0)
+        continue
+      }
+      let k = observed_choices.len()
+      let pw = 0.5
+      let mut all_c: Array[F64] = []
+      let mut top_c: Array[F64] = []
+      for _ in 0..<k {
+        all_c = all_c.push(pw)
+        top_c = top_c.push(pw)
+      }
+      for r in 0..<m {
+        match vals[order[r]] {
+          ParamValue.Categorical(lbl) => {
+            for ci in 0..<k {
+              if observed_choices[ci] == lbl {
+                all_c = all_c.set(ci, all_c[ci] + 1.0)
+                if r < n_top {
+                  top_c = top_c.set(ci, top_c[ci] + 1.0)
                 }
               }
             }
-            _ => {}
           }
+          _ => {}
         }
-        let sum_all = m.to_f64() + pw * k.to_f64()
-        let sum_top = n_top.to_f64() + pw * k.to_f64()
-        let mut div = 0.0
-        for ci in 0..<k {
-          let p_all = all_c[ci] / sum_all
-          let p_top = top_c[ci] / sum_top
-          let diff = p_top / p_all.max(1.0e-12) - 1.0
-          div += diff * diff * p_all
-        }
-        raw_scores = raw_scores.push(div)
       }
-      Some(dist) => {
-        let mut all_u: Array[F64] = []
-        let mut top_u: Array[F64] = []
-        for r in 0..<m {
-          let u = dist.to_internal(vals[order[r]])?
-          all_u = all_u.push(u)
-          if r < n_top {
-            top_u = top_u.push(u)
-          }
-        }
-        let d_all = kde_density_grid(all_u, grid, 0.5)
-        let d_top = kde_density_grid(top_u, grid, 0.5)
-        let mut div = 0.0
-        for gi in 0..<n_grid {
-          let w = if gi == 0 || gi == n_grid - 1 { 0.5 * dx } else { dx }
-          let ratio = d_top[gi] / d_all[gi].max(1.0e-12) - 1.0
-          div += w * ratio * ratio * d_all[gi]
-        }
-        raw_scores = raw_scores.push(div)
+      let sum_all = m.to_f64() + pw * k.to_f64()
+      let sum_top = n_top.to_f64() + pw * k.to_f64()
+      let mut div = 0.0
+      for ci in 0..<k {
+        let p_all = all_c[ci] / sum_all
+        let p_top = top_c[ci] / sum_top
+        let diff = p_top / p_all.max(1.0e-12) - 1.0
+        div += diff * diff * p_all
       }
-      None => {
+      raw_scores = raw_scores.push(div)
+    } else {
+      let mut all_u: Array[F64] = []
+      let mut top_u: Array[F64] = []
+      let mut u_lo = 1.0e300
+      let mut u_hi = -1.0e300
+      for r in 0..<m {
+        let idx = order[r]
+        let u = dists[idx].to_internal(vals[idx])?
+        if u < u_lo { u_lo = u }
+        if u > u_hi { u_hi = u }
+        all_u = all_u.push(u)
+        if r < n_top {
+          top_u = top_u.push(u)
+        }
+      }
+      if u_hi - u_lo <= 1.0e-12 {
         raw_scores = raw_scores.push(0.0)
+        continue
       }
+      let d_all = kde_density_grid(all_u, grid, 0.5)
+      let d_top = kde_density_grid(top_u, grid, 0.5)
+      let mut div = 0.0
+      for gi in 0..<n_grid {
+        let w = if gi == 0 || gi == n_grid - 1 { 0.5 * dx } else { dx }
+        let ratio = d_top[gi] / d_all[gi].max(1.0e-12) - 1.0
+        div += w * ratio * ratio * d_all[gi]
+      }
+      raw_scores = raw_scores.push(div)
     }
   }
   Ok(sort_importances_desc(names, raw_scores))
 }
 
 /// Evaluate hyperparameter importances via squared Spearman rank correlation (`rho^2`), normalized to sum to `1.0`.
+/// Note: categorical parameters are mapped by choice index order, so `ped_anova` is preferred for unordered categorical spaces.
 pub fn spearman(s: Study, objective_index: Int) -> Result[Array[ParamImportance], String] {
   let dirs = s.directions()
   if objective_index < 0 || objective_index >= dirs.len() {

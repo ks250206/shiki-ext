@@ -142,7 +142,8 @@ fn eigendecompose_cov(cov: Array[Array[F64]]) -> Result[(Array[F64], Array[Array
     sym = sym.push(row)
   }
   let mat = linalg.from_rows(sym)?
-  let eig = linalg.jacobi_eigen(mat, 300, 1.0e-12)?
+  let max_iter = if 50 * d * d > 300 { 50 * d * d } else { 300 }
+  let eig = linalg.jacobi_eigen(mat, max_iter, 1.0e-12)?
   let mut sqrt_d: Array[F64] = []
   for val in eig.values {
     sqrt_d = sqrt_d.push(val.max(1.0e-12).sqrt())
@@ -202,6 +203,19 @@ fn sort_trials_single(trials: Array[PersistedTrial], dir: Direction) -> Array[In
   idx
 }
 
+fn clip_step_vec(v: Array[F64], max_norm: F64) -> Array[F64] {
+  let mut n2 = 0.0
+  for x in v {
+    n2 += x * x
+  }
+  let norm = n2.sqrt()
+  if norm <= max_norm || norm <= 1.0e-12 {
+    return v
+  }
+  let scale = max_norm / norm
+  v.iter().map(fn(x: F64) { x * scale }).collect()
+}
+
 /// Record a completed trial into the CMA-ES generation buffer and perform the covariance/step-size update when `popsize` evaluations are ready.
 pub fn tell(state: CmaEsState, trial: PersistedTrial, dir: Direction) -> Result[CmaEsState, String] {
   match trial.state {
@@ -249,6 +263,8 @@ pub fn tell(state: CmaEsState, trial: PersistedTrial, dir: Direction) -> Result[
   let cmu = (1.0 - c1).min(2.0 * (mu_eff - 2.0 + 1.0 / mu_eff) / ((df + 2.0) * (df + 2.0) + mu_eff))
   let damps = 1.0 + 2.0 * ((((mu_eff - 1.0) / (df + 1.0)).max(0.0)).sqrt() - 1.0).max(0.0) + cs
   let chi_n = df.sqrt() * (1.0 - 1.0 / (4.0 * df) + 1.0 / (21.0 * df * df))
+  let max_step_norm = 4.0 * df.sqrt()
+  let sigma_safe = state.sigma.max(1.0e-12)
 
   let mut new_mean = zeros(d)
   for k in 0..<mu {
@@ -260,9 +276,20 @@ pub fn tell(state: CmaEsState, trial: PersistedTrial, dir: Direction) -> Result[
   for i in 0..<d {
     new_mean = new_mean.set(i, math.clamp(new_mean[i], 0.0, 1.0).unwrap_or(0.0))
   }
-  let mut y_w = zeros(d)
+  let mut raw_yw = zeros(d)
   for i in 0..<d {
-    y_w = y_w.set(i, (new_mean[i] - state.mean[i]) / state.sigma.max(1.0e-12))
+    raw_yw = raw_yw.set(i, (new_mean[i] - state.mean[i]) / sigma_safe)
+  }
+  let y_w = clip_step_vec(raw_yw, max_step_norm)
+
+  let mut clipped_ys: Array[Array[F64]] = []
+  for k in 0..<mu {
+    let xk = pending_x[order[k]]
+    let mut yk = zeros(d)
+    for i in 0..<d {
+      yk = yk.set(i, (xk[i] - state.mean[i]) / sigma_safe)
+    }
+    clipped_ys = clipped_ys.push(clip_step_vec(yk, max_step_norm))
   }
 
   let (sqrt_d, b_mat) = eigendecompose_cov(state.cov)?
@@ -311,10 +338,8 @@ pub fn tell(state: CmaEsState, trial: PersistedTrial, dir: Direction) -> Result[
     for j in 0..<d {
       let mut val = base_scale * state.cov[i][j] + c1 * new_pc[i] * new_pc[j]
       for k in 0..<mu {
-        let xk = pending_x[order[k]]
-        let yi = (xk[i] - state.mean[i]) / state.sigma.max(1.0e-12)
-        let yj = (xk[j] - state.mean[j]) / state.sigma.max(1.0e-12)
-        val += cmu * w[k] * yi * yj
+        let yk = clipped_ys[k]
+        val += cmu * w[k] * yk[i] * yk[j]
       }
       if i == j {
         val = val.max(1.0e-12)

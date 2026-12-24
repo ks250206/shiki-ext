@@ -157,11 +157,32 @@ impl Distribution {
     }
   }
 
-  /// Return true if `value` lies within this distribution's domain.
+  /// Return true if `value` lies within this distribution's domain (including step alignment).
   pub fn contains(self: Self, value: ParamValue) -> Bool {
     match (self, value) {
-      (Distribution.Float { low, high, .. }, ParamValue.Float(v)) => v.is_finite() && v >= low && v <= high,
-      (Distribution.Int { low, high, .. }, ParamValue.Int(v)) => v >= low && v <= high,
+      (Distribution.Float { low, high, step, .. }, ParamValue.Float(v)) => {
+        if !v.is_finite() || v < low || v > high {
+          return false
+        }
+        match step {
+          Some(s) => {
+            if !s.is_finite() || s <= 0.0 {
+              return false
+            }
+            let k = ((v - low) / s).round()
+            if k < 0.0 {
+              return false
+            }
+            let snapped = low + k * s
+            let tol = (s * 1.0e-9).max(1.0e-12)
+            (v - snapped).abs() <= tol
+          }
+          None => true,
+        }
+      }
+      (Distribution.Int { low, high, step, .. }, ParamValue.Int(v)) => {
+        v >= low && v <= high && step > 0 && (v - low) % step == 0
+      }
       (Distribution.Categorical(choices), ParamValue.Categorical(v)) => choices.iter().any(fn(c: String) { c == v }),
       _ => false,
     }
@@ -169,8 +190,9 @@ impl Distribution {
 
   /// Map a valid parameter value into the normalized internal coordinate `[0, 1]`.
   pub fn to_internal(self: Self, value: ParamValue) -> Result[F64, String] {
+    self.validate()?
     match (self, value) {
-      (Distribution.Float { low, high, log, .. }, ParamValue.Float(v)) => {
+      (Distribution.Float { low, high, log, step }, ParamValue.Float(v)) => {
         if !v.is_finite() {
           return Err("non-finite float parameter value")
         }
@@ -182,19 +204,36 @@ impl Distribution {
           let hi = high.ln()
           Ok(math.clamp((v.max(low).ln() - lo) / (hi - lo), 0.0, 1.0).unwrap_or(0.0))
         } else {
-          Ok(math.clamp((v - low) / (high - low), 0.0, 1.0).unwrap_or(0.0))
+          match step {
+            Some(s) => {
+              let max_k = ((high - low) / s + 1.0e-12).floor()
+              if max_k <= 0.0 {
+                return Ok(0.5)
+              }
+              let k = math.clamp(((v - low) / s).round(), 0.0, max_k).unwrap_or(0.0)
+              Ok((k + 0.5) / (max_k + 1.0))
+            }
+            None => Ok(math.clamp((v - low) / (high - low), 0.0, 1.0).unwrap_or(0.0)),
+          }
         }
       }
-      (Distribution.Int { low, high, log, .. }, ParamValue.Int(v)) => {
+      (Distribution.Int { low, high, log, step }, ParamValue.Int(v)) => {
         if high == low {
           return Ok(0.5)
         }
         if log {
-          let lo = low.to_f64().ln()
-          let hi = high.to_f64().ln()
-          Ok(math.clamp((v.to_f64().max(low.to_f64()).ln() - lo) / (hi - lo), 0.0, 1.0).unwrap_or(0.0))
+          let lo = (low.to_f64() - 0.5).max(0.5).ln()
+          let hi = (high.to_f64() + 0.5).ln()
+          let clamped = if v < low { low } else if v > high { high } else { v }
+          Ok(math.clamp((clamped.to_f64().ln() - lo) / (hi - lo), 0.0, 1.0).unwrap_or(0.0))
         } else {
-          Ok(math.clamp((v - low).to_f64() / (high - low).to_f64(), 0.0, 1.0).unwrap_or(0.0))
+          let n_steps = (high - low) / step
+          if n_steps <= 0 {
+            return Ok(0.5)
+          }
+          let raw_k = (v - low) / step
+          let k = if raw_k < 0 { 0 } else if raw_k > n_steps { n_steps } else { raw_k }
+          Ok((k.to_f64() + 0.5) / (n_steps + 1).to_f64())
         }
       }
       (Distribution.Categorical(choices), ParamValue.Categorical(v)) => {
@@ -228,15 +267,20 @@ impl Distribution {
           let val = (lo + u * (hi - lo)).exp()
           Ok(ParamValue.Float(math.clamp(val, low, high).unwrap_or(low)))
         } else {
-          let raw = low + u * (high - low)
           match step {
             Some(s) => {
-              let k = ((raw - low) / s).round()
               let max_k = ((high - low) / s + 1.0e-12).floor()
-              let snapped = low + math.clamp(k, 0.0, max_k).unwrap_or(0.0) * s
+              if max_k <= 0.0 {
+                return Ok(ParamValue.Float(low))
+              }
+              let k = math.clamp((u * (max_k + 1.0)).floor(), 0.0, max_k).unwrap_or(0.0)
+              let snapped = low + k * s
               Ok(ParamValue.Float(math.clamp(snapped, low, high).unwrap_or(low)))
             }
-            None => Ok(ParamValue.Float(math.clamp(raw, low, high).unwrap_or(low))),
+            None => {
+              let raw = low + u * (high - low)
+              Ok(ParamValue.Float(math.clamp(raw, low, high).unwrap_or(low)))
+            }
           }
         }
       }
@@ -453,6 +497,9 @@ pub fn dominates(a: Array[F64], b: Array[F64], directions: Array[Direction]) -> 
   }
   let mut strictly_better = false
   for i in 0..<a.len() {
+    if !a[i].is_finite() || !b[i].is_finite() {
+      return false
+    }
     let va = normalized_objective(a[i], directions[i])
     let vb = normalized_objective(b[i], directions[i])
     if va > vb {
@@ -596,10 +643,10 @@ pub fn crowding_distance(trials: Array[PersistedTrial], front: Array[Int], direc
     let order = argsort_asc(obj_vals)
     let lo = obj_vals[order[0]]
     let hi = obj_vals[order[m - 1]]
-    dist = dist.set(order[0], 1.0e300)
-    dist = dist.set(order[m - 1], 1.0e300)
     let span = hi - lo
     if span > 0.0 {
+      dist = dist.set(order[0], 1.0e300)
+      dist = dist.set(order[m - 1], 1.0e300)
       for r in 1..<(m - 1) {
         let pos = order[r]
         if dist[pos] < 1.0e299 {
@@ -616,6 +663,9 @@ pub fn crowding_distance(trials: Array[PersistedTrial], front: Array[Int], direc
 pub fn hypervolume_2d(trials: Array[PersistedTrial], directions: Array[Direction], reference: Array[F64]) -> Result[F64, String] {
   if directions.len() != 2 || reference.len() != 2 {
     return Err("hypervolume_2d requires exactly 2 objectives and a 2D reference point")
+  }
+  if !reference[0].is_finite() || !reference[1].is_finite() {
+    return Err("hypervolume_2d reference point must be finite")
   }
   let ref_norm = normalized_values(reference, directions)
   let mut pts: Array[Array[F64]] = []

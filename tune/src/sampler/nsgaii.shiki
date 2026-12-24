@@ -79,8 +79,12 @@ fn select_parent_pool(completed: Array[PersistedTrial], directions: Array[Direct
 }
 
 fn tournament_select(pool_len: Int, ranks: Array[Int], dists: Array[F64], rng: Rng) -> Result[(Int, Rng), String] {
+  if pool_len <= 1 {
+    return Ok((0, rng))
+  }
   let (a, r1) = rng.next_index(pool_len)?
-  let (b, r2) = r1.next_index(pool_len)?
+  let (b_raw, r2) = r1.next_index(pool_len - 1)?
+  let b = if b_raw >= a { b_raw + 1 } else { b_raw }
   if ranks[a] < ranks[b] {
     Ok((a, r2))
   } else if ranks[b] < ranks[a] {
@@ -109,14 +113,33 @@ pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Directi
   if completed.len() < pop_size || dists.is_empty() {
     return Ok(([], rng))
   }
-  let (pool, ranks, crowd) = select_parent_pool(completed, directions, pop_size)
+  // Bound working pool size to keep non-dominated sorting O(pop_size^2) on long studies.
+  let max_window = if 4 * pop_size > 100 { 4 * pop_size } else { 100 }
+  let active = if completed.len() > max_window {
+    completed.slice(completed.len() - max_window, completed.len()).unwrap_or(completed)
+  } else {
+    completed
+  }
+  let (pool, ranks, crowd) = select_parent_pool(active, directions, pop_size)
   if pool.len() < 2 {
     return Ok(([], rng))
   }
   let (p1_slot, r1) = tournament_select(pool.len(), ranks, crowd, rng)?
-  let (p2_slot, r2) = tournament_select(pool.len(), ranks, crowd, r1)?
-  let parent1 = completed[pool[p1_slot]]
-  let parent2 = completed[pool[p2_slot]]
+  let mut p2_slot = p1_slot
+  let mut r2 = r1
+  for _ in 0..<4 {
+    let (cand, rn) = tournament_select(pool.len(), ranks, crowd, r2)?
+    r2 = rn
+    if cand != p1_slot {
+      p2_slot = cand
+      break
+    }
+  }
+  if p2_slot == p1_slot {
+    p2_slot = (p1_slot + 1) % pool.len()
+  }
+  let parent1 = active[pool[p1_slot]]
+  let parent2 = active[pool[p2_slot]]
 
   let dim = dists.len()
   let mut_prob = match opts.mutation_prob {
@@ -134,22 +157,22 @@ pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Directi
   for nd in dists {
     match (parent1.param(nd.name), parent2.param(nd.name)) {
       (Some(v1), Some(v2)) => {
-        match nd.dist {
-          Distribution.Categorical(choices) => {
-            let (pick_first, ra) = r_cur.next_bool()
-            r_cur = ra
-            let mut val = if do_cross && !pick_first { v2 } else { v1 }
-            let (do_mut, rb) = r_cur.next_bernoulli(mut_prob)?
-            r_cur = rb
-            if do_mut {
-              let (ci, rc) = r_cur.next_index(choices.len())?
-              r_cur = rc
-              val = ParamValue.Categorical(choices[ci])
+        if nd.dist.contains(v1) && nd.dist.contains(v2) {
+          match nd.dist {
+            Distribution.Categorical(choices) => {
+              let (pick_first, ra) = r_cur.next_bool()
+              r_cur = ra
+              let mut val = if do_cross && !pick_first { v2 } else { v1 }
+              let (do_mut, rb) = r_cur.next_bernoulli(mut_prob)?
+              r_cur = rb
+              if do_mut {
+                let (ci, rc) = r_cur.next_index(choices.len())?
+                r_cur = rc
+                val = ParamValue.Categorical(choices[ci])
+              }
+              out = out.push(NamedParam { name: nd.name, value: val })
             }
-            out = out.push(NamedParam { name: nd.name, value: val })
-          }
-          _ => {
-            if nd.dist.contains(v1) && nd.dist.contains(v2) {
+            _ => {
               let u1 = nd.dist.to_internal(v1)?
               let u2 = nd.dist.to_internal(v2)?
               let (u_cross, ra) = if do_cross {

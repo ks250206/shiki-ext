@@ -445,7 +445,7 @@ pub fn same_as(self: Self, other: Distribution) -> Bool
 
 ### `contains`
 
-Return true if `value` lies within this distribution's domain.
+Return true if `value` lies within this distribution's domain (including step alignment).
 
 ```shiki
 pub fn contains(self: Self, value: ParamValue) -> Bool
