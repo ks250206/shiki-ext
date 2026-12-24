@@ -6,9 +6,9 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 seen = set()
-pages = sorted((root / "docs/src/content/docs").glob("**/guide/*.md")) + sorted((root / "docs/src/content/docs").glob("**/reference/*.md"))
+pages = sorted((root / "docs/src/content/docs").glob("**/guide/*.md")) + sorted((root / "docs/src/content/docs").glob("**/reference/**/*.md"))
 for guide in pages:
-    is_ref = guide.parent.name == "reference"
+    is_ref = "reference" in guide.parts
     text = guide.read_text()
     for source, output in re.findall(
         r"```shiki[^\n]*\n(.*?)```(?:\s*```sh\n.*?```)?(?:\s*```text[^\n]*\n(.*?)```)?",

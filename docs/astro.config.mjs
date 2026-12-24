@@ -23,7 +23,10 @@ export default defineConfig({
         { label: '使い方', translations: { en: 'Guide' },
           items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/plot', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
-          items: ['reference/matlib', 'reference/plot'] },
+          items: [
+            { label: 'matlib', collapsed: false, autogenerate: { directory: 'reference/matlib', collapsed: true } },
+            { label: 'plot', collapsed: true, autogenerate: { directory: 'reference/plot', collapsed: true } },
+          ] },
       ],
     }),
   ],
