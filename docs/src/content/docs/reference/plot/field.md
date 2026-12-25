@@ -1,6 +1,6 @@
 ---
 title: "plot.field"
-description: "plot.field · 2 次元場と極座標の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバー、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、および極座標 `polar_panel` を提供します（`ColorMap` も再公開）。"
+description: "plot.field · 2 次元場と極座標・三元図の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバーおよび滑らかな SVG グラデーションカラーバー（`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`）、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、極座標 `polar_panel`、および円形・三角形クリッピング（`clip_polar` / `clip_ternary`）を提供します（`ColorMap` も再公開）。"
 sidebar:
   label: "field"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`plot`](../) / `field`
 
-2 次元場と極座標の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバー、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、および極座標 `polar_panel` を提供します（`ColorMap` も再公開）。
+2 次元場と極座標・三元図の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバーおよび滑らかな SVG グラデーションカラーバー（`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`）、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、極座標 `polar_panel`、および円形・三角形クリッピング（`clip_polar` / `clip_ternary`）を提供します（`ColorMap` も再公開）。
 
 - **読み込み方:** `import plot.field as fd`
 
@@ -232,6 +232,90 @@ pub fn polar_panel(slot: plot.plate.Slot, name: String, r_max: F64, series: Arra
 | `name` | `String` | パネルタイトルまたは系列名 |
 | `r_max` | `F64` | 極座標の外周最大半径（正の値） |
 | `series` | `Array[PolarSeries]` | 描画または解析対象の系列配列 |
+
+### `colorbar_gradient_vertical`
+
+滑らかなネイティブ SVG `<linearGradient>` で描画する縦向きカラーバー（Shiki v0.10.0+ の SVG・PDF・EPS・PNG 対応）。
+
+```shiki
+pub fn colorbar_gradient_vertical(slot: plot.plate.Slot, x: F64, y: F64, width: F64, height: F64, map: plot.raster.ColorMap, norm: Norm, label: String, grad_id: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `field.colorbar_gradient_vertical(slot, x, y, width, height, map, norm, label, grad_id)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `x` | `F64` | X 座標（横軸）データ |
+| `y` | `F64` | Y 座標（縦軸）データ |
+| `width` | `F64` | 幅または線幅（pt） |
+| `height` | `F64` | 高さ（pt） |
+| `map` | `plot.raster.ColorMap` | カラーマップの指定（例: `ColorMap.Viridis`） |
+| `norm` | `Norm` | 値のカラーマップ正規化方法（`Linear` / `Log` / `TwoSlope` / `Discrete`） |
+| `label` | `String` | ラベル文字列 |
+| `grad_id` | `String` | 文字列 |
+
+### `colorbar_gradient_horizontal`
+
+滑らかなネイティブ SVG `<linearGradient>` で描画する横向きカラーバー。
+
+```shiki
+pub fn colorbar_gradient_horizontal(slot: plot.plate.Slot, x: F64, y: F64, width: F64, height: F64, map: plot.raster.ColorMap, norm: Norm, label: String, grad_id: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `field.colorbar_gradient_horizontal(slot, x, y, width, height, map, norm, label, grad_id)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `x` | `F64` | X 座標（横軸）データ |
+| `y` | `F64` | Y 座標（縦軸）データ |
+| `width` | `F64` | 幅または線幅（pt） |
+| `height` | `F64` | 高さ（pt） |
+| `map` | `plot.raster.ColorMap` | カラーマップの指定（例: `ColorMap.Viridis`） |
+| `norm` | `Norm` | 値のカラーマップ正規化方法（`Linear` / `Log` / `TwoSlope` / `Discrete`） |
+| `label` | `String` | ラベル文字列 |
+| `grad_id` | `String` | 文字列 |
+
+### `clip_polar`
+
+SVG 要素を円盤領域にクリップします（極点図やステレオ投影に適しています）。
+
+```shiki
+pub fn clip_polar(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `field.clip_polar(id, cx, cy, radius, inner)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `cx` | `F64` | 実数（倍精度浮動小数点） |
+| `cy` | `F64` | 実数（倍精度浮動小数点） |
+| `radius` | `F64` | マーカー半径（pt） |
+| `inner` | `String` | 文字列 |
+
+### `clip_ternary`
+
+SVG 要素を三角形領域にクリップします（三元相図や IPF 三角形に適しています）。
+
+```shiki
+pub fn clip_ternary(id: String, v0: (F64, F64), v1: (F64, F64), v2: (F64, F64), inner: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `field.clip_ternary(id, v0, v1, v2, inner)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `v0` | `(F64, F64)` | 2 要素のタプル |
+| `v1` | `(F64, F64)` | 2 要素のタプル |
+| `v2` | `(F64, F64)` | 2 要素のタプル |
+| `inner` | `String` | 文字列 |
 
 ## `Norm`
 

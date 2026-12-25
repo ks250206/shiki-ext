@@ -1,6 +1,6 @@
 ---
 title: "matlib.atomistic.relax"
-description: "matlib.atomistic.relax · FIRE and L-BFGS structural and variable-cell (enthalpy E + PV) optimization with atom/component constraints and checkpointing."
+description: "matlib.atomistic.relax · FIRE, L-BFGS, and stateful line-search `std.optimize` L-BFGS-B (`minimize_lbfgsb` / `minimize_lbfgsb_async`, JSON checkpointing) structural and variable-cell relaxation with atom/component constraints."
 sidebar:
   label: "relax"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`matlib`](../../) / [`atomistic`](../) / `relax`
 
-FIRE and L-BFGS structural and variable-cell (enthalpy E + PV) optimization with atom/component constraints and checkpointing.
+FIRE, L-BFGS, and stateful line-search `std.optimize` L-BFGS-B (`minimize_lbfgsb` / `minimize_lbfgsb_async`, JSON checkpointing) structural and variable-cell relaxation with atom/component constraints.
 
 - **Import:** `import matlib.atomistic.relax`
 
@@ -202,6 +202,70 @@ pub struct Interrupted {
 | `error` | `CalculationError` | `CalculationError` value |
 | `state` | `State` | Current simulation state |
 
+### `LbfgsbState`
+
+Persistent state for line-search L-BFGS-B structural relaxation backed by
+`std.optimize.LbfgsbState`. Supports pure and effectful/async calculators
+as well as lossless JSON checkpointing (`to_json` / `from_json`).
+
+```shiki
+pub struct LbfgsbState {
+  pub system: AtomicSystem,
+  pub free: Array[Bool],
+  pub steps: Int,
+  pub inner: std.optimize.LbfgsbState,
+  pub neighbors: Option[NeighborList],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `system` | `AtomicSystem` | Target `AtomicSystem` |
+| `free` | `Array[Bool]` | array of boolean (`true` / `false`) |
+| `steps` | `Int` | Number of subdivisions or iterations |
+| `inner` | `std.optimize.LbfgsbState` | `LbfgsbState` value |
+| `neighbors` | `Option[NeighborList]` | optional (`Some(...)` or `None`; inner: `NeighborList` value) |
+
+### `LbfgsbRelaxation`
+
+Result of an L-BFGS-B relaxation run.
+
+```shiki
+pub struct LbfgsbRelaxation {
+  pub system: AtomicSystem,
+  pub evaluation: Evaluation,
+  pub fmax: F64,
+  pub converged: Bool,
+  pub stop_reason: Option[String],
+  pub state: LbfgsbState,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `system` | `AtomicSystem` | Target `AtomicSystem` |
+| `evaluation` | `Evaluation` | `Evaluation` value |
+| `fmax` | `F64` | 64-bit float |
+| `converged` | `Bool` | boolean (`true` / `false`) |
+| `stop_reason` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+| `state` | `LbfgsbState` | Current simulation state |
+
+### `LbfgsbInterrupted`
+
+Failed evaluation during L-BFGS-B relaxation, preserving the resumable state.
+
+```shiki
+pub struct LbfgsbInterrupted {
+  pub error: CalculationError,
+  pub state: LbfgsbState,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `error` | `CalculationError` | `CalculationError` value |
+| `state` | `LbfgsbState` | Current simulation state |
+
 ### `options`
 
 FIRE, 0.01 eV/Å, 0.0001 eV/Å³ (0.016 GPa) and steps of at most 0.2 Å.
@@ -284,6 +348,92 @@ pub async fn minimize_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Eva
 | `from` | `State` | `State` value |
 | `o` | `Options` | `Options` value |
 | `max_steps` | `Int` | integer |
+
+### `start_lbfgsb`
+
+Create a new `std.optimize`-backed L-BFGS-B relaxation state.
+Fixed coordinates (`free[k] == false`) are locked via exact box bounds.
+
+```shiki
+pub fn start_lbfgsb(s: AtomicSystem, free: Array[Bool], history: Int, max_iter: Int) -> Result[LbfgsbState, String]
+```
+
+- **Call (function):** `relax.start_lbfgsb(s, free, history, max_iter)`
+- **Returns:** `Result[LbfgsbState, String]` — `Ok` with `LbfgsbState` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `s` | `AtomicSystem` | `AtomicSystem` value |
+| `free` | `Array[Bool]` | array of boolean (`true` / `false`) |
+| `history` | `Int` | integer |
+| `max_iter` | `Int` | integer |
+
+### `minimize_lbfgsb`
+
+Relax atomic positions with `std.optimize` line-search L-BFGS-B using a pure `Calculator`.
+
+```shiki
+pub fn minimize_lbfgsb(c: dyn Calculator, from: LbfgsbState, fmax: F64, max_evals: Int) -> Result[LbfgsbRelaxation, LbfgsbInterrupted]
+```
+
+- **Call (function):** `relax.minimize_lbfgsb(c, from, fmax, max_evals)`
+- **Returns:** `Result[LbfgsbRelaxation, LbfgsbInterrupted]` — `Ok` with `LbfgsbRelaxation` value, or `Err(LbfgsbInterrupted)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `c` | `dyn Calculator` | `dyn Calculator` value |
+| `from` | `LbfgsbState` | `LbfgsbState` value |
+| `fmax` | `F64` | 64-bit float |
+| `max_evals` | `Int` | integer |
+
+### `minimize_lbfgsb_async`
+
+Relax atomic positions with `std.optimize` line-search L-BFGS-B using an
+asynchronous / effectful evaluator (such as `qe.run_pw`, `ipi.IpiServer`, or `mlip`).
+
+```shiki
+pub async fn minimize_lbfgsb_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: LbfgsbState, fmax: F64, max_evals: Int) -> Result[LbfgsbRelaxation, LbfgsbInterrupted] effects { Async | e }
+```
+
+- **Call (function):** `relax.minimize_lbfgsb_async(evaluate, from, fmax, max_evals)` · Required effects: `effects { Async | e }`
+- **Returns:** `Result[LbfgsbRelaxation, LbfgsbInterrupted]` — `Ok` with `LbfgsbRelaxation` value, or `Err(LbfgsbInterrupted)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `evaluate` | `async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async \| e }` | `async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async \| e }` value |
+| `from` | `LbfgsbState` | `LbfgsbState` value |
+| `fmax` | `F64` | 64-bit float |
+| `max_evals` | `Int` | integer |
+
+## `LbfgsbState`
+
+Associated functions (`LbfgsbState.fn_name(...)`) and methods (`value.method(...)`) on `LbfgsbState`.
+
+### `from_json`
+
+Restore a previously serialized `LbfgsbState` from JSON.
+
+```shiki
+pub fn from_json(text: String) -> Result[Self, String]
+```
+
+- **Call (associated function):** `LbfgsbState.from_json(text)`
+- **Returns:** `Result[Self, String]` — `Ok` with value of this type, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+
+### `to_json`
+
+Serialize the atomic structure and `std.optimize` L-BFGS-B state to JSON.
+
+```shiki
+pub fn to_json(self: Self) -> Result[String, String]
+```
+
+- **Call (method):** `value.to_json()`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
 
 ## `State`
 

@@ -1,6 +1,6 @@
 ---
 title: "plot.export"
-description: "plot.export · Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), with optional custom TrueType font embedding."
+description: "plot.export · Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), supporting CMYK PDF/EPS (`export_pdf_cmyk` / `export_eps_cmyk`), multi-face `FontSet` embedding, exact TrueType text metrics (`measure_text` / `measure_label`), and alpha-blended RGBA tile overlays (`rgba_overlay_scene`)."
 sidebar:
   label: "export"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`plot`](../) / `export`
 
-Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), with optional custom TrueType font embedding.
+Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), supporting CMYK PDF/EPS (`export_pdf_cmyk` / `export_eps_cmyk`), multi-face `FontSet` embedding, exact TrueType text metrics (`measure_text` / `measure_label`), and alpha-blended RGBA tile overlays (`rgba_overlay_scene`).
 
 - **Import:** `import plot.export as ex`
 
@@ -32,7 +32,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 These symbols can be imported directly from this module without importing their defining module.
 
-- `std.plot.export` · `ExportFormat`, `format`
+- `std.plot.export` · `ExportFormat`, `ColorSpace`, `ExportOptions`, `FontFamily`, `FontSet`, `Fonts`, `TextMetrics`, `format`, `default_fonts`, `load_fonts`, `measure_text`, `measure_text_default`, `measure_label`, `label_bounds`
 
 ## Public API
 
@@ -70,6 +70,41 @@ pub fn export_image(svg: String, kind: std.plot.export.ExportFormat, dpi: Int) -
 | `kind` | `std.plot.export.ExportFormat` | Variant / format selector |
 | `dpi` | `Int` | Raster output resolution in dpi (default 600) |
 
+### `export_options`
+
+Export an SVG figure using explicit `ExportOptions` (e.g. `ColorSpace.Cmyk` and loaded `Fonts`).
+
+```shiki
+pub fn export_options(svg: String, kind: std.plot.export.ExportFormat, opts: std.plot.export.ExportOptions) -> Result[Array[Int], String]
+```
+
+- **Call (function):** `export.export_options(svg, kind, opts)`
+- **Returns:** `Result[Array[Int], String]` — `Ok` with array of integers (e.g. `[0, 1, 2]`), or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `svg` | `String` | Input SVG string |
+| `kind` | `std.plot.export.ExportFormat` | Variant / format selector |
+| `opts` | `std.plot.export.ExportOptions` | `ExportOptions` value |
+
+### `export_with_font_set`
+
+Export an SVG figure with a pre-loaded `Fonts` set (supporting sans, serif, mono, italics, and fallback families).
+
+```shiki
+pub fn export_with_font_set(svg: String, kind: std.plot.export.ExportFormat, dpi: Int, fonts: std.plot.export.Fonts) -> Result[Array[Int], String]
+```
+
+- **Call (function):** `export.export_with_font_set(svg, kind, dpi, fonts)`
+- **Returns:** `Result[Array[Int], String]` — `Ok` with array of integers (e.g. `[0, 1, 2]`), or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `svg` | `String` | Input SVG string |
+| `kind` | `std.plot.export.ExportFormat` | Variant / format selector |
+| `dpi` | `Int` | Raster output resolution in dpi (default 600) |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` value |
+
 ### `rasterize_svg`
 
 ```shiki
@@ -86,6 +121,8 @@ pub fn rasterize_svg(svg: String, dpi: Int) -> Result[std.image.Image, String]
 
 ### `export_pdf`
 
+Export SVG to compressed RGB PDF 1.4.
+
 ```shiki
 pub fn export_pdf(svg: String) -> Result[Array[Int], String]
 ```
@@ -97,13 +134,45 @@ pub fn export_pdf(svg: String) -> Result[Array[Int], String]
 | --- | --- | --- |
 | `svg` | `String` | Input SVG string |
 
+### `export_pdf_cmyk`
+
+Export SVG to print-ready `/DeviceCMYK` PDF 1.4.
+
+```shiki
+pub fn export_pdf_cmyk(svg: String) -> Result[Array[Int], String]
+```
+
+- **Call (function):** `export.export_pdf_cmyk(svg)`
+- **Returns:** `Result[Array[Int], String]` — `Ok` with array of integers (e.g. `[0, 1, 2]`), or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `svg` | `String` | Input SVG string |
+
 ### `export_eps`
+
+Export SVG to RGB EPS Level 2.
 
 ```shiki
 pub fn export_eps(svg: String) -> Result[Array[Int], String]
 ```
 
 - **Call (function):** `export.export_eps(svg)`
+- **Returns:** `Result[Array[Int], String]` — `Ok` with array of integers (e.g. `[0, 1, 2]`), or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `svg` | `String` | Input SVG string |
+
+### `export_eps_cmyk`
+
+Export SVG to print-ready CMYK EPS Level 2.
+
+```shiki
+pub fn export_eps_cmyk(svg: String) -> Result[Array[Int], String]
+```
+
+- **Call (function):** `export.export_eps_cmyk(svg)`
 - **Returns:** `Result[Array[Int], String]` — `Ok` with array of integers (e.g. `[0, 1, 2]`), or `Err(String)` on failure (unwrap with `?`)
 
 | Parameter | Type | Description |
@@ -184,3 +253,24 @@ pub fn export_with_fonts(svg: String, kind: std.plot.export.ExportFormat, dpi: I
 | `dpi` | `Int` | Raster output resolution in dpi (default 600) |
 | `regular` | `Array[Int]` | Regular TrueType font (`.ttf`) bytes |
 | `bold` | `Array[Int]` | Bold TrueType font (`.ttf`) bytes |
+
+### `rgba_overlay_scene`
+
+Parse an SVG figure into a `std.plot.Scene` and overlay a transparent RGBA `Image`
+at `(x_pt, y_pt, w_pt, h_pt)` using `std.plot.rgba_tile`.
+
+```shiki
+pub fn rgba_overlay_scene(svg: String, x_pt: F64, y_pt: F64, w_pt: F64, h_pt: F64, im: std.image.Image) -> Result[std.plot.Scene, String]
+```
+
+- **Call (function):** `export.rgba_overlay_scene(svg, x_pt, y_pt, w_pt, h_pt, im)`
+- **Returns:** `Result[std.plot.Scene, String]` — `Ok` with `Scene` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `svg` | `String` | Input SVG string |
+| `x_pt` | `F64` | 64-bit float |
+| `y_pt` | `F64` | 64-bit float |
+| `w_pt` | `F64` | 64-bit float |
+| `h_pt` | `F64` | 64-bit float |
+| `im` | `std.image.Image` | `Image` value |

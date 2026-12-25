@@ -2,14 +2,9 @@ import plot.plate as p
 import plot.journal as j
 import atomistic.phonon.{Bands, Spectrum}
 
-// The standard font for PDF and images has no capital gamma, so it is drawn.
+// Plate Sans (Shiki v0.10.0+) includes native uppercase Greek glyphs (Γ, Δ, Σ, Ω, ...).
 fn letter(x: F64, y: F64, size: F64, anchor: String, name: String, color: String) -> String {
-  if name != "Γ" {
-    return p.text(x, y, size, anchor, name, color, false)
-  }
-  let left = x - size * (match anchor { "middle" => 0.275, "end" => 0.55, _ => 0.0 })
-  let at = fn(u: F64, v: F64) { j.coord(left + u * size, y - v * size) }
-  "<path d='M" + [at(0.08, 0.0), at(0.08, 0.716), at(0.53, 0.716), at(0.53, 0.63), at(0.175, 0.63), at(0.175, 0.0)].join("L") + "Z' fill='" + j.xml_escape(color) + "'/>"
+  p.text(x, y, size, anchor, name, color, false)
 }
 /// The name of a wave vector below an axis. Two names joined by a bar are the
 /// end of one route and the start of the next.

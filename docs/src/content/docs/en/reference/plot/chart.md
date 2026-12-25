@@ -1,6 +1,6 @@
 ---
 title: "plot.chart"
-description: "plot.chart · General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts and automatic frame margins."
+description: "plot.chart · General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts, plus exact TrueType text metrics & label collision resolution, TeX-like `math_label`, rect/circle/polygon clips, cubic Bézier traces, hatch patterns and linear gradients."
 sidebar:
   label: "chart"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`plot`](../) / `chart`
 
-General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts and automatic frame margins.
+General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts, plus exact TrueType text metrics & label collision resolution, TeX-like `math_label`, rect/circle/polygon clips, cubic Bézier traces, hatch patterns and linear gradients.
 
 - **Import:** `import plot.chart as ch`
 
@@ -191,6 +191,30 @@ pub struct GridCell {
 | `col_span` | `Int` | Number of columns spanned (>= 1) |
 | `row_span` | `Int` | Number of rows spanned (>= 1) |
 | `render` | `fn(plot.plate.Slot) -> Result[String, String]` | Panel renderer callback |
+
+### `HatchStyle`
+
+Hatching pattern style for B&W-safe and colorblind-safe bar charts and shaded regions.
+
+```shiki
+pub enum HatchStyle {
+  Diagonal,
+  BackDiagonal,
+  CrossHatch,
+  Horizontal,
+  Vertical,
+  Dots,
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `Diagonal` | none | `HatchStyle.Diagonal` |
+| `BackDiagonal` | none | `HatchStyle.BackDiagonal` |
+| `CrossHatch` | none | `HatchStyle.CrossHatch` |
+| `Horizontal` | none | `HatchStyle.Horizontal` |
+| `Vertical` | none | `HatchStyle.Vertical` |
+| `Dots` | none | `HatchStyle.Dots` |
 
 ### `clip_segment`
 
@@ -838,6 +862,263 @@ pub fn violinplot_panel(slot: plot.plate.Slot, name: String, y_label: String, la
 | `labels` | `Array[String]` | Group or item label strings |
 | `groups` | `Array[Array[F64]]` | Sample arrays for each group |
 | `color` | `String` | CSS color string (e.g. `"#0072B2"`) |
+
+### `measure_text_exact`
+
+Measure a label (supporting `std.plot` MathText / `_{}` / `^{}` / `*{}`) using exact
+TrueType glyph advances from `std.plot.export.measure_label`.
+
+```shiki
+pub fn measure_text_exact(text: String, size_pt: F64, bold: Bool, italic: Bool, fonts: std.plot.export.Fonts) -> Result[std.plot.export.TextMetrics, String]
+```
+
+- **Call (function):** `chart.measure_text_exact(text, size_pt, bold, italic, fonts)`
+- **Returns:** `Result[std.plot.export.TextMetrics, String]` — `Ok` with `TextMetrics` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+| `size_pt` | `F64` | Font size in pt |
+| `bold` | `Bool` | Bold TrueType font (`.ttf`) bytes |
+| `italic` | `Bool` | boolean (`true` / `false`) |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` value |
+
+### `measure_text_pt`
+
+Convenience wrapper around `measure_text_exact` using bundled Plate Sans (`default_fonts`).
+When measuring many labels, load `default_fonts()` once and call `measure_text_exact`.
+
+```shiki
+pub fn measure_text_pt(text: String, size_pt: F64, bold: Bool) -> Result[std.plot.export.TextMetrics, String]
+```
+
+- **Call (function):** `chart.measure_text_pt(text, size_pt, bold)`
+- **Returns:** `Result[std.plot.export.TextMetrics, String]` — `Ok` with `TextMetrics` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+| `size_pt` | `F64` | Font size in pt |
+| `bold` | `Bool` | Bold TrueType font (`.ttf`) bytes |
+
+### `label_bounds_pt`
+
+Exact bounding box of a (possibly rotated) label on the page via `std.plot.export.label_bounds`.
+
+```shiki
+pub fn label_bounds_pt(x: F64, y: F64, size_pt: F64, anchor: String, text: String, bold: Bool, angle_deg: F64, fonts: std.plot.export.Fonts) -> Result[Option[std.plot.Rect], String]
+```
+
+- **Call (function):** `chart.label_bounds_pt(x, y, size_pt, anchor, text, bold, angle_deg, fonts)`
+- **Returns:** `Result[Option[std.plot.Rect], String]` — `Ok` with optional (`Some(...)` or `None`; inner: `Rect` value), or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `x` | `F64` | X-axis coordinates |
+| `y` | `F64` | Y-axis coordinates |
+| `size_pt` | `F64` | Font size in pt |
+| `anchor` | `String` | string |
+| `text` | `String` | Input text string |
+| `bold` | `Bool` | Bold TrueType font (`.ttf`) bytes |
+| `angle_deg` | `F64` | 64-bit float |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` value |
+
+### `auto_frame_rect_exact`
+
+Compute a tight plot frame rectangle using exact glyph widths from `std.plot.export.measure_label`.
+
+```shiki
+pub fn auto_frame_rect_exact(slot: plot.plate.Slot, y_ticks: Array[String], has_title: Bool, has_x_label: Bool, has_y_label: Bool, right_extra_pt: F64, top_extra_pt: F64, fonts: std.plot.export.Fonts) -> Result[plot.journal.PlotRect, String]
+```
+
+- **Call (function):** `chart.auto_frame_rect_exact(slot, y_ticks, has_title, has_x_label, has_y_label, right_extra_pt, top_extra_pt, fonts)`
+- **Returns:** `Result[plot.journal.PlotRect, String]` — `Ok` with `PlotRect` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `y_ticks` | `Array[String]` | Custom Y ticks (`None` for automatic ticks) |
+| `has_title` | `Bool` | boolean (`true` / `false`) |
+| `has_x_label` | `Bool` | boolean (`true` / `false`) |
+| `has_y_label` | `Bool` | boolean (`true` / `false`) |
+| `right_extra_pt` | `F64` | 64-bit float |
+| `top_extra_pt` | `F64` | 64-bit float |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` value |
+
+### `resolve_label_collisions`
+
+Resolve overlapping point-annotation labels inside `bounds` using exact glyph bounding boxes.
+Input and output are arrays of `(x, y, text)` with middle-anchored labels; colliding pairs are
+gently nudged apart vertically while staying within `bounds`.
+
+```shiki
+pub fn resolve_label_collisions(labels: Array[(F64, F64, String)], size_pt: F64, bold: Bool, bounds: plot.journal.PlotRect, fonts: std.plot.export.Fonts) -> Result[Array[(F64, F64, String)], String]
+```
+
+- **Call (function):** `chart.resolve_label_collisions(labels, size_pt, bold, bounds, fonts)`
+- **Returns:** `Result[Array[(F64, F64, String)], String]` — `Ok` with array of 3-element tuple, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `labels` | `Array[(F64, F64, String)]` | Group or item label strings |
+| `size_pt` | `F64` | Font size in pt |
+| `bold` | `Bool` | Bold TrueType font (`.ttf`) bytes |
+| `bounds` | `plot.journal.PlotRect` | `PlotRect` value |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` value |
+
+### `math_label`
+
+Render a full `std.plot` MathText label (`\bar{1}`, `\frac{\Delta E}{k_{B}T}`, `\hat{q}`, nested scripts) into SVG.
+
+```shiki
+pub fn math_label(x: F64, y: F64, size_pt: F64, anchor: String, expr: String, color: String, bold: Bool) -> Result[String, String]
+```
+
+- **Call (function):** `chart.math_label(x, y, size_pt, anchor, expr, color, bold)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `x` | `F64` | X-axis coordinates |
+| `y` | `F64` | Y-axis coordinates |
+| `size_pt` | `F64` | Font size in pt |
+| `anchor` | `String` | string |
+| `expr` | `String` | string |
+| `color` | `String` | CSS color string (e.g. `"#0072B2"`) |
+| `bold` | `Bool` | Bold TrueType font (`.ttf`) bytes |
+
+### `clip_rect`
+
+Clip SVG content to a rectangle using native `<clipPath>` (supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+).
+
+```shiki
+pub fn clip_rect(id: String, r: plot.journal.PlotRect, inner: String) -> String
+```
+
+- **Call (function):** `chart.clip_rect(id, r, inner)`
+- **Returns:** `String` — string
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `r` | `plot.journal.PlotRect` | Clipping rectangle or radial coordinate |
+| `inner` | `String` | string |
+
+### `clip_circle`
+
+Clip SVG content to a circle using a closed 64-vertex polygon `<clipPath>` (portable across SVG, PDF, EPS, and PNG).
+
+```shiki
+pub fn clip_circle(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> Result[String, String]
+```
+
+- **Call (function):** `chart.clip_circle(id, cx, cy, radius, inner)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `cx` | `F64` | 64-bit float |
+| `cy` | `F64` | 64-bit float |
+| `radius` | `F64` | Marker radius in pt |
+| `inner` | `String` | string |
+
+### `clip_polygon`
+
+Clip SVG content to an arbitrary closed polygon using native non-rectangular `<clipPath>`.
+
+```shiki
+pub fn clip_polygon(id: String, points: Array[(F64, F64)], inner: String) -> Result[String, String]
+```
+
+- **Call (function):** `chart.clip_polygon(id, points, inner)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `points` | `Array[(F64, F64)]` | array of 2-element tuple |
+| `inner` | `String` | string |
+
+### `smooth_bezier_trace`
+
+Draw a smooth Catmull-Rom spline through `(x, y)` using native SVG cubic Bezier (`C`) segments,
+splitting cleanly across `NaN` gaps.
+
+```shiki
+pub fn smooth_bezier_trace(m: ScaleMap, x: Array[F64], y: Array[F64], color: String, width: F64, dash: String) -> Result[String, String]
+```
+
+- **Call (function):** `chart.smooth_bezier_trace(m, x, y, color, width, dash)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `m` | `ScaleMap` | Coordinate transform mapping data values to SVG points |
+| `x` | `Array[F64]` | X-axis coordinates |
+| `y` | `Array[F64]` | Y-axis coordinates |
+| `color` | `String` | CSS color string (e.g. `"#0072B2"`) |
+| `width` | `F64` | Width or stroke width in pt |
+| `dash` | `String` | SVG dash pattern (`""` for solid, e.g. `"3 2"` for dashed) |
+
+### `hatch_pattern_def`
+
+Emit an SVG `<defs><pattern ...>` block for a hatching fill (`fill='url(#id)'`),
+supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+.
+
+```shiki
+pub fn hatch_pattern_def(id: String, style: HatchStyle, color: String, background: String, spacing: F64, stroke_width: F64) -> Result[String, String]
+```
+
+- **Call (function):** `chart.hatch_pattern_def(id, style, color, background, spacing, stroke_width)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `style` | `HatchStyle` | Figure styling (dimensions, fonts, palette, tick style) |
+| `color` | `String` | CSS color string (e.g. `"#0072B2"`) |
+| `background` | `String` | string |
+| `spacing` | `F64` | 64-bit float |
+| `stroke_width` | `F64` | Outline stroke width in pt |
+
+### `linear_gradient_def`
+
+Emit an SVG `<defs><linearGradient ...>` definition (`fill='url(#id)'`) from ordered `(offset, color)` stops in `[0, 1]`.
+
+```shiki
+pub fn linear_gradient_def(id: String, stops: Array[(F64, String)], vertical: Bool) -> Result[String, String]
+```
+
+- **Call (function):** `chart.linear_gradient_def(id, stops, vertical)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `stops` | `Array[(F64, String)]` | array of 2-element tuple |
+| `vertical` | `Bool` | boolean (`true` / `false`) |
+
+### `hatched_bar_panel`
+
+Publication-ready hatched bar chart panel using distinct native `<pattern>` fills
+for colorblind-safe and grayscale print legibility.
+
+```shiki
+pub fn hatched_bar_panel(slot: plot.plate.Slot, name: String, y_label: String, categories: Array[String], values: Array[F64], styles: Array[HatchStyle]) -> Result[String, String]
+```
+
+- **Call (function):** `chart.hatched_bar_panel(slot, name, y_label, categories, values, styles)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `name` | `String` | Panel title or series name |
+| `y_label` | `String` | Y-axis title (empty string hides the title) |
+| `categories` | `Array[String]` | Category labels |
+| `values` | `Array[F64]` | Numeric data array |
+| `styles` | `Array[HatchStyle]` | array of `HatchStyle` value |
 
 ## `ScaleMap`
 

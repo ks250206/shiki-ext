@@ -1,6 +1,6 @@
 ---
 title: "plot.chart"
-description: "plot.chart · `matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF・自動余白計算を提供します。"
+description: "plot.chart · `matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF に加え、実フォント計量による厳密な余白計算・ラベル衝突回避、数式ラベル（`math_label`）、矩形/円/多角形クリップ、ベジェ曲線、ハッチングパターン・線形グラデーションを提供します。"
 sidebar:
   label: "chart"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`plot`](../) / `chart`
 
-`matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF・自動余白計算を提供します。
+`matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF に加え、実フォント計量による厳密な余白計算・ラベル衝突回避、数式ラベル（`math_label`）、矩形/円/多角形クリップ、ベジェ曲線、ハッチングパターン・線形グラデーションを提供します。
 
 - **読み込み方:** `import plot.chart as ch`
 
@@ -189,6 +189,30 @@ pub struct GridCell {
 | `col_span` | `Int` | 占有する列数（1 以上） |
 | `row_span` | `Int` | 占有する行数（1 以上） |
 | `render` | `fn(plot.plate.Slot) -> Result[String, String]` | パネル内容を描画するコールバック関数 |
+
+### `HatchStyle`
+
+白黒印刷および色覚多様性に対応した棒グラフ・塗りつぶし領域用のハッチングパターン種別。
+
+```shiki
+pub enum HatchStyle {
+  Diagonal,
+  BackDiagonal,
+  CrossHatch,
+  Horizontal,
+  Vertical,
+  Dots,
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `Diagonal` | なし | `HatchStyle.Diagonal` |
+| `BackDiagonal` | なし | `HatchStyle.BackDiagonal` |
+| `CrossHatch` | なし | `HatchStyle.CrossHatch` |
+| `Horizontal` | なし | `HatchStyle.Horizontal` |
+| `Vertical` | なし | `HatchStyle.Vertical` |
+| `Dots` | なし | `HatchStyle.Dots` |
 
 ### `clip_segment`
 
@@ -814,6 +838,256 @@ pub fn violinplot_panel(slot: plot.plate.Slot, name: String, y_label: String, la
 | `labels` | `Array[String]` | 各項目・群のラベル配列 |
 | `groups` | `Array[Array[F64]]` | 各群のデータ配列の配列 |
 | `color` | `String` | 描画色（`"#0072B2"` のような CSS カラー文字列） |
+
+### `measure_text_exact`
+
+`std.plot.export.measure_label` の厳密な TrueType グリフ送り幅を用いてラベル（`std.plot` MathText / `_{}` / `^{}` / `*{}` 対応）を計測します。
+
+```shiki
+pub fn measure_text_exact(text: String, size_pt: F64, bold: Bool, italic: Bool, fonts: std.plot.export.Fonts) -> Result[std.plot.export.TextMetrics, String]
+```
+
+- **呼び出し方（関数）:** `chart.measure_text_exact(text, size_pt, bold, italic, fonts)`
+- **戻り値:** `Result[std.plot.export.TextMetrics, String]` — 成功時は `TextMetrics` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+| `size_pt` | `F64` | フォントサイズ（pt） |
+| `bold` | `Bool` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+| `italic` | `Bool` | 真偽値（`true` / `false`） |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` 型 |
+
+### `measure_text_pt`
+
+内蔵 Plate Sans（`default_fonts`）を使う `measure_text_exact` の簡易ラッパ。多数のラベルを計測する場合は `default_fonts()` を一度だけ読み込んで `measure_text_exact` を呼んでください。
+
+```shiki
+pub fn measure_text_pt(text: String, size_pt: F64, bold: Bool) -> Result[std.plot.export.TextMetrics, String]
+```
+
+- **呼び出し方（関数）:** `chart.measure_text_pt(text, size_pt, bold)`
+- **戻り値:** `Result[std.plot.export.TextMetrics, String]` — 成功時は `TextMetrics` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+| `size_pt` | `F64` | フォントサイズ（pt） |
+| `bold` | `Bool` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+
+### `label_bounds_pt`
+
+`std.plot.export.label_bounds` によるページ上の（回転含む）ラベルの厳密な外接矩形を返します。
+
+```shiki
+pub fn label_bounds_pt(x: F64, y: F64, size_pt: F64, anchor: String, text: String, bold: Bool, angle_deg: F64, fonts: std.plot.export.Fonts) -> Result[Option[std.plot.Rect], String]
+```
+
+- **呼び出し方（関数）:** `chart.label_bounds_pt(x, y, size_pt, anchor, text, bold, angle_deg, fonts)`
+- **戻り値:** `Result[Option[std.plot.Rect], String]` — 成功時は 省略可能（`Some(...)` または `None`、中身: `Rect` 型）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `x` | `F64` | X 座標（横軸）データ |
+| `y` | `F64` | Y 座標（縦軸）データ |
+| `size_pt` | `F64` | フォントサイズ（pt） |
+| `anchor` | `String` | 文字列 |
+| `text` | `String` | 対象テキスト文字列 |
+| `bold` | `Bool` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+| `angle_deg` | `F64` | 実数（倍精度浮動小数点） |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` 型 |
+
+### `auto_frame_rect_exact`
+
+`std.plot.export.measure_label` の厳密なグリフ幅を用いて余白の詰まった描画枠矩形を計算します。
+
+```shiki
+pub fn auto_frame_rect_exact(slot: plot.plate.Slot, y_ticks: Array[String], has_title: Bool, has_x_label: Bool, has_y_label: Bool, right_extra_pt: F64, top_extra_pt: F64, fonts: std.plot.export.Fonts) -> Result[plot.journal.PlotRect, String]
+```
+
+- **呼び出し方（関数）:** `chart.auto_frame_rect_exact(slot, y_ticks, has_title, has_x_label, has_y_label, right_extra_pt, top_extra_pt, fonts)`
+- **戻り値:** `Result[plot.journal.PlotRect, String]` — 成功時は `PlotRect` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `y_ticks` | `Array[String]` | Y 軸目盛り指定（`None` で自動配置） |
+| `has_title` | `Bool` | 真偽値（`true` / `false`） |
+| `has_x_label` | `Bool` | 真偽値（`true` / `false`） |
+| `has_y_label` | `Bool` | 真偽値（`true` / `false`） |
+| `right_extra_pt` | `F64` | 実数（倍精度浮動小数点） |
+| `top_extra_pt` | `F64` | 実数（倍精度浮動小数点） |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` 型 |
+
+### `resolve_label_collisions`
+
+厳密なグリフ外接矩形を用いて `bounds` 内で重なり合う点注釈ラベルの衝突を解消します。入出力は中央揃えの `(x, y, text)` 配列で、重なる組を `bounds` 内に保ちつつ垂直方向にずらします。
+
+```shiki
+pub fn resolve_label_collisions(labels: Array[(F64, F64, String)], size_pt: F64, bold: Bool, bounds: plot.journal.PlotRect, fonts: std.plot.export.Fonts) -> Result[Array[(F64, F64, String)], String]
+```
+
+- **呼び出し方（関数）:** `chart.resolve_label_collisions(labels, size_pt, bold, bounds, fonts)`
+- **戻り値:** `Result[Array[(F64, F64, String)], String]` — 成功時は 3 要素のタプルの配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `labels` | `Array[(F64, F64, String)]` | 各項目・群のラベル配列 |
+| `size_pt` | `F64` | フォントサイズ（pt） |
+| `bold` | `Bool` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+| `bounds` | `plot.journal.PlotRect` | `PlotRect` 型 |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` 型 |
+
+### `math_label`
+
+`std.plot` の MathText ラベル（`\bar{1}`・`\frac{\Delta E}{k_{B}T}`・`\hat{q}`・入れ子添字対応）を SVG 文字列として描画します。
+
+```shiki
+pub fn math_label(x: F64, y: F64, size_pt: F64, anchor: String, expr: String, color: String, bold: Bool) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.math_label(x, y, size_pt, anchor, expr, color, bold)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `x` | `F64` | X 座標（横軸）データ |
+| `y` | `F64` | Y 座標（縦軸）データ |
+| `size_pt` | `F64` | フォントサイズ（pt） |
+| `anchor` | `String` | 文字列 |
+| `expr` | `String` | 文字列 |
+| `color` | `String` | 描画色（`"#0072B2"` のような CSS カラー文字列） |
+| `bold` | `Bool` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+
+### `clip_rect`
+
+ネイティブ `<clipPath>` で SVG 要素を矩形にクリップします（Shiki v0.10.0+ の SVG・PDF・EPS・PNG 対応）。
+
+```shiki
+pub fn clip_rect(id: String, r: plot.journal.PlotRect, inner: String) -> String
+```
+
+- **呼び出し方（関数）:** `chart.clip_rect(id, r, inner)`
+- **戻り値:** `String` — 文字列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `r` | `plot.journal.PlotRect` | 対象矩形または半径・動径座標 |
+| `inner` | `String` | 文字列 |
+
+### `clip_circle`
+
+64 頂点の閉多角形 `<clipPath>` で SVG 要素を円形にクリップします（SVG・PDF・EPS・PNG で共通動作）。
+
+```shiki
+pub fn clip_circle(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.clip_circle(id, cx, cy, radius, inner)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `cx` | `F64` | 実数（倍精度浮動小数点） |
+| `cy` | `F64` | 実数（倍精度浮動小数点） |
+| `radius` | `F64` | マーカー半径（pt） |
+| `inner` | `String` | 文字列 |
+
+### `clip_polygon`
+
+ネイティブ非矩形 `<clipPath>` で SVG 要素を任意の閉多角形にクリップします。
+
+```shiki
+pub fn clip_polygon(id: String, points: Array[(F64, F64)], inner: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.clip_polygon(id, points, inner)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `points` | `Array[(F64, F64)]` | 2 要素のタプルの配列 |
+| `inner` | `String` | 文字列 |
+
+### `smooth_bezier_trace`
+
+ネイティブ SVG 3 次ベジェ曲線（`C`）セグメントで `(x, y)` を滑らかな Catmull-Rom スプラインとして描画します（`NaN` 区間は自動で分割）。
+
+```shiki
+pub fn smooth_bezier_trace(m: ScaleMap, x: Array[F64], y: Array[F64], color: String, width: F64, dash: String) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.smooth_bezier_trace(m, x, y, color, width, dash)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `m` | `ScaleMap` | データ座標から SVG 座標（pt）への変換マップ |
+| `x` | `Array[F64]` | X 座標（横軸）データ |
+| `y` | `Array[F64]` | Y 座標（縦軸）データ |
+| `color` | `String` | 描画色（`"#0072B2"` のような CSS カラー文字列） |
+| `width` | `F64` | 幅または線幅（pt） |
+| `dash` | `String` | 破線パターン（実線は `""`、破線は `"3 2"` など） |
+
+### `hatch_pattern_def`
+
+ハッチング塗り（`fill='url(#id)'`）用の SVG `<defs><pattern ...>` ブロックを生成します（Shiki v0.10.0+ の SVG・PDF・EPS・PNG 対応）。
+
+```shiki
+pub fn hatch_pattern_def(id: String, style: HatchStyle, color: String, background: String, spacing: F64, stroke_width: F64) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.hatch_pattern_def(id, style, color, background, spacing, stroke_width)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `style` | `HatchStyle` | 寸法・フォント・配色・目盛り向きなどの図スタイル設定 |
+| `color` | `String` | 描画色（`"#0072B2"` のような CSS カラー文字列） |
+| `background` | `String` | 文字列 |
+| `spacing` | `F64` | 実数（倍精度浮動小数点） |
+| `stroke_width` | `F64` | 輪郭線の太さ（pt） |
+
+### `linear_gradient_def`
+
+`[0, 1]` の昇順 `(offset, color)` ストップから SVG `<defs><linearGradient ...>` 定義（`fill='url(#id)'`）を生成します。
+
+```shiki
+pub fn linear_gradient_def(id: String, stops: Array[(F64, String)], vertical: Bool) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.linear_gradient_def(id, stops, vertical)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `id` | `String` | 文字列 |
+| `stops` | `Array[(F64, String)]` | 2 要素のタプルの配列 |
+| `vertical` | `Bool` | 真偽値（`true` / `false`） |
+
+### `hatched_bar_panel`
+
+色覚多様性とグレースケール印刷での視認性を確保するため、ネイティブ `<pattern>` 塗り分けを用いた論文品質のハッチング棒グラフパネルを描画します。
+
+```shiki
+pub fn hatched_bar_panel(slot: plot.plate.Slot, name: String, y_label: String, categories: Array[String], values: Array[F64], styles: Array[HatchStyle]) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `chart.hatched_bar_panel(slot, name, y_label, categories, values, styles)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | 描画先のパネル領域（`plate.compose` / `plate.single` から渡されます） |
+| `name` | `String` | パネルタイトルまたは系列名 |
+| `y_label` | `String` | Y 軸タイトル文字列（空文字なら非表示） |
+| `categories` | `Array[String]` | カテゴリ名の配列 |
+| `values` | `Array[F64]` | 数値データの配列 |
+| `styles` | `Array[HatchStyle]` | `HatchStyle` 型の配列 |
 
 ## `ScaleMap`
 

@@ -53,9 +53,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 | Module | Summary |
 | --- | --- |
-| [`chart`](./chart/) | General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts and automatic frame margins. |
-| [`export`](./export/) | Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), with optional custom TrueType font embedding. |
-| [`field`](./field/) | 2D field and polar plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, vertical and horizontal colorbars, non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter and `polar_panel` (also re-exporting `ColorMap`). |
+| [`chart`](./chart/) | General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts, plus exact TrueType text metrics & label collision resolution, TeX-like `math_label`, rect/circle/polygon clips, cubic Bézier traces, hatch patterns and linear gradients. |
+| [`export`](./export/) | Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), supporting CMYK PDF/EPS (`export_pdf_cmyk` / `export_eps_cmyk`), multi-face `FontSet` embedding, exact TrueType text metrics (`measure_text` / `measure_label`), and alpha-blended RGBA tile overlays (`rgba_overlay_scene`). |
+| [`field`](./field/) | 2D field, polar and ternary plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, stepped and smooth SVG gradient colorbars (`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`), non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter, `polar_panel`, and circular/triangular clipping (`clip_polar` / `clip_ternary`), also re-exporting `ColorMap`. |
 | [`journal`](./journal/) | Journal presets (Nature, Science, APS, AIP, Elsevier, Cell, Wiley, RSC, IEEE, slides, posters), qualitative palettes, panel labels, preflight checks (`PlotStyle.check`), and `FigurePanel` SVG composition. |
 | [`plate`](./plate/) | Multi-panel plate composition module that places heterogeneous panels into `Slot` boxes at final print dimensions without rescaling text or strokes (`single`, `single_with_style`, `compose`, `compose_with_style`). |
 | [`raster`](./raster/) | Raster image and heatmap embedding module for SVG figures (AFM, SEM, RSM), providing 9 built-in `ColorMap` palettes and 256-entry lookup tables (`colormap_lut`). |
@@ -64,8 +64,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 These symbols can be imported directly from this module without importing their defining module.
 
-- [`plot.journal`](./journal/) · `JournalPreset`, `PanelLabel`, `PlotStyle`, `Palette`, `FigurePanel`, `paper`, `paper_fit`, `compose_figure_svg`
-- `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`
+- [`plot.journal`](./journal/) · `JournalPreset`, `PanelLabel`, `PlotStyle`, `Palette`, `FigurePanel`, `paper`, `paper_fit`, `compose_figure_svg`, `math_label_svg`
+- `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`, `mathtext`, `math_marks`, `rgba_tile`, `Rect`, `Scene`, `Point`, `Matrix`, `translate`
 
 ## Public API
 

@@ -1,0 +1,131 @@
+import std.ffi as ffi
+import std.geometry.{Vec3, Mat3}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator
+import atomistic.calculator.{CalculationError, Evaluation}
+
+// Thin C ABI v1 for external Machine Learning Interatomic Potentials (Issue #12, shiki-lang #684).
+// Any C/C++ MLIP wrapper (MACE, SevenNet, NEP/GPUMD, DeePMD-kit, MatterSim, or the
+// reference Lennard-Jones implementation in `matlib/c/shiki_mlip_lj.c`) implements
+// these three symbols and is authorized through a Shiki `c_functions` policy file.
+extern "C" fn shiki_mlip_create(_params: Array[F64], _handle_out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn shiki_mlip_eval(_handle: Int, _numbers: Array[Int], _coords: Array[F64], _cell: Array[F64], _pbc: Array[Int], _want_stress: Int, _out: ffi.Out[F64]) -> (ffi.CInt, Array[F64]) effects { Unsafe }
+extern "C" fn shiki_mlip_free(_handle: Int) -> ffi.CInt effects { Unsafe }
+
+/// Packed flat input buffers matching the `shiki_mlip_v1` C ABI and WIT component contract.
+pub struct PackedInput {
+  /// Atomic numbers `Z` of length `N`.
+  pub numbers: Array[Int],
+  /// Cartesian coordinates in Å of length `3 * N`.
+  pub coords: Array[F64],
+  /// Lattice vectors `[ax, ay, az, bx, by, bz, cx, cy, cz]` in Å (length 9, all zero if non-periodic).
+  pub cell: Array[F64],
+  /// Periodic boundary flags `[px, py, pz]` as `0` or `1` (length 3).
+  pub pbc: Array[Int],
+  /// `1` to request Cauchy stress (positive in tension, eV/Å³), `0` otherwise.
+  pub want_stress: Int,
+  /// Required output buffer length (`1 + 3 * N + 9`).
+  pub output_len: Int,
+}
+
+/// Per-module execution budget for WIT component MLIP calculators (shiki-lang #687).
+pub struct WitBudget {
+  /// Fully qualified WIT world key in `wit_modules`.
+  pub world: String,
+  /// Maximum fuel instructions per evaluation call.
+  pub max_fuel: Int,
+  /// Maximum linear memory in bytes.
+  pub max_memory_bytes: Int,
+  /// Maximum transfer payload in bytes.
+  pub max_transfer_bytes: Int,
+}
+
+/// Default conservative WIT component budget (`1e8` fuel, 256 MiB RAM, 16 MiB transfer).
+pub fn default_wit_budget(world: String) -> WitBudget {
+  WitBudget {
+    world: world,
+    max_fuel: 100000000,
+    max_memory_bytes: 268435456,
+    max_transfer_bytes: 16777216,
+  }
+}
+
+/// Pack an `AtomicSystem` into the flat `shiki_mlip_v1` C ABI / WIT input arrays.
+pub fn pack_inputs(system: AtomicSystem, stress: Bool) -> Result[PackedInput, CalculationError] {
+  if system.is_empty() {
+    return Err(calculator.Unsupported("MLIP evaluation requires at least one atom"))
+  }
+  if stress && system.cell.is_none() {
+    return Err(calculator.Unsupported("stress requires a periodic cell"))
+  }
+  let cell = match system.cell {
+    Some(c) => [c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.c.x, c.c.y, c.c.z],
+    None => Array.filled(9, 0.0),
+  }
+  let (px, py, pz) = system.pbc
+  let b2i = fn(b: Bool) { if b { 1 } else { 0 } }
+  let n = system.len()
+  Ok(PackedInput {
+    numbers: system.numbers,
+    coords: system.coords,
+    cell: cell,
+    pbc: [b2i(px), b2i(py), b2i(pz)],
+    want_stress: if stress { 1 } else { 0 },
+    output_len: 1 + 3 * n + 9,
+  })
+}
+
+/// Unpack a flat `shiki_mlip_v1` output buffer `[energy, fx0..fz_{N-1}, s00..s22]`
+/// into a validated `Evaluation` (eV, eV/Å, Cauchy stress in eV/Å³ positive in tension).
+pub fn unpack_output(system: AtomicSystem, raw: Array[F64], stress: Bool) -> Result[Evaluation, CalculationError] {
+  let n = system.len()
+  let expected = 1 + 3 * n + 9
+  if raw.len() != expected {
+    return Err(calculator.InvalidResult("expected MLIP output length " + expected.to_string() + ", got " + raw.len().to_string()))
+  }
+  let energy = raw[0]
+  let forces = raw.slice(1, 1 + 3 * n).unwrap_or([])
+  let stress_opt = if stress {
+    let off = 1 + 3 * n
+    Some(Mat3.from_rows(
+      Vec3.new(raw[off], raw[off + 1], raw[off + 2]),
+      Vec3.new(raw[off + 3], raw[off + 4], raw[off + 5]),
+      Vec3.new(raw[off + 6], raw[off + 7], raw[off + 8]),
+    ))
+  } else {
+    None
+  }
+  calculator.checked(system, Evaluation { energy: energy, forces: forces, stress: stress_opt }, stress)
+}
+
+/// Evaluate one structure through an already-created C ABI MLIP `handle`.
+pub async fn eval_c_handle(handle: Int, system: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, Unsafe } {
+  let inp = pack_inputs(system, stress)?
+  let raw = ffi.success(
+    (await shiki_mlip_eval(handle, inp.numbers, inp.coords, inp.cell, inp.pbc, inp.want_stress, ffi.out(inp.output_len)))
+      .map_err(fn(m: String) { calculator.External("shiki_mlip_eval failed: " + m) })?,
+  ).map_err(fn(m: String) { calculator.External("shiki_mlip_eval status error: " + m) })?
+  unpack_output(system, raw, stress)
+}
+
+/// Create a C ABI MLIP instance from `params`, execute `body` with its handle
+/// (for example running `relax.minimize_async` or `md.run_async`), and guarantee
+/// release via `defer shiki_mlip_free`.
+pub async fn with_c_model[T](params: Array[F64], body: async fn(Int) -> Result[T, String] effects { Async, Unsafe | e }) -> Result[T, String] effects { Async, Unsafe | e } {
+  let handle_arr = ffi.success(await shiki_mlip_create(params, ffi.out(1))?)?
+  let handle = handle_arr[0]
+  defer {
+    let _ = await shiki_mlip_free(handle)
+  }
+  await body(handle)
+}
+
+/// Reference JSON policy snippet authorizing `shiki_mlip_*` C ABI symbols from `library_path`.
+pub fn c_policy_json(library_path: String, array_limit: Int) -> String {
+  let lim = if array_limit < 1024 { 1024 } else { array_limit }
+  let lim_s = lim.to_string()
+  let c1 = "\"shiki_mlip_create\":{\"library\":\"" + library_path + "\",\"params\":[\"Array[F64]\",\"Out[Int]\"],\"result\":\"CInt\",\"array_limit\":" + lim_s + "},"
+  let c2 = "\"shiki_mlip_eval\":{\"library\":\"" + library_path + "\",\"params\":[\"Int\",\"Array[Int]\",\"Array[F64]\",\"Array[F64]\",\"Array[Int]\",\"Int\",\"Out[F64]\"],\"result\":\"CInt\",\"array_limit\":" + lim_s + "},"
+  let c3 = "\"shiki_mlip_free\":{\"library\":\"" + library_path + "\",\"params\":[\"Int\"],\"result\":\"CInt\"}"
+  "{\"c_functions\":{" + c1 + c2 + c3 + "}}"
+}

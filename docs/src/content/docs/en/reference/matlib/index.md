@@ -54,7 +54,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | Module | Summary |
 | --- | --- |
 | [`afm`](./afm/) | Atomic force microscopy (AFM) height-map parsing (GSF / ASCII), plane leveling (`level_plane`), and surface roughness parameters (Sa, Sq, Sz). (1 submodule) |
-| [`atomistic`](./atomistic/) | Atomistic simulation hub re-exporting core types such as `AtomicSystem`, `UnitCell`, `LennardJones`, and `Evaluation`. (32 submodules) |
+| [`atomistic`](./atomistic/) | Atomistic simulation hub re-exporting core types such as `AtomicSystem`, `UnitCell`, `LennardJones`, and `Evaluation`. (35 submodules) |
 | [`battery`](./battery/) | Core battery trace module providing exact piecewise quadratic charge/discharge capacity (Ah) and energy (Wh) integration. (5 submodules) |
 | [`calphad`](./calphad/) | CALPHAD thermodynamics hub re-exporting `Database`, `equilibrium`, `binary`, `ternary`, `crossing`, and `solidify`. (8 submodules) |
 | [`composition`](./composition/) | Chemical formula parsing and composition calculations: atomic/mass fractions, molar mass, ideal mixing entropy, and valence electron concentration. |

@@ -1,6 +1,6 @@
 ---
 title: "matlib.atomistic.relax"
-description: "matlib.atomistic.relax · FIRE および L-BFGS による原子座標緩和・可変セル（エンタルピー E + PV）緩和と制約（固定原子・座標成分固定）を提供します。"
+description: "matlib.atomistic.relax · FIRE・L-BFGS および `std.optimize` ベースの直線探索付き状態保持 L-BFGS-B（同期/非同期 `minimize_lbfgsb` / `minimize_lbfgsb_async`・JSON チェックポイント）による原子座標緩和・可変セル緩和を提供します。"
 sidebar:
   label: "relax"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`matlib`](../../) / [`atomistic`](../) / `relax`
 
-FIRE および L-BFGS による原子座標緩和・可変セル（エンタルピー E + PV）緩和と制約（固定原子・座標成分固定）を提供します。
+FIRE・L-BFGS および `std.optimize` ベースの直線探索付き状態保持 L-BFGS-B（同期/非同期 `minimize_lbfgsb` / `minimize_lbfgsb_async`・JSON チェックポイント）による原子座標緩和・可変セル緩和を提供します。
 
 - **読み込み方:** `import matlib.atomistic.relax`
 
@@ -194,6 +194,68 @@ pub struct Interrupted {
 | `error` | `CalculationError` | `CalculationError` 型 |
 | `state` | `State` | 現在のシミュレーション状態 |
 
+### `LbfgsbState`
+
+`std.optimize.LbfgsbState` に基づく直線探索付き L-BFGS-B 構造緩和の永続状態。純粋計算器・非同期/副作用付き計算器の両方および可逆な JSON チェックポイント（`to_json` / `from_json`）に対応します。
+
+```shiki
+pub struct LbfgsbState {
+  pub system: AtomicSystem,
+  pub free: Array[Bool],
+  pub steps: Int,
+  pub inner: std.optimize.LbfgsbState,
+  pub neighbors: Option[NeighborList],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `system` | `AtomicSystem` | 対象の原子系（`AtomicSystem`） |
+| `free` | `Array[Bool]` | 真偽値（`true` / `false`）の配列 |
+| `steps` | `Int` | 分割数または反復ステップ数 |
+| `inner` | `std.optimize.LbfgsbState` | `LbfgsbState` 型 |
+| `neighbors` | `Option[NeighborList]` | 省略可能（`Some(...)` または `None`、中身: `NeighborList` 型） |
+
+### `LbfgsbRelaxation`
+
+L-BFGS-B 緩和計算の結果。
+
+```shiki
+pub struct LbfgsbRelaxation {
+  pub system: AtomicSystem,
+  pub evaluation: Evaluation,
+  pub fmax: F64,
+  pub converged: Bool,
+  pub stop_reason: Option[String],
+  pub state: LbfgsbState,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `system` | `AtomicSystem` | 対象の原子系（`AtomicSystem`） |
+| `evaluation` | `Evaluation` | `Evaluation` 型 |
+| `fmax` | `F64` | 実数（倍精度浮動小数点） |
+| `converged` | `Bool` | 真偽値（`true` / `false`） |
+| `stop_reason` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+| `state` | `LbfgsbState` | 現在のシミュレーション状態 |
+
+### `LbfgsbInterrupted`
+
+L-BFGS-B 緩和中の評価失敗。再開可能な状態を保持します。
+
+```shiki
+pub struct LbfgsbInterrupted {
+  pub error: CalculationError,
+  pub state: LbfgsbState,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `error` | `CalculationError` | `CalculationError` 型 |
+| `state` | `LbfgsbState` | 現在のシミュレーション状態 |
+
 ### `options`
 
 FIRE 法、力収束 0.01 eV/Å、応力収束 0.0001 eV/Å³ (0.016 GPa)、最大変位ステップ 0.2 Å。
@@ -272,6 +334,90 @@ pub async fn minimize_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Eva
 | `from` | `State` | `State` 型 |
 | `o` | `Options` | `Options` 型 |
 | `max_steps` | `Int` | 整数 |
+
+### `start_lbfgsb`
+
+`std.optimize` ベースの L-BFGS-B 緩和状態を初期化します。固定座標（`free[k] == false`）は厳密な上下限ボックス制約で固定されます。
+
+```shiki
+pub fn start_lbfgsb(s: AtomicSystem, free: Array[Bool], history: Int, max_iter: Int) -> Result[LbfgsbState, String]
+```
+
+- **呼び出し方（関数）:** `relax.start_lbfgsb(s, free, history, max_iter)`
+- **戻り値:** `Result[LbfgsbState, String]` — 成功時は `LbfgsbState` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `s` | `AtomicSystem` | `AtomicSystem` 型 |
+| `free` | `Array[Bool]` | 真偽値（`true` / `false`）の配列 |
+| `history` | `Int` | 整数 |
+| `max_iter` | `Int` | 整数 |
+
+### `minimize_lbfgsb`
+
+純粋 `Calculator` を用いて `std.optimize` の直線探索付き L-BFGS-B で原子座標を緩和します。
+
+```shiki
+pub fn minimize_lbfgsb(c: dyn Calculator, from: LbfgsbState, fmax: F64, max_evals: Int) -> Result[LbfgsbRelaxation, LbfgsbInterrupted]
+```
+
+- **呼び出し方（関数）:** `relax.minimize_lbfgsb(c, from, fmax, max_evals)`
+- **戻り値:** `Result[LbfgsbRelaxation, LbfgsbInterrupted]` — 成功時は `LbfgsbRelaxation` 型、失敗時は `Err(LbfgsbInterrupted)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `c` | `dyn Calculator` | `dyn Calculator` 型 |
+| `from` | `LbfgsbState` | `LbfgsbState` 型 |
+| `fmax` | `F64` | 実数（倍精度浮動小数点） |
+| `max_evals` | `Int` | 整数 |
+
+### `minimize_lbfgsb_async`
+
+非同期・副作用付き評価関数（`qe.run_pw`・`ipi.IpiServer`・`mlip` 等）を用いて `std.optimize` の直線探索付き L-BFGS-B で原子座標を緩和します。
+
+```shiki
+pub async fn minimize_lbfgsb_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: LbfgsbState, fmax: F64, max_evals: Int) -> Result[LbfgsbRelaxation, LbfgsbInterrupted] effects { Async | e }
+```
+
+- **呼び出し方（関数）:** `relax.minimize_lbfgsb_async(evaluate, from, fmax, max_evals)` · 必要なエフェクト: `effects { Async | e }`
+- **戻り値:** `Result[LbfgsbRelaxation, LbfgsbInterrupted]` — 成功時は `LbfgsbRelaxation` 型、失敗時は `Err(LbfgsbInterrupted)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `evaluate` | `async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async \| e }` | `async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async \| e }` 型 |
+| `from` | `LbfgsbState` | `LbfgsbState` 型 |
+| `fmax` | `F64` | 実数（倍精度浮動小数点） |
+| `max_evals` | `Int` | 整数 |
+
+## `LbfgsbState`
+
+`LbfgsbState` 型の関連関数（`LbfgsbState.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
+
+### `from_json`
+
+JSON 文字列からシリアライズ済みの `LbfgsbState` を復元します。
+
+```shiki
+pub fn from_json(text: String) -> Result[Self, String]
+```
+
+- **呼び出し方（関連関数）:** `LbfgsbState.from_json(text)`
+- **戻り値:** `Result[Self, String]` — 成功時は この型自身の値、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+
+### `to_json`
+
+原子構造と `std.optimize` L-BFGS-B の内部状態を JSON 文字列へシリアライズします。
+
+```shiki
+pub fn to_json(self: Self) -> Result[String, String]
+```
+
+- **呼び出し方（メソッド）:** `value.to_json()`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
 
 ## `State`
 

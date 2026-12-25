@@ -2,7 +2,7 @@ import std.plot.export as out
 import std.plot
 import std.image
 import std.bytes
-pub import std.plot.export.{ExportFormat, format}
+pub import std.plot.export.{ExportFormat, ColorSpace, ExportOptions, FontFamily, FontSet, Fonts, TextMetrics, format, default_fonts, load_fonts, measure_text, measure_text_default, measure_label, label_bounds}
 
 /// Keep the array-based file API at the boundary of the standard Bytes encoder.
 pub fn encode(page: plot.Scene, kind: out.ExportFormat, dpi: Int) -> Result[Array[Int], String] {
@@ -15,9 +15,29 @@ pub fn export_image(svg: String, kind: out.ExportFormat, dpi: Int) -> Result[Arr
   }
   encode(out.parse_svg(svg)?, kind, dpi)
 }
+/// Export an SVG figure using explicit `ExportOptions` (e.g. `ColorSpace.Cmyk` and loaded `Fonts`).
+pub fn export_options(svg: String, kind: out.ExportFormat, opts: out.ExportOptions) -> Result[Array[Int], String] {
+  if kind == out.Svg {
+    return bytes.utf8(svg)
+  }
+  Ok(out.encode_options(out.parse_svg(svg)?, kind, opts)?.to_array())
+}
+/// Export an SVG figure with a pre-loaded `Fonts` set (supporting sans, serif, mono, italics, and fallback families).
+pub fn export_with_font_set(svg: String, kind: out.ExportFormat, dpi: Int, fonts: out.Fonts) -> Result[Array[Int], String] {
+  if kind == out.Svg {
+    return bytes.utf8(svg)
+  }
+  Ok(out.encode_with(out.parse_svg(svg)?, kind, dpi, fonts)?.to_array())
+}
 pub fn rasterize_svg(svg: String, dpi: Int) -> Result[image.Image, String] { out.rasterize(out.parse_svg(svg)?, dpi) }
+/// Export SVG to compressed RGB PDF 1.4.
 pub fn export_pdf(svg: String) -> Result[Array[Int], String] { export_image(svg, out.Pdf, 600) }
+/// Export SVG to print-ready `/DeviceCMYK` PDF 1.4.
+pub fn export_pdf_cmyk(svg: String) -> Result[Array[Int], String] { Ok(out.pdf_cmyk(out.parse_svg(svg)?)?.to_array()) }
+/// Export SVG to RGB EPS Level 2.
 pub fn export_eps(svg: String) -> Result[Array[Int], String] { export_image(svg, out.Eps, 600) }
+/// Export SVG to print-ready CMYK EPS Level 2.
+pub fn export_eps_cmyk(svg: String) -> Result[Array[Int], String] { Ok(out.eps_cmyk(out.parse_svg(svg)?)?.to_array()) }
 pub fn export_png(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Png, dpi) }
 pub fn export_tiff(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Tiff, dpi) }
 pub fn export_jpeg(svg: String, dpi: Int) -> Result[Array[Int], String] { export_image(svg, out.Jpeg, dpi) }
@@ -26,4 +46,14 @@ pub fn export_bmp(svg: String, dpi: Int) -> Result[Array[Int], String] { export_
 /// Supply both weights as static TrueType programs. A single face can serve both.
 pub fn export_with_fonts(svg: String, kind: out.ExportFormat, dpi: Int, regular: Array[Int], bold: Array[Int]) -> Result[Array[Int], String] {
   Ok(out.with_fonts(out.parse_svg(svg)?, kind, dpi, bytes.from_array(regular)?, bytes.from_array(bold)?)?.to_array())
+}
+
+/// Parse an SVG figure into a `std.plot.Scene` and overlay a transparent RGBA `Image`
+/// at `(x_pt, y_pt, w_pt, h_pt)` using `std.plot.rgba_tile`.
+pub fn rgba_overlay_scene(svg: String, x_pt: F64, y_pt: F64, w_pt: F64, h_pt: F64, im: image.Image) -> Result[plot.Scene, String] {
+  let page = out.parse_svg(svg)?
+  let tile = plot.rgba_tile(plot.Rect { x: x_pt, y: y_pt, w: w_pt, h: h_pt }, im)?
+  let next = plot.Scene { marks: page.marks.push(tile), ..page }
+  plot.validate_scene(next)?
+  Ok(next)
 }

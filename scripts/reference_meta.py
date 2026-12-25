@@ -153,8 +153,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 }""",
     },
     "plot.chart": {
-        "ja": "`matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF・自動余白計算を提供します。",
-        "en": "General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts and automatic frame margins.",
+        "ja": "`matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF に加え、実フォント計量による厳密な余白計算・ラベル衝突回避、数式ラベル（`math_label`）、矩形/円/多角形クリップ、ベジェ曲線、ハッチングパターン・線形グラデーションを提供します。",
+        "en": "General scientific plotting primitives comparable to `matplotlib.pyplot` and Igor Pro: linear/log/`SymLog` axes, secondary Y and converted top axes, broken axes, non-uniform `compose_grid`, insets, 8 marker symbols, reference lines/spans, arrow notes, waterfall stacks, step/stem traces, XY error bars, `fill_between`, bar/box/violin/ECDF charts, plus exact TrueType text metrics & label collision resolution, TeX-like `math_label`, rect/circle/polygon clips, cubic Bézier traces, hatch patterns and linear gradients.",
         "import": "import plot.chart as ch",
         "example": """\
 import plot.chart as ch
@@ -175,8 +175,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 }""",
     },
     "plot.field": {
-        "ja": "2 次元場と極座標の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバー、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、および極座標 `polar_panel` を提供します（`ColorMap` も再公開）。",
-        "en": "2D field and polar plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, vertical and horizontal colorbars, non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter and `polar_panel` (also re-exporting `ColorMap`).",
+        "ja": "2 次元場と極座標・三元図の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバーおよび滑らかな SVG グラデーションカラーバー（`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`）、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、極座標 `polar_panel`、および円形・三角形クリッピング（`clip_polar` / `clip_ternary`）を提供します（`ColorMap` も再公開）。",
+        "en": "2D field, polar and ternary plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, stepped and smooth SVG gradient colorbars (`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`), non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter, `polar_panel`, and circular/triangular clipping (`clip_polar` / `clip_ternary`), also re-exporting `ColorMap`.",
         "import": "import plot.field as fd",
         "example": """\
 import plot.chart as ch
@@ -221,8 +221,8 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import plot.raster as r",
     },
     "plot.export": {
-        "ja": "生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。カスタム TTF フォントの埋め込みにも対応します。",
-        "en": "Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), with optional custom TrueType font embedding.",
+        "ja": "生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。CMYK PDF/EPS 出力（`export_pdf_cmyk` / `export_eps_cmyk`）、カスタムフォントファミリー（`FontSet` / `load_fonts`）、厳密な文字計量（`measure_text` / `measure_label`）、および透過 RGBA タイル合成（`rgba_overlay_scene`）に対応します。",
+        "en": "Pure-Shiki export backend converting generated SVG strings into PDF, EPS, PNG, TIFF, JPEG, or BMP byte arrays (`Array[Int]`), supporting CMYK PDF/EPS (`export_pdf_cmyk` / `export_eps_cmyk`), multi-face `FontSet` embedding, exact TrueType text metrics (`measure_text` / `measure_label`), and alpha-blended RGBA tile overlays (`rgba_overlay_scene`).",
         "import": "import plot.export as ex",
         "example": """\
 import plot
@@ -790,6 +790,16 @@ fn main() -> Result[Unit, String] effects { Console } {
         "en": "Reader and writer for Extended XYZ (`.extxyz`) structures and multi-frame trajectories.",
         "import": "import matlib.atomistic.extxyz",
     },
+    "matlib.atomistic.hdf5": {
+        "ja": "純 Shiki の `std.hdf5` を用いて、H5MD 軌跡（`read_h5md_frames`）や Phonopy の `mesh.hdf5` / `band.hdf5`（`read_phonopy_mesh` / `read_phonopy_bands`）を Python なしで直接読み込みます。",
+        "en": "Pure-Shiki `std.hdf5` readers for H5MD trajectories (`read_h5md_frames`) and Phonopy `mesh.hdf5` / `band.hdf5` (`read_phonopy_mesh` / `read_phonopy_bands`) without Python.",
+        "import": "import matlib.atomistic.hdf5",
+    },
+    "matlib.atomistic.ipi": {
+        "ja": "Quantum ESPRESSO（`pw.x --ipi`）や LAMMPS（`fix ipi`）と永続 TCP ソケットで接続する i-PI バイナリプロトコルのサーバー（`IpiServer`）・テストクライアント（`serve_client`）・単位換算を提供します。",
+        "en": "Persistent TCP i-PI binary wire protocol server (`IpiServer`), reference client (`serve_client`), packet codecs, and atomic-unit conversions for Quantum ESPRESSO (`pw.x --ipi`) and LAMMPS (`fix ipi`).",
+        "import": "import matlib.atomistic.ipi",
+    },
     "matlib.atomistic.lj": {
         "ja": "シフト/カットオフ付き Lennard-Jones 2 体ポテンシャル（エネルギー・力・ビリアル応力）を提供します。",
         "en": "Pairwise Lennard-Jones potential with optional potential shift, providing energies, analytical forces, and virial stress.",
@@ -804,6 +814,11 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "MD 計算の温度・エネルギー・圧力時系列を SVG パネルとして描画します。",
         "en": "SVG time-series panels for MD temperature, energy, and pressure traces.",
         "import": "import matlib.atomistic.md.plot",
+    },
+    "matlib.atomistic.mlip": {
+        "ja": "機械学習原子間ポテンシャル（MLIP）および C 共有ライブラリ向けの C ABI v1 接続（`with_c_model` / `eval_c_handle` / `pack_inputs` / `unpack_output` / `c_policy_json`）と WIT 予算ヘルパーを提供します。",
+        "en": "Machine-learning interatomic potential (MLIP) C ABI v1 bridge (`with_c_model`, `eval_c_handle`, `pack_inputs`, `unpack_output`, `c_policy_json`) and WIT memory/step budget helpers.",
+        "import": "import matlib.atomistic.mlip",
     },
     "matlib.atomistic.neb": {
         "ja": "Nudged Elastic Band（NEB / Climbing-Image NEB）法による拡散・反応の最小エネルギー経路と活性化障壁探索を行います。",
@@ -826,8 +841,8 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.atomistic.phase",
     },
     "matlib.atomistic.phonon": {
-        "ja": "有限変位法による力の定数行列、動的行列、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。",
-        "en": "Finite-displacement harmonic phonons: force-constant matrices, dynamical matrices, dispersion bands, phonon DOS, and vibrational thermodynamics.",
+        "ja": "有限変位法による力の定数行列、動的行列（`std.linalg.eigvalsh` / `eigvalsh_complex`）、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。",
+        "en": "Finite-displacement harmonic phonons: force-constant matrices, Hermitian dynamical matrices (`std.linalg.eigvalsh` / `eigvalsh_complex`), dispersion bands, phonon DOS, and vibrational thermodynamics.",
         "import": "import matlib.atomistic.phonon",
     },
     "matlib.atomistic.phonon.plot": {
@@ -841,8 +856,8 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.atomistic.poscar",
     },
     "matlib.atomistic.qe": {
-        "ja": "Quantum ESPRESSO（`pw.x`）の入力ファイル生成と標準出力からのエネルギー・力・応力・構造パースを行います。",
-        "en": "Quantum ESPRESSO (`pw.x`) input generator and output parser for energies, forces, stresses, and relaxed structures.",
+        "ja": "Quantum ESPRESSO（`pw.x`）の入力ファイル生成・出力パースに加え、`std.process.start` による直接起動・タイムアウト制御（`Runner` / `run_pw` / `run_pw_timeout`）を提供します。",
+        "en": "Quantum ESPRESSO (`pw.x`) input generator, output parser, and `std.process.start` execution driver (`Runner`, `run_pw`, `run_pw_timeout`).",
         "import": "import matlib.atomistic.qe",
     },
     "matlib.atomistic.record": {
@@ -851,8 +866,8 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import matlib.atomistic.record",
     },
     "matlib.atomistic.relax": {
-        "ja": "FIRE および L-BFGS による原子座標緩和・可変セル（エンタルピー E + PV）緩和と制約（固定原子・座標成分固定）を提供します。",
-        "en": "FIRE and L-BFGS structural and variable-cell (enthalpy E + PV) optimization with atom/component constraints and checkpointing.",
+        "ja": "FIRE・L-BFGS および `std.optimize` ベースの直線探索付き状態保持 L-BFGS-B（同期/非同期 `minimize_lbfgsb` / `minimize_lbfgsb_async`・JSON チェックポイント）による原子座標緩和・可変セル緩和を提供します。",
+        "en": "FIRE, L-BFGS, and stateful line-search `std.optimize` L-BFGS-B (`minimize_lbfgsb` / `minimize_lbfgsb_async`, JSON checkpointing) structural and variable-cell relaxation with atom/component constraints.",
         "import": "import matlib.atomistic.relax",
     },
     "matlib.atomistic.system": {

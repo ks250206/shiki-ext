@@ -1,0 +1,92 @@
+import std.bytes
+import std.image
+import chart
+import chart.{AxisScale, HatchStyle, ScaleMap}
+import export as ex
+import field as fd
+import field.{ColorMap, Norm}
+import journal as j
+import plate as p
+import std.plot as std_plot
+
+@test fn exact_font_metrics_and_collision_resolution() -> Result[Unit, String] {
+  let fonts = ex.default_fonts()?
+  let m_narrow = chart.measure_text_exact("iii", 8.0, false, false, fonts)?
+  let m_wide = chart.measure_text_exact("MMM", 8.0, false, false, fonts)?
+  assert m_wide.width > m_narrow.width * 2.0
+  assert m_wide.height() > 5.0
+
+  // Greek uppercase Γ and MathText script sizing.
+  let m_greek = chart.measure_text_pt("Γ → X (ΔE_{a})", 8.0, false)?
+  assert m_greek.width > 20.0
+
+  // Rotated label_bounds should swap dominant axis vs horizontal.
+  let b0 = chart.label_bounds_pt(50.0, 50.0, 8.0, "middle", "Frequency (THz)", false, 0.0, fonts)?.ok_or("missing horizontal bounds")?
+  let b90 = chart.label_bounds_pt(50.0, 50.0, 8.0, "middle", "Frequency (THz)", false, -90.0, fonts)?.ok_or("missing rotated bounds")?
+  assert b0.w > b0.h * 2.0
+  assert b90.h > b90.w * 2.0
+
+  // Collision resolver separates coincident annotations inside frame bounds.
+  let bounds = j.PlotRect { x: 10.0, y: 10.0, w: 120.0, h: 80.0 }
+  let resolved = chart.resolve_label_collisions([(60.0, 40.0, "Peak A"), (62.0, 40.5, "Peak B")], 7.0, false, bounds, fonts)?
+  assert (resolved[0].1 - resolved[1].1).abs() >= 7.0
+  Ok(())
+}
+
+@test fn clip_bezier_hatch_gradient_mathtext_and_cmyk_export() -> Result[Unit, String] {
+  let fonts = ex.default_fonts()?
+  let svg = p.compose(j.JournalPreset.NatureDouble, 2, [
+    fn(slot: p.Slot) {
+      let rect = chart.auto_frame_rect_exact(slot, ["0.0", "0.5", "1.0"], true, true, true, 24.0, 0.0, fonts)?
+      let m = ScaleMap.new(0.0, 4.0, 0.0, 1.2, AxisScale.Linear, AxisScale.Linear, rect.x, rect.y, rect.w, rect.h)?
+      let bez = chart.smooth_bezier_trace(m, [0.0, 1.0, 2.0, 0.0 / 0.0, 3.0, 4.0], [0.1, 0.9, 0.4, 0.0 / 0.0, 0.8, 0.2], "#0072B2", 1.1, "")?
+      let clipped = chart.clip_rect("frame_clip", rect, bez)
+      let tri = fd.clip_ternary("tri_clip", (rect.x + 8.0, rect.y + rect.h - 8.0), (rect.x + 28.0, rect.y + rect.h - 8.0), (rect.x + 18.0, rect.y + rect.h - 24.0), "<rect x='" + p.num(rect.x) + "' y='" + p.num(rect.y) + "' width='40' height='40' fill='#D55E00' fill-opacity='0.25'/>")?
+      let polar = fd.clip_polar("disk_clip", rect.x + rect.w - 16.0, rect.y + 16.0, 10.0, "<rect x='" + p.num(rect.x + rect.w - 28.0) + "' y='" + p.num(rect.y + 4.0) + "' width='24' height='24' fill='#009E73' fill-opacity='0.25'/>")?
+      let cb = fd.colorbar_gradient_vertical(slot, rect.x + rect.w + 4.0, rect.y, 4.5, rect.h, ColorMap.Viridis, Norm.Linear(0.0, 1.0), "I", "cb_grad")?
+      let ml = chart.math_label(rect.x + 0.5 * rect.w, rect.y + 14.0, 7.5, "middle", "[\\bar{1}10] \\frac{\\Delta E}{k_{B}T}", "#111111", false)?
+      Ok(p.title(slot, "Bezier, Clip, MathText") + clipped + tri + polar + cb + ml + chart.draw_axes(slot, m, "q", "Intensity", None, None, true)?)
+    },
+    fn(slot: p.Slot) {
+      chart.hatched_bar_panel(slot, "Hatched Bars", "Value", ["A", "B", "C", "D"], [1.2, 2.5, 1.8, 3.1], [HatchStyle.Diagonal, HatchStyle.CrossHatch, HatchStyle.Horizontal, HatchStyle.Dots])
+    },
+  ])?
+
+  assert svg.contains("<clipPath id='frame_clip'")
+  assert svg.contains("<clipPath id='tri_clip'")
+  assert svg.contains("<clipPath id='disk_clip'")
+  assert svg.contains("<linearGradient id='cb_grad'")
+  assert svg.contains("<pattern id='hatch_0'")
+  assert svg.contains(" C")
+
+  // Verify full round-trip through std.plot.export (RGB PDF, CMYK PDF, CMYK EPS, PNG).
+  let pdf_rgb = ex.export_pdf(svg)?
+  assert bytes.starts_with(pdf_rgb, [37, 80, 68, 70])
+  let pdf_cmyk = ex.export_pdf_cmyk(svg)?
+  assert bytes.starts_with(pdf_cmyk, [37, 80, 68, 70])
+  assert bytes.from_latin1(pdf_cmyk)?.contains("/DeviceCMYK")
+  let eps_cmyk = ex.export_eps_cmyk(svg)?
+  assert bytes.from_latin1(eps_cmyk)?.contains("setcmykcolor")
+  let png = ex.export_png(svg, 96)?
+  assert bytes.starts_with(png, [137, 80, 78, 71])
+
+  // Verify RGBA transparent tile overlay onto parsed Scene.
+  let tile_img = image.from_bytes(2, 2, image.PixelFormat.Rgba8, bytes.from_array([255, 0, 0, 128, 0, 255, 0, 128, 0, 0, 255, 128, 255, 255, 0, 128])?)?
+  let overlaid = ex.rgba_overlay_scene(svg, 12.0, 12.0, 20.0, 20.0, tile_img)?
+  let png_ov = ex.encode(overlaid, ex.ExportFormat.Png, 96)?
+  assert bytes.starts_with(png_ov, [137, 80, 78, 71])
+  Ok(())
+}
+
+@test fn direct_panel_accessors_exceed_legacy_12_series_limit() -> Result[Unit, String] {
+  // v0.10.0 direct Panel/Series read accessors bypass legacy JSON show() and handle > 12 series cleanly.
+  let mut series: Array[std_plot.Series] = []
+  for i in 0..<16 {
+    let shift = i.to_f64() * 0.2
+    series = series.push(std_plot.line("b" + i.to_string(), ("", [0.0, 1.0, 2.0]), ("eV", [shift, shift + 0.5, shift + 1.0])))
+  }
+  let pan = std_plot.auto_panel("k", "E", series, false, false)?
+  let svg = j.paper(j.JournalPreset.NatureSingle, [pan])?
+  assert svg.contains("<svg") && svg.contains("<path")
+  Ok(())
+}

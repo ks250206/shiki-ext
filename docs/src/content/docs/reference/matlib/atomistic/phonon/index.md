@@ -1,6 +1,6 @@
 ---
 title: "matlib.atomistic.phonon"
-description: "matlib.atomistic.phonon · 有限変位法による力の定数行列、動的行列、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。"
+description: "matlib.atomistic.phonon · 有限変位法による力の定数行列、動的行列（`std.linalg.eigvalsh` / `eigvalsh_complex`）、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。"
 sidebar:
   label: "概要"
   order: 0
@@ -10,7 +10,7 @@ sidebar:
 
 **モジュール階層:** [`matlib`](../../) / [`atomistic`](../) / `phonon`
 
-有限変位法による力の定数行列、動的行列、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。
+有限変位法による力の定数行列、動的行列（`std.linalg.eigvalsh` / `eigvalsh_complex`）、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。
 
 - **読み込み方:** `import matlib.atomistic.phonon`
 

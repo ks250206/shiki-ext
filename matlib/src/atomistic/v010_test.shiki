@@ -1,0 +1,116 @@
+import std.geometry.{Vec3, Mat3}
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.lj.{LennardJones}
+import atomistic.calculator.{Evaluation}
+import atomistic.relax
+import atomistic.qe
+import atomistic.ipi
+import atomistic.mlip
+import atomistic.hdf5
+
+@test fn lbfgsb_relax_and_json_checkpoint() -> Result[Unit, String] {
+  // Perturbed Ar dimer in a periodic box with atom 0 frozen via L-BFGS-B box bounds.
+  let box = UnitCell.cubic(15.0)?
+  let sys = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.new(0.0, 0.0, 0.0), Vec3.new(4.3, 0.0, 0.0)], box)?
+  let calc = LennardJones.new(8.5, true)?.with_pair("Ar", "Ar", 0.01032, 3.405)?
+  let free = [false, false, false, true, true, true]
+
+  let s0 = relax.start_lbfgsb(sys, free, 8, 200)?
+  let full = relax.minimize_lbfgsb(calc, s0, 1.0e-5, 80).map_err(fn(i: relax.LbfgsbInterrupted) { i.error.message() })?
+  assert full.converged
+  assert full.fmax <= 1.0e-5
+  // Frozen atom 0 stayed exactly at origin; atom 1 relaxed to LJ minimum r_min = 2^(1/6) * sigma.
+  let p0 = full.system.position(0)?
+  let p1 = full.system.position(1)?
+  assert p0.norm() < 1.0e-12
+  assert (p1.x - 3.405 * 2.0.pow(1.0 / 6.0)).abs() < 1.0e-3
+
+  // Split run with JSON save/restore must reach the same equilibrium.
+  let part = relax.minimize_lbfgsb(calc, s0, 1.0e-5, 3).map_err(fn(i: relax.LbfgsbInterrupted) { i.error.message() })?
+  let saved = part.state.to_json()?
+  let restored = relax.LbfgsbState.from_json(saved)?
+  let resumed = relax.minimize_lbfgsb(calc, restored, 1.0e-5, 80).map_err(fn(i: relax.LbfgsbInterrupted) { i.error.message() })?
+  assert resumed.converged
+  assert (resumed.evaluation.energy - full.evaluation.energy).abs() < 1.0e-9
+  assert relax.LbfgsbState.from_json("{\"format\":\"wrong\"}").is_err()
+  Ok(())
+}
+
+@test fn ipi_wire_protocol_and_unit_roundtrip() -> Result[Unit, String] {
+  let hdr = ipi.encode_header("POSDATA")?
+  assert hdr.len() == ipi.HEADER_LEN
+  assert ipi.decode_header(hdr)? == "POSDATA"
+  assert ipi.encode_header("TOO_LONG_HEADER_TAG").is_err()
+
+  let cell = UnitCell.new(Vec3.new(5.2, 0.1, 0.0), Vec3.new(0.0, 5.3, 0.2), Vec3.new(0.1, 0.0, 5.4))?
+  let sys = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.new(0.5, 1.0, 1.5), Vec3.new(2.5, 3.0, 3.5)], cell)?
+  let encoded = ipi.encode_posdata(sys)?
+  let decoded = ipi.decode_posdata(encoded)?
+  assert (decoded.cell.a.sub(cell.a)).norm() < 1.0e-12
+  assert (decoded.cell.b.sub(cell.b)).norm() < 1.0e-12
+  assert (decoded.cell.c.sub(cell.c)).norm() < 1.0e-12
+  assert decoded.coords.len() == sys.coords.len()
+  for k in 0..<sys.coords.len() {
+    assert (decoded.coords[k] - sys.coords[k]).abs() < 1.0e-12
+  }
+
+  // Round-trip FORCEREADY energy, forces, and stress sign convention.
+  let stress = Mat3.from_rows(
+    Vec3.new(-0.02, 0.001, 0.0),
+    Vec3.new(0.001, -0.02, -0.002),
+    Vec3.new(0.0, -0.002, -0.015),
+  )
+  let ev = Evaluation { energy: -1.25, forces: [0.1, -0.2, 0.3, -0.1, 0.2, -0.3], stress: Some(stress) }
+  let fr_bytes = ipi.encode_forceready(ev, cell.volume(), "ok")?
+  let reply = ipi.decode_forceready(fr_bytes)?
+  assert reply.extra == "ok"
+  let ev2 = ipi.reply_to_evaluation(sys, reply, true).map_err(fn(e) { e.message() })?
+  assert (ev2.energy - ev.energy).abs() < 1.0e-12
+  for k in 0..<6 {
+    assert (ev2.forces[k] - ev.forces[k]).abs() < 1.0e-12
+  }
+  let s2 = ev2.stress.ok_or("missing stress")?
+  assert (s2.a.x - stress.a.x).abs() < 1.0e-12
+  assert (s2.b.z - stress.b.z).abs() < 1.0e-12
+  assert (s2.c.z - stress.c.z).abs() < 1.0e-12
+  Ok(())
+}
+
+@test fn qe_runner_and_mlip_pack_and_hdf5_validation() -> Result[Unit, String] {
+  // QE Runner command construction & ADR 0376 relative redirect + tagged filenames.
+  let r = qe.Runner { prefix_args: ["-np", "4", "pw.x"], env: [("OMP_NUM_THREADS", "1")], ..qe.runner("mpirun", "work/qe_si") }.with_tag("0")
+  let (cmd, redir) = qe.build_command(r)?
+  assert cmd.path == "mpirun"
+  assert cmd.args == ["-np", "4", "pw.x", "-in", "pw_0.in"]
+  assert redir.stdout == "pw_0.out"
+  assert redir.stderr == "pw_0.err"
+  assert qe.build_command(qe.runner("", "work")).is_err()
+
+  // MLIP C ABI pack / unpack + policy snippet + WIT budget.
+  let cell = UnitCell.cubic(5.43)?
+  let sys = AtomicSystem.periodic(["Si", "Si"], [Vec3.new(0.0, 0.0, 0.0), Vec3.new(1.3575, 1.3575, 1.3575)], cell)?
+  let packed = mlip.pack_inputs(sys, true).map_err(fn(e) { e.message() })?
+  assert packed.numbers == [14, 14]
+  assert packed.pbc == [1, 1, 1]
+  assert packed.want_stress == 1
+  assert packed.output_len == 1 + 6 + 9
+
+  let raw = [-10.5, 0.01, -0.02, 0.03, -0.01, 0.02, -0.03, -0.005, 0.0, 0.0, 0.0, -0.005, 0.0, 0.0, 0.0, -0.005]
+  let ev = mlip.unpack_output(sys, raw, true).map_err(fn(e) { e.message() })?
+  assert (ev.energy - (-10.5)).abs() < 1.0e-12
+  assert (ev.forces[2] - 0.03).abs() < 1.0e-12
+  assert ev.pressure().unwrap_or(0.0) > 0.0
+  assert mlip.unpack_output(sys, [0.0], false).is_err()
+
+  let pol = mlip.c_policy_json("./libshiki_mlip_lj.so", 65536)
+  assert pol.contains("shiki_mlip_eval") && pol.contains("Out[F64]")
+  let wb = mlip.default_wit_budget("shiki:mlip/potential@0.1.0")
+  assert wb.max_fuel > 0 && wb.max_memory_bytes > 0
+
+  // HDF5 validation on empty/invalid buffer.
+  assert hdf5.read_h5md_frames([], "atoms").is_err()
+  assert hdf5.read_phonopy_mesh([1, 2, 3]).is_err()
+  assert hdf5.read_phonopy_bands([1, 2, 3], ["Γ", "X"]).is_err()
+  Ok(())
+}

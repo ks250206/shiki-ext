@@ -268,3 +268,34 @@ fn main() -> Result[Unit, String] effects { Console } {
 | スポットの相対強度やウルフネットを表示する | `matlib.tem.plot` | `render_saed_svg`、`render_stereogram_svg` |
 
 設定型の `default()` は Nature の 1 段幅です。XPS では成分曲線を最大 8 本表示します。系列の点数の上限は 65,536 です。XPS で `max_points` を小さくすると等間隔の間引きが入り、狭いピークを取りこぼす可能性があります。描画前に解析窓で切り出す方法もあります。
+
+## 精密文字計量・数式ラベル・クリップ・ハッチ・CMYK 出力
+
+Shiki v0.10.0 の描画・出力基盤（`std.plot` / `std.plot.export`）に対応し、論文図版向けの高度な組版・出力機能を `plot.chart`・`plot.field`・`plot.export` から直接利用できます。
+
+- **実フォント計量と衝突回避**: `ch.measure_text_exact`、`ch.label_bounds_pt`、`ch.auto_frame_rect_exact` で TrueType 実寸に基づく厳密な余白計算ができ、`ch.resolve_label_collisions` で重なりやすい注釈ラベルの位置を自動調整できます。
+- **数式ラベル**: `ch.math_label` / `plot.math_label_svg` は `H_2O`・`10^{-3} cm^{-2}`・`\alpha + \beta = \Gamma` のような TeX 風表記を上下付き・ギリシャ文字の SVG 要素に変換します。
+- **任意形状クリッピング・ベジェ曲線・パターン塗り**: `ch.clip_rect` / `ch.clip_circle` / `ch.clip_polygon`（極座標・三元図向けの `fd.clip_polar` / `fd.clip_ternary`）、3 次ベジェ平滑曲線 `ch.smooth_bezier_trace`、6 種のハッチング（`ch.HatchStyle`・`ch.hatched_bar_panel`）、および滑らかな SVG グラデーションカラーバー（`fd.colorbar_gradient_vertical` / `fd.colorbar_gradient_horizontal`）を備えます。
+- **CMYK PDF/EPS・透過 RGBA オーバーレイ・多書体フォント**: `ex.export_pdf_cmyk` / `ex.export_eps_cmyk` で印刷入稿用の CMYK 出力を、`ex.export_with_font_set` で Regular/Bold/Italic ファミリ埋め込みを、`ex.rgba_overlay_scene` で半透明 RGBA タイル合成を純 Shiki で完結できます。また `j.paper` は `Panel` / `Series` の直接アクセサを使うため、12 系列を超える図も制限なく組版できます。
+
+```shiki
+import plot.chart as ch
+import plot.export as ex
+import plot.journal as j
+import plot.plate as p
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let m = ch.measure_text_pt("E (eV)", 7.0, false)?
+  let math_svg = ch.math_label(10.0, 10.0, 7.0, "start", "Li_{1-x}CoO_2 (\\alpha)", "#111111", false)?
+  let svg = p.single(j.NatureSingle, fn(slot: p.Slot) {
+    ch.hatched_bar_panel(slot, "v0.10.0", "Share (%)", ["A", "B"], [40.0, 60.0], [ch.Diagonal, ch.CrossHatch])
+  })?
+  let pdf = ex.export_pdf_cmyk(svg)?
+  println("width>0=" + (m.width > 0.0).to_string() + " math=" + math_svg.contains("CoO").to_string() + " cmyk_pdf=" + (pdf.len() > 200).to_string())
+  Ok(())
+}
+```
+
+```text title="実行結果"
+width>0=true math=true cmyk_pdf=true
+```

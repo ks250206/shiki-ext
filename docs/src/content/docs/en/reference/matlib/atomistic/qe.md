@@ -1,6 +1,6 @@
 ---
 title: "matlib.atomistic.qe"
-description: "matlib.atomistic.qe · Quantum ESPRESSO (`pw.x`) input generator and output parser for energies, forces, stresses, and relaxed structures."
+description: "matlib.atomistic.qe · Quantum ESPRESSO (`pw.x`) input generator, output parser, and `std.process.start` execution driver (`Runner`, `run_pw`, `run_pw_timeout`)."
 sidebar:
   label: "qe"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`matlib`](../../) / [`atomistic`](../) / `qe`
 
-Quantum ESPRESSO (`pw.x`) input generator and output parser for energies, forces, stresses, and relaxed structures.
+Quantum ESPRESSO (`pw.x`) input generator, output parser, and `std.process.start` execution driver (`Runner`, `run_pw`, `run_pw_timeout`).
 
 - **Import:** `import matlib.atomistic.qe`
 
@@ -149,6 +149,41 @@ pub struct Input {
 | `kpoints` | `KPoints` | `KPoints` value |
 | `extra` | `Array[(String, String, Value)]` | Further entries as (namelist, name, value), for example ("SYSTEM", "occupations", Text("smearing")). |
 
+### `Runner`
+
+Configuration for executing Quantum ESPRESSO `pw.x` in a scoped working
+directory without Python. Pass to `run_pw` or `run_pw_timeout`, and plug
+directly into `relax.minimize_async`, `relax.minimize_lbfgsb_async`, or `md.run_async`.
+
+```shiki
+pub struct Runner {
+  /// Path or executable name (for example `"pw.x"` or `"/usr/bin/mpirun"`).
+  pub executable: String,
+  /// Leading command-line arguments passed before `-in <input_file>` (for example `["-np", "4", "pw.x"]` under `mpirun`).
+  pub prefix_args: Array[String],
+  /// Working directory granted in the Shiki process/file policy.
+  pub work_dir: String,
+  /// Input filename relative to `work_dir` (default `"pw.in"`).
+  pub input_file: String,
+  /// Standard output filename relative to `work_dir` (default `"pw.out"`).
+  pub output_file: String,
+  /// Standard error filename relative to `work_dir` (default `"pw.err"`).
+  pub stderr_file: String,
+  /// Optional extra environment variables `(key, value)`.
+  pub env: Array[(String, String)],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `executable` | `String` | Path or executable name (for example `"pw.x"` or `"/usr/bin/mpirun"`). |
+| `prefix_args` | `Array[String]` | Leading command-line arguments passed before `-in <input_file>` (for example `["-np", "4", "pw.x"]` under `mpirun`). |
+| `work_dir` | `String` | Working directory granted in the Shiki process/file policy. |
+| `input_file` | `String` | Input filename relative to `work_dir` (default `"pw.in"`). |
+| `output_file` | `String` | Standard output filename relative to `work_dir` (default `"pw.out"`). |
+| `stderr_file` | `String` | Standard error filename relative to `work_dir` (default `"pw.err"`). |
+| `env` | `Array[(String, String)]` | Optional extra environment variables `(key, value)`. |
+
 ### `columns`
 
 ```shiki
@@ -260,6 +295,81 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String]
 | `s` | `AtomicSystem` | `AtomicSystem` value |
 | `o` | `Input` | `Input` value |
 
+### `runner`
+
+Default `Runner` launching `executable` in `work_dir` with `pw.in`, `pw.out`, and `pw.err`.
+Under Shiki's `starts` policy (ADR 0376):
+- When `work_dir` is a relative subdirectory (e.g. `"runs/si"`), `Fs`, `-in`, `cwd`, and
+`std.process.to_files` all use paths relative to the shared policy directory (`files.root` / `within`).
+- When `work_dir` is an exact absolute path (or empty), `work_dir` is passed only as `cwd` and
+`input_file`/`output_file`/`stderr_file` are used directly relative to `files.root` / `within`.
+
+```shiki
+pub fn runner(executable: String, work_dir: String) -> Runner
+```
+
+- **Call (function):** `qe.runner(executable, work_dir)`
+- **Returns:** `Runner` — `Runner` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `executable` | `String` | string |
+| `work_dir` | `String` | string |
+
+### `build_command`
+
+Build the `std.process.Command` and `Redirect` for a `Runner` without executing it.
+
+```shiki
+pub fn build_command(r: Runner) -> Result[(std.process.Command, std.process.Redirect), String]
+```
+
+- **Call (function):** `qe.build_command(r)`
+- **Returns:** `Result[(std.process.Command, std.process.Redirect), String]` — `Ok` with 2-element tuple, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `r` | `Runner` | Clipping rectangle or radial coordinate |
+
+### `run_pw`
+
+Write `pw.in`, execute `pw.x` using `std.process.start`, and parse energy,
+forces, and (when `stress` is true) stress into an `Evaluation`.
+
+```shiki
+pub async fn run_pw(r: Runner, system: AtomicSystem, options: Input, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, FileSystem, Process }
+```
+
+- **Call (function):** `qe.run_pw(r, system, options, stress)` · Required effects: `effects { Async, FileSystem, Process }`
+- **Returns:** `Result[Evaluation, CalculationError]` — `Ok` with `Evaluation` value, or `Err(CalculationError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `r` | `Runner` | Clipping rectangle or radial coordinate |
+| `system` | `AtomicSystem` | Target `AtomicSystem` |
+| `options` | `Input` | Solver convergence and configuration options |
+| `stress` | `Bool` | boolean (`true` / `false`) |
+
+### `run_pw_timeout`
+
+Same as `run_pw`, enforcing a wall-clock timeout in milliseconds via `Task.timeout`.
+If the deadline expires, `std.process` automatically stops and reaps the child process group.
+
+```shiki
+pub async fn run_pw_timeout(r: Runner, system: AtomicSystem, options: Input, stress: Bool, timeout_ms: Int) -> Result[Evaluation, CalculationError] effects { Async, Clock, FileSystem, Process }
+```
+
+- **Call (function):** `qe.run_pw_timeout(r, system, options, stress, timeout_ms)` · Required effects: `effects { Async, Clock, FileSystem, Process }`
+- **Returns:** `Result[Evaluation, CalculationError]` — `Ok` with `Evaluation` value, or `Err(CalculationError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `r` | `Runner` | Clipping rectangle or radial coordinate |
+| `system` | `AtomicSystem` | Target `AtomicSystem` |
+| `options` | `Input` | Solver convergence and configuration options |
+| `stress` | `Bool` | boolean (`true` / `false`) |
+| `timeout_ms` | `Int` | integer |
+
 ## `Output`
 
 Associated functions (`Output.fn_name(...)`) and methods (`value.method(...)`) on `Output`.
@@ -274,3 +384,23 @@ pub fn last(self: Self) -> Result[Step, CalculationError]
 
 - **Call (method):** `value.last()`
 - **Returns:** `Result[Step, CalculationError]` — `Ok` with `Step` value, or `Err(CalculationError)` on failure (unwrap with `?`)
+
+## `Runner`
+
+Associated functions (`Runner.fn_name(...)`) and methods (`value.method(...)`) on `Runner`.
+
+### `with_tag`
+
+Return a copy using distinct tagged filenames (`pw_<tag>.in`, `pw_<tag>.out`, `pw_<tag>.err`),
+satisfying `std.process.start`'s exclusive output-file creation across multi-step runs.
+
+```shiki
+pub fn with_tag(self: Self, tag: String) -> Self
+```
+
+- **Call (method):** `value.with_tag(tag)`
+- **Returns:** `Self` — value of this type
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `tag` | `String` | string |

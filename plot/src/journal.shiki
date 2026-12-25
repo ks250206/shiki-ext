@@ -1,4 +1,5 @@
 pub import std.plot.{AxisTicks, compute_nice_ticks, choose_y_multiplier, fmt_tick, xml_escape}
+import std.color.{Rgba}
 import std.plot as chart
 
 /// Physical dimensions and typographic scales follow moonMatlib/plot/core.mbt (MIT).
@@ -196,17 +197,71 @@ pub fn render_sci_text(s: String) -> String {
 }
 pub fn fmt_fixed(x: F64, digits: Int) -> String { x.to_fixed(digits.max(0).min(12)).unwrap_or(x.to_string()) }
 fn f(x: F64) -> String { fmt_fixed(x, 3) }
-// The stable std.plot.show JSON keeps domain code independent of this renderer.
+// Read directly from `std.plot.Panel` and `std.plot.Series` accessors (Shiki v0.10.0+, ADR 0388),
+// avoiding the legacy JSON round-trip and lifting the old 65,536-point / 12-series / 32-bin caps.
 struct Data { name: String, kind: String, x: Array[F64], y: Array[F64], x_unit: String, y_unit: String, edges: Array[F64] }
 struct View { x: chart.Axis, y: chart.Axis, series: Array[Data], log_x: Bool, log_y: Bool }
-struct Document { shiki_plot: Int, title: String, panels: Array[View] }
 fn view(p: chart.Panel) -> Result[View, String] {
-  let decoded: Result[Document, String] = Json.decode(chart.show("", [p])?)
-  let doc = decoded?
-  if doc.shiki_plot != 1 || doc.panels.len() != 1 {
-    return Err("unsupported plot schema")
+  let mut out: Array[Data] = []
+  for s in p.series_list() {
+    let (xu, xv) = s.x_data()
+    let (yu, yv) = s.y_data()
+    out = out.push(Data {
+      name: s.label(),
+      kind: s.plot_kind(),
+      x: xv,
+      y: yv,
+      x_unit: xu,
+      y_unit: yu,
+      edges: s.bin_edges(),
+    })
   }
-  Ok(doc.panels[0])
+  Ok(View {
+    x: p.x_axis(),
+    y: p.y_axis(),
+    series: out,
+    log_x: p.is_log_x(),
+    log_y: p.is_log_y(),
+  })
+}
+
+/// Render a full `std.plot` MathText expression (supporting `\bar{1}`, `\frac{a}{b}`,
+/// `\hat{x}`, nested `_{}` / `^{}`, and Greek symbols) as SVG `<text>` and `<path>` marks.
+pub fn math_label_svg(x: F64, y: F64, size: F64, anchor: String, value: String, color: String, bold: Bool) -> Result[String, String] {
+  let ink = Rgba.from_hex(color)?
+  let marks = chart.math_marks(chart.translate(x, y), "sans-serif", size, anchor, value, bold, ink)?
+  let mut out = ""
+  for mk in marks {
+    match mk {
+      chart.Label(t) => {
+        let tx = t.transform.x
+        let ty = t.transform.y
+        let mut inner = ""
+        for sp in t.spans {
+          let mut attrs = " font-size='" + f(sp.size) + "'"
+          if sp.bold { attrs = attrs + " font-weight='bold'" }
+          if sp.italic { attrs = attrs + " font-style='italic'" }
+          if sp.rise.abs() > 1.0e-6 { attrs = attrs + " baseline-shift='" + f(sp.rise) + "'" }
+          inner = inner + "<tspan" + attrs + ">" + xml_escape(sp.text) + "</tspan>"
+        }
+        out = out + "<text x='" + f(tx) + "' y='" + f(ty) + "' text-anchor='" + xml_escape(t.anchor) + "' fill='" + xml_escape(color) + "'>" + inner + "</text>"
+      },
+      chart.Draw(sh) => {
+        let mut d = ""
+        for contour in sh.contours {
+          if contour.len() >= 2 {
+            let pts = contour.iter().map(fn(pt: chart.Point) { coord(pt.x, pt.y) }).collect()
+            d = d + "M" + pts.join("L")
+          }
+        }
+        if !d.is_empty() {
+          out = out + path(d, color, sh.width.max(0.4), "")
+        }
+      },
+      _ => {},
+    }
+  }
+  Ok(out)
 }
 pub struct FigurePanel {
   equal: Bool, data: View, residual: Option[View], legend: Bool, notes: Array[(F64, F64, String)],

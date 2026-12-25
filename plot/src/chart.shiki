@@ -1,4 +1,7 @@
+import std.color.{Rgba}
 import std.math
+import std.plot as std_plot
+import std.plot.export as out
 import journal as j
 import plate as p
 
@@ -1406,4 +1409,282 @@ pub fn violinplot_panel(slot: p.Slot, name: String, y_label: String, labels: Arr
     out = out + marker_svg(Circle, cx, m.sy(med)?, 1.8, "#FFFFFF", color, 0.8)
   }
   Ok(out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), false)?)
+}
+
+// --- Shiki v0.10.0 (#709) exact metrics, clipping, Bezier, hatching, gradients & MathText ---
+
+/// Measure a label (supporting `std.plot` MathText / `_{}` / `^{}` / `*{}`) using exact
+/// TrueType glyph advances from `std.plot.export.measure_label`.
+pub fn measure_text_exact(text: String, size_pt: F64, bold: Bool, italic: Bool, fonts: out.Fonts) -> Result[out.TextMetrics, String] {
+  if !(size_pt > 0.0 && size_pt.is_finite()) {
+    return Err("size_pt must be finite and > 0")
+  }
+  if text.is_empty() {
+    return Ok(out.TextMetrics { width: 0.0, ascent: 0.0, descent: 0.0 })
+  }
+  let ink = Rgba.from_hex("#000000")?
+  let raw_spans = std_plot.mathtext(text, size_pt, bold, ink)?
+  let spans = if italic {
+    raw_spans.iter().map(fn(s: std_plot.Span) { std_plot.Span { italic: true, ..s } }).collect()
+  } else {
+    raw_spans
+  }
+  out.measure_text(spans, fonts)
+}
+
+/// Convenience wrapper around `measure_text_exact` using bundled Plate Sans (`default_fonts`).
+/// When measuring many labels, load `default_fonts()` once and call `measure_text_exact`.
+pub fn measure_text_pt(text: String, size_pt: F64, bold: Bool) -> Result[out.TextMetrics, String] {
+  measure_text_exact(text, size_pt, bold, false, out.default_fonts()?)
+}
+
+/// Exact bounding box of a (possibly rotated) label on the page via `std.plot.export.label_bounds`.
+pub fn label_bounds_pt(x: F64, y: F64, size_pt: F64, anchor: String, text: String, bold: Bool, angle_deg: F64, fonts: out.Fonts) -> Result[Option[std_plot.Rect], String] {
+  if !(size_pt > 0.0 && size_pt.is_finite() && x.is_finite() && y.is_finite() && angle_deg.is_finite()) {
+    return Err("label_bounds_pt requires finite position, angle, and size_pt > 0")
+  }
+  let ink = Rgba.from_hex("#000000")?
+  let spans = std_plot.mathtext(text, size_pt, bold, ink)?
+  let rad = angle_deg * math.pi() / 180.0
+  let (c, s) = (rad.cos(), rad.sin())
+  let xf = std_plot.Matrix { a: c, b: s, c: -s, d: c, x: x, y: y }
+  out.label_bounds(std_plot.Text { transform: xf, font: "sans-serif", anchor: anchor, spans: spans }.styled(), fonts)
+}
+
+/// Compute a tight plot frame rectangle using exact glyph widths from `std.plot.export.measure_label`.
+pub fn auto_frame_rect_exact(slot: p.Slot, y_ticks: Array[String], has_title: Bool, has_x_label: Bool, has_y_label: Bool, right_extra_pt: F64, top_extra_pt: F64, fonts: out.Fonts) -> Result[j.PlotRect, String] {
+  if !(right_extra_pt >= 0.0 && top_extra_pt >= 0.0 && right_extra_pt.is_finite() && top_extra_pt.is_finite()) {
+    return Err("extra frame margins must be non-negative and finite")
+  }
+  let s = slot.style
+  let tick_pad = if s.ticks_inward { 0.0 } else { s.tick_major_len_pt }
+  let mut max_y_w = 2.0 * s.tick_font_pt
+  for lbl in y_ticks {
+    let m = measure_text_exact(lbl, s.tick_font_pt, false, false, fonts)?
+    max_y_w = max_y_w.max(m.width)
+  }
+  let left = max_y_w + tick_pad + 8.0 + (if has_y_label { s.label_font_pt + 6.0 } else { 0.0 })
+  let top = (if has_title { s.title_font_pt + 9.0 } else { 8.0 }) + top_extra_pt
+  let right = 8.0 + right_extra_pt
+  let bottom = s.tick_font_pt + tick_pad + 7.0 + (if has_x_label { s.label_font_pt + 8.0 } else { 2.0 })
+  let w = slot.width - left - right
+  let h = slot.height - top - bottom
+  if !(w >= 28.0 && h >= 24.0) {
+    return Err("slot too small for automatic frame margins")
+  }
+  Ok(j.PlotRect { x: left, y: top, w: w, h: h })
+}
+
+/// Resolve overlapping point-annotation labels inside `bounds` using exact glyph bounding boxes.
+/// Input and output are arrays of `(x, y, text)` with middle-anchored labels; colliding pairs are
+/// gently nudged apart vertically while staying within `bounds`.
+pub fn resolve_label_collisions(labels: Array[(F64, F64, String)], size_pt: F64, bold: Bool, bounds: j.PlotRect, fonts: out.Fonts) -> Result[Array[(F64, F64, String)], String] {
+  let n = labels.len()
+  if n <= 1 {
+    return Ok(labels)
+  }
+  let mut xs: Array[F64] = []
+  let mut ys: Array[F64] = []
+  let mut ws: Array[F64] = []
+  let mut hs: Array[F64] = []
+  let mut texts: Array[String] = []
+  for (lx, ly, txt) in labels {
+    let m = measure_text_exact(txt, size_pt, bold, false, fonts)?
+    xs = xs.push(lx)
+    ys = ys.push(ly)
+    ws = ws.push(m.width.max(size_pt) + 2.0)
+    hs = hs.push(m.height().max(size_pt) + 1.5)
+    texts = texts.push(txt)
+  }
+  for _ in 0..<24 {
+    let mut moved = false
+    for i in 0..<n {
+      for k in (i + 1)..<n {
+        let dx = (xs[i] - xs[k]).abs()
+        let dy = (ys[i] - ys[k]).abs()
+        let min_x = 0.5 * (ws[i] + ws[k])
+        let min_y = 0.5 * (hs[i] + hs[k])
+        if dx < min_x && dy < min_y {
+          let push = 0.5 * (min_y - dy) + 0.5
+          if ys[i] <= ys[k] {
+            ys[i] = (ys[i] - push).max(bounds.y + 0.5 * hs[i])
+            ys[k] = (ys[k] + push).min(bounds.y + bounds.h - 0.5 * hs[k])
+          } else {
+            ys[k] = (ys[k] - push).max(bounds.y + 0.5 * hs[k])
+            ys[i] = (ys[i] + push).min(bounds.y + bounds.h - 0.5 * hs[i])
+          }
+          moved = true
+        }
+      }
+    }
+    if !moved { break }
+  }
+  Ok((0..<n).map(fn(i: Int) { (xs[i], ys[i], texts[i]) }).collect())
+}
+
+/// Render a full `std.plot` MathText label (`\bar{1}`, `\frac{\Delta E}{k_{B}T}`, `\hat{q}`, nested scripts) into SVG.
+pub fn math_label(x: F64, y: F64, size_pt: F64, anchor: String, expr: String, color: String, bold: Bool) -> Result[String, String] {
+  j.math_label_svg(x, y, size_pt, anchor, expr, color, bold)
+}
+
+/// Clip SVG content to a rectangle using native `<clipPath>` (supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+).
+pub fn clip_rect(id: String, r: j.PlotRect, inner: String) -> String {
+  let eid = j.xml_escape(id)
+  "<defs><clipPath id='" + eid + "'><rect x='" + p.num(r.x) + "' y='" + p.num(r.y) + "' width='" + p.num(r.w) + "' height='" + p.num(r.h) + "'/></clipPath></defs><g clip-path='url(#" + eid + ")'>" + inner + "</g>"
+}
+
+/// Clip SVG content to a circle using a closed 64-vertex polygon `<clipPath>` (portable across SVG, PDF, EPS, and PNG).
+pub fn clip_circle(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> Result[String, String] {
+  if id.is_empty() || !(radius > 0.0 && radius.is_finite() && cx.is_finite() && cy.is_finite()) {
+    return Err("clip_circle requires non-empty id, finite center, and radius > 0")
+  }
+  let mut pts: Array[(F64, F64)] = []
+  let steps = 64
+  for k in 0..<steps {
+    let a = math.tau() * k.to_f64() / steps.to_f64()
+    pts = pts.push((cx + radius * a.cos(), cy + radius * a.sin()))
+  }
+  clip_polygon(id, pts, inner)
+}
+
+/// Clip SVG content to an arbitrary closed polygon using native non-rectangular `<clipPath>`.
+pub fn clip_polygon(id: String, points: Array[(F64, F64)], inner: String) -> Result[String, String] {
+  if id.is_empty() || points.len() < 3 {
+    return Err("clip_polygon requires non-empty id and at least 3 vertices")
+  }
+  let mut coords: Array[String] = []
+  for (px, py) in points {
+    if !(px.is_finite() && py.is_finite()) {
+      return Err("clip_polygon vertices must be finite")
+    }
+    coords = coords.push(j.coord(px, py))
+  }
+  let eid = j.xml_escape(id)
+  Ok("<defs><clipPath id='" + eid + "'><path d='M" + coords.join("L") + "Z'/></clipPath></defs><g clip-path='url(#" + eid + ")'>" + inner + "</g>")
+}
+
+/// Draw a smooth Catmull-Rom spline through `(x, y)` using native SVG cubic Bezier (`C`) segments,
+/// splitting cleanly across `NaN` gaps.
+pub fn smooth_bezier_trace(m: ScaleMap, x: Array[F64], y: Array[F64], color: String, width: F64, dash: String) -> Result[String, String] {
+  valid_stroke_width(width)?
+  if x.len() != y.len() || x.is_empty() {
+    return Err("expected matching non-empty x and y arrays")
+  }
+  let mut segs: Array[String] = []
+  let mut run: Array[(F64, F64)] = []
+  let flush = fn(pts: Array[(F64, F64)]) -> Option[String] {
+    let n = pts.len()
+    if n < 2 {
+      return None
+    }
+    if n == 2 {
+      return Some("M" + j.coord(pts[0].0, pts[0].1) + "L" + j.coord(pts[1].0, pts[1].1))
+    }
+    let mut d = "M" + j.coord(pts[0].0, pts[0].1)
+    for i in 0..<(n - 1) {
+      let p0 = if i == 0 { pts[0] } else { pts[i - 1] }
+      let p1 = pts[i]
+      let p2 = pts[i + 1]
+      let p3 = if i + 2 < n { pts[i + 2] } else { pts[n - 1] }
+      let c1x = p1.0 + (p2.0 - p0.0) / 6.0
+      let c1y = p1.1 + (p2.1 - p0.1) / 6.0
+      let c2x = p2.0 - (p3.0 - p1.0) / 6.0
+      let c2y = p2.1 - (p3.1 - p1.1) / 6.0
+      d = d + " C" + j.coord(c1x, c1y) + " " + j.coord(c2x, c2y) + " " + j.coord(p2.0, p2.1)
+    }
+    Some(d)
+  }
+  for i in 0..<x.len() {
+    if !x[i].is_finite() || !y[i].is_finite() || (m.x_scale == Log10 && x[i] <= 0.0) || (m.y_scale == Log10 && y[i] <= 0.0) {
+      if let Some(d) = flush(run) { segs = segs.push(d) }
+      run = []
+      continue
+    }
+    run = run.push((m.sx(x[i])?, m.sy(y[i])?))
+  }
+  if let Some(d) = flush(run) { segs = segs.push(d) }
+  if segs.is_empty() { Ok("") } else { Ok(p.path(segs.join(""), color, width, dash)) }
+}
+
+/// Hatching pattern style for B&W-safe and colorblind-safe bar charts and shaded regions.
+pub enum HatchStyle {
+  Diagonal,
+  BackDiagonal,
+  CrossHatch,
+  Horizontal,
+  Vertical,
+  Dots,
+}
+
+/// Emit an SVG `<defs><pattern ...>` block for a hatching fill (`fill='url(#id)'`),
+/// supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+.
+pub fn hatch_pattern_def(id: String, style: HatchStyle, color: String, background: String, spacing: F64, stroke_width: F64) -> Result[String, String] {
+  if id.is_empty() || !(spacing > 0.5 && spacing.is_finite() && stroke_width > 0.0 && stroke_width.is_finite()) {
+    return Err("hatch_pattern_def requires non-empty id, spacing > 0.5, and stroke_width > 0")
+  }
+  let eid = j.xml_escape(id)
+  let c = j.xml_escape(color)
+  let s = p.num(spacing)
+  let sw = p.num(stroke_width)
+  let bg = if background.is_empty() { "" } else { "<rect width='" + s + "' height='" + s + "' fill='" + j.xml_escape(background) + "'/>" }
+  let half = p.num(0.5 * spacing)
+  let body = match style {
+    Diagonal => "<line x1='0' y1='" + s + "' x2='" + s + "' y2='0' stroke='" + c + "' stroke-width='" + sw + "'/>",
+    BackDiagonal => "<line x1='0' y1='0' x2='" + s + "' y2='" + s + "' stroke='" + c + "' stroke-width='" + sw + "'/>",
+    CrossHatch => "<line x1='0' y1='" + s + "' x2='" + s + "' y2='0' stroke='" + c + "' stroke-width='" + sw + "'/><line x1='0' y1='0' x2='" + s + "' y2='" + s + "' stroke='" + c + "' stroke-width='" + sw + "'/>",
+    Horizontal => "<line x1='0' y1='" + half + "' x2='" + s + "' y2='" + half + "' stroke='" + c + "' stroke-width='" + sw + "'/>",
+    Vertical => "<line x1='" + half + "' y1='0' x2='" + half + "' y2='" + s + "' stroke='" + c + "' stroke-width='" + sw + "'/>",
+    Dots => "<circle cx='" + half + "' cy='" + half + "' r='" + p.num((0.18 * spacing).max(0.5)) + "' fill='" + c + "'/>",
+  }
+  Ok("<defs><pattern id='" + eid + "' patternUnits='userSpaceOnUse' width='" + s + "' height='" + s + "'>" + bg + body + "</pattern></defs>")
+}
+
+/// Emit an SVG `<defs><linearGradient ...>` definition (`fill='url(#id)'`) from ordered `(offset, color)` stops in `[0, 1]`.
+pub fn linear_gradient_def(id: String, stops: Array[(F64, String)], vertical: Bool) -> Result[String, String] {
+  if id.is_empty() || stops.len() < 2 {
+    return Err("linear_gradient_def requires non-empty id and at least two stops")
+  }
+  let mut stop_xml = ""
+  let mut prev = -1.0
+  for (off, col) in stops {
+    if !(off >= 0.0 && off <= 1.0 && off.is_finite() && off >= prev) {
+      return Err("linear_gradient_def stops must be finite and non-decreasing in [0, 1]")
+    }
+    prev = off
+    stop_xml = stop_xml + "<stop offset='" + p.num(off) + "' stop-color='" + j.xml_escape(col) + "'/>"
+  }
+  let (x1, y1, x2, y2) = if vertical { ("0", "0", "0", "1") } else { ("0", "0", "1", "0") }
+  Ok("<defs><linearGradient id='" + j.xml_escape(id) + "' x1='" + x1 + "' y1='" + y1 + "' x2='" + x2 + "' y2='" + y2 + "'>" + stop_xml + "</linearGradient></defs>")
+}
+
+/// Publication-ready hatched bar chart panel using distinct native `<pattern>` fills
+/// for colorblind-safe and grayscale print legibility.
+pub fn hatched_bar_panel(slot: p.Slot, name: String, y_label: String, categories: Array[String], values: Array[F64], styles: Array[HatchStyle]) -> Result[String, String] {
+  let k = categories.len()
+  if k == 0 || values.len() != k || styles.len() != k || values.iter().any(fn(v: F64) { !v.is_finite() }) {
+    return Err("hatched_bar_panel requires matching non-empty categories, finite values, and styles")
+  }
+  let y_min = values.iter().fold(0.0, fn(a: F64, b: F64) { a.min(b) })
+  let y_max = values.iter().fold(0.0, fn(a: F64, b: F64) { a.max(b) })
+  let span = if y_max > y_min { y_max - y_min } else { 1.0 }
+  let lo = if y_min < 0.0 { y_min - 0.1 * span } else { 0.0 }
+  let hi = if y_max > 0.0 { y_max + 0.14 * span } else { 0.0 }
+  let yt = auto_ticks(lo, hi, Linear, 5)
+  let rect = auto_frame_rect(slot, yt.iter().map(fn(t: (F64, String)) { t.1 }).collect(), !name.is_empty(), false, !y_label.is_empty(), 2.0, 0.0)?
+  let m = ScaleMap.new(-0.5, k.to_f64() - 0.5, lo, hi, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
+  let x_ticks = (0..<k).map(fn(i: Int) { (i.to_f64(), categories[i]) }).collect()
+  let y0 = m.sy(0.0)?
+  let bar_w = (0.62 * m.width / k.to_f64()).min(30.0)
+  let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  for i in 0..<k {
+    let col = slot.style.palette.series_color(i)
+    let pid = "hatch_" + i.to_string()
+    out = out + hatch_pattern_def(pid, styles[i], col, "#FFFFFF", 5.0, 0.75)?
+    let cx = m.sx(i.to_f64())?
+    let yv = m.sy(values[i])?
+    let top_y = y0.min(yv)
+    let h = (yv - y0).abs().max(0.4)
+    out = out + "<rect x='" + p.num(cx - 0.5 * bar_w) + "' y='" + p.num(top_y) + "' width='" + p.num(bar_w) + "' height='" + p.num(h) + "' fill='url(#" + pid + ")' stroke='" + j.xml_escape(col) + "' stroke-width='0.8'/>"
+  }
+  Ok(out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), true)?)
 }

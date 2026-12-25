@@ -1,0 +1,363 @@
+import std.bytes
+import std.geometry.{Vec3, Mat3}
+import atomistic.cell.{UnitCell}
+import atomistic.system.{AtomicSystem}
+import atomistic.calculator
+import atomistic.calculator.{Calculator, CalculationError, Evaluation}
+
+// CODATA 2018 atomic units used by the i-PI socket protocol.
+const BOHR: F64 = 0.529177210903
+const HARTREE: F64 = 27.211386245988
+
+/// Fixed 12-byte ASCII protocol headers defined by the i-PI socket specification.
+pub const HEADER_LEN: Int = 12
+pub const MSG_STATUS: String = "STATUS      "
+pub const MSG_READY: String = "READY       "
+pub const MSG_NEEDINIT: String = "NEEDINIT    "
+pub const MSG_INIT: String = "INIT        "
+pub const MSG_POSDATA: String = "POSDATA     "
+pub const MSG_GETFORCE: String = "GETFORCE    "
+pub const MSG_FORCEREADY: String = "FORCEREADY  "
+pub const MSG_HAVEDATA: String = "HAVEDATA    "
+pub const MSG_EXIT: String = "EXIT        "
+
+/// Decoded `POSDATA` payload in Shiki atomic units (Å).
+pub struct PosData {
+  pub cell: UnitCell,
+  pub coords: Array[F64],
+}
+
+/// Decoded `FORCEREADY` payload in Shiki units (eV, eV/Å, Cauchy stress in eV/Å³ positive in tension).
+pub struct ForceReply {
+  pub energy: F64,
+  pub forces: Array[F64],
+  pub virial: Mat3,
+  pub extra: String,
+}
+
+/// Pad or verify a 12-byte ASCII i-PI protocol header.
+pub fn encode_header(tag: String) -> Result[Array[Int], String] {
+  let raw = bytes.utf8(tag.trim())?
+  if raw.len() > HEADER_LEN {
+    return Err("i-PI header exceeds 12 ASCII bytes: " + tag)
+  }
+  let mut out = raw
+  while out.len() < HEADER_LEN {
+    out = out.push(32)
+  }
+  Ok(out)
+}
+
+/// Decode a 12-byte ASCII i-PI header into its trimmed uppercase tag.
+pub fn decode_header(data: Array[Int]) -> Result[String, String] {
+  if data.len() != HEADER_LEN {
+    return Err("expected 12-byte i-PI header")
+  }
+  Ok(bytes.from_utf8(data)?.trim())
+}
+
+fn push_f64_le(buf: Array[Int], v: F64) -> Result[Array[Int], String] {
+  bytes.concat([buf, bytes.f64_to_le(v)?])
+}
+
+fn read_f64_le(data: Array[Int], offset: Int) -> Result[F64, String] {
+  bytes.f64_from_le(bytes.slice(data, offset, offset + 8)?)
+}
+
+fn read_i32_le(data: Array[Int], offset: Int) -> Result[Int, String] {
+  bytes.i32_from_le(bytes.slice(data, offset, offset + 4)?)
+}
+
+fn cell_to_ipi_columns(c: UnitCell) -> Array[F64] {
+  // i-PI expects cell matrix h in Bohr with lattice vectors as columns (row-major serialized: [ax, bx, cx, ay, by, cy, az, bz, cz]).
+  let inv = 1.0 / BOHR
+  [
+    c.a.x * inv, c.b.x * inv, c.c.x * inv,
+    c.a.y * inv, c.b.y * inv, c.c.y * inv,
+    c.a.z * inv, c.b.z * inv, c.c.z * inv,
+  ]
+}
+
+fn invert_3x3(m: Array[F64]) -> Result[Array[F64], String] {
+  let a = m[0]
+  let b = m[1]
+  let c = m[2]
+  let d = m[3]
+  let e = m[4]
+  let f = m[5]
+  let g = m[6]
+  let h = m[7]
+  let i = m[8]
+  let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+  if !det.is_finite() || det.abs() <= 1.0e-15 {
+    return Err("singular cell matrix in i-PI protocol")
+  }
+  let inv = 1.0 / det
+  Ok([
+    (e * i - f * h) * inv, (c * h - b * i) * inv, (b * f - c * e) * inv,
+    (f * g - d * i) * inv, (a * i - c * g) * inv, (c * d - a * f) * inv,
+    (d * h - e * g) * inv, (b * g - a * h) * inv, (a * e - b * d) * inv,
+  ])
+}
+
+/// Encode `POSDATA` binary payload (cell in Bohr, inverse cell in 1/Bohr, atom count `i32`, coordinates in Bohr).
+pub fn encode_posdata(system: AtomicSystem) -> Result[Array[Int], String] {
+  let c = system.cell.ok_or("i-PI POSDATA requires a periodic cell")?
+  let h = cell_to_ipi_columns(c)
+  let ih = invert_3x3(h)?
+  let mut chunks: Array[Array[Int]] = []
+  for v in h { chunks = chunks.push(bytes.f64_to_le(v)?) }
+  for v in ih { chunks = chunks.push(bytes.f64_to_le(v)?) }
+  chunks = chunks.push(bytes.i32_to_le(system.len())?)
+  for coord in system.coords {
+    chunks = chunks.push(bytes.f64_to_le(coord / BOHR)?)
+  }
+  bytes.concat(chunks)
+}
+
+/// Decode a `POSDATA` binary payload back into `UnitCell` and Cartesian coordinates in Å.
+pub fn decode_posdata(data: Array[Int]) -> Result[PosData, String] {
+  // 9 * 8 (h) + 9 * 8 (ih) + 4 (nat) = 148 bytes header before coordinates.
+  if data.len() < 148 {
+    return Err("truncated i-PI POSDATA payload")
+  }
+  let mut h: Array[F64] = []
+  for k in 0..<9 { h = h.push(read_f64_le(data, k * 8)? * BOHR) }
+  let nat = read_i32_le(data, 144)?
+  if nat < 0 || data.len() != 148 + nat * 3 * 8 {
+    return Err("i-PI POSDATA atom count does not match byte length")
+  }
+  let cell = UnitCell.new(Vec3.new(h[0], h[3], h[6]), Vec3.new(h[1], h[4], h[7]), Vec3.new(h[2], h[5], h[8]))?
+  let mut coords: Array[F64] = []
+  for k in 0..<(nat * 3) {
+    coords = coords.push(read_f64_le(data, 148 + k * 8)? * BOHR)
+  }
+  Ok(PosData { cell: cell, coords: coords })
+}
+
+fn mat3_flat(m: Mat3) -> Array[F64] {
+  [m.a.x, m.a.y, m.a.z, m.b.x, m.b.y, m.b.z, m.c.x, m.c.y, m.c.z]
+}
+
+/// Encode a `FORCEREADY` payload from an `Evaluation` and cell volume `volume_a3` (in Å³).
+/// Uses the i-PI convention `virial (Ha) = -Cauchy_stress (eV/Å³) * volume (Å³) / HARTREE`.
+pub fn encode_forceready(eval: Evaluation, volume_a3: F64, extra: String) -> Result[Array[Int], String] {
+  let nat = eval.forces.len() / 3
+  let mut chunks: Array[Array[Int]] = [
+    bytes.f64_to_le(eval.energy / HARTREE)?,
+    bytes.i32_to_le(nat)?,
+  ]
+  let f_scale = BOHR / HARTREE
+  for f in eval.forces {
+    chunks = chunks.push(bytes.f64_to_le(f * f_scale)?)
+  }
+  let vir = match eval.stress {
+    Some(s) => {
+      let scale = -volume_a3 / HARTREE
+      mat3_flat(s).iter().map(fn(x: F64) { x * scale }).collect()
+    },
+    None => Array.filled(9, 0.0),
+  }
+  for v in vir { chunks = chunks.push(bytes.f64_to_le(v)?) }
+  let extra_bytes = bytes.utf8(extra)?
+  chunks = chunks.push(bytes.i32_to_le(extra_bytes.len())?)
+  if !extra_bytes.is_empty() {
+    chunks = chunks.push(extra_bytes)
+  }
+  bytes.concat(chunks)
+}
+
+/// Decode a `FORCEREADY` payload into Shiki units (eV, eV/Å, virial in eV).
+pub fn decode_forceready(data: Array[Int]) -> Result[ForceReply, String] {
+  if data.len() < 12 {
+    return Err("truncated i-PI FORCEREADY payload")
+  }
+  let energy = read_f64_le(data, 0)? * HARTREE
+  let nat = read_i32_le(data, 8)?
+  let min_len = 12 + nat * 3 * 8 + 72 + 4
+  if nat < 0 || data.len() < min_len {
+    return Err("truncated i-PI FORCEREADY forces/virial")
+  }
+  let f_scale = HARTREE / BOHR
+  let mut forces: Array[F64] = []
+  let mut off = 12
+  for _ in 0..<(nat * 3) {
+    forces = forces.push(read_f64_le(data, off)? * f_scale)
+    off += 8
+  }
+  let mut vir_vals: Array[F64] = []
+  for _ in 0..<9 {
+    vir_vals = vir_vals.push(read_f64_le(data, off)? * HARTREE)
+    off += 8
+  }
+  let virial = Mat3.from_rows(
+    Vec3.new(vir_vals[0], vir_vals[1], vir_vals[2]),
+    Vec3.new(vir_vals[3], vir_vals[4], vir_vals[5]),
+    Vec3.new(vir_vals[6], vir_vals[7], vir_vals[8]),
+  )
+  let extra_len = read_i32_le(data, off)?
+  off += 4
+  if extra_len < 0 || data.len() != off + extra_len {
+    return Err("i-PI FORCEREADY extra length mismatch")
+  }
+  let extra = if extra_len > 0 { bytes.from_utf8(bytes.slice(data, off, off + extra_len)?)? } else { "" }
+  Ok(ForceReply { energy: energy, forces: forces, virial: virial, extra: extra })
+}
+
+/// Convert a decoded `ForceReply` and cell volume (Å³) into a validated `Evaluation`.
+pub fn reply_to_evaluation(system: AtomicSystem, reply: ForceReply, want_stress: Bool) -> Result[Evaluation, CalculationError] {
+  let stress = if want_stress {
+    let vol = match system.cell {
+      Some(c) => c.volume(),
+      None => return Err(calculator.Unsupported("stress requires a periodic cell")),
+    }
+    let scale = -1.0 / vol
+    let a = mat3_flat(reply.virial)
+    Some(Mat3.from_rows(
+      Vec3.new(a[0] * scale, a[1] * scale, a[2] * scale),
+      Vec3.new(a[3] * scale, a[4] * scale, a[5] * scale),
+      Vec3.new(a[6] * scale, a[7] * scale, a[8] * scale),
+    ))
+  } else {
+    None
+  }
+  calculator.checked(system, Evaluation { energy: reply.energy, forces: reply.forces, stress: stress }, want_stress)
+}
+
+// --- Live TCP i-PI server & client driver (`Tcp.listen` / `Tcp.accept`, ADR 0377 / #686) ---
+
+/// Stateful i-PI socket server driving a persistent external DFT/MD engine
+/// (such as Quantum ESPRESSO `pw.x --ipi`, LAMMPS `fix ipi`, or CP2K) over TCP.
+pub struct IpiServer {
+  listener: TcpListener,
+  stream: Option[TcpStream],
+  bound_address: String,
+}
+
+impl IpiServer {
+  /// Bind a TCP listener at `address` (for example `"127.0.0.1:31415"` or `"127.0.0.1:0"`).
+  pub async fn listen(address: String) -> Result[Self, String] effects { Async, Network } {
+    let listener = await Tcp.listen(address)?
+    let local = await Tcp.local_address(listener)?
+    Ok(IpiServer { listener: listener, stream: None, bound_address: local })
+  }
+
+  /// Actual bound `host:port` string (useful when listening on port `0`).
+  pub fn address(self: Self) -> String { self.bound_address }
+
+  /// Accept one connecting i-PI client engine (e.g. `pw.x --ipi 127.0.0.1:31415:INET`).
+  pub async fn accept(self: Self) -> Result[Self, String] effects { Async, Network } {
+    let s = await Tcp.accept(self.listener)?
+    Ok(IpiServer { stream: Some(s), ..self })
+  }
+
+  /// Send coordinates/cell to the connected client and receive energy, forces, and stress.
+  /// Pass a closure calling this method directly to `relax.minimize_async`, `relax.minimize_lbfgsb_async`, or `md.run_async`.
+  pub async fn evaluate(self: Self, system: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, Network } {
+    let s = match self.stream {
+      Some(st) => st,
+      None => return Err(calculator.External("i-PI server has no connected client; call accept() first")),
+    }
+    let map_net = fn(m: String) { calculator.External("i-PI socket error: " + m) }
+    // 1. Poll client STATUS until READY (replying to NEEDINIT if requested).
+    let mut ready = false
+    for _ in 0..<4 {
+      let _ = (await Tcp.write(s, encode_header(MSG_STATUS).map_err(map_net)?)).map_err(map_net)?
+      let st_bytes = (await Tcp.read_exact(s, HEADER_LEN)).map_err(map_net)?
+      let st = decode_header(st_bytes).map_err(map_net)?
+      if st == "READY" {
+        ready = true
+        break
+      } else if st == "NEEDINIT" {
+        let init_hdr = encode_header(MSG_INIT).map_err(map_net)?
+        let init_body = bytes.concat([init_hdr, bytes.i32_to_le(0).map_err(map_net)?, bytes.i32_to_le(0).map_err(map_net)?]).map_err(map_net)?
+        let _ = (await Tcp.write(s, init_body)).map_err(map_net)?
+      } else {
+        return Err(calculator.External("unexpected i-PI client status: " + st))
+      }
+    }
+    if !ready {
+      return Err(calculator.External("i-PI client did not become READY"))
+    }
+    // 2. Send POSDATA.
+    let pos_hdr = encode_header(MSG_POSDATA).map_err(map_net)?
+    let pos_body = encode_posdata(system).map_err(fn(m: String) { calculator.Unsupported(m) })?
+    let _ = (await Tcp.write(s, bytes.concat([pos_hdr, pos_body]).map_err(map_net)?)).map_err(map_net)?
+    // 3. Poll STATUS until HAVEDATA, then send GETFORCE.
+    let _ = (await Tcp.write(s, encode_header(MSG_STATUS).map_err(map_net)?)).map_err(map_net)?
+    let hd = decode_header((await Tcp.read_exact(s, HEADER_LEN)).map_err(map_net)?).map_err(map_net)?
+    if hd != "HAVEDATA" {
+      return Err(calculator.External("expected HAVEDATA from i-PI client, got: " + hd))
+    }
+    let _ = (await Tcp.write(s, encode_header(MSG_GETFORCE).map_err(map_net)?)).map_err(map_net)?
+    // 4. Read FORCEREADY header + payload.
+    let fr = decode_header((await Tcp.read_exact(s, HEADER_LEN)).map_err(map_net)?).map_err(map_net)?
+    if fr != "FORCEREADY" {
+      return Err(calculator.External("expected FORCEREADY from i-PI client, got: " + fr))
+    }
+    let head = (await Tcp.read_exact(s, 12)).map_err(map_net)?
+    let nat = read_i32_le(head, 8).map_err(map_net)?
+    if nat != system.len() {
+      return Err(calculator.InvalidResult("i-PI client returned mismatched atom count"))
+    }
+    let forces_vir = (await Tcp.read_exact(s, nat * 3 * 8 + 72 + 4)).map_err(map_net)?
+    let extra_len = read_i32_le(forces_vir, nat * 3 * 8 + 72).map_err(map_net)?
+    let extra_bytes = if extra_len > 0 { (await Tcp.read_exact(s, extra_len)).map_err(map_net)? } else { [] }
+    let full = bytes.concat([head, forces_vir, extra_bytes]).map_err(map_net)?
+    let reply = decode_forceready(full).map_err(fn(m: String) { calculator.InvalidResult(m) })?
+    reply_to_evaluation(system, reply, stress)
+  }
+
+  /// Send `EXIT` to the connected client (if any) and close both sockets cleanly.
+  pub async fn close(self: Self) -> Result[Unit, String] effects { Async, Network } {
+    if let Some(s) = self.stream {
+      let _ = await Tcp.write(s, encode_header(MSG_EXIT)?)
+      let _ = await Tcp.close(s)
+    }
+    await Tcp.close(self.listener)
+  }
+}
+
+/// Run a pure Shiki `Calculator` (such as `LennardJones`) as an i-PI TCP client
+/// connecting to `address` until the server sends `EXIT`.
+pub async fn serve_client(address: String, template: AtomicSystem, calc: dyn Calculator, stress: Bool) -> Result[Int, String] effects { Async, Network } {
+  let s = await Tcp.connect(address)?
+  defer {
+    let _ = await Tcp.close(s)
+  }
+  let mut pending: Option[(Evaluation, F64)] = None
+  let mut steps = 0
+  while true {
+    let hdr = decode_header(await Tcp.read_exact(s, HEADER_LEN)?)?
+    if hdr == "STATUS" {
+      let reply = if pending.is_some() { MSG_HAVEDATA } else { MSG_READY }
+      let _ = await Tcp.write(s, encode_header(reply)?)?
+    } else if hdr == "INIT" {
+      let meta = await Tcp.read_exact(s, 8)?
+      let init_len = read_i32_le(meta, 4)?
+      if init_len > 0 {
+        let _ = await Tcp.read_exact(s, init_len)?
+      }
+    } else if hdr == "POSDATA" {
+      let header_part = await Tcp.read_exact(s, 148)?
+      let nat = read_i32_le(header_part, 144)?
+      let coord_part = await Tcp.read_exact(s, nat * 3 * 8)?
+      let pd = decode_posdata(bytes.concat([header_part, coord_part])?)?
+      let sys = template.with_cell(Some(pd.cell), (true, true, true))?.with_coords(pd.coords)?
+      let ev = calc.evaluate(sys, stress).map_err(fn(e: CalculationError) { e.message() })?
+      pending = Some((ev, pd.cell.volume()))
+      steps += 1
+    } else if hdr == "GETFORCE" {
+      let (ev, vol) = pending.ok_or("GETFORCE received before POSDATA")?
+      let fr_hdr = encode_header(MSG_FORCEREADY)?
+      let fr_body = encode_forceready(ev, vol, "")?
+      let _ = await Tcp.write(s, bytes.concat([fr_hdr, fr_body])?)?
+      pending = None
+    } else if hdr == "EXIT" {
+      break
+    } else {
+      return Err("unknown i-PI header: " + hdr)
+    }
+  }
+  Ok(steps)
+}
