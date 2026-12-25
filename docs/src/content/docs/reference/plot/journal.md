@@ -272,6 +272,27 @@ pub fn fmt_fixed(x: F64, digits: Int) -> String
 | `x` | `F64` | X 座標（横軸）データ |
 | `digits` | `Int` | 整数 |
 
+### `math_label_svg`
+
+`std.plot` の MathText 数式（`\bar{1}`・`\frac{a}{b}`・`\hat{x}`・入れ子 `_{}` / `^{}`・ギリシャ文字対応）を SVG `<text>` / `<path>` 要素として描画します。
+
+```shiki
+pub fn math_label_svg(x: F64, y: F64, size: F64, anchor: String, value: String, color: String, bold: Bool) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `journal.math_label_svg(x, y, size, anchor, value, color, bold)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `x` | `F64` | X 座標（横軸）データ |
+| `y` | `F64` | Y 座標（縦軸）データ |
+| `size` | `F64` | 実数（倍精度浮動小数点） |
+| `anchor` | `String` | 文字列 |
+| `value` | `String` | 文字列 |
+| `color` | `String` | 描画色（`"#0072B2"` のような CSS カラー文字列） |
+| `bold` | `Bool` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+
 ### `label`
 
 ```shiki

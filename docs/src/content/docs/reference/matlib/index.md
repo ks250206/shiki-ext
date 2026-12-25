@@ -54,7 +54,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | モジュール | 役割・概要 |
 | --- | --- |
 | [`afm`](./afm/) | 原子間力顕微鏡（AFM）の高さ画像読み込み（GSF / ASCII）、平面傾斜補正（`level_plane`）、表面粗さパラメータ（Sa・Sq・Sz 等）の算出を行います。（サブモジュール 1 件） |
-| [`atomistic`](./atomistic/) | 原子シミュレーション機能のハブモジュール。`AtomicSystem`・`UnitCell`・`LennardJones`・`Evaluation` など頻繁に使う基本型を再公開します。（サブモジュール 32 件） |
+| [`atomistic`](./atomistic/) | 原子シミュレーション機能のハブモジュール。`AtomicSystem`・`UnitCell`・`LennardJones`・`Evaluation` など頻繁に使う基本型を再公開します。（サブモジュール 35 件） |
 | [`battery`](./battery/) | 時系列 `(t, I, V)` から充放電容量（Ah）とエネルギー（Wh）を厳密に積分する電池解析の基盤モジュールです。（サブモジュール 5 件） |
 | [`calphad`](./calphad/) | CALPHAD 状態図・熱力学計算のハブモジュール。`Database`・`equilibrium`・`binary`・`ternary`・`crossing`・`solidify` など主要 API を再公開します。（サブモジュール 8 件） |
 | [`composition`](./composition/) | 化学式・元素組成から原子分率、質量分率、式量、理想混合エントロピー、価電子濃度（VEC）などを計算します。 |

@@ -48,6 +48,7 @@ true
 - 方法は `Fire` と `Lbfgs(記憶数)` です。どちらも 1 回の移動を `max_step`（既定 0.2 Å）に制限します。
 - `relax.start(system).fix_atoms([0, 1])?` は原子を、`with_free` は座標成分を固定します。
 - `r.state.to_json()` で保存し、`State.from_json` で読むと、続けて実行した場合と同じ結果になります。
+- 直線探索付きの L-BFGS-B（`std.optimize` ベース）が必要な場合は `relax.start_lbfgsb` と `relax.minimize_lbfgsb`（外部・非同期計算器では `minimize_lbfgsb_async`）を使います。状態は `LbfgsbState.to_json` / `LbfgsbState.from_json` で保存・再開できます。
 
 ## セルも緩和する
 
@@ -587,7 +588,7 @@ K_POINTS automatic
 - `pw.x` に緩和させた場合は、`relaxed` で収束を確かめます。ステップ数の上限で止まった計算は、`problem` が `None` でも `relaxed` が `false` です。
 - 最初の構造の座標は、出力では格子定数の 10⁻⁷ 程度、格子ベクトルは 10⁻⁶ 程度に丸められています。精度が必要なら、入力に使った構造を使います。
 
-`pw.x` の実行と、非同期の緩和や動力学への直接の接続は、まだ含みません。読み取りは `pw.x` 6.7 の出力で確認しています。
+読み取りは `pw.x` 6.7 の出力で確認しています。`pw.x` の直接起動や永続 TCP ソケット連成については下の「Quantum ESPRESSO の直接実行と i-PI ソケット連成」を参照してください。
 
 ## バンドと状態密度
 
@@ -714,6 +715,92 @@ Li 0 0 7.5 0 0 0.25
 - `write` の文字列を順に追記すると軌跡になります。数値は丸めずに書きます。
 - extxyz には速度の単位の決まりがありません。`velocity_unit=A/fs` のある `velocities` だけを速度として読み、それ以外は `columns` に残します。
 - `Lattice` があって `pbc` がないファイルは、3 軸とも周期的とします。
+
+## Quantum ESPRESSO の直接実行と i-PI ソケット連成
+
+`qe` モジュールは `pw.x` の入出力パースに加え、`std.process.start` で `pw.x` を直接起動・待機する `Runner`、`run_pw`、`run_pw_timeout` を提供します。`run_pw` は起動前に古い出力・標準エラーファイルを自動で削除するため、単一の `Runner` を `relax.minimize_async`・`minimize_lbfgsb_async`・`md.run_async` にそのまま渡せます。ステップごとの出力ファイルを残したい場合は `Runner.with_tag("step0")` を使います。
+
+```json title="policy.json（QE 直接実行の例: work_dir = \"si\"）"
+{
+  "files": { "root": "runs", "allow": ["read", "create", "modify"] },
+  "starts": [{
+    "argv": ["/usr/bin/pw.x", "-in", { "within": "runs" }],
+    "cwd": { "within": "runs" },
+    "output": { "within": "runs" },
+    "timeout_ms": 86400000
+  }]
+}
+```
+
+毎ステップのプロセス起動と波動関数の初期化を避けたい場合は、`matlib.atomistic.ipi` を使って永続 TCP ソケット上で `pw.x --ipi` や LAMMPS（`fix ipi`）と連成できます。`ipi.IpiServer.listen("127.0.0.1:31415")` で待ち受け、`accept()` 後は `srv.evaluate(system, stress)` を `relax.minimize_lbfgsb_async` に渡して緩和ループをそのまま駆動できます。Å/Bohr・eV/Hartree・ビリアル/Cauchy 応力の換算はモジュール内で自動処理されます。
+
+```json title="policy.json（i-PI ローカル TCP 連成の例）"
+{
+  "tcp_listen": [{ "address": "127.0.0.1:31415" }],
+  "network": ["127.0.0.1:31415"]
+}
+```
+
+## 機械学習原子間ポテンシャル（MLIP）の C ABI 接続
+
+Python ランタイムに依存せず Shiki から MLIP を高速評価するため、`matlib.atomistic.mlip` は平坦な C ABI v1（ヘッダ [`matlib/c/shiki_mlip.h`](https://github.com/ks250206/shiki-ext/blob/main/matlib/c/shiki_mlip.h) と参照実装 `matlib/c/shiki_mlip_lj.c`）を定義しています。
+
+### 主要 MLIP バックエンドの比較と選定方針
+
+| モデル | 対応元素 | 応力計算 | Python なしの C/C++ 推論 | ライセンス | 接続方針 |
+| --- | --- | --- | --- | --- | --- |
+| MACE（MACE-MP-0） | 周期表ほぼ全域（89 元素） | 対応 | libtorch（TorchScript）経由で可 | MIT | `shiki_mlip.h` の C++ ラッパ経由 |
+| SevenNet | 周期表ほぼ全域（89 元素） | 対応 | libtorch（LAMMPS 実装流用可） | GPL-3.0 | 同上（ライセンス要件に注意） |
+| NEP（GPUMD） | 学習モデル依存（汎用 NEP89 等） | 対応 | 純 C++ 推論あり（軽量・高速） | GPL-3.0 | C ABI ラッパで直接リンク可能 |
+| DeePMD-kit | 学習モデル依存 | 対応 | 公式 C API（`libdeepmd_c`）あり | LGPL-3.0 | 公式 C API を `shiki_mlip.h` へ橋渡し |
+| CHGNet | 周期表ほぼ全域（89 元素） | 対応 | 標準は PyTorch（要 TorchScript 変換） | BSD-3-Clause | TorchScript 化後に C++ ラッパ経由 |
+| MatterSim | 周期表ほぼ全域（89 元素） | 対応 | 標準は PyTorch（libtorch 変換が必要） | MIT | TorchScript 化後に C++ ラッパ経由 |
+
+どのモデルも入力（原子番号・座標・セル・周期性）と出力（エネルギー・力・応力）の組は共通であるため、`shiki-ext` 側では特定の C++ フレームワークに固定せず、3 関数（`shiki_mlip_create` / `shiki_mlip_eval` / `shiki_mlip_free`）だけの C ABI v1 を標準化しました。共有ライブラリをコンパイルし、`mlip.c_policy_json` で生成した `c_functions` ポリシーを渡すと、`mlip.with_c_model` と `mlip.eval_c_handle` から `relax.minimize_lbfgsb_async` を直接駆動できます。Wasm/WIT コンポーネント連携時のメモリ・ステップ上限には `mlip.default_wit_budget()` を使えます。
+
+```shiki
+import std.geometry.{Vec3}
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.ipi
+import matlib.atomistic.mlip
+import matlib.atomistic.relax
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let box = UnitCell.cubic(10.0)?
+  let sys = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.zero(), Vec3.new(4.1, 0.0, 0.0)], box)?
+  let model = LennardJones.new(8.5, true)?.with_pair("Ar", "Ar", 0.01032, 3.405)?
+
+  // 1. std.optimize ベースの直線探索付き L-BFGS-B 緩和
+  let st = relax.start_lbfgsb(sys, [false, false, false, true, true, true], 8, 100)?
+  let rel = relax.minimize_lbfgsb(model, st, 1.0e-5, 50).map_err(fn(i) { i.error.message() })?
+  println("lbfgsb converged=" + rel.converged.to_string())
+
+  // 2. MLIP C ABI v1 向けの配列パッキングとポリシー生成
+  let packed = mlip.pack_inputs(rel.system, true).map_err(fn(e) { e.message() })?
+  println("packed Z=" + packed.numbers.len().to_string() + " coords=" + packed.coords.len().to_string())
+
+  // 3. i-PI POSDATA バイナリパケットの往復変換
+  let raw = ipi.encode_posdata(rel.system)?
+  let decoded = ipi.decode_posdata(raw)?
+  println("ipi atoms=" + (decoded.coords.len() / 3).to_string())
+  Ok(())
+}
+```
+
+```text title="実行結果"
+lbfgsb converged=true
+packed Z=2 coords=6
+ipi atoms=2
+```
+
+## HDF5 軌跡・Phonopy 出力の直接読み込み
+
+`matlib.atomistic.hdf5` は Shiki 標準の `std.hdf5` を使い、Python や C の `libhdf5` なしで HDF5 ファイルを直接読み込みます。
+
+- `hdf5.read_h5md_frames(bytes, group)` — H5MD 形式の軌跡（`/particles/<group>/position/value`・`species`・`box`・`velocity`・`force`・`/observables/potential_energy/value`）を `Array[extxyz.Frame]` に変換します。
+- `hdf5.read_phonopy_mesh(bytes)` — Phonopy の `mesh.hdf5` を `phonon.Spectrum` に読み込み、そのまま状態密度や熱力学量（`thermal`）を計算できます。
+- `hdf5.read_phonopy_bands(bytes, labels)` — Phonopy の `band.hdf5` を `phonon.Bands` に読み込み、`phonon.plot.dispersion_panel` で描画できます。
+- `hdf5.list_datasets(bytes)` — ファイル内のデータセットパス一覧を取得します。
 
 ## 近接リスト
 

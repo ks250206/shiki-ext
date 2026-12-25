@@ -46,16 +46,19 @@ fn main() -> Result[Unit, String] effects { Console } {
 | [`electronic`](./electronic/) | 電子バンド構造、状態密度（DOS/PDOS）、フェルミ準位・バンドギャップ解析のデータ型と処理を提供します。（サブモジュール 2 件） |
 | [`eos`](./eos/) | 体積-エネルギー曲線の Birch–Murnaghan・Vinet・Murnaghan 状態方程式フィッティングにより平衡体積・体積弾性率を求めます。（サブモジュール 1 件） |
 | [`extxyz`](./extxyz/) | Extended XYZ（`.extxyz`）形式の単一構造・複数フレーム軌跡の読み込みと書き出しを行います。 |
+| [`hdf5`](./hdf5/) | 純 Shiki の `std.hdf5` を用いて、H5MD 軌跡（`read_h5md_frames`）や Phonopy の `mesh.hdf5` / `band.hdf5`（`read_phonopy_mesh` / `read_phonopy_bands`）を Python なしで直接読み込みます。 |
+| [`ipi`](./ipi/) | Quantum ESPRESSO（`pw.x --ipi`）や LAMMPS（`fix ipi`）と永続 TCP ソケットで接続する i-PI バイナリプロトコルのサーバー（`IpiServer`）・テストクライアント（`serve_client`）・単位換算を提供します。 |
 | [`lj`](./lj/) | シフト/カットオフ付き Lennard-Jones 2 体ポテンシャル（エネルギー・力・ビリアル応力）を提供します。 |
 | [`md`](./md/) | 速度 Verlet 積分による分子動力学（NVE・Langevin/Bussi NVT 熱浴・Maxwell–Boltzmann 初期速度・チェックポイント再開）を実行します。（サブモジュール 1 件） |
+| [`mlip`](./mlip/) | 機械学習原子間ポテンシャル（MLIP）および C 共有ライブラリ向けの C ABI v1 接続（`with_c_model` / `eval_c_handle` / `pack_inputs` / `unpack_output` / `c_policy_json`）と WIT 予算ヘルパーを提供します。 |
 | [`neb`](./neb/) | Nudged Elastic Band（NEB / Climbing-Image NEB）法による拡散・反応の最小エネルギー経路と活性化障壁探索を行います。（サブモジュール 1 件） |
 | [`neighbor`](./neighbor/) | セルリスト法による高速な近接原子リスト構築（周期境界・最小像ベクトル対応）を行います。 |
 | [`phase`](./phase/) | 原子計算エネルギーからの多相比較・準調和近似自由エネルギーによる相転移圧力/温度評価を行います。 |
-| [`phonon`](./phonon/) | 有限変位法による力の定数行列、動的行列、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。（サブモジュール 1 件） |
+| [`phonon`](./phonon/) | 有限変位法による力の定数行列、動的行列（`std.linalg.eigvalsh` / `eigvalsh_complex`）、フォノン分散関係、フォノン状態密度、調和自由エネルギー/比熱を計算します。（サブモジュール 1 件） |
 | [`poscar`](./poscar/) | VASP の `POSCAR` / `CONTCAR` 形式（Direct/Cartesian・Selective dynamics）の読み込みと書き出しを行います。 |
-| [`qe`](./qe/) | Quantum ESPRESSO（`pw.x`）の入力ファイル生成と標準出力からのエネルギー・力・応力・構造パースを行います。 |
+| [`qe`](./qe/) | Quantum ESPRESSO（`pw.x`）の入力ファイル生成・出力パースに加え、`std.process.start` による直接起動・タイムアウト制御（`Runner` / `run_pw` / `run_pw_timeout`）を提供します。 |
 | [`record`](./record/) | 計算条件・構造・評価値・メタデータを再現可能なレコードとして記録/シリアライズする型定義です。 |
-| [`relax`](./relax/) | FIRE および L-BFGS による原子座標緩和・可変セル（エンタルピー E + PV）緩和と制約（固定原子・座標成分固定）を提供します。 |
+| [`relax`](./relax/) | FIRE・L-BFGS および `std.optimize` ベースの直線探索付き状態保持 L-BFGS-B（同期/非同期 `minimize_lbfgsb` / `minimize_lbfgsb_async`・JSON チェックポイント）による原子座標緩和・可変セル緩和を提供します。 |
 | [`system`](./system/) | 原子種・座標・速度・質量・周期セルを保持する中核データ型 `AtomicSystem` と構造操作メソッドを定義します。（サブモジュール 1 件） |
 | [`units`](./units/) | 原子シミュレーション標準単位（eV・Å・fs・amu）と GPa・K・THz・kJ/mol 等の物理定数・単位換算を提供します。 |
 

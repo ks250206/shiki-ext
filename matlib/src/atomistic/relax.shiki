@@ -1,4 +1,5 @@
 import std.geometry.{Vec3, Mat3}
+import std.optimize as opt
 import atomistic.cell.{UnitCell}
 import atomistic.record
 import atomistic.record.{SystemRecord, ListRecord}
@@ -502,4 +503,249 @@ fn finish(state: State, e: Evaluation, o: Options, left: Int) -> Result[Result[R
     return Ok(Err(next_state(state, e, o).map_err(stopped)?))
   }
   Ok(Ok(Relaxation { system: state.system, evaluation: e, fmax: state.free_fmax(e), smax: state.free_smax(e), converged: converged, state: state }))
+}
+
+// --- Stateful L-BFGS-B relaxation backed by `std.optimize` (ADR 0374 / #683) ---
+
+const LBFGSB_FORMAT: String = "atomistic.relax.lbfgsb.2"
+const LBFGSB_BOUND: F64 = 1.0e12
+
+struct SavedLbfgsb {
+  format: String,
+  system: SystemRecord,
+  free: Array[Bool],
+  steps: Int,
+  snapshot: opt.LbfgsbSnapshot,
+  neighbors: ListRecord,
+  best_coords: Option[Array[F64]],
+  best_energy: Option[F64],
+  best_forces: Option[Array[F64]],
+  best_fmax: F64,
+}
+
+/// Persistent state for line-search L-BFGS-B structural relaxation backed by
+/// `std.optimize.LbfgsbState`. Supports pure and effectful/async calculators
+/// as well as lossless JSON checkpointing (`to_json` / `from_json`).
+pub struct LbfgsbState {
+  pub system: AtomicSystem,
+  pub free: Array[Bool],
+  pub steps: Int,
+  pub inner: opt.LbfgsbState,
+  pub neighbors: Option[NeighborList],
+  best_system: Option[AtomicSystem],
+  best_eval: Option[Evaluation],
+  best_fmax: F64,
+}
+
+/// Result of an L-BFGS-B relaxation run.
+pub struct LbfgsbRelaxation {
+  pub system: AtomicSystem,
+  pub evaluation: Evaluation,
+  pub fmax: F64,
+  pub converged: Bool,
+  pub stop_reason: Option[String],
+  pub state: LbfgsbState,
+}
+
+/// Failed evaluation during L-BFGS-B relaxation, preserving the resumable state.
+pub struct LbfgsbInterrupted {
+  pub error: CalculationError,
+  pub state: LbfgsbState,
+}
+
+fn free_fmax_of(free: Array[Bool], e: Evaluation) -> F64 {
+  let mut top = 0.0
+  for i in 0..<(e.forces.len() / 3) {
+    let fx = if free[3 * i] { e.forces[3 * i] } else { 0.0 }
+    let fy = if free[3 * i + 1] { e.forces[3 * i + 1] } else { 0.0 }
+    let fz = if free[3 * i + 2] { e.forces[3 * i + 2] } else { 0.0 }
+    top = top.max((fx * fx + fy * fy + fz * fz).sqrt())
+  }
+  top
+}
+
+fn lbfgsb_bounds(coords: Array[F64], free: Array[Bool]) -> (Array[F64], Array[F64]) {
+  let mut lo: Array[F64] = []
+  let mut hi: Array[F64] = []
+  for i in 0..<coords.len() {
+    if free[i] {
+      lo = lo.push(-LBFGSB_BOUND)
+      hi = hi.push(LBFGSB_BOUND)
+    } else {
+      lo = lo.push(coords[i])
+      hi = hi.push(coords[i])
+    }
+  }
+  (lo, hi)
+}
+
+/// Create a new `std.optimize`-backed L-BFGS-B relaxation state.
+/// Fixed coordinates (`free[k] == false`) are locked via exact box bounds.
+pub fn start_lbfgsb(s: AtomicSystem, free: Array[Bool], history: Int, max_iter: Int) -> Result[LbfgsbState, String] {
+  if s.is_empty() {
+    return Err("expected at least one atom")
+  }
+  let mask = if free.is_empty() { Array.filled(s.coords.len(), true) } else { free }
+  if mask.len() != s.coords.len() {
+    return Err("expected one free flag per coordinate (or empty for all free)")
+  }
+  let opts = opt.LbfgsbOptions.try_from(1.0e-12, max_iter, history)?
+  let (lo, hi) = lbfgsb_bounds(s.coords, mask)
+  let inner = opt.lbfgsb_start(s.coords, lo, hi, opts)?
+  Ok(LbfgsbState {
+    system: s,
+    free: mask,
+    steps: 0,
+    inner: inner,
+    neighbors: None,
+    best_system: None,
+    best_eval: None,
+    best_fmax: 0.0,
+  })
+}
+
+impl LbfgsbState {
+  /// Serialize the atomic structure and `std.optimize` L-BFGS-B state to JSON.
+  pub fn to_json(self: Self) -> Result[String, String] {
+    let best_coords = self.best_system.map(fn(bs: AtomicSystem) { bs.coords })
+    let best_energy = self.best_eval.map(fn(be: Evaluation) { be.energy })
+    let best_forces = self.best_eval.map(fn(be: Evaluation) { be.forces })
+    Json.encode(SavedLbfgsb {
+      format: LBFGSB_FORMAT,
+      system: record.pack(self.system),
+      free: self.free,
+      steps: self.steps,
+      snapshot: self.inner.save(),
+      neighbors: record.pack_list(self.neighbors),
+      best_coords: best_coords,
+      best_energy: best_energy,
+      best_forces: best_forces,
+      best_fmax: self.best_fmax,
+    })
+  }
+
+  /// Restore a previously serialized `LbfgsbState` from JSON.
+  pub fn from_json(text: String) -> Result[Self, String] {
+    let v: SavedLbfgsb = Json.decode(text)?
+    if v.format != LBFGSB_FORMAT {
+      return Err("not an L-BFGS-B relaxation state of this version")
+    }
+    let s = record.unpack(v.system)?
+    if v.free.len() != s.coords.len() || v.steps < 0 {
+      return Err("inconsistent L-BFGS-B relaxation state")
+    }
+    let inner = opt.lbfgsb_restore(v.snapshot)?
+    if inner.point().len() != s.coords.len() {
+      return Err("L-BFGS-B snapshot dimension does not match system coordinates")
+    }
+    let synced = s.with_coords(inner.point())?
+    let (best_sys, best_ev) = match (v.best_coords, v.best_energy, v.best_forces) {
+      (Some(bc), Some(be), Some(bf)) => {
+        if bc.len() != s.coords.len() || bf.len() != s.coords.len() || !be.is_finite() || !v.best_fmax.is_finite() {
+          return Err("inconsistent best checkpoint in L-BFGS-B state")
+        }
+        (Some(s.with_coords(bc)?), Some(Evaluation { energy: be, forces: bf, stress: None }))
+      },
+      (None, None, None) => (None, None),
+      _ => return Err("incomplete best checkpoint in L-BFGS-B state"),
+    }
+    Ok(LbfgsbState {
+      system: synced,
+      free: v.free,
+      steps: v.steps,
+      inner: inner,
+      neighbors: record.unpack_list(v.neighbors, synced)?,
+      best_system: best_sys,
+      best_eval: best_ev,
+      best_fmax: v.best_fmax,
+    })
+  }
+}
+
+fn lbfgsb_grad(free: Array[Bool], e: Evaluation) -> Array[F64] {
+  (0..<e.forces.len()).map(fn(k: Int) { if free[k] { -e.forces[k] } else { 0.0 } }).collect()
+}
+
+fn lbfgsb_update_best(cur: LbfgsbState, e: Evaluation, fm: F64) -> (AtomicSystem, Evaluation, F64) {
+  match (cur.best_system, cur.best_eval) {
+    (Some(bs), Some(be)) => if e.energy <= be.energy { (cur.system, e, fm) } else { (bs, be, cur.best_fmax) },
+    _ => (cur.system, e, fm),
+  }
+}
+
+/// Relax atomic positions with `std.optimize` line-search L-BFGS-B using a pure `Calculator`.
+pub fn minimize_lbfgsb(c: dyn Calculator, from: LbfgsbState, fmax: F64, max_evals: Int) -> Result[LbfgsbRelaxation, LbfgsbInterrupted] {
+  if !(fmax > 0.0 && fmax.is_finite()) || max_evals < 1 {
+    return Err(LbfgsbInterrupted { error: calculator.InvalidResult("expected finite fmax > 0 and max_evals >= 1"), state: from })
+  }
+  let mut state = from
+  let mut evals = 0
+  while evals < max_evals {
+    let here = state
+    let (e_raw, list) = c.evaluate_next(here.system, false, here.neighbors).map_err(fn(error: CalculationError) { LbfgsbInterrupted { error: error, state: here } })?
+    let e = calculator.checked(here.system, e_raw, false).map_err(fn(error: CalculationError) { LbfgsbInterrupted { error: error, state: here } })?
+    evals += 1
+    let fm = free_fmax_of(here.free, e)
+    let (bs, be, bf) = lbfgsb_update_best(here, e, fm)
+    let cur = LbfgsbState { neighbors: list, best_system: Some(bs), best_eval: Some(be), best_fmax: bf, ..here }
+    if fm <= fmax {
+      return Ok(LbfgsbRelaxation { system: cur.system, evaluation: e, fmax: fm, converged: true, stop_reason: None, state: cur })
+    }
+    let step = opt.lbfgsb_advance(cur.inner, e.energy, lbfgsb_grad(cur.free, e)).map_err(fn(msg: String) { LbfgsbInterrupted { error: calculator.InvalidResult(msg), state: cur } })?
+    match step {
+      opt.Evaluate(next_x, next_inner) => {
+        let next_sys = cur.system.with_coords(next_x).map_err(fn(msg: String) { LbfgsbInterrupted { error: calculator.InvalidResult(msg), state: cur } })?
+        state = LbfgsbState { system: next_sys, steps: cur.steps + 1, inner: next_inner, ..cur }
+        if evals >= max_evals {
+          return Ok(LbfgsbRelaxation { system: bs, evaluation: be, fmax: bf, converged: bf <= fmax, stop_reason: Some("max_evals reached"), state: state })
+        }
+      },
+      opt.Converged(_) => {
+        return Ok(LbfgsbRelaxation { system: bs, evaluation: be, fmax: bf, converged: bf <= fmax, stop_reason: None, state: cur })
+      },
+      opt.Stopped(_, reason) => {
+        return Ok(LbfgsbRelaxation { system: bs, evaluation: be, fmax: bf, converged: bf <= fmax, stop_reason: Some(reason), state: cur })
+      },
+    }
+  }
+  Err(LbfgsbInterrupted { error: calculator.NotConverged("no evaluation"), state: state })
+}
+
+/// Relax atomic positions with `std.optimize` line-search L-BFGS-B using an
+/// asynchronous / effectful evaluator (such as `qe.run_pw`, `ipi.IpiServer`, or `mlip`).
+pub async fn minimize_lbfgsb_async(evaluate: async fn(AtomicSystem, Bool) -> Result[Evaluation, CalculationError] effects { Async | e }, from: LbfgsbState, fmax: F64, max_evals: Int) -> Result[LbfgsbRelaxation, LbfgsbInterrupted] effects { Async | e } {
+  if !(fmax > 0.0 && fmax.is_finite()) || max_evals < 1 {
+    return Err(LbfgsbInterrupted { error: calculator.InvalidResult("expected finite fmax > 0 and max_evals >= 1"), state: from })
+  }
+  let mut state = from
+  let mut evals = 0
+  while evals < max_evals {
+    let here = state
+    let e_raw = (await evaluate(here.system, false)).map_err(fn(error: CalculationError) { LbfgsbInterrupted { error: error, state: here } })?
+    let e = calculator.checked(here.system, e_raw, false).map_err(fn(error: CalculationError) { LbfgsbInterrupted { error: error, state: here } })?
+    evals += 1
+    let fm = free_fmax_of(here.free, e)
+    let (bs, be, bf) = lbfgsb_update_best(here, e, fm)
+    let cur = LbfgsbState { best_system: Some(bs), best_eval: Some(be), best_fmax: bf, ..here }
+    if fm <= fmax {
+      return Ok(LbfgsbRelaxation { system: cur.system, evaluation: e, fmax: fm, converged: true, stop_reason: None, state: cur })
+    }
+    let step = opt.lbfgsb_advance(cur.inner, e.energy, lbfgsb_grad(cur.free, e)).map_err(fn(msg: String) { LbfgsbInterrupted { error: calculator.InvalidResult(msg), state: cur } })?
+    match step {
+      opt.Evaluate(next_x, next_inner) => {
+        let next_sys = cur.system.with_coords(next_x).map_err(fn(msg: String) { LbfgsbInterrupted { error: calculator.InvalidResult(msg), state: cur } })?
+        state = LbfgsbState { system: next_sys, steps: cur.steps + 1, inner: next_inner, ..cur }
+        if evals >= max_evals {
+          return Ok(LbfgsbRelaxation { system: bs, evaluation: be, fmax: bf, converged: bf <= fmax, stop_reason: Some("max_evals reached"), state: state })
+        }
+      },
+      opt.Converged(_) => {
+        return Ok(LbfgsbRelaxation { system: bs, evaluation: be, fmax: bf, converged: bf <= fmax, stop_reason: None, state: cur })
+      },
+      opt.Stopped(_, reason) => {
+        return Ok(LbfgsbRelaxation { system: bs, evaluation: be, fmax: bf, converged: bf <= fmax, stop_reason: Some(reason), state: cur })
+      },
+    }
+  }
+  Err(LbfgsbInterrupted { error: calculator.NotConverged("no evaluation"), state: state })
 }

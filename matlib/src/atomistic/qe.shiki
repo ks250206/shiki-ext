@@ -1,4 +1,5 @@
 import std.geometry.{Vec3, Mat3}
+import std.process as proc
 import elements.{Element}
 import atomistic.cell.{UnitCell}
 import atomistic.system.{AtomicSystem}
@@ -452,4 +453,149 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String] {
     },
   }
   Ok(out.join("\n") + "\n")
+}
+
+// --- External `pw.x` process runner via `std.process` (ADR 0376 / #685) ---
+
+/// Configuration for executing Quantum ESPRESSO `pw.x` in a scoped working
+/// directory without Python. Pass to `run_pw` or `run_pw_timeout`, and plug
+/// directly into `relax.minimize_async`, `relax.minimize_lbfgsb_async`, or `md.run_async`.
+pub struct Runner {
+  /// Path or executable name (for example `"pw.x"` or `"/usr/bin/mpirun"`).
+  pub executable: String,
+  /// Leading command-line arguments passed before `-in <input_file>` (for example `["-np", "4", "pw.x"]` under `mpirun`).
+  pub prefix_args: Array[String],
+  /// Working directory granted in the Shiki process/file policy.
+  pub work_dir: String,
+  /// Input filename relative to `work_dir` (default `"pw.in"`).
+  pub input_file: String,
+  /// Standard output filename relative to `work_dir` (default `"pw.out"`).
+  pub output_file: String,
+  /// Standard error filename relative to `work_dir` (default `"pw.err"`).
+  pub stderr_file: String,
+  /// Optional extra environment variables `(key, value)`.
+  pub env: Array[(String, String)],
+}
+
+/// Default `Runner` launching `executable` in `work_dir` with `pw.in`, `pw.out`, and `pw.err`.
+/// Under Shiki's `starts` policy (ADR 0376), `work_dir` must be a relative subdirectory
+/// inside the shared policy directory (`files.root` / `within`), or `""` / `"."` when
+/// running directly in that directory without `cwd.within`.
+pub fn runner(executable: String, work_dir: String) -> Runner {
+  Runner {
+    executable: executable,
+    prefix_args: [],
+    work_dir: work_dir,
+    input_file: "pw.in",
+    output_file: "pw.out",
+    stderr_file: "pw.err",
+    env: [],
+  }
+}
+
+impl Runner {
+  /// Return a copy using distinct tagged filenames (`pw_<tag>.in`, `pw_<tag>.out`, `pw_<tag>.err`)
+  /// when preserving separate per-step input/output files on disk.
+  pub fn with_tag(self: Self, tag: String) -> Self {
+    Runner {
+      input_file: "pw_" + tag + ".in",
+      output_file: "pw_" + tag + ".out",
+      stderr_file: "pw_" + tag + ".err",
+      ..self
+    }
+  }
+}
+
+fn normalize_work_dir(dir: String) -> Result[String, String] {
+  let mut d = dir.trim()
+  while d.ends_with("/") {
+    d = d.substring(0, d.len() - 1).unwrap_or("")
+  }
+  if d.is_empty() || d == "." {
+    return Ok("")
+  }
+  if d.starts_with("/") || d.contains("//") || d.contains("\\") || d == ".." || d.starts_with("../") || d.ends_with("/..") || d.contains("/../") {
+    return Err("work_dir must be a relative subdirectory inside the granted policy root (ADR 0376): " + dir)
+  }
+  Ok(d)
+}
+
+fn rel_work_path(clean_dir: String, name: String) -> String {
+  if clean_dir.is_empty() {
+    name
+  } else {
+    clean_dir + "/" + name
+  }
+}
+
+/// Build the `std.process.Command` and `Redirect` for a `Runner` without executing it.
+pub fn build_command(r: Runner) -> Result[(proc.Command, proc.Redirect), String] {
+  if r.executable.is_empty() || r.input_file.is_empty() || r.output_file.is_empty() || r.stderr_file.is_empty() {
+    return Err("runner requires non-empty executable, input_file, output_file, and stderr_file")
+  }
+  let clean_dir = normalize_work_dir(r.work_dir)?
+  let in_arg = rel_work_path(clean_dir, r.input_file)
+  let out_rel = rel_work_path(clean_dir, r.output_file)
+  let err_rel = rel_work_path(clean_dir, r.stderr_file)
+  let mut cmd = proc.command(r.executable).with_args(r.prefix_args).with_args(["-in", in_arg])
+  if !clean_dir.is_empty() {
+    cmd = cmd.with_cwd(clean_dir)
+  }
+  for (k, v) in r.env {
+    cmd = cmd.with_env(k, v)
+  }
+  let redir = proc.to_files(out_rel, err_rel)
+  Ok((cmd, redir))
+}
+
+fn parse_pw_evaluation(system: AtomicSystem, text: String, stress: Bool) -> Result[Evaluation, CalculationError] {
+  let parsed = read_output(text)
+  let last = parsed.last()?
+  if last.system.len() != system.len() {
+    return Err(calculator.InvalidResult("pw.x output atom count does not match input system"))
+  }
+  calculator.checked(system, last.evaluation, stress)
+}
+
+/// Write `pw.in`, execute `pw.x` using `std.process.start`, and parse energy,
+/// forces, and (when `stress` is true) stress into an `Evaluation`.
+/// Removes any stale `output_file`/`stderr_file` before spawning so a single `Runner`
+/// can be reused across multi-step `relax.minimize_async`, `minimize_lbfgsb_async`, or `md.run_async` loops.
+pub async fn run_pw(r: Runner, system: AtomicSystem, options: Input, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, FileSystem, Process } {
+  let inp_text = write_input(system, options).map_err(fn(m: String) { calculator.Unsupported(m) })?
+  let clean_dir = normalize_work_dir(r.work_dir).map_err(fn(m: String) { calculator.Unsupported(m) })?
+  let (cmd, redir) = build_command(r).map_err(fn(m: String) { calculator.Unsupported(m) })?
+  let in_path = rel_work_path(clean_dir, r.input_file)
+  let out_path = rel_work_path(clean_dir, r.output_file)
+  let err_path = rel_work_path(clean_dir, r.stderr_file)
+  // Clear prior step files so repeated steps with the same Runner succeed under ADR 0376.
+  let _ = await Fs.remove(in_path)
+  let _ = await Fs.remove(out_path)
+  if err_path != out_path {
+    let _ = await Fs.remove(err_path)
+  }
+  (await Fs.write_text(in_path, inp_text)).map_err(fn(m: String) { calculator.External("failed to write QE input: " + m) })?
+  let child = (await proc.start(cmd, redir)).map_err(fn(m: String) { calculator.External("failed to start pw.x: " + m) })?
+  let code = (await child.wait()).map_err(fn(m: String) { calculator.External("pw.x wait failed: " + m) })?
+  let out_text = (await Fs.read_text(out_path)).map_err(fn(m: String) { calculator.External("failed to read QE output: " + m) })?
+  if code != 0 {
+    let parsed = read_output(out_text)
+    if let Some(prob) = parsed.problem {
+      return Err(prob)
+    }
+    return Err(calculator.External("pw.x exited with code " + code.to_string()))
+  }
+  parse_pw_evaluation(system, out_text, stress)
+}
+
+/// Same as `run_pw`, enforcing a wall-clock timeout in milliseconds via `Task.timeout`.
+/// If the deadline expires, `std.process` automatically stops and reaps the child process group.
+pub async fn run_pw_timeout(r: Runner, system: AtomicSystem, options: Input, stress: Bool, timeout_ms: Int) -> Result[Evaluation, CalculationError] effects { Async, Clock, FileSystem, Process } {
+  if timeout_ms <= 0 {
+    return Err(calculator.Unsupported("timeout_ms must be > 0"))
+  }
+  match await Task.timeout(timeout_ms, run_pw(r, system, options, stress)) {
+    Ok(res) => res,
+    Err(msg) => Err(calculator.Timeout("pw.x timed out after " + timeout_ms.to_string() + " ms: " + msg)),
+  }
 }

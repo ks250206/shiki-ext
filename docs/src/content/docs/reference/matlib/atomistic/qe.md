@@ -1,6 +1,6 @@
 ---
 title: "matlib.atomistic.qe"
-description: "matlib.atomistic.qe · Quantum ESPRESSO（`pw.x`）の入力ファイル生成と標準出力からのエネルギー・力・応力・構造パースを行います。"
+description: "matlib.atomistic.qe · Quantum ESPRESSO（`pw.x`）の入力ファイル生成・出力パースに加え、`std.process.start` による直接起動・タイムアウト制御（`Runner` / `run_pw` / `run_pw_timeout`）を提供します。"
 sidebar:
   label: "qe"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`matlib`](../../) / [`atomistic`](../) / `qe`
 
-Quantum ESPRESSO（`pw.x`）の入力ファイル生成と標準出力からのエネルギー・力・応力・構造パースを行います。
+Quantum ESPRESSO（`pw.x`）の入力ファイル生成・出力パースに加え、`std.process.start` による直接起動・タイムアウト制御（`Runner` / `run_pw` / `run_pw_timeout`）を提供します。
 
 - **読み込み方:** `import matlib.atomistic.qe`
 
@@ -145,6 +145,39 @@ pub struct Input {
 | `kpoints` | `KPoints` | `KPoints` 型 |
 | `extra` | `Array[(String, String, Value)]` | (namelist, name, value) 形式の追加エントリ。例： ("SYSTEM", "occupations", Text("smearing")) など。 |
 
+### `Runner`
+
+Python なしで許可された作業ディレクトリ内で Quantum ESPRESSO `pw.x` を実行するための設定。`run_pw` / `run_pw_timeout` に渡し、`relax.minimize_async`・`relax.minimize_lbfgsb_async`・`md.run_async` と直接組み合わせられます。
+
+```shiki
+pub struct Runner {
+  /// 実行ファイルのパスまたは名前（例: `"pw.x"` や `"/usr/bin/mpirun"`）。
+  pub executable: String,
+  /// `-in <input_file>` より前に渡す先頭コマンドライン引数（例: `mpirun` 使用時の `["-np", "4", "pw.x"]`）。
+  pub prefix_args: Array[String],
+  /// Shiki のプロセス/ファイルポリシーで許可された作業ディレクトリ。
+  pub work_dir: String,
+  /// `work_dir` からの入力ファイル名（既定 `"pw.in"`）。
+  pub input_file: String,
+  /// `work_dir` からの標準出力ファイル名（既定 `"pw.out"`）。
+  pub output_file: String,
+  /// `work_dir` からの標準エラー出力ファイル名（既定 `"pw.err"`）。
+  pub stderr_file: String,
+  /// 追加で渡す環境変数 `(key, value)` の配列。
+  pub env: Array[(String, String)],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `executable` | `String` | 実行ファイルのパスまたは名前（例: `"pw.x"` や `"/usr/bin/mpirun"`）。 |
+| `prefix_args` | `Array[String]` | `-in <input_file>` より前に渡す先頭コマンドライン引数（例: `mpirun` 使用時の `["-np", "4", "pw.x"]`）。 |
+| `work_dir` | `String` | Shiki のプロセス/ファイルポリシーで許可された作業ディレクトリ。 |
+| `input_file` | `String` | `work_dir` からの入力ファイル名（既定 `"pw.in"`）。 |
+| `output_file` | `String` | `work_dir` からの標準出力ファイル名（既定 `"pw.out"`）。 |
+| `stderr_file` | `String` | `work_dir` からの標準エラー出力ファイル名（既定 `"pw.err"`）。 |
+| `env` | `Array[(String, String)]` | 追加で渡す環境変数 `(key, value)` の配列。 |
+
 ### `columns`
 
 ```shiki
@@ -249,6 +282,74 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String]
 | `s` | `AtomicSystem` | `AtomicSystem` 型 |
 | `o` | `Input` | `Input` 型 |
 
+### `runner`
+
+`work_dir` で `pw.in` / `pw.out` / `pw.err` を用いて `executable` を起動する既定の `Runner`。ADR 0376 の `starts` ポリシーに従い、`work_dir` は共通ポリシーディレクトリ（`files.root` / `within`）配下の相対サブディレクトリ、または `cwd.within` なしで直下実行する場合は `""` / `"."` を指定します。
+
+```shiki
+pub fn runner(executable: String, work_dir: String) -> Runner
+```
+
+- **呼び出し方（関数）:** `qe.runner(executable, work_dir)`
+- **戻り値:** `Runner` — `Runner` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `executable` | `String` | 文字列 |
+| `work_dir` | `String` | 文字列 |
+
+### `build_command`
+
+`Runner` を実行せずに `std.process.Command` と `Redirect` を組み立てます。
+
+```shiki
+pub fn build_command(r: Runner) -> Result[(std.process.Command, std.process.Redirect), String]
+```
+
+- **呼び出し方（関数）:** `qe.build_command(r)`
+- **戻り値:** `Result[(std.process.Command, std.process.Redirect), String]` — 成功時は 2 要素のタプル、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `r` | `Runner` | 対象矩形または半径・動径座標 |
+
+### `run_pw`
+
+`pw.in` を書き出して `std.process.start` で `pw.x` を実行し、エネルギー・力および（`stress` が `true` なら）応力を `Evaluation` としてパースします。起動前に既存の入出力・標準エラーファイルを削除するため、単一の `Runner` を `relax.minimize_async`・`minimize_lbfgsb_async`・`md.run_async` の複数ステップループでそのまま再利用できます。
+
+```shiki
+pub async fn run_pw(r: Runner, system: AtomicSystem, options: Input, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, FileSystem, Process }
+```
+
+- **呼び出し方（関数）:** `qe.run_pw(r, system, options, stress)` · 必要なエフェクト: `effects { Async, FileSystem, Process }`
+- **戻り値:** `Result[Evaluation, CalculationError]` — 成功時は `Evaluation` 型、失敗時は `Err(CalculationError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `r` | `Runner` | 対象矩形または半径・動径座標 |
+| `system` | `AtomicSystem` | 対象の原子系（`AtomicSystem`） |
+| `options` | `Input` | アルゴリズムの収束条件・動作オプション |
+| `stress` | `Bool` | 真偽値（`true` / `false`） |
+
+### `run_pw_timeout`
+
+`Task.timeout` によりミリ秒単位の実行時間上限を設ける `run_pw` のタイムアウト版。期限超過時は `std.process` が子プロセスグループを自動停止・回収します。
+
+```shiki
+pub async fn run_pw_timeout(r: Runner, system: AtomicSystem, options: Input, stress: Bool, timeout_ms: Int) -> Result[Evaluation, CalculationError] effects { Async, Clock, FileSystem, Process }
+```
+
+- **呼び出し方（関数）:** `qe.run_pw_timeout(r, system, options, stress, timeout_ms)` · 必要なエフェクト: `effects { Async, Clock, FileSystem, Process }`
+- **戻り値:** `Result[Evaluation, CalculationError]` — 成功時は `Evaluation` 型、失敗時は `Err(CalculationError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `r` | `Runner` | 対象矩形または半径・動径座標 |
+| `system` | `AtomicSystem` | 対象の原子系（`AtomicSystem`） |
+| `options` | `Input` | アルゴリズムの収束条件・動作オプション |
+| `stress` | `Bool` | 真偽値（`true` / `false`） |
+| `timeout_ms` | `Int` | 整数 |
+
 ## `Output`
 
 `Output` 型の関連関数（`Output.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
@@ -263,3 +364,22 @@ pub fn last(self: Self) -> Result[Step, CalculationError]
 
 - **呼び出し方（メソッド）:** `value.last()`
 - **戻り値:** `Result[Step, CalculationError]` — 成功時は `Step` 型、失敗時は `Err(CalculationError)`（`?` で値を取り出し）
+
+## `Runner`
+
+`Runner` 型の関連関数（`Runner.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
+
+### `with_tag`
+
+ステップごとの入出力ファイルをディスク上に分けて残すためのタグ付きファイル名（`pw_<tag>.in` / `pw_<tag>.out` / `pw_<tag>.err`）を持つコピーを返します。
+
+```shiki
+pub fn with_tag(self: Self, tag: String) -> Self
+```
+
+- **呼び出し方（メソッド）:** `value.with_tag(tag)`
+- **戻り値:** `Self` — この型自身の値
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `tag` | `String` | 文字列 |

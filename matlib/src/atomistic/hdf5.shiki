@@ -1,0 +1,305 @@
+import std.geometry.{Vec3}
+import std.hdf5 as h5
+import elements.{Element}
+import atomistic.cell.{UnitCell}
+import atomistic.extxyz.{Frame}
+import atomistic.phonon.{Bands, Spectrum}
+import atomistic.system.{AtomicSystem}
+
+fn decode_if_present(data: Array[Int], paths: Array[String], path: String) -> Result[Option[h5.Dataset], String] {
+  if paths.contains(path) {
+    Ok(Some(h5.decode(data, path)?))
+  } else {
+    Ok(None)
+  }
+}
+
+fn flat_f64(ds: h5.Dataset) -> Result[Array[F64], String] {
+  let out = if !ds.values.is_empty() {
+    ds.values
+  } else if !ds.integers.is_empty() {
+    ds.integers.iter().map(fn(v: Int) { v.to_f64() }).collect()
+  } else {
+    return Err("expected numeric HDF5 dataset at " + ds.path)
+  }
+  for v in out {
+    if !v.is_finite() {
+      return Err("non-finite value in HDF5 dataset at " + ds.path)
+    }
+  }
+  Ok(out)
+}
+
+fn flat_int(ds: h5.Dataset) -> Result[Array[Int], String] {
+  if !ds.integers.is_empty() {
+    return Ok(ds.integers)
+  }
+  let vals = flat_f64(ds)?
+  let mut out: Array[Int] = []
+  for v in vals {
+    let r = v.round()
+    if (v - r).abs() > 1.0e-9 {
+      return Err("non-integer value in HDF5 integer dataset at " + ds.path)
+    }
+    out = out.push(r.to_int().ok_or("integer overflow in HDF5 integer dataset at " + ds.path)?)
+  }
+  Ok(out)
+}
+
+/// Read frames from an H5MD-formatted HDF5 byte buffer (pure Shiki via `std.hdf5`, no Python).
+/// Looks up `/particles/<group>/position/value` (shape `[n_frames, n_atoms, 3]`),
+/// `/particles/<group>/species/value` or time-independent `/particles/<group>/species`,
+/// and optional `box/edges/value` (or `box/edges`), `velocity/value`, `force/value`,
+/// and `/observables/potential_energy/value`.
+pub fn read_h5md_frames(data: Array[Int], group: String) -> Result[Array[Frame], String] {
+  if group.is_empty() || group.starts_with("/") {
+    return Err("H5MD particle group name must be non-empty without a leading slash")
+  }
+  let paths = h5.inspect(data)?.dataset_paths()
+  let base = "/particles/" + group
+  let pos_ds = h5.decode(data, base + "/position/value")?
+  let pshape = pos_ds.shape
+  if pshape.len() != 3 || pshape[2] != 3 || pshape[0] < 1 || pshape[1] < 1 {
+    return Err("expected H5MD position/value shape [n_frames, n_atoms, 3]")
+  }
+  let n_frames = pshape[0]
+  let n_atoms = pshape[1]
+  let pos_flat = flat_f64(pos_ds)?
+
+  let sp_path = if paths.contains(base + "/species/value") {
+    base + "/species/value"
+  } else {
+    base + "/species"
+  }
+  let sp_ds = h5.decode(data, sp_path)?
+  let sp_vals = flat_int(sp_ds)?
+  let sp_per_frame = if sp_ds.shape.len() == 2 && sp_ds.shape[0] == n_frames && sp_ds.shape[1] == n_atoms {
+    true
+  } else if sp_ds.shape.len() == 1 && sp_ds.shape[0] == n_atoms {
+    false
+  } else {
+    return Err("expected H5MD species shape [n_atoms] or [n_frames, n_atoms]")
+  }
+
+  let box_opt = match decode_if_present(data, paths, base + "/box/edges/value")? {
+    Some(ds) => Some(ds),
+    None => decode_if_present(data, paths, base + "/box/edges")?,
+  }
+  let box_vals = match box_opt {
+    Some(ds) => Some((ds.shape, flat_f64(ds)?)),
+    None => None,
+  }
+  let vel_vals = match decode_if_present(data, paths, base + "/velocity/value")? {
+    Some(ds) => if ds.shape == pshape { Some(flat_f64(ds)?) } else {
+      return Err("H5MD velocity/value shape does not match position/value")
+    },
+    None => None,
+  }
+  let force_vals = match decode_if_present(data, paths, base + "/force/value")? {
+    Some(ds) => if ds.shape == pshape { Some(flat_f64(ds)?) } else {
+      return Err("H5MD force/value shape does not match position/value")
+    },
+    None => None,
+  }
+  let energy_vals = match decode_if_present(data, paths, "/observables/potential_energy/value")? {
+    Some(ds) => {
+      let ev = flat_f64(ds)?
+      if ev.len() == n_frames { Some(ev) } else {
+        return Err("H5MD potential_energy/value length does not match frame count")
+      }
+    },
+    None => None,
+  }
+
+  let mut frames: Array[Frame] = []
+  for fi in 0..<n_frames {
+    let numbers = if sp_per_frame {
+      sp_vals.slice(fi * n_atoms, (fi + 1) * n_atoms).unwrap_or([])
+    } else {
+      sp_vals
+    }
+    let off = fi * n_atoms * 3
+    let coords = pos_flat.slice(off, off + n_atoms * 3).unwrap_or([])
+    let cell_opt = match box_vals {
+      Some((bshape, bflat)) => {
+        if bshape == [3] {
+          Some(UnitCell.orthorhombic(bflat[0], bflat[1], bflat[2])?)
+        } else if bshape == [n_frames, 3] {
+          let bo = fi * 3
+          Some(UnitCell.orthorhombic(bflat[bo], bflat[bo + 1], bflat[bo + 2])?)
+        } else if bshape == [3, 3] {
+          Some(UnitCell.new(
+            Vec3.new(bflat[0], bflat[1], bflat[2]),
+            Vec3.new(bflat[3], bflat[4], bflat[5]),
+            Vec3.new(bflat[6], bflat[7], bflat[8]),
+          )?)
+        } else if bshape == [n_frames, 3, 3] {
+          let bo = fi * 9
+          Some(UnitCell.new(
+            Vec3.new(bflat[bo], bflat[bo + 1], bflat[bo + 2]),
+            Vec3.new(bflat[bo + 3], bflat[bo + 4], bflat[bo + 5]),
+            Vec3.new(bflat[bo + 6], bflat[bo + 7], bflat[bo + 8]),
+          )?)
+        } else {
+          return Err("unsupported H5MD box/edges shape")
+        }
+      },
+      None => None,
+    }
+    let pbc = if cell_opt.is_some() { (true, true, true) } else { (false, false, false) }
+    let mut symbols: Array[String] = []
+    let mut positions: Array[Vec3] = []
+    for ai in 0..<n_atoms {
+      let el = Element.from_z(numbers[ai])?
+      symbols = symbols.push(el.symbol)
+      positions = positions.push(Vec3.new(coords[3 * ai], coords[3 * ai + 1], coords[3 * ai + 2]))
+    }
+    let sys = AtomicSystem.build(symbols, positions, cell_opt, pbc)?
+    let mut fr = Frame.new(sys)
+    if let Some(vf) = vel_vals {
+      fr = Frame { velocities: Some(vf.slice(off, off + n_atoms * 3).unwrap_or([])), ..fr }
+    }
+    if let Some(ff) = force_vals {
+      fr = Frame { forces: Some(ff.slice(off, off + n_atoms * 3).unwrap_or([])), ..fr }
+    }
+    if let Some(ef) = energy_vals {
+      fr = Frame { energy: Some(ef[fi]), ..fr }
+    }
+    frames = frames.push(fr)
+  }
+  Ok(frames)
+}
+
+/// Read a Phonopy `mesh.hdf5` buffer (`/frequency` shape `[n_q, n_bands]` and `/weight` shape `[n_q]`)
+/// directly into an `atomistic.phonon.Spectrum` for DOS and thermal properties.
+/// Near-zero acoustic translational modes (`|f| <= 1e-4` THz, typically at Γ) are omitted so
+/// `Spectrum.thermal` works directly on Γ-centered meshes, while real imaginary modes (`f < -1e-4` THz) are preserved.
+pub fn read_phonopy_mesh(data: Array[Int]) -> Result[Spectrum, String] {
+  let f_ds = h5.decode(data, "/frequency")?
+  let w_ds = h5.decode(data, "/weight")?
+  if f_ds.shape.len() != 2 || w_ds.shape.len() != 1 || f_ds.shape[0] != w_ds.shape[0] || f_ds.shape[0] < 1 || f_ds.shape[1] < 1 {
+    return Err("expected Phonopy mesh.hdf5 /frequency [n_q, n_bands] and /weight [n_q]")
+  }
+  let n_q = f_ds.shape[0]
+  let n_bands = f_ds.shape[1]
+  let f_flat = flat_f64(f_ds)?
+  let w_flat = flat_f64(w_ds)?
+  let mut w_sum = 0.0
+  for w in w_flat {
+    if !(w > 0.0 && w.is_finite()) {
+      return Err("expected positive finite mesh weights")
+    }
+    w_sum += w
+  }
+  let mut freqs: Array[F64] = []
+  let mut weights: Array[F64] = []
+  for q in 0..<n_q {
+    let wq = w_flat[q] / w_sum
+    for b in 0..<n_bands {
+      let freq = f_flat[q * n_bands + b]
+      if freq.abs() <= 1.0e-4 {
+        continue
+      }
+      freqs = freqs.push(freq)
+      weights = weights.push(wq)
+    }
+  }
+  if freqs.is_empty() {
+    return Err("Phonopy mesh.hdf5 contains no non-zero vibrational modes")
+  }
+  Ok(Spectrum { frequencies: freqs, weights: weights })
+}
+
+/// Read a Phonopy `band.hdf5` buffer (`/distance` `[n_paths, n_q]` or `[n_total]`,
+/// `/frequency` `[n_paths, n_q, n_bands]` or `[n_total, n_bands]`, honoring optional
+/// `/segment_nqpoint` and `/label`) into `atomistic.phonon.Bands`
+/// ready for `atomistic.phonon.plot.dispersion_panel`.
+pub fn read_phonopy_bands(data: Array[Int], labels: Array[String]) -> Result[Bands, String] {
+  let paths = h5.inspect(data)?.dataset_paths()
+  let d_ds = h5.decode(data, "/distance")?
+  let f_ds = h5.decode(data, "/frequency")?
+  let d_flat = flat_f64(d_ds)?
+  let f_flat = flat_f64(f_ds)?
+  if d_ds.shape.len() == 2 && f_ds.shape.len() == 3 && d_ds.shape[0] == f_ds.shape[0] && d_ds.shape[1] == f_ds.shape[1] {
+    let n_paths = d_ds.shape[0]
+    let n_q_max = d_ds.shape[1]
+    let n_bands = f_ds.shape[2]
+    if n_paths < 1 || n_q_max < 2 || n_bands < 1 {
+      return Err("expected non-empty Phonopy band paths")
+    }
+    let seg_lens = match decode_if_present(data, paths, "/segment_nqpoint")? {
+      Some(seg_ds) => {
+        let sl = flat_int(seg_ds)?
+        if sl.len() != n_paths {
+          return Err("Phonopy /segment_nqpoint length does not match path count")
+        }
+        for nq in sl {
+          if nq < 2 || nq > n_q_max {
+            return Err("invalid /segment_nqpoint entry in Phonopy band.hdf5")
+          }
+        }
+        sl
+      },
+      None => Array.filled(n_paths, n_q_max),
+    }
+    let file_labels = match decode_if_present(data, paths, "/label")? {
+      Some(lbl_ds) => if lbl_ds.texts.len() == n_paths * 2 { Some(lbl_ds.texts) } else { None },
+      None => None,
+    }
+    let mut distances: Array[F64] = []
+    let mut frequencies: Array[Array[F64]] = []
+    let mut starts: Array[Int] = []
+    let mut marks: Array[(F64, String)] = []
+    for p in 0..<n_paths {
+      let nq = seg_lens[p]
+      starts = starts.push(distances.len())
+      let p_start = d_flat[p * n_q_max]
+      let p_end = d_flat[p * n_q_max + nq - 1]
+      let lbl_start = match file_labels {
+        Some(fl) => if labels.is_empty() { fl[2 * p] } else if p < labels.len() { labels[p] } else { fl[2 * p] },
+        None => if p < labels.len() { labels[p] } else { p.to_string() },
+      }
+      let lbl_end = match file_labels {
+        Some(fl) => if labels.is_empty() { fl[2 * p + 1] } else if p + 1 < labels.len() { labels[p + 1] } else { fl[2 * p + 1] },
+        None => if p + 1 < labels.len() { labels[p + 1] } else { (p + 1).to_string() },
+      }
+      if p == 0 {
+        marks = marks.push((p_start, lbl_start))
+      } else {
+        let (prev_d, prev_l) = marks[marks.len() - 1]
+        if (p_start - prev_d).abs() < 1.0e-9 && lbl_start != prev_l {
+          marks[marks.len() - 1] = (prev_d, prev_l + "|" + lbl_start)
+        } else if (p_start - prev_d).abs() >= 1.0e-9 {
+          marks = marks.push((p_start, lbl_start))
+        }
+      }
+      marks = marks.push((p_end, lbl_end))
+      for q in 0..<nq {
+        distances = distances.push(d_flat[p * n_q_max + q])
+        let off = (p * n_q_max + q) * n_bands
+        frequencies = frequencies.push(f_flat.slice(off, off + n_bands).unwrap_or([]))
+      }
+    }
+    Ok(Bands { distances: distances, frequencies: frequencies, starts: starts, marks: marks })
+  } else if d_ds.shape.len() == 1 && f_ds.shape.len() == 2 && d_ds.shape[0] == f_ds.shape[0] {
+    let n_q = d_ds.shape[0]
+    let n_bands = f_ds.shape[1]
+    if n_q < 2 || n_bands < 1 {
+      return Err("expected at least 2 q-points and 1 band")
+    }
+    let mut frequencies: Array[Array[F64]] = []
+    for q in 0..<n_q {
+      frequencies = frequencies.push(f_flat.slice(q * n_bands, (q + 1) * n_bands).unwrap_or([]))
+    }
+    let l0 = if labels.len() >= 1 { labels[0] } else { "0" }
+    let l1 = if labels.len() >= 2 { labels[labels.len() - 1] } else { "1" }
+    Ok(Bands { distances: d_flat, frequencies: frequencies, starts: [0], marks: [(d_flat[0], l0), (d_flat[n_q - 1], l1)] })
+  } else {
+    Err("expected Phonopy band.hdf5 /distance [n_paths, n_q] and /frequency [n_paths, n_q, n_bands]")
+  }
+}
+
+/// Inspect dataset paths in an HDF5 byte buffer via `std.hdf5.inspect`.
+pub fn list_datasets(data: Array[Int]) -> Result[Array[String], String] {
+  Ok(h5.inspect(data)?.dataset_paths())
+}

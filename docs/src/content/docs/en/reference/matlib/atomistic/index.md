@@ -46,16 +46,19 @@ fn main() -> Result[Unit, String] effects { Console } {
 | [`electronic`](./electronic/) | Electronic structure analysis: band structures, density of states (DOS/PDOS), Fermi level, and bandgap extraction. (2 submodules) |
 | [`eos`](./eos/) | Equation-of-state fitting (Birch–Murnaghan, Vinet, Murnaghan) for equilibrium volume, bulk modulus, and pressure derivative. (1 submodule) |
 | [`extxyz`](./extxyz/) | Reader and writer for Extended XYZ (`.extxyz`) structures and multi-frame trajectories. |
+| [`hdf5`](./hdf5/) | Pure-Shiki `std.hdf5` readers for H5MD trajectories (`read_h5md_frames`) and Phonopy `mesh.hdf5` / `band.hdf5` (`read_phonopy_mesh` / `read_phonopy_bands`) without Python. |
+| [`ipi`](./ipi/) | Persistent TCP i-PI binary wire protocol server (`IpiServer`), reference client (`serve_client`), packet codecs, and atomic-unit conversions for Quantum ESPRESSO (`pw.x --ipi`) and LAMMPS (`fix ipi`). |
 | [`lj`](./lj/) | Pairwise Lennard-Jones potential with optional potential shift, providing energies, analytical forces, and virial stress. |
 | [`md`](./md/) | Molecular dynamics engine with velocity Verlet integration, NVE and NVT (Langevin/Bussi) thermostats, velocity initialization, and JSON checkpointing. (1 submodule) |
+| [`mlip`](./mlip/) | Machine-learning interatomic potential (MLIP) C ABI v1 bridge (`with_c_model`, `eval_c_handle`, `pack_inputs`, `unpack_output`, `c_policy_json`) and WIT memory/step budget helpers. |
 | [`neb`](./neb/) | Nudged Elastic Band (NEB / CI-NEB) minimum-energy path and migration barrier solver. (1 submodule) |
 | [`neighbor`](./neighbor/) | Cell-list neighbor finder supporting periodic boundary conditions and minimum-image displacement vectors. |
 | [`phase`](./phase/) | Phase competition and quasi-harmonic free-energy transition pressure/temperature evaluation. |
-| [`phonon`](./phonon/) | Finite-displacement harmonic phonons: force-constant matrices, dynamical matrices, dispersion bands, phonon DOS, and vibrational thermodynamics. (1 submodule) |
+| [`phonon`](./phonon/) | Finite-displacement harmonic phonons: force-constant matrices, Hermitian dynamical matrices (`std.linalg.eigvalsh` / `eigvalsh_complex`), dispersion bands, phonon DOS, and vibrational thermodynamics. (1 submodule) |
 | [`poscar`](./poscar/) | VASP `POSCAR` / `CONTCAR` parser and writer supporting Direct/Cartesian coordinates and selective dynamics. |
-| [`qe`](./qe/) | Quantum ESPRESSO (`pw.x`) input generator and output parser for energies, forces, stresses, and relaxed structures. |
+| [`qe`](./qe/) | Quantum ESPRESSO (`pw.x`) input generator, output parser, and `std.process.start` execution driver (`Runner`, `run_pw`, `run_pw_timeout`). |
 | [`record`](./record/) | Reproducible calculation record types for serializing structures, evaluations, and provenance. |
-| [`relax`](./relax/) | FIRE and L-BFGS structural and variable-cell (enthalpy E + PV) optimization with atom/component constraints and checkpointing. |
+| [`relax`](./relax/) | FIRE, L-BFGS, and stateful line-search `std.optimize` L-BFGS-B (`minimize_lbfgsb` / `minimize_lbfgsb_async`, JSON checkpointing) structural and variable-cell relaxation with atom/component constraints. |
 | [`system`](./system/) | Core `AtomicSystem` data structure storing species, positions, velocities, masses, and periodic cell, with transformation and query methods. (1 submodule) |
 | [`units`](./units/) | Physical constants and unit conversions between atomistic units (eV, Å, fs, amu) and GPa, K, THz, and kJ/mol. |
 

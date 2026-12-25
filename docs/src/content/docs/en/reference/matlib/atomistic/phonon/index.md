@@ -1,6 +1,6 @@
 ---
 title: "matlib.atomistic.phonon"
-description: "matlib.atomistic.phonon · Finite-displacement harmonic phonons: force-constant matrices, dynamical matrices, dispersion bands, phonon DOS, and vibrational thermodynamics."
+description: "matlib.atomistic.phonon · Finite-displacement harmonic phonons: force-constant matrices, Hermitian dynamical matrices (`std.linalg.eigvalsh` / `eigvalsh_complex`), dispersion bands, phonon DOS, and vibrational thermodynamics."
 sidebar:
   label: "Overview"
   order: 0
@@ -10,7 +10,7 @@ sidebar:
 
 **Module path:** [`matlib`](../../) / [`atomistic`](../) / `phonon`
 
-Finite-displacement harmonic phonons: force-constant matrices, dynamical matrices, dispersion bands, phonon DOS, and vibrational thermodynamics.
+Finite-displacement harmonic phonons: force-constant matrices, Hermitian dynamical matrices (`std.linalg.eigvalsh` / `eigvalsh_complex`), dispersion bands, phonon DOS, and vibrational thermodynamics.
 
 - **Import:** `import matlib.atomistic.phonon`
 

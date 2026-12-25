@@ -272,6 +272,28 @@ pub fn fmt_fixed(x: F64, digits: Int) -> String
 | `x` | `F64` | X-axis coordinates |
 | `digits` | `Int` | integer |
 
+### `math_label_svg`
+
+Render a full `std.plot` MathText expression (supporting `\bar{1}`, `\frac{a}{b}`,
+`\hat{x}`, nested `_{}` / `^{}`, and Greek symbols) as SVG `<text>` and `<path>` marks.
+
+```shiki
+pub fn math_label_svg(x: F64, y: F64, size: F64, anchor: String, value: String, color: String, bold: Bool) -> Result[String, String]
+```
+
+- **Call (function):** `journal.math_label_svg(x, y, size, anchor, value, color, bold)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `x` | `F64` | X-axis coordinates |
+| `y` | `F64` | Y-axis coordinates |
+| `size` | `F64` | 64-bit float |
+| `anchor` | `String` | string |
+| `value` | `String` | string |
+| `color` | `String` | CSS color string (e.g. `"#0072B2"`) |
+| `bold` | `Bool` | Bold TrueType font (`.ttf`) bytes |
+
 ### `label`
 
 ```shiki

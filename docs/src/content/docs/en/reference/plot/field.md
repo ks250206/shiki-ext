@@ -1,6 +1,6 @@
 ---
 title: "plot.field"
-description: "plot.field · 2D field and polar plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, vertical and horizontal colorbars, non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter and `polar_panel` (also re-exporting `ColorMap`)."
+description: "plot.field · 2D field, polar and ternary plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, stepped and smooth SVG gradient colorbars (`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`), non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter, `polar_panel`, and circular/triangular clipping (`clip_polar` / `clip_ternary`), also re-exporting `ColorMap`."
 sidebar:
   label: "field"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`plot`](../) / `field`
 
-2D field and polar plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, vertical and horizontal colorbars, non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter and `polar_panel` (also re-exporting `ColorMap`).
+2D field, polar and ternary plotting module offering `Linear`/`Log`/`TwoSlope`/`Discrete` normalizations, stepped and smooth SVG gradient colorbars (`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`), non-uniform `pcolormesh`, Marching Squares `contour`, `quiver` vector fields, mapped scatter, `polar_panel`, and circular/triangular clipping (`clip_polar` / `clip_ternary`), also re-exporting `ColorMap`.
 
 - **Import:** `import plot.field as fd`
 
@@ -236,6 +236,90 @@ pub fn polar_panel(slot: plot.plate.Slot, name: String, r_max: F64, series: Arra
 | `name` | `String` | Panel title or series name |
 | `r_max` | `F64` | Outer radial limit (positive) |
 | `series` | `Array[PolarSeries]` | Input data series |
+
+### `colorbar_gradient_vertical`
+
+Vertical colorbar rendered with a smooth native SVG `<linearGradient>` (supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+).
+
+```shiki
+pub fn colorbar_gradient_vertical(slot: plot.plate.Slot, x: F64, y: F64, width: F64, height: F64, map: plot.raster.ColorMap, norm: Norm, label: String, grad_id: String) -> Result[String, String]
+```
+
+- **Call (function):** `field.colorbar_gradient_vertical(slot, x, y, width, height, map, norm, label, grad_id)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `x` | `F64` | X-axis coordinates |
+| `y` | `F64` | Y-axis coordinates |
+| `width` | `F64` | Width or stroke width in pt |
+| `height` | `F64` | Height in pt |
+| `map` | `plot.raster.ColorMap` | Colormap selection (e.g. `ColorMap.Viridis`) |
+| `norm` | `Norm` | Scalar-to-color normalization (`Linear` / `Log` / `TwoSlope` / `Discrete`) |
+| `label` | `String` | Label text |
+| `grad_id` | `String` | string |
+
+### `colorbar_gradient_horizontal`
+
+Horizontal colorbar rendered with a smooth native SVG `<linearGradient>`.
+
+```shiki
+pub fn colorbar_gradient_horizontal(slot: plot.plate.Slot, x: F64, y: F64, width: F64, height: F64, map: plot.raster.ColorMap, norm: Norm, label: String, grad_id: String) -> Result[String, String]
+```
+
+- **Call (function):** `field.colorbar_gradient_horizontal(slot, x, y, width, height, map, norm, label, grad_id)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `slot` | `plot.plate.Slot` | Target panel box supplied by `plate.compose` / `plate.single` |
+| `x` | `F64` | X-axis coordinates |
+| `y` | `F64` | Y-axis coordinates |
+| `width` | `F64` | Width or stroke width in pt |
+| `height` | `F64` | Height in pt |
+| `map` | `plot.raster.ColorMap` | Colormap selection (e.g. `ColorMap.Viridis`) |
+| `norm` | `Norm` | Scalar-to-color normalization (`Linear` / `Log` / `TwoSlope` / `Discrete`) |
+| `label` | `String` | Label text |
+| `grad_id` | `String` | string |
+
+### `clip_polar`
+
+Clip SVG elements to a circular disk (ideal for pole figures and stereographic projections).
+
+```shiki
+pub fn clip_polar(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> Result[String, String]
+```
+
+- **Call (function):** `field.clip_polar(id, cx, cy, radius, inner)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `cx` | `F64` | 64-bit float |
+| `cy` | `F64` | 64-bit float |
+| `radius` | `F64` | Marker radius in pt |
+| `inner` | `String` | string |
+
+### `clip_ternary`
+
+Clip SVG elements to a triangle (ideal for Gibbs ternary phase diagrams and IPF triangles).
+
+```shiki
+pub fn clip_ternary(id: String, v0: (F64, F64), v1: (F64, F64), v2: (F64, F64), inner: String) -> Result[String, String]
+```
+
+- **Call (function):** `field.clip_ternary(id, v0, v1, v2, inner)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | string |
+| `v0` | `(F64, F64)` | 2-element tuple |
+| `v1` | `(F64, F64)` | 2-element tuple |
+| `v2` | `(F64, F64)` | 2-element tuple |
+| `inner` | `String` | string |
 
 ## `Norm`
 

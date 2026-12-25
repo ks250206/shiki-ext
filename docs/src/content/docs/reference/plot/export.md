@@ -1,6 +1,6 @@
 ---
 title: "plot.export"
-description: "plot.export · 生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。カスタム TTF フォントの埋め込みにも対応します。"
+description: "plot.export · 生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。CMYK PDF/EPS 出力（`export_pdf_cmyk` / `export_eps_cmyk`）、カスタムフォントファミリー（`FontSet` / `load_fonts`）、厳密な文字計量（`measure_text` / `measure_label`）、および透過 RGBA タイル合成（`rgba_overlay_scene`）に対応します。"
 sidebar:
   label: "export"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`plot`](../) / `export`
 
-生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。カスタム TTF フォントの埋め込みにも対応します。
+生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。CMYK PDF/EPS 出力（`export_pdf_cmyk` / `export_eps_cmyk`）、カスタムフォントファミリー（`FontSet` / `load_fonts`）、厳密な文字計量（`measure_text` / `measure_label`）、および透過 RGBA タイル合成（`rgba_overlay_scene`）に対応します。
 
 - **読み込み方:** `import plot.export as ex`
 
@@ -32,7 +32,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 以下のシンボルは元のモジュールを直接 import せず、このモジュールからそのまま利用できます。
 
-- `std.plot.export` · `ExportFormat`, `format`
+- `std.plot.export` · `ExportFormat`, `ColorSpace`, `ExportOptions`, `FontFamily`, `FontSet`, `Fonts`, `TextMetrics`, `format`, `default_fonts`, `load_fonts`, `measure_text`, `measure_text_default`, `measure_label`, `label_bounds`
 
 ## 公開 API
 
@@ -70,6 +70,41 @@ pub fn export_image(svg: String, kind: std.plot.export.ExportFormat, dpi: Int) -
 | `kind` | `std.plot.export.ExportFormat` | 種別・形式の指定 |
 | `dpi` | `Int` | ラスタ出力の解像度（dpi、既定 600） |
 
+### `export_options`
+
+明示的な `ExportOptions`（`ColorSpace.Cmyk` や読み込み済み `Fonts` 等）を指定して SVG 図を出力します。
+
+```shiki
+pub fn export_options(svg: String, kind: std.plot.export.ExportFormat, opts: std.plot.export.ExportOptions) -> Result[Array[Int], String]
+```
+
+- **呼び出し方（関数）:** `export.export_options(svg, kind, opts)`
+- **戻り値:** `Result[Array[Int], String]` — 成功時は 整数の配列（例: `[0, 1, 2]`）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `svg` | `String` | 変換対象の SVG 文字列 |
+| `kind` | `std.plot.export.ExportFormat` | 種別・形式の指定 |
+| `opts` | `std.plot.export.ExportOptions` | `ExportOptions` 型 |
+
+### `export_with_font_set`
+
+読み込み済みの `Fonts` セット（サンセリフ・セリフ・等幅・斜体・フォールバック対応）を用いて SVG 図を出力します。
+
+```shiki
+pub fn export_with_font_set(svg: String, kind: std.plot.export.ExportFormat, dpi: Int, fonts: std.plot.export.Fonts) -> Result[Array[Int], String]
+```
+
+- **呼び出し方（関数）:** `export.export_with_font_set(svg, kind, dpi, fonts)`
+- **戻り値:** `Result[Array[Int], String]` — 成功時は 整数の配列（例: `[0, 1, 2]`）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `svg` | `String` | 変換対象の SVG 文字列 |
+| `kind` | `std.plot.export.ExportFormat` | 種別・形式の指定 |
+| `dpi` | `Int` | ラスタ出力の解像度（dpi、既定 600） |
+| `fonts` | `std.plot.export.Fonts` | `Fonts` 型 |
+
 ### `rasterize_svg`
 
 ```shiki
@@ -86,6 +121,8 @@ pub fn rasterize_svg(svg: String, dpi: Int) -> Result[std.image.Image, String]
 
 ### `export_pdf`
 
+SVG を圧縮 RGB PDF 1.4 バイト列へ変換します。
+
 ```shiki
 pub fn export_pdf(svg: String) -> Result[Array[Int], String]
 ```
@@ -97,13 +134,45 @@ pub fn export_pdf(svg: String) -> Result[Array[Int], String]
 | --- | --- | --- |
 | `svg` | `String` | 変換対象の SVG 文字列 |
 
+### `export_pdf_cmyk`
+
+SVG を印刷入稿向け `/DeviceCMYK` PDF 1.4 バイト列へ変換します。
+
+```shiki
+pub fn export_pdf_cmyk(svg: String) -> Result[Array[Int], String]
+```
+
+- **呼び出し方（関数）:** `export.export_pdf_cmyk(svg)`
+- **戻り値:** `Result[Array[Int], String]` — 成功時は 整数の配列（例: `[0, 1, 2]`）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `svg` | `String` | 変換対象の SVG 文字列 |
+
 ### `export_eps`
+
+SVG を RGB EPS Level 2 バイト列へ変換します。
 
 ```shiki
 pub fn export_eps(svg: String) -> Result[Array[Int], String]
 ```
 
 - **呼び出し方（関数）:** `export.export_eps(svg)`
+- **戻り値:** `Result[Array[Int], String]` — 成功時は 整数の配列（例: `[0, 1, 2]`）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `svg` | `String` | 変換対象の SVG 文字列 |
+
+### `export_eps_cmyk`
+
+SVG を印刷入稿向け CMYK EPS Level 2 バイト列へ変換します。
+
+```shiki
+pub fn export_eps_cmyk(svg: String) -> Result[Array[Int], String]
+```
+
+- **呼び出し方（関数）:** `export.export_eps_cmyk(svg)`
 - **戻り値:** `Result[Array[Int], String]` — 成功時は 整数の配列（例: `[0, 1, 2]`）、失敗時は `Err(String)`（`?` で値を取り出し）
 
 | 引数 | 型 | 説明 |
@@ -184,3 +253,23 @@ pub fn export_with_fonts(svg: String, kind: std.plot.export.ExportFormat, dpi: I
 | `dpi` | `Int` | ラスタ出力の解像度（dpi、既定 600） |
 | `regular` | `Array[Int]` | 通常体 TrueType フォント（`.ttf`）のバイト列 |
 | `bold` | `Array[Int]` | 太字 TrueType フォント（`.ttf`）のバイト列 |
+
+### `rgba_overlay_scene`
+
+SVG 図を `std.plot.Scene` にパースし、`std.plot.rgba_tile` を使って透過 RGBA `Image` を `(x_pt, y_pt, w_pt, h_pt)` に重ね合わせます。
+
+```shiki
+pub fn rgba_overlay_scene(svg: String, x_pt: F64, y_pt: F64, w_pt: F64, h_pt: F64, im: std.image.Image) -> Result[std.plot.Scene, String]
+```
+
+- **呼び出し方（関数）:** `export.rgba_overlay_scene(svg, x_pt, y_pt, w_pt, h_pt, im)`
+- **戻り値:** `Result[std.plot.Scene, String]` — 成功時は `Scene` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `svg` | `String` | 変換対象の SVG 文字列 |
+| `x_pt` | `F64` | 実数（倍精度浮動小数点） |
+| `y_pt` | `F64` | 実数（倍精度浮動小数点） |
+| `w_pt` | `F64` | 実数（倍精度浮動小数点） |
+| `h_pt` | `F64` | 実数（倍精度浮動小数点） |
+| `im` | `std.image.Image` | `Image` 型 |

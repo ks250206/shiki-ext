@@ -53,9 +53,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 | モジュール | 役割・概要 |
 | --- | --- |
-| [`chart`](./chart/) | `matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF・自動余白計算を提供します。 |
-| [`export`](./export/) | 生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。カスタム TTF フォントの埋め込みにも対応します。 |
-| [`field`](./field/) | 2 次元場と極座標の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバー、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、および極座標 `polar_panel` を提供します（`ColorMap` も再公開）。 |
+| [`chart`](./chart/) | `matplotlib.pyplot` / `Igor Pro` 相当の汎用科学プロットモジュール。線形・対数・`SymLog` 軸、第 2 Y 軸、換算上軸、破断軸、非均等 `compose_grid`、インセット、8 種マーカー、参照線/帯、矢印注釈、Waterfall、ステップ・ステム、XY 誤差棒、`fill_between`、棒グラフ・箱ひげ・バイオリン・ECDF に加え、実フォント計量による厳密な余白計算・ラベル衝突回避、数式ラベル（`math_label`）、矩形/円/多角形クリップ、ベジェ曲線、ハッチングパターン・線形グラデーションを提供します。 |
+| [`export`](./export/) | 生成した SVG 文字列を外部ツールなしで PDF・EPS・PNG・TIFF・JPEG・BMP のバイト列（`Array[Int]`）へ変換するモジュール。CMYK PDF/EPS 出力（`export_pdf_cmyk` / `export_eps_cmyk`）、カスタムフォントファミリー（`FontSet` / `load_fonts`）、厳密な文字計量（`measure_text` / `measure_label`）、および透過 RGBA タイル合成（`rgba_overlay_scene`）に対応します。 |
+| [`field`](./field/) | 2 次元場と極座標・三元図の可視化モジュール。`Linear`・`Log`・`TwoSlope`・`Discrete` の正規化、縦横カラーバーおよび滑らかな SVG グラデーションカラーバー（`colorbar_gradient_vertical` / `colorbar_gradient_horizontal`）、非等間隔メッシュ `pcolormesh`、Marching Squares 等高線 `contour`、ベクトル場 `quiver`、色・半径マップ散布図 `scatter_mapped`、極座標 `polar_panel`、および円形・三角形クリッピング（`clip_polar` / `clip_ternary`）を提供します（`ColorMap` も再公開）。 |
 | [`journal`](./journal/) | 主要論文誌（Nature・Science・APS・AIP・Elsevier・Cell・Wiley・RSC・IEEE）および発表向けプリセット、配色パレット、パネル記号、投稿規定の事前検査（`PlotStyle.check`）、および `FigurePanel` の SVG 組版を提供します。 |
 | [`plate`](./plate/) | 複数パネルの図版を最終印刷サイズで並べる低レベル組版モジュール。各パネルを `Slot` として受け取り、文字サイズや線幅を縮小せずに単一図（`single` / `single_with_style`）や格子図（`compose` / `compose_with_style`）へ合成します。 |
 | [`raster`](./raster/) | ヒートマップや顕微鏡画像（AFM・SEM・逆格子マップ等）を埋め込み PNG 付き SVG として描画するモジュール。9 種の組み込みカラーマップ（`ColorMap`）と 256 色 LUT 生成（`colormap_lut`）を提供します。 |
@@ -64,8 +64,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 以下のシンボルは元のモジュールを直接 import せず、このモジュールからそのまま利用できます。
 
-- [`plot.journal`](./journal/) · `JournalPreset`, `PanelLabel`, `PlotStyle`, `Palette`, `FigurePanel`, `paper`, `paper_fit`, `compose_figure_svg`
-- `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`
+- [`plot.journal`](./journal/) · `JournalPreset`, `PanelLabel`, `PlotStyle`, `Palette`, `FigurePanel`, `paper`, `paper_fit`, `compose_figure_svg`, `math_label_svg`
+- `std.plot` · `Panel`, `Series`, `show`, `svg`, `auto_panel`, `line`, `scatter`, `bar`, `histogram`, `Axis`, `panel`, `publication`, `nature`, `nature_wide`, `tile`, `axes`, `trace`, `to_svg`, `panel_scaled`, `Style`, `Trace`, `Tile`, `Axes`, `layout`, `mm`, `inch`, `okabe_ito`, `viridis`, `band`, `error_bars`, `stroke`, `StrokeOptions`, `default_stroke_options`, `mathtext`, `math_marks`, `rgba_tile`, `Rect`, `Scene`, `Point`, `Matrix`, `translate`
 
 ## 公開 API
 

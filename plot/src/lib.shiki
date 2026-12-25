@@ -1,6 +1,6 @@
-pub import journal.{JournalPreset, PanelLabel, PlotStyle, Palette, FigurePanel, paper, paper_fit, compose_figure_svg}
+pub import journal.{JournalPreset, PanelLabel, PlotStyle, Palette, FigurePanel, paper, paper_fit, compose_figure_svg, math_label_svg}
 import std.plot as chart
-pub import std.plot.{Panel, Series, show, svg, auto_panel, line, scatter, bar, histogram, Axis, panel, publication, nature, nature_wide, tile, axes, trace, to_svg, panel_scaled, Style, Trace, Tile, Axes, layout, mm, inch, okabe_ito, viridis, band, error_bars, stroke, StrokeOptions, default_stroke_options}
+pub import std.plot.{Panel, Series, show, svg, auto_panel, line, scatter, bar, histogram, Axis, panel, publication, nature, nature_wide, tile, axes, trace, to_svg, panel_scaled, Style, Trace, Tile, Axes, layout, mm, inch, okabe_ito, viridis, band, error_bars, stroke, StrokeOptions, default_stroke_options, mathtext, math_marks, rgba_tile, Rect, Scene, Point, Matrix, translate}
 
 /// Build a line panel with automatic linear axes, preserving input order.
 pub fn curve(x_label: String, y_label: String, name: String, x: Array[F64], y: Array[F64]) -> Result[Panel, String] {

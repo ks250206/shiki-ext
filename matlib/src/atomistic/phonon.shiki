@@ -230,32 +230,33 @@ impl ForceConstants {
     if top == 0.0 {
       return Ok(Array.filled(m, 0.0))
     }
-    // A Hermitian matrix A + iB has the eigenvalues of [[A, -B], [B, A]], each
-    // twice there. Without B the real matrix is enough.
     let real = twist <= 1.0e-14 * top
-    let size = if real { m } else { 2 * m }
-    let mut full = Array.filled(size * size, 0.0)
-    for a in 0..<m {
-      for b in a..<m {
-        let x = re[a * m + b]
-        full[a * size + b] = x
-        full[b * size + a] = x
-        if !real {
-          let y = if a == b { 0.0 } else { im[a * m + b] }
-          full[(m + a) * size + m + b] = x
-          full[(m + b) * size + m + a] = x
-          full[a * size + m + b] = -y
-          full[(m + b) * size + a] = -y
-          full[b * size + m + a] = y
-          full[(m + a) * size + b] = y
+    let squares = if real {
+      let mut sym = Array.filled(m * m, 0.0)
+      for a in 0..<m {
+        for b in a..<m {
+          let x = re[a * m + b]
+          sym[a * m + b] = x
+          sym[b * m + a] = x
         }
       }
+      la.eigvalsh(la.from_flat(m, m, sym)?)?
+    } else {
+      let mut rows: Array[Array[Complex[F64]]] = []
+      for a in 0..<m {
+        let mut row: Array[Complex[F64]] = []
+        for b in 0..<m {
+          let x = if a <= b { re[a * m + b] } else { re[b * m + a] }
+          let y = if a == b { 0.0 } else if a < b { im[a * m + b] } else { -im[b * m + a] }
+          row = row.push(Complex(x, y))
+        }
+        rows = rows.push(row)
+      }
+      la.eigvalsh_complex(la.complex_from_rows(rows)?)?
     }
-    let squares = la.jacobi_eigen(la.from_flat(size, size, full)?, 100 * size * size, 1.0e-14 * top)?.values.sorted()
-    let stride = size / m
-    // From 1/fs to THz.
+    // From 1/fs to THz (eigvalsh / eigvalsh_complex return ascending eigenvalues).
     Ok((0..<m).map(fn(k: Int) {
-      let w = squares[stride * k]
+      let w = squares[k]
       (if w < 0.0 { -1.0 } else { 1.0 }) * w.abs().sqrt() * 1000.0 / math.tau()
     }).collect())
   }

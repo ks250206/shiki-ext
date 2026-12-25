@@ -48,6 +48,7 @@ A structure has converged when the largest force on one atom over its free coord
 - The methods are `Fire` and `Lbfgs(memory)`. Both limit one move to `max_step`, 0.2 Å by default.
 - `relax.start(system).fix_atoms([0, 1])?` fixes atoms and `with_free` fixes single coordinates.
 - Save with `r.state.to_json()` and load with `State.from_json`. The result equals an uninterrupted run.
+- For line-search L-BFGS-B backed by `std.optimize`, use `relax.start_lbfgsb` with `relax.minimize_lbfgsb` (or `minimize_lbfgsb_async` for async/external calculators). States serialize cleanly via `LbfgsbState.to_json` / `LbfgsbState.from_json`.
 
 ## Relax the cell
 
@@ -587,7 +588,7 @@ K_POINTS automatic
 - When `pw.x` relaxes the structure itself, check `relaxed`. A run that used all its steps has `relaxed` false although `problem` is `None`.
 - The output rounds the first positions to about 10⁻⁷ and the cell vectors to about 10⁻⁶ of the lattice parameter. Use the structure that made the input where this matters.
 
-Running `pw.x`, and connecting it to the asynchronous relaxation and dynamics, are not included yet. Reading was checked with outputs of `pw.x` 6.7.
+Reading was checked with outputs of `pw.x` 6.7. See "Running Quantum ESPRESSO directly and i-PI sockets" below for direct process execution and persistent TCP coupling.
 
 ## Bands and densities of states
 
@@ -714,6 +715,92 @@ Li 0 0 7.5 0 0 0.25
 - Append the text of successive `write` calls to build a trajectory. Numbers are not rounded.
 - Extended XYZ defines no velocity unit. Only `velocities` with `velocity_unit=A/fs` are read as velocities. Others stay in `columns`.
 - A file with `Lattice` and no `pbc` is periodic along all three axes.
+
+## Running Quantum ESPRESSO directly and i-PI sockets
+
+In addition to input/output parsing, `qe` provides `Runner`, `run_pw`, and `run_pw_timeout` built on `std.process.start` to launch and await `pw.x` directly. `run_pw` removes stale output/stderr files before spawning so a single `Runner` can be passed straight into `relax.minimize_async`, `minimize_lbfgsb_async`, or `md.run_async`; use `Runner.with_tag("step0")` when you want to keep separate per-step files on disk.
+
+```json title="policy.json (direct QE execution with work_dir = \"si\")"
+{
+  "files": { "root": "runs", "allow": ["read", "create", "modify"] },
+  "starts": [{
+    "argv": ["/usr/bin/pw.x", "-in", { "within": "runs" }],
+    "cwd": { "within": "runs" },
+    "output": { "within": "runs" },
+    "timeout_ms": 86400000
+  }]
+}
+```
+
+To avoid restarting `pw.x` and re-initializing wavefunctions at every step, use `matlib.atomistic.ipi` to couple over a persistent TCP socket with `pw.x --ipi` or LAMMPS (`fix ipi`). Call `ipi.IpiServer.listen("127.0.0.1:31415")`, accept the client, and pass `srv.evaluate(system, stress)` directly into `relax.minimize_lbfgsb_async`. All unit conversions between Å/Bohr, eV/Hartree, and virial/Cauchy stress are handled automatically.
+
+```json title="policy.json (local i-PI TCP coupling)"
+{
+  "tcp_listen": [{ "address": "127.0.0.1:31415" }],
+  "network": ["127.0.0.1:31415"]
+}
+```
+
+## Machine-learning interatomic potentials (MLIP) via C ABI
+
+To evaluate MLIPs from Shiki without a Python runtime, `matlib.atomistic.mlip` defines a flat C ABI v1 ([`matlib/c/shiki_mlip.h`](https://github.com/ks250206/shiki-ext/blob/main/matlib/c/shiki_mlip.h) with a zero-dependency reference library `matlib/c/shiki_mlip_lj.c`).
+
+### Comparison of MLIP backends and integration strategy
+
+| Model | Element coverage | Stress support | Python-free C/C++ inference | License | Integration path |
+| --- | --- | --- | --- | --- | --- |
+| MACE (MACE-MP-0) | Nearly full periodic table (89 elements) | Yes | Via libtorch (TorchScript) | MIT | Thin C++ wrapper over `shiki_mlip.h` |
+| SevenNet | Nearly full periodic table (89 elements) | Yes | Via libtorch (LAMMPS pair style) | GPL-3.0 | Same (note GPL-3.0 obligations) |
+| NEP (GPUMD) | Model-dependent (universal NEP89 available) | Yes | Pure C++ inference (fast, lightweight) | GPL-3.0 | Direct C ABI wrapper |
+| DeePMD-kit | Model-dependent | Yes | Official C API (`libdeepmd_c`) | LGPL-3.0 | Bridge `libdeepmd_c` to `shiki_mlip.h` |
+| CHGNet | Nearly full periodic table (89 elements) | Yes | PyTorch by default (needs TorchScript export) | BSD-3-Clause | TorchScript + C++ wrapper |
+| MatterSim | Nearly full periodic table (89 elements) | Yes | PyTorch by default (needs libtorch export) | MIT | TorchScript + C++ wrapper |
+
+Because every model shares the same inputs (atomic numbers, positions, cell, PBC) and outputs (energy, forces, stress), `shiki-ext` standardizes a minimal three-function C ABI v1 (`shiki_mlip_create`, `shiki_mlip_eval`, `shiki_mlip_free`) rather than coupling to a single C++ runtime. Compile a shared library, generate its `c_functions` policy snippet with `mlip.c_policy_json`, and drive `relax.minimize_lbfgsb_async` directly through `mlip.with_c_model` and `mlip.eval_c_handle`. For Wasm/WIT component integration, `mlip.default_wit_budget()` provides memory and step limits.
+
+```shiki
+import std.geometry.{Vec3}
+import matlib.atomistic.{AtomicSystem, LennardJones, UnitCell}
+import matlib.atomistic.ipi
+import matlib.atomistic.mlip
+import matlib.atomistic.relax
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let box = UnitCell.cubic(10.0)?
+  let sys = AtomicSystem.periodic(["Ar", "Ar"], [Vec3.zero(), Vec3.new(4.1, 0.0, 0.0)], box)?
+  let model = LennardJones.new(8.5, true)?.with_pair("Ar", "Ar", 0.01032, 3.405)?
+
+  // 1. Stateful line-search L-BFGS-B relaxation powered by std.optimize
+  let st = relax.start_lbfgsb(sys, [false, false, false, true, true, true], 8, 100)?
+  let rel = relax.minimize_lbfgsb(model, st, 1.0e-5, 50).map_err(fn(i) { i.error.message() })?
+  println("lbfgsb converged=" + rel.converged.to_string())
+
+  // 2. Flat input packing for the MLIP C ABI v1
+  let packed = mlip.pack_inputs(rel.system, true).map_err(fn(e) { e.message() })?
+  println("packed Z=" + packed.numbers.len().to_string() + " coords=" + packed.coords.len().to_string())
+
+  // 3. Binary i-PI POSDATA packet round-trip
+  let raw = ipi.encode_posdata(rel.system)?
+  let decoded = ipi.decode_posdata(raw)?
+  println("ipi atoms=" + (decoded.coords.len() / 3).to_string())
+  Ok(())
+}
+```
+
+```text title="Output"
+lbfgsb converged=true
+packed Z=2 coords=6
+ipi atoms=2
+```
+
+## Reading HDF5 trajectories and Phonopy outputs directly
+
+`matlib.atomistic.hdf5` uses Shiki's built-in `std.hdf5` to read HDF5 files directly without Python or C `libhdf5`:
+
+- `hdf5.read_h5md_frames(bytes, group)` — loads H5MD trajectories (`/particles/<group>/position/value`, `species`, optional `box`, `velocity`, `force`, and `/observables/potential_energy/value`) into `Array[extxyz.Frame]`.
+- `hdf5.read_phonopy_mesh(bytes)` — loads Phonopy `mesh.hdf5` into `phonon.Spectrum` for DOS and harmonic thermodynamics (`thermal`).
+- `hdf5.read_phonopy_bands(bytes, labels)` — loads Phonopy `band.hdf5` into `phonon.Bands` ready for `phonon.plot.dispersion_panel`.
+- `hdf5.list_datasets(bytes)` — lists all dataset paths inside an HDF5 byte buffer.
 
 ## Neighbor lists
 
