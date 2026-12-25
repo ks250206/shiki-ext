@@ -298,11 +298,9 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String]
 ### `runner`
 
 Default `Runner` launching `executable` in `work_dir` with `pw.in`, `pw.out`, and `pw.err`.
-Under Shiki's `starts` policy (ADR 0376):
-- When `work_dir` is a relative subdirectory (e.g. `"runs/si"`), `Fs`, `-in`, `cwd`, and
-`std.process.to_files` all use paths relative to the shared policy directory (`files.root` / `within`).
-- When `work_dir` is an exact absolute path (or empty), `work_dir` is passed only as `cwd` and
-`input_file`/`output_file`/`stderr_file` are used directly relative to `files.root` / `within`.
+Under Shiki's `starts` policy (ADR 0376), `work_dir` must be a relative subdirectory
+inside the shared policy directory (`files.root` / `within`), or `""` / `"."` when
+running directly in that directory without `cwd.within`.
 
 ```shiki
 pub fn runner(executable: String, work_dir: String) -> Runner
@@ -335,6 +333,8 @@ pub fn build_command(r: Runner) -> Result[(std.process.Command, std.process.Redi
 
 Write `pw.in`, execute `pw.x` using `std.process.start`, and parse energy,
 forces, and (when `stress` is true) stress into an `Evaluation`.
+Removes any stale `output_file`/`stderr_file` before spawning so a single `Runner`
+can be reused across multi-step `relax.minimize_async`, `minimize_lbfgsb_async`, or `md.run_async` loops.
 
 ```shiki
 pub async fn run_pw(r: Runner, system: AtomicSystem, options: Input, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, FileSystem, Process }
@@ -391,8 +391,8 @@ Associated functions (`Runner.fn_name(...)`) and methods (`value.method(...)`) o
 
 ### `with_tag`
 
-Return a copy using distinct tagged filenames (`pw_<tag>.in`, `pw_<tag>.out`, `pw_<tag>.err`),
-satisfying `std.process.start`'s exclusive output-file creation across multi-step runs.
+Return a copy using distinct tagged filenames (`pw_<tag>.in`, `pw_<tag>.out`, `pw_<tag>.err`)
+when preserving separate per-step input/output files on disk.
 
 ```shiki
 pub fn with_tag(self: Self, tag: String) -> Self

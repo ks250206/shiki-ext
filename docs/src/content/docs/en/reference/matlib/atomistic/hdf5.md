@@ -19,8 +19,9 @@ Pure-Shiki `std.hdf5` readers for H5MD trajectories (`read_h5md_frames`) and Pho
 
 Read frames from an H5MD-formatted HDF5 byte buffer (pure Shiki via `std.hdf5`, no Python).
 Looks up `/particles/<group>/position/value` (shape `[n_frames, n_atoms, 3]`),
-`/particles/<group>/species/value` (`[n_atoms]` or `[n_frames, n_atoms]`),
-and optional `box/edges/value`, `velocity/value`, `force/value`, and `/observables/potential_energy/value`.
+`/particles/<group>/species/value` or time-independent `/particles/<group>/species`,
+and optional `box/edges/value` (or `box/edges`), `velocity/value`, `force/value`,
+and `/observables/potential_energy/value`.
 
 ```shiki
 pub fn read_h5md_frames(data: Array[Int], group: String) -> Result[Array[Frame], String]
@@ -38,6 +39,8 @@ pub fn read_h5md_frames(data: Array[Int], group: String) -> Result[Array[Frame],
 
 Read a Phonopy `mesh.hdf5` buffer (`/frequency` shape `[n_q, n_bands]` and `/weight` shape `[n_q]`)
 directly into an `atomistic.phonon.Spectrum` for DOS and thermal properties.
+Near-zero acoustic translational modes (`|f| <= 1e-4` THz, typically at Γ) are omitted so
+`Spectrum.thermal` works directly on Γ-centered meshes, while real imaginary modes (`f < -1e-4` THz) are preserved.
 
 ```shiki
 pub fn read_phonopy_mesh(data: Array[Int]) -> Result[Spectrum, String]
@@ -53,7 +56,8 @@ pub fn read_phonopy_mesh(data: Array[Int]) -> Result[Spectrum, String]
 ### `read_phonopy_bands`
 
 Read a Phonopy `band.hdf5` buffer (`/distance` `[n_paths, n_q]` or `[n_total]`,
-`/frequency` `[n_paths, n_q, n_bands]` or `[n_total, n_bands]`) into `atomistic.phonon.Bands`
+`/frequency` `[n_paths, n_q, n_bands]` or `[n_total, n_bands]`, honoring optional
+`/segment_nqpoint` and `/label`) into `atomistic.phonon.Bands`
 ready for `atomistic.phonon.plot.dispersion_panel`.
 
 ```shiki

@@ -133,7 +133,7 @@ pub struct PosData {
 
 ### `ForceReply`
 
-Decoded `FORCEREADY` payload in Shiki units (eV, eV/Å, Cauchy stress in eV/Å³ positive in tension).
+Decoded `FORCEREADY` payload in Shiki units (eV, eV/Å, virial `W = -V * sigma` in eV, positive in compression).
 
 ```shiki
 pub struct ForceReply {

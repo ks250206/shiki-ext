@@ -284,7 +284,7 @@ pub fn write_input(s: AtomicSystem, o: Input) -> Result[String, String]
 
 ### `runner`
 
-`work_dir` で `pw.in` / `pw.out` / `pw.err` を用いて `executable` を起動する既定の `Runner`。Shiki の `starts` ポリシー（ADR 0376）に従い、`work_dir` が相対サブディレクトリ（例: `"runs/si"`）の場合は `Fs`・`-in`・`cwd`・`std.process.to_files` すべてが共通ポリシーディレクトリ相対となり、絶対パス（または空）の場合は `work_dir` を `cwd` のみに用いて各ファイル名を直接相対パスとして扱います。
+`work_dir` で `pw.in` / `pw.out` / `pw.err` を用いて `executable` を起動する既定の `Runner`。ADR 0376 の `starts` ポリシーに従い、`work_dir` は共通ポリシーディレクトリ（`files.root` / `within`）配下の相対サブディレクトリ、または `cwd.within` なしで直下実行する場合は `""` / `"."` を指定します。
 
 ```shiki
 pub fn runner(executable: String, work_dir: String) -> Runner
@@ -315,7 +315,7 @@ pub fn build_command(r: Runner) -> Result[(std.process.Command, std.process.Redi
 
 ### `run_pw`
 
-`pw.in` を書き出して `std.process.start` で `pw.x` を実行し、エネルギー・力および（`stress` が `true` なら）応力を `Evaluation` としてパースします。
+`pw.in` を書き出して `std.process.start` で `pw.x` を実行し、エネルギー・力および（`stress` が `true` なら）応力を `Evaluation` としてパースします。起動前に既存の入出力・標準エラーファイルを削除するため、単一の `Runner` を `relax.minimize_async`・`minimize_lbfgsb_async`・`md.run_async` の複数ステップループでそのまま再利用できます。
 
 ```shiki
 pub async fn run_pw(r: Runner, system: AtomicSystem, options: Input, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, FileSystem, Process }
@@ -371,7 +371,7 @@ pub fn last(self: Self) -> Result[Step, CalculationError]
 
 ### `with_tag`
 
-複数ステップ実行で `std.process.start` の排他的出力ファイル作成要件を満たすため、タグ付きファイル名（`pw_<tag>.in` / `pw_<tag>.out` / `pw_<tag>.err`）を持つコピーを返します。
+ステップごとの入出力ファイルをディスク上に分けて残すためのタグ付きファイル名（`pw_<tag>.in` / `pw_<tag>.out` / `pw_<tag>.err`）を持つコピーを返します。
 
 ```shiki
 pub fn with_tag(self: Self, tag: String) -> Self

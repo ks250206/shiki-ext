@@ -40,13 +40,13 @@ pub struct WitBudget {
   pub max_transfer_bytes: Int,
 }
 
-/// Default conservative WIT component budget (`1e8` fuel, 256 MiB RAM, 16 MiB transfer).
+/// Default conservative WIT component budget (`1e8` fuel, 256 MiB RAM, 8 MiB transfer — ADR 0378 max).
 pub fn default_wit_budget(world: String) -> WitBudget {
   WitBudget {
     world: world,
     max_fuel: 100000000,
     max_memory_bytes: 268435456,
-    max_transfer_bytes: 16777216,
+    max_transfer_bytes: 8388608,
   }
 }
 
@@ -121,11 +121,13 @@ pub async fn with_c_model[T](params: Array[F64], body: async fn(Int) -> Result[T
 }
 
 /// Reference JSON policy snippet authorizing `shiki_mlip_*` C ABI symbols from `library_path`.
+/// `array_limit` is clamped to `[1024, 16777216]` (the ADR 0375 `2^24` element ceiling).
 pub fn c_policy_json(library_path: String, array_limit: Int) -> String {
-  let lim = if array_limit < 1024 { 1024 } else { array_limit }
+  let lim = array_limit.max(1024).min(16777216)
   let lim_s = lim.to_string()
-  let c1 = "\"shiki_mlip_create\":{\"library\":\"" + library_path + "\",\"params\":[\"Array[F64]\",\"Out[Int]\"],\"result\":\"CInt\",\"array_limit\":" + lim_s + "},"
-  let c2 = "\"shiki_mlip_eval\":{\"library\":\"" + library_path + "\",\"params\":[\"Int\",\"Array[Int]\",\"Array[F64]\",\"Array[F64]\",\"Array[Int]\",\"Int\",\"Out[F64]\"],\"result\":\"CInt\",\"array_limit\":" + lim_s + "},"
-  let c3 = "\"shiki_mlip_free\":{\"library\":\"" + library_path + "\",\"params\":[\"Int\"],\"result\":\"CInt\"}"
+  let lib_q = Json.encode(library_path).unwrap_or("\"" + library_path.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
+  let c1 = "\"shiki_mlip_create\":{\"library\":" + lib_q + ",\"params\":[\"Array[F64]\",\"Out[Int]\"],\"result\":\"CInt\",\"array_limit\":" + lim_s + "},"
+  let c2 = "\"shiki_mlip_eval\":{\"library\":" + lib_q + ",\"params\":[\"Int\",\"Array[Int]\",\"Array[F64]\",\"Array[F64]\",\"Array[Int]\",\"Int\",\"Out[F64]\"],\"result\":\"CInt\",\"array_limit\":" + lim_s + "},"
+  let c3 = "\"shiki_mlip_free\":{\"library\":" + lib_q + ",\"params\":[\"Int\"],\"result\":\"CInt\"}"
   "{\"c_functions\":{" + c1 + c2 + c3 + "}}"
 }

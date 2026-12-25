@@ -199,7 +199,7 @@ pub fn fmt_fixed(x: F64, digits: Int) -> String { x.to_fixed(digits.max(0).min(1
 fn f(x: F64) -> String { fmt_fixed(x, 3) }
 // Read directly from `std.plot.Panel` and `std.plot.Series` accessors (Shiki v0.10.0+, ADR 0388),
 // avoiding the legacy JSON round-trip and lifting the old 65,536-point / 12-series / 32-bin caps.
-struct Data { name: String, kind: String, x: Array[F64], y: Array[F64], x_unit: String, y_unit: String, edges: Array[F64] }
+struct Data { name: String, kind: String, x: Array[F64], y: Array[F64], x_unit: String, y_unit: String, edges: Array[F64], gaps: Bool, clip: Bool }
 struct View { x: chart.Axis, y: chart.Axis, series: Array[Data], log_x: Bool, log_y: Bool }
 fn view(p: chart.Panel) -> Result[View, String] {
   let mut out: Array[Data] = []
@@ -214,6 +214,8 @@ fn view(p: chart.Panel) -> Result[View, String] {
       x_unit: xu,
       y_unit: yu,
       edges: s.bin_edges(),
+      gaps: s.has_gaps(),
+      clip: s.has_clip(),
     })
   }
   Ok(View {
@@ -244,7 +246,7 @@ pub fn math_label_svg(x: F64, y: F64, size: F64, anchor: String, value: String, 
           if sp.rise.abs() > 1.0e-6 { attrs = attrs + " baseline-shift='" + f(sp.rise) + "'" }
           inner = inner + "<tspan" + attrs + ">" + xml_escape(sp.text) + "</tspan>"
         }
-        out = out + "<text x='" + f(tx) + "' y='" + f(ty) + "' text-anchor='" + xml_escape(t.anchor) + "' fill='" + xml_escape(color) + "'>" + inner + "</text>"
+        out = out + "<text x='" + f(tx) + "' y='" + f(ty) + "' font-size='" + f(size) + "' text-anchor='" + xml_escape(t.anchor) + "' fill='" + xml_escape(color) + "'>" + inner + "</text>"
       },
       chart.Draw(sh) => {
         let mut d = ""
@@ -496,12 +498,56 @@ fn paint(p: Palette, series: Data, index: Int) -> (String, String) {
     _ => (p.series_color(index), if index == 0 || series.kind != "line" { "" } else { ["", "4 2", "1 2", "5 1.5 1 1.5"][index % 4] }),
   }
 }
+fn valid_point(map: AxisMap, x: F64, y: F64) -> Bool {
+  x.is_finite() && y.is_finite() && !(map.log_x && x <= 0.0) && !(map.log_y && y <= 0.0) && map.sx(x).is_finite() && map.sy(y).is_finite()
+}
+
+fn polyline_with_gaps(map: AxisMap, x: Array[F64], y: Array[F64]) -> Result[String, String] {
+  if x.len() != y.len() {
+    return Err("inconsistent polyline coordinates")
+  }
+  let mut segs: Array[String] = []
+  let mut run: Array[String] = []
+  for i in 0..<x.len() {
+    if !valid_point(map, x[i], y[i]) {
+      if run.len() >= 2 {
+        segs = segs.push("M" + run.join("L"))
+      }
+      run = []
+      continue
+    }
+    run = run.push(coord(map.sx(x[i]), map.sy(y[i])))
+  }
+  if run.len() >= 2 {
+    segs = segs.push("M" + run.join("L"))
+  }
+  Ok(segs.join(""))
+}
+
+fn circles_with_gaps(map: AxisMap, x: Array[F64], y: Array[F64], radius: F64, color: String) -> Result[String, String] {
+  if x.len() != y.len() || !radius.is_finite() || radius <= 0.0 {
+    return Err("invalid marker dimensions")
+  }
+  let mut marks: Array[String] = []
+  for i in 0..<x.len() {
+    if !valid_point(map, x[i], y[i]) {
+      continue
+    }
+    marks = marks.push(circle(map.sx(x[i]), map.sy(y[i]), radius, color))
+  }
+  Ok(marks.join(""))
+}
+
 fn series_svg(map: AxisMap, d: Data, color: String, dash: String, width: F64) -> Result[String, String] {
   if d.kind == "scatter" {
     let r = if d.x.len() > 120 { 0.85 } else if d.x.len() > 30 { 1.35 } else { 2.0 }
-    return draw_open_circles(map, d.x, d.y, r, color)
+    return if d.gaps { circles_with_gaps(map, d.x, d.y, r, color) } else { draw_open_circles(map, d.x, d.y, r, color) }
   }
   if d.kind == "line" {
+    if d.gaps {
+      let seg = polyline_with_gaps(map, d.x, d.y)?
+      return if seg.is_empty() { Ok("") } else { Ok(path(seg, color, width, dash)) }
+    }
     return Ok(path(build_polyline_path(map, d.x, d.y)?, color, width, dash))
   }
   let mut marks: Array[String] = []
@@ -515,6 +561,7 @@ fn series_svg(map: AxisMap, d: Data, color: String, dash: String, width: F64) ->
   let base = map.sy(0.0)
   for i in 0..<d.x.len() {
     if !d.x[i].is_finite() || !d.y[i].is_finite() || (map.log_x && d.x[i] <= 0.0) {
+      if d.gaps { continue }
       return Err("invalid bar coordinate")
     }
     let x = map.sx(d.x[i])
@@ -555,7 +602,10 @@ fn legend_row(data: View, s: PlotStyle, x: F64, y: F64, width: F64) -> Result[(S
   }
   Ok((out, (row + 1).to_f64() * (size + 4.0)))
 }
-fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> Result[String, String] {
+fn clip_def_rect(cid: String, x: F64, y: F64, w: F64, h: F64) -> String {
+  "<defs><clipPath id='" + cid + "'><rect x='" + f(x) + "' y='" + f(y) + "' width='" + f(w) + "' height='" + f(h) + "'/></clipPath></defs>"
+}
+fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String, panel_idx: Int) -> Result[String, String] {
   let d = p.data
   let left = 5.65 * s.tick_font_pt
   let width = w - left - 1.9 * s.tick_font_pt
@@ -598,13 +648,18 @@ fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> R
     yr = interval(yr.low, yr.high, false, (units * height / dy - 1.0) * 0.5)
   }
   let map = AxisMap { x: x, y: yr, log_x: d.log_x, log_y: d.log_y, left: left, top: top, width: width, height: height }
+  let any_clip = d.series.iter().any(fn(tr: Data) { tr.clip })
+  let clip_id = "jclip_" + panel_idx.to_string()
+  if any_clip {
+    out = out + clip_def_rect(clip_id, left, top, width, height)
+  }
   for item in p.limits {
     let (i, lower, upper, shaded) = item
     let trace = d.series[i]
     let (color, _) = paint(s.palette, trace, i)
-    if shaded {
+    let mark = if shaded {
       let shape = build_band_path(map, trace.x, lower, upper)?
-      out = out + "<path d='" + shape + "' fill='" + xml_escape(color) + "' fill-opacity='0.18'/>"
+      "<path d='" + shape + "' fill='" + xml_escape(color) + "' fill-opacity='0.18'/>"
     } else {
       let mut bars: Array[String] = []
       for k in 0..<trace.x.len() {
@@ -613,7 +668,12 @@ fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> R
         let b = map.sy(upper[k])
         bars = bars.push("M" + coord(u - 2.0, a) + "h4M" + coord(u, a) + "V" + f(b) + "M" + coord(u - 2.0, b) + "h4")
       }
-      out = out + path(bars.join(""), color, 0.65, "")
+      path(bars.join(""), color, 0.65, "")
+    }
+    if trace.clip {
+      out = out + "<g clip-path='url(#" + clip_id + ")'>" + mark + "</g>"
+    } else {
+      out = out + mark
     }
   }
   for scatter in [false, true] {
@@ -621,7 +681,8 @@ fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> R
       let trace = d.series[i]
       if (trace.kind == "scatter") != scatter { continue }
       let (color, dash) = paint(s.palette, trace, i)
-      out = out + "<g><title>" + xml_escape(trace.name) + "</title>" + series_svg(map, trace, color, dash, s.data_stroke_pt)? + "</g>"
+      let g_open = if trace.clip { "<g clip-path='url(#" + clip_id + ")'>" } else { "<g>" }
+      out = out + g_open + "<title>" + xml_escape(trace.name) + "</title>" + series_svg(map, trace, color, dash, s.data_stroke_pt)? + "</g>"
     }
   }
   out = out + draw_frame_and_ticks(map, s, d.x.label, d.y.label, !has_res)
@@ -632,10 +693,22 @@ fn draw_panel(p: FigurePanel, s: PlotStyle, w: F64, h: F64, letter: String) -> R
   if let Some(q) = p.residual {
     let lim = q.y.low.abs().max(q.y.high.abs()).max(1e-15) * 1.15
     let r = AxisMap { x: x, y: interval(-lim, lim, false, 0.0), log_x: q.log_x, log_y: false, left: left, top: top + height + 7.0, width: width, height: rh }
+    let r_clip = q.series.iter().any(fn(tr: Data) { tr.clip })
+    let r_cid = "jclip_r_" + panel_idx.to_string()
+    if r_clip {
+      out = out + clip_def_rect(r_cid, left, top + height + 7.0, width, rh)
+    }
     out = out + path("M" + coord(left, r.sy(0.0)) + "h" + f(width), s.palette.baseline, 0.55, "3 2")
     for trace in q.series {
-      out = out + series_svg(r, trace, s.palette.residual, "", 0.8)?
-      if trace.kind == "line" && trace.x.len() < 36 { out = out + draw_open_circles(r, trace.x, trace.y, 1.25, s.palette.residual)? }
+      let mut body = series_svg(r, trace, s.palette.residual, "", 0.8)?
+      if trace.kind == "line" && trace.x.len() < 36 {
+        body = body + (if trace.gaps { circles_with_gaps(r, trace.x, trace.y, 1.25, s.palette.residual)? } else { draw_open_circles(r, trace.x, trace.y, 1.25, s.palette.residual)? })
+      }
+      if trace.clip {
+        out = out + "<g clip-path='url(#" + r_cid + ")'>" + body + "</g>"
+      } else {
+        out = out + body
+      }
     }
     out = out + draw_frame_and_ticks(r, s, q.x.label, "Δ", true)
   }
@@ -661,7 +734,7 @@ pub fn compose_figure_svg(panels: Array[FigurePanel], columns: Int, style: PlotS
     let y = (i / columns).to_f64() * (h + gap)
     let letter = letters[i].to_string()
     let panel_label = if n == 1 { "" } else { style.format_panel_label(i) }
-    out = out + "<g id='panel-" + letter + "' transform='translate(" + coord(x, y) + ")'>" + draw_panel(panels[i], style, w, h, panel_label)? + "</g>"
+    out = out + "<g id='panel-" + letter + "' transform='translate(" + coord(x, y) + ")'>" + draw_panel(panels[i], style, w, h, panel_label, i)? + "</g>"
   }
   Ok(out + "</svg>")
 }

@@ -588,7 +588,7 @@ K_POINTS automatic
 - `pw.x` に緩和させた場合は、`relaxed` で収束を確かめます。ステップ数の上限で止まった計算は、`problem` が `None` でも `relaxed` が `false` です。
 - 最初の構造の座標は、出力では格子定数の 10⁻⁷ 程度、格子ベクトルは 10⁻⁶ 程度に丸められています。精度が必要なら、入力に使った構造を使います。
 
-`pw.x` の実行と、非同期の緩和や動力学への直接の接続は、まだ含みません。読み取りは `pw.x` 6.7 の出力で確認しています。
+読み取りは `pw.x` 6.7 の出力で確認しています。`pw.x` の直接起動や永続 TCP ソケット連成については下の「Quantum ESPRESSO の直接実行と i-PI ソケット連成」を参照してください。
 
 ## バンドと状態密度
 
@@ -718,15 +718,15 @@ Li 0 0 7.5 0 0 0.25
 
 ## Quantum ESPRESSO の直接実行と i-PI ソケット連成
 
-`qe` モジュールは `pw.x` の入出力パースに加え、`std.process.start` で `pw.x` を直接起動・待機する `Runner`、`run_pw`、`run_pw_timeout` を提供します。連続ステップで出力ファイル名が衝突しないよう `Runner.with_tag("step0")` で入力・出力・標準エラーのファイル名を切り替えられます。
+`qe` モジュールは `pw.x` の入出力パースに加え、`std.process.start` で `pw.x` を直接起動・待機する `Runner`、`run_pw`、`run_pw_timeout` を提供します。`run_pw` は起動前に古い出力・標準エラーファイルを自動で削除するため、単一の `Runner` を `relax.minimize_async`・`minimize_lbfgsb_async`・`md.run_async` にそのまま渡せます。ステップごとの出力ファイルを残したい場合は `Runner.with_tag("step0")` を使います。
 
-```json title="policy.json（QE 直接実行の例）"
+```json title="policy.json（QE 直接実行の例: work_dir = \"si\"）"
 {
-  "files": { "root": ".", "allow": ["read", "create", "modify"] },
+  "files": { "root": "runs", "allow": ["read", "create", "modify"] },
   "starts": [{
-    "argv": ["/usr/bin/pw.x", "-in", { "within": "." }],
-    "cwd": { "within": "." },
-    "output": { "within": "." },
+    "argv": ["/usr/bin/pw.x", "-in", { "within": "runs" }],
+    "cwd": { "within": "runs" },
+    "output": { "within": "runs" },
     "timeout_ms": 86400000
   }]
 }

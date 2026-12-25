@@ -205,16 +205,11 @@ pub struct LbfgsbState {
   pub steps: Int,
   pub inner: std.optimize.LbfgsbState,
   pub neighbors: Option[NeighborList],
+  /* private fields */
 }
 ```
 
-| フィールド | 型 | 説明 |
-| --- | --- | --- |
-| `system` | `AtomicSystem` | 対象の原子系（`AtomicSystem`） |
-| `free` | `Array[Bool]` | 真偽値（`true` / `false`）の配列 |
-| `steps` | `Int` | 分割数または反復ステップ数 |
-| `inner` | `std.optimize.LbfgsbState` | `LbfgsbState` 型 |
-| `neighbors` | `Option[NeighborList]` | 省略可能（`Some(...)` または `None`、中身: `NeighborList` 型） |
+- **フィールド:** 非公開（関連関数・コンストラクタから生成し、下のメソッドから操作します）
 
 ### `LbfgsbRelaxation`
 

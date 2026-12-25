@@ -67,16 +67,29 @@ int shiki_mlip_eval(int64_t handle,
                     int64_t want_stress,
                     double *out, size_t n_out) {
     (void)numbers;
-    if (handle == 0 || !coords || !cell || !pbc || !out) {
+    if (handle == 0 || !cell || !pbc || !out || (n_atoms > 0 && !coords)) {
         return 1;
     }
     if (n_coords != 3 * n_atoms || n_cell != 9 || n_pbc != 3 || n_out != 1 + 3 * n_atoms + 9) {
         return 2;
     }
-    const LjModel *m = (const LjModel *)(uintptr_t)handle;
     for (size_t k = 0; k < n_out; ++k) {
         out[k] = 0.0;
     }
+    for (size_t k = 0; k < n_coords; ++k) {
+        if (!isfinite(coords[k])) {
+            return 4;
+        }
+    }
+    for (size_t k = 0; k < 9; ++k) {
+        if (!isfinite(cell[k])) {
+            return 4;
+        }
+    }
+    if (n_atoms == 0) {
+        return 0;
+    }
+    const LjModel *m = (const LjModel *)(uintptr_t)handle;
 
     int any_pbc = (pbc[0] != 0 || pbc[1] != 0 || pbc[2] != 0);
     double inv[9] = {0};
@@ -92,14 +105,19 @@ int shiki_mlip_eval(int64_t handle,
     double sr_cut6 = sr_cut * sr_cut * sr_cut * sr_cut * sr_cut * sr_cut;
     double shift_e = m->shifted ? (4.0 * m->epsilon * (sr_cut6 * sr_cut6 - sr_cut6)) : 0.0;
 
-    // Periodic image bounds along each periodic axis (plus 1 for wrapped fractional offsets in [-0.5, 0.5]).
+    // Periodic image bounds along each periodic axis.
+    // `inv` stores reciprocal vectors a*, b*, c* as rows (`inv[3*a + 0..2]`).
     int nimg[3] = {0, 0, 0};
     if (any_pbc) {
         for (int a = 0; a < 3; ++a) {
             if (pbc[a] != 0) {
-                double rx = inv[a], ry = inv[3 + a], rz = inv[6 + a];
+                double rx = inv[3 * a], ry = inv[3 * a + 1], rz = inv[3 * a + 2];
                 double rnorm = sqrt(rx * rx + ry * ry + rz * rz);
-                int k = (int)ceil(rc * rnorm) + 1;
+                double span = ceil(rc * rnorm);
+                if (!isfinite(span) || span > 1000.0) {
+                    return 5;
+                }
+                int k = (int)span + 1;
                 nimg[a] = (k < 1) ? 1 : k;
             }
         }
@@ -116,10 +134,10 @@ int shiki_mlip_eval(int64_t handle,
             double base_dy = coords[3 * j + 1] - yi;
             double base_dz = coords[3 * j + 2] - zi;
             if (any_pbc && i != j) {
-                // Wrap pairwise displacement into [-0.5, 0.5) along periodic axes so unwrapped trajectories work.
-                double f0 = base_dx * inv[0] + base_dy * inv[3] + base_dz * inv[6];
-                double f1 = base_dx * inv[1] + base_dy * inv[4] + base_dz * inv[7];
-                double f2 = base_dx * inv[2] + base_dy * inv[5] + base_dz * inv[8];
+                // Wrap pairwise displacement into [-0.5, 0.5) along periodic axes using reciprocal rows a*, b*, c*.
+                double f0 = base_dx * inv[0] + base_dy * inv[1] + base_dz * inv[2];
+                double f1 = base_dx * inv[3] + base_dy * inv[4] + base_dz * inv[5];
+                double f2 = base_dx * inv[6] + base_dy * inv[7] + base_dz * inv[8];
                 double s0 = (pbc[0] != 0) ? -round(f0) : 0.0;
                 double s1 = (pbc[1] != 0) ? -round(f1) : 0.0;
                 double s2 = (pbc[2] != 0) ? -round(f2) : 0.0;
@@ -143,7 +161,10 @@ int shiki_mlip_eval(int64_t handle,
                         double dy = base_dy + sy;
                         double dz = base_dz + sz;
                         double r2 = dx * dx + dy * dy + dz * dz;
-                        if (r2 >= rc2 || r2 < 1e-24) {
+                        if (r2 < 1e-24) {
+                            return 6;
+                        }
+                        if (r2 >= rc2) {
                             continue;
                         }
                         double inv_r2 = 1.0 / r2;

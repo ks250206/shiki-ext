@@ -133,7 +133,7 @@ pub struct PosData {
 
 ### `ForceReply`
 
-Shiki 単位（eV、eV/Å、引張正の Cauchy 応力 eV/Å³）へデコードされた `FORCEREADY` ペイロード。
+Shiki 単位（eV、eV/Å、圧縮正のビリアル `W = -V * sigma` [eV]）へデコードされた `FORCEREADY` ペイロード。
 
 ```shiki
 pub struct ForceReply {

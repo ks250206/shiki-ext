@@ -1413,9 +1413,20 @@ pub fn violinplot_panel(slot: p.Slot, name: String, y_label: String, labels: Arr
 
 // --- Shiki v0.10.0 (#709) exact metrics, clipping, Bezier, hatching, gradients & MathText ---
 
-/// Measure a label (supporting `std.plot` MathText / `_{}` / `^{}` / `*{}`) using exact
-/// TrueType glyph advances from `std.plot.export.measure_label`.
-pub fn measure_text_exact(text: String, size_pt: F64, bold: Bool, italic: Bool, fonts: out.Fonts) -> Result[out.TextMetrics, String] {
+fn valid_svg_id(id: String) -> Result[Unit, String] {
+  if id.is_empty() {
+    return Err("SVG id must not be empty")
+  }
+  for c in id.chars() {
+    let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':'
+    if !ok {
+      return Err("invalid SVG id character in '" + id + "' (allowed: [A-Za-z0-9_.:-])")
+    }
+  }
+  Ok(())
+}
+
+fn measure_label_with_family(text: String, font_family: String, size_pt: F64, bold: Bool, italic: Bool, fonts: out.Fonts) -> Result[out.TextMetrics, String] {
   if !(size_pt > 0.0 && size_pt.is_finite()) {
     return Err("size_pt must be finite and > 0")
   }
@@ -1429,7 +1440,14 @@ pub fn measure_text_exact(text: String, size_pt: F64, bold: Bool, italic: Bool, 
   } else {
     raw_spans
   }
-  out.measure_text(spans, fonts)
+  let fam = if font_family.is_empty() { "sans-serif" } else { font_family }
+  out.measure_label(std_plot.Text { transform: std_plot.translate(0.0, 0.0), font: fam, anchor: "start", spans: spans }.styled(), fonts)
+}
+
+/// Measure a label (supporting `std.plot` MathText / `_{}` / `^{}` / `*{}`) using exact
+/// TrueType glyph advances from `std.plot.export.measure_label`.
+pub fn measure_text_exact(text: String, size_pt: F64, bold: Bool, italic: Bool, fonts: out.Fonts) -> Result[out.TextMetrics, String] {
+  measure_label_with_family(text, "sans-serif", size_pt, bold, italic, fonts)
 }
 
 /// Convenience wrapper around `measure_text_exact` using bundled Plate Sans (`default_fonts`).
@@ -1460,7 +1478,7 @@ pub fn auto_frame_rect_exact(slot: p.Slot, y_ticks: Array[String], has_title: Bo
   let tick_pad = if s.ticks_inward { 0.0 } else { s.tick_major_len_pt }
   let mut max_y_w = 2.0 * s.tick_font_pt
   for lbl in y_ticks {
-    let m = measure_text_exact(lbl, s.tick_font_pt, false, false, fonts)?
+    let m = measure_label_with_family(lbl, s.font_family, s.tick_font_pt, false, false, fonts)?
     max_y_w = max_y_w.max(m.width)
   }
   let left = max_y_w + tick_pad + 8.0 + (if has_y_label { s.label_font_pt + 6.0 } else { 0.0 })
@@ -1479,22 +1497,43 @@ pub fn auto_frame_rect_exact(slot: p.Slot, y_ticks: Array[String], has_title: Bo
 /// Input and output are arrays of `(x, y, text)` with middle-anchored labels; colliding pairs are
 /// gently nudged apart vertically while staying within `bounds`.
 pub fn resolve_label_collisions(labels: Array[(F64, F64, String)], size_pt: F64, bold: Bool, bounds: j.PlotRect, fonts: out.Fonts) -> Result[Array[(F64, F64, String)], String] {
+  if !(size_pt > 0.0 && size_pt.is_finite() && bounds.x.is_finite() && bounds.y.is_finite() && bounds.w > 0.0 && bounds.w.is_finite() && bounds.h > 0.0 && bounds.h.is_finite()) {
+    return Err("resolve_label_collisions requires finite size_pt > 0 and positive finite bounds")
+  }
   let n = labels.len()
-  if n <= 1 {
-    return Ok(labels)
+  if n == 0 {
+    return Ok([])
   }
   let mut xs: Array[F64] = []
   let mut ys: Array[F64] = []
   let mut ws: Array[F64] = []
   let mut hs: Array[F64] = []
+  let mut ascs: Array[F64] = []
+  let mut descs: Array[F64] = []
   let mut texts: Array[String] = []
   for (lx, ly, txt) in labels {
+    if !(lx.is_finite() && ly.is_finite()) {
+      return Err("resolve_label_collisions requires finite label coordinates")
+    }
     let m = measure_text_exact(txt, size_pt, bold, false, fonts)?
-    xs = xs.push(lx)
-    ys = ys.push(ly)
-    ws = ws.push(m.width.max(size_pt) + 2.0)
-    hs = hs.push(m.height().max(size_pt) + 1.5)
+    let w = m.width.max(size_pt) + 2.0
+    let asc = m.ascent.max(0.7 * size_pt) + 0.75
+    let desc = m.descent.max(0.2 * size_pt) + 0.75
+    let cx = if w >= bounds.w { bounds.x + 0.5 * bounds.w } else { lx.max(bounds.x + 0.5 * w).min(bounds.x + bounds.w - 0.5 * w) }
+    let cy = if asc + desc >= bounds.h { bounds.y + 0.5 * bounds.h } else { ly.max(bounds.y + asc).min(bounds.y + bounds.h - desc) }
+    xs = xs.push(cx)
+    ys = ys.push(cy)
+    ws = ws.push(w)
+    hs = hs.push(asc + desc)
+    ascs = ascs.push(asc)
+    descs = descs.push(desc)
     texts = texts.push(txt)
+  }
+  if n == 1 {
+    return Ok([(xs[0], ys[0], texts[0])])
+  }
+  let clamp_y = fn(val: F64, asc: F64, desc: F64) -> F64 {
+    if asc + desc >= bounds.h { bounds.y + 0.5 * bounds.h } else { val.max(bounds.y + asc).min(bounds.y + bounds.h - desc) }
   }
   for _ in 0..<24 {
     let mut moved = false
@@ -1507,11 +1546,11 @@ pub fn resolve_label_collisions(labels: Array[(F64, F64, String)], size_pt: F64,
         if dx < min_x && dy < min_y {
           let push = 0.5 * (min_y - dy) + 0.5
           if ys[i] <= ys[k] {
-            ys[i] = (ys[i] - push).max(bounds.y + 0.5 * hs[i])
-            ys[k] = (ys[k] + push).min(bounds.y + bounds.h - 0.5 * hs[k])
+            ys[i] = clamp_y(ys[i] - push, ascs[i], descs[i])
+            ys[k] = clamp_y(ys[k] + push, ascs[k], descs[k])
           } else {
-            ys[k] = (ys[k] - push).max(bounds.y + 0.5 * hs[k])
-            ys[i] = (ys[i] + push).min(bounds.y + bounds.h - 0.5 * hs[i])
+            ys[k] = clamp_y(ys[k] - push, ascs[k], descs[k])
+            ys[i] = clamp_y(ys[i] + push, ascs[i], descs[i])
           }
           moved = true
         }
@@ -1528,15 +1567,20 @@ pub fn math_label(x: F64, y: F64, size_pt: F64, anchor: String, expr: String, co
 }
 
 /// Clip SVG content to a rectangle using native `<clipPath>` (supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+).
-pub fn clip_rect(id: String, r: j.PlotRect, inner: String) -> String {
+pub fn clip_rect(id: String, r: j.PlotRect, inner: String) -> Result[String, String] {
+  valid_svg_id(id)?
+  if !(r.x.is_finite() && r.y.is_finite() && r.w > 0.0 && r.w.is_finite() && r.h > 0.0 && r.h.is_finite()) {
+    return Err("clip_rect requires finite coordinates and positive width and height")
+  }
   let eid = j.xml_escape(id)
-  "<defs><clipPath id='" + eid + "'><rect x='" + p.num(r.x) + "' y='" + p.num(r.y) + "' width='" + p.num(r.w) + "' height='" + p.num(r.h) + "'/></clipPath></defs><g clip-path='url(#" + eid + ")'>" + inner + "</g>"
+  Ok("<defs><clipPath id='" + eid + "'><rect x='" + p.num(r.x) + "' y='" + p.num(r.y) + "' width='" + p.num(r.w) + "' height='" + p.num(r.h) + "'/></clipPath></defs><g clip-path='url(#" + eid + ")'>" + inner + "</g>")
 }
 
 /// Clip SVG content to a circle using a closed 64-vertex polygon `<clipPath>` (portable across SVG, PDF, EPS, and PNG).
 pub fn clip_circle(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> Result[String, String] {
-  if id.is_empty() || !(radius > 0.0 && radius.is_finite() && cx.is_finite() && cy.is_finite()) {
-    return Err("clip_circle requires non-empty id, finite center, and radius > 0")
+  valid_svg_id(id)?
+  if !(radius > 0.0 && radius.is_finite() && cx.is_finite() && cy.is_finite()) {
+    return Err("clip_circle requires finite center and radius > 0")
   }
   let mut pts: Array[(F64, F64)] = []
   let steps = 64
@@ -1549,8 +1593,9 @@ pub fn clip_circle(id: String, cx: F64, cy: F64, radius: F64, inner: String) -> 
 
 /// Clip SVG content to an arbitrary closed polygon using native non-rectangular `<clipPath>`.
 pub fn clip_polygon(id: String, points: Array[(F64, F64)], inner: String) -> Result[String, String] {
-  if id.is_empty() || points.len() < 3 {
-    return Err("clip_polygon requires non-empty id and at least 3 vertices")
+  valid_svg_id(id)?
+  if points.len() < 3 {
+    return Err("clip_polygon requires at least 3 vertices")
   }
   let mut coords: Array[String] = []
   for (px, py) in points {
@@ -1619,8 +1664,9 @@ pub enum HatchStyle {
 /// Emit an SVG `<defs><pattern ...>` block for a hatching fill (`fill='url(#id)'`),
 /// supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+.
 pub fn hatch_pattern_def(id: String, style: HatchStyle, color: String, background: String, spacing: F64, stroke_width: F64) -> Result[String, String] {
-  if id.is_empty() || !(spacing > 0.5 && spacing.is_finite() && stroke_width > 0.0 && stroke_width.is_finite()) {
-    return Err("hatch_pattern_def requires non-empty id, spacing > 0.5, and stroke_width > 0")
+  valid_svg_id(id)?
+  if !(spacing > 0.5 && spacing.is_finite() && stroke_width > 0.0 && stroke_width.is_finite()) {
+    return Err("hatch_pattern_def requires spacing > 0.5 and stroke_width > 0")
   }
   let eid = j.xml_escape(id)
   let c = j.xml_escape(color)
@@ -1641,8 +1687,9 @@ pub fn hatch_pattern_def(id: String, style: HatchStyle, color: String, backgroun
 
 /// Emit an SVG `<defs><linearGradient ...>` definition (`fill='url(#id)'`) from ordered `(offset, color)` stops in `[0, 1]`.
 pub fn linear_gradient_def(id: String, stops: Array[(F64, String)], vertical: Bool) -> Result[String, String] {
-  if id.is_empty() || stops.len() < 2 {
-    return Err("linear_gradient_def requires non-empty id and at least two stops")
+  valid_svg_id(id)?
+  if stops.len() < 2 {
+    return Err("linear_gradient_def requires at least two stops")
   }
   let mut stop_xml = ""
   let mut prev = -1.0
@@ -1668,7 +1715,8 @@ pub fn hatched_bar_panel(slot: p.Slot, name: String, y_label: String, categories
   let y_max = values.iter().fold(0.0, fn(a: F64, b: F64) { a.max(b) })
   let span = if y_max > y_min { y_max - y_min } else { 1.0 }
   let lo = if y_min < 0.0 { y_min - 0.1 * span } else { 0.0 }
-  let hi = if y_max > 0.0 { y_max + 0.14 * span } else { 0.0 }
+  let hi0 = if y_max > 0.0 { y_max + 0.14 * span } else { 0.0 }
+  let hi = if hi0 <= lo { lo + 1.0 } else { hi0 }
   let yt = auto_ticks(lo, hi, Linear, 5)
   let rect = auto_frame_rect(slot, yt.iter().map(fn(t: (F64, String)) { t.1 }).collect(), !name.is_empty(), false, !y_label.is_empty(), 2.0, 0.0)?
   let m = ScaleMap.new(-0.5, k.to_f64() - 0.5, lo, hi, Linear, Linear, rect.x, rect.y, rect.w, rect.h)?
@@ -1676,15 +1724,20 @@ pub fn hatched_bar_panel(slot: p.Slot, name: String, y_label: String, categories
   let y0 = m.sy(0.0)?
   let bar_w = (0.62 * m.width / k.to_f64()).min(30.0)
   let mut out = if name.is_empty() { "" } else { p.title(slot, name) }
+  out = out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), true)?
+  let prefix = if slot.id.is_empty() { "panel" } else { slot.id }
   for i in 0..<k {
     let col = slot.style.palette.series_color(i)
-    let pid = "hatch_" + i.to_string()
-    out = out + hatch_pattern_def(pid, styles[i], col, "#FFFFFF", 5.0, 0.75)?
+    let pid = prefix + "_hatch_" + i.to_string()
     let cx = m.sx(i.to_f64())?
     let yv = m.sy(values[i])?
+    let h = (yv - y0).abs()
+    if h < 0.0005 {
+      continue
+    }
     let top_y = y0.min(yv)
-    let h = (yv - y0).abs().max(0.4)
+    out = out + hatch_pattern_def(pid, styles[i], col, "#FFFFFF", 5.0, 0.75)?
     out = out + "<rect x='" + p.num(cx - 0.5 * bar_w) + "' y='" + p.num(top_y) + "' width='" + p.num(bar_w) + "' height='" + p.num(h) + "' fill='url(#" + pid + ")' stroke='" + j.xml_escape(col) + "' stroke-width='0.8'/>"
   }
-  Ok(out + draw_axes(slot, m, "", y_label, Some(x_ticks), Some(yt), true)?)
+  Ok(out)
 }

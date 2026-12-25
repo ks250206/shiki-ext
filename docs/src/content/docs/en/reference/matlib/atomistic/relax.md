@@ -215,16 +215,11 @@ pub struct LbfgsbState {
   pub steps: Int,
   pub inner: std.optimize.LbfgsbState,
   pub neighbors: Option[NeighborList],
+  /* private fields */
 }
 ```
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `system` | `AtomicSystem` | Target `AtomicSystem` |
-| `free` | `Array[Bool]` | array of boolean (`true` / `false`) |
-| `steps` | `Int` | Number of subdivisions or iterations |
-| `inner` | `std.optimize.LbfgsbState` | `LbfgsbState` value |
-| `neighbors` | `Option[NeighborList]` | optional (`Some(...)` or `None`; inner: `NeighborList` value) |
+- **Fields:** Private (construct via associated functions and operate via the methods below).
 
 ### `LbfgsbRelaxation`
 

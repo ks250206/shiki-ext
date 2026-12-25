@@ -17,7 +17,7 @@ sidebar:
 
 ### `read_h5md_frames`
 
-H5MD 形式の HDF5 バイト列からフレーム配列を直接読み込みます（Python 不要・`std.hdf5` による純 Shiki 実装）。`/particles/<group>/position/value`（`[n_frames, n_atoms, 3]`）、`species/value`、および任意の `box/edges/value`・`velocity/value`・`force/value`・`/observables/potential_energy/value` を参照します。
+H5MD 形式の HDF5 バイト列からフレーム配列を直接読み込みます（Python 不要・`std.hdf5` による純 Shiki 実装）。`/particles/<group>/position/value`（`[n_frames, n_atoms, 3]`）、`/particles/<group>/species/value`（または時間非依存の `species`）、および任意の `box/edges/value`（または `box/edges`）・`velocity/value`・`force/value`・`/observables/potential_energy/value` を参照します。
 
 ```shiki
 pub fn read_h5md_frames(data: Array[Int], group: String) -> Result[Array[Frame], String]
@@ -33,7 +33,7 @@ pub fn read_h5md_frames(data: Array[Int], group: String) -> Result[Array[Frame],
 
 ### `read_phonopy_mesh`
 
-Phonopy の `mesh.hdf5` バイト列（`/frequency` 形状 `[n_q, n_bands]`、`/weight` 形状 `[n_q]`）を DOS・熱力学計算用の `atomistic.phonon.Spectrum` へ直接読み込みます。
+Phonopy の `mesh.hdf5` バイト列（`/frequency` 形状 `[n_q, n_bands]`、`/weight` 形状 `[n_q]`）を DOS・熱力学計算用の `atomistic.phonon.Spectrum` へ直接読み込みます。Γ 中心メッシュでも `Spectrum.thermal` がそのまま動作するよう並進ゼロモード（`|f| <= 1e-4` THz）を除外し、真の虚振動数モード（`f < -1e-4` THz）は保持します。
 
 ```shiki
 pub fn read_phonopy_mesh(data: Array[Int]) -> Result[Spectrum, String]
@@ -48,7 +48,7 @@ pub fn read_phonopy_mesh(data: Array[Int]) -> Result[Spectrum, String]
 
 ### `read_phonopy_bands`
 
-Phonopy の `band.hdf5` バイト列（`/distance` `[n_paths, n_q]` または `[n_total]`、`/frequency` `[n_paths, n_q, n_bands]` または `[n_total, n_bands]`）を読み込み、`atomistic.phonon.plot.dispersion_panel` にそのまま渡せる `atomistic.phonon.Bands` を返します。
+Phonopy の `band.hdf5` バイト列（`/distance` `[n_paths, n_q]` または `[n_total]`、`/frequency` `[n_paths, n_q, n_bands]` または `[n_total, n_bands]`、任意の `/segment_nqpoint`・`/label` にも対応）を読み込み、`atomistic.phonon.plot.dispersion_panel` にそのまま渡せる `atomistic.phonon.Bands` を返します。
 
 ```shiki
 pub fn read_phonopy_bands(data: Array[Int], labels: Array[String]) -> Result[Bands, String]

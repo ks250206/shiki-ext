@@ -588,7 +588,7 @@ K_POINTS automatic
 - When `pw.x` relaxes the structure itself, check `relaxed`. A run that used all its steps has `relaxed` false although `problem` is `None`.
 - The output rounds the first positions to about 10⁻⁷ and the cell vectors to about 10⁻⁶ of the lattice parameter. Use the structure that made the input where this matters.
 
-Running `pw.x`, and connecting it to the asynchronous relaxation and dynamics, are not included yet. Reading was checked with outputs of `pw.x` 6.7.
+Reading was checked with outputs of `pw.x` 6.7. See "Running Quantum ESPRESSO directly and i-PI sockets" below for direct process execution and persistent TCP coupling.
 
 ## Bands and densities of states
 
@@ -718,15 +718,15 @@ Li 0 0 7.5 0 0 0.25
 
 ## Running Quantum ESPRESSO directly and i-PI sockets
 
-In addition to input/output parsing, `qe` provides `Runner`, `run_pw`, and `run_pw_timeout` built on `std.process.start` to launch and await `pw.x` directly. Use `Runner.with_tag("step0")` to give each step distinct input/output/stderr filenames as required by exclusive output creation.
+In addition to input/output parsing, `qe` provides `Runner`, `run_pw`, and `run_pw_timeout` built on `std.process.start` to launch and await `pw.x` directly. `run_pw` removes stale output/stderr files before spawning so a single `Runner` can be passed straight into `relax.minimize_async`, `minimize_lbfgsb_async`, or `md.run_async`; use `Runner.with_tag("step0")` when you want to keep separate per-step files on disk.
 
-```json title="policy.json (direct QE execution)"
+```json title="policy.json (direct QE execution with work_dir = \"si\")"
 {
-  "files": { "root": ".", "allow": ["read", "create", "modify"] },
+  "files": { "root": "runs", "allow": ["read", "create", "modify"] },
   "starts": [{
-    "argv": ["/usr/bin/pw.x", "-in", { "within": "." }],
-    "cwd": { "within": "." },
-    "output": { "within": "." },
+    "argv": ["/usr/bin/pw.x", "-in", { "within": "runs" }],
+    "cwd": { "within": "runs" },
+    "output": { "within": "runs" },
     "timeout_ms": 86400000
   }]
 }

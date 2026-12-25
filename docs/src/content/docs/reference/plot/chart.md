@@ -964,11 +964,11 @@ pub fn math_label(x: F64, y: F64, size_pt: F64, anchor: String, expr: String, co
 ネイティブ `<clipPath>` で SVG 要素を矩形にクリップします（Shiki v0.10.0+ の SVG・PDF・EPS・PNG 対応）。
 
 ```shiki
-pub fn clip_rect(id: String, r: plot.journal.PlotRect, inner: String) -> String
+pub fn clip_rect(id: String, r: plot.journal.PlotRect, inner: String) -> Result[String, String]
 ```
 
 - **呼び出し方（関数）:** `chart.clip_rect(id, r, inner)`
-- **戻り値:** `String` — 文字列
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
 
 | 引数 | 型 | 説明 |
 | --- | --- | --- |

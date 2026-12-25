@@ -992,11 +992,11 @@ pub fn math_label(x: F64, y: F64, size_pt: F64, anchor: String, expr: String, co
 Clip SVG content to a rectangle using native `<clipPath>` (supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+).
 
 ```shiki
-pub fn clip_rect(id: String, r: plot.journal.PlotRect, inner: String) -> String
+pub fn clip_rect(id: String, r: plot.journal.PlotRect, inner: String) -> Result[String, String]
 ```
 
 - **Call (function):** `chart.clip_rect(id, r, inner)`
-- **Returns:** `String` — string
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
 
 | Parameter | Type | Description |
 | --- | --- | --- |

@@ -26,13 +26,22 @@ import atomistic.hdf5
   assert p0.norm() < 1.0e-12
   assert (p1.x - 3.405 * 2.0.pow(1.0 / 6.0)).abs() < 1.0e-3
 
-  // Split run with JSON save/restore must reach the same equilibrium.
-  let part = relax.minimize_lbfgsb(calc, s0, 1.0e-5, 3).map_err(fn(i: relax.LbfgsbInterrupted) { i.error.message() })?
-  let saved = part.state.to_json()?
-  let restored = relax.LbfgsbState.from_json(saved)?
-  let resumed = relax.minimize_lbfgsb(calc, restored, 1.0e-5, 80).map_err(fn(i: relax.LbfgsbInterrupted) { i.error.message() })?
+  // Chunked JSON save/restore (2 evals per chunk) must take the EXACT same number of steps
+  // without re-evaluating the checkpointed point and reach the identical equilibrium.
+  let mut cur = s0
+  let mut resumed = full
+  for _ in 0..<20 {
+    let part = relax.minimize_lbfgsb(calc, cur, 1.0e-5, 2).map_err(fn(i: relax.LbfgsbInterrupted) { i.error.message() })?
+    resumed = part
+    if part.converged {
+      break
+    }
+    let saved = part.state.to_json()?
+    cur = relax.LbfgsbState.from_json(saved)?
+  }
   assert resumed.converged
-  assert (resumed.evaluation.energy - full.evaluation.energy).abs() < 1.0e-9
+  assert resumed.state.steps == full.state.steps
+  assert (resumed.evaluation.energy - full.evaluation.energy).abs() < 1.0e-12
   assert relax.LbfgsbState.from_json("{\"format\":\"wrong\"}").is_err()
   Ok(())
 }
@@ -55,6 +64,11 @@ import atomistic.hdf5
     assert (decoded.coords[k] - sys.coords[k]).abs() < 1.0e-12
   }
 
+  // Left-handed cell must be rejected by i-PI POSDATA encoder.
+  let lh_cell = UnitCell.new(Vec3.new(-5.0, 0.0, 0.0), Vec3.new(0.0, 5.0, 0.0), Vec3.new(0.0, 0.0, 5.0))?
+  let lh_sys = AtomicSystem.periodic(["Ar"], [Vec3.zero()], lh_cell)?
+  assert ipi.encode_posdata(lh_sys).is_err()
+
   // Round-trip FORCEREADY energy, forces, and stress sign convention.
   let stress = Mat3.from_rows(
     Vec3.new(-0.02, 0.001, 0.0),
@@ -74,20 +88,27 @@ import atomistic.hdf5
   assert (s2.a.x - stress.a.x).abs() < 1.0e-12
   assert (s2.b.z - stress.b.z).abs() < 1.0e-12
   assert (s2.c.z - stress.c.z).abs() < 1.0e-12
+
+  // Invalid forces length (not multiple of 3) and non-positive volume with stress must fail.
+  assert ipi.encode_forceready(Evaluation { energy: 0.0, forces: [1.0, 2.0], stress: None }, 10.0, "").is_err()
+  assert ipi.encode_forceready(ev, 0.0, "").is_err()
   Ok(())
 }
 
 @test fn qe_runner_and_mlip_pack_and_hdf5_validation() -> Result[Unit, String] {
-  // QE Runner command construction & ADR 0376 relative redirect + tagged filenames.
-  let r = qe.Runner { prefix_args: ["-np", "4", "pw.x"], env: [("OMP_NUM_THREADS", "1")], ..qe.runner("mpirun", "work/qe_si") }.with_tag("0")
+  // QE Runner command construction, trailing-slash normalization, and ADR 0376 path guards.
+  let r = qe.Runner { prefix_args: ["-np", "4", "pw.x"], env: [("OMP_NUM_THREADS", "1")], ..qe.runner("mpirun", "work/qe_si/") }.with_tag("0")
   let (cmd, redir) = qe.build_command(r)?
   assert cmd.path == "mpirun"
-  assert cmd.args == ["-np", "4", "pw.x", "-in", "pw_0.in"]
-  assert redir.stdout == "pw_0.out"
-  assert redir.stderr == "pw_0.err"
+  assert cmd.cwd == "work/qe_si"
+  assert cmd.args == ["-np", "4", "pw.x", "-in", "work/qe_si/pw_0.in"]
+  assert redir.stdout == "work/qe_si/pw_0.out"
+  assert redir.stderr == "work/qe_si/pw_0.err"
   assert qe.build_command(qe.runner("", "work")).is_err()
+  assert qe.build_command(qe.runner("pw.x", "/abs/not_allowed")).is_err()
+  assert qe.build_command(qe.runner("pw.x", "../escape")).is_err()
 
-  // MLIP C ABI pack / unpack + policy snippet + WIT budget.
+  // MLIP C ABI pack / unpack + JSON-escaped policy snippet + ADR 0378 8 MiB WIT transfer cap.
   let cell = UnitCell.cubic(5.43)?
   let sys = AtomicSystem.periodic(["Si", "Si"], [Vec3.new(0.0, 0.0, 0.0), Vec3.new(1.3575, 1.3575, 1.3575)], cell)?
   let packed = mlip.pack_inputs(sys, true).map_err(fn(e) { e.message() })?
@@ -103,10 +124,10 @@ import atomistic.hdf5
   assert ev.pressure().unwrap_or(0.0) > 0.0
   assert mlip.unpack_output(sys, [0.0], false).is_err()
 
-  let pol = mlip.c_policy_json("./libshiki_mlip_lj.so", 65536)
-  assert pol.contains("shiki_mlip_eval") && pol.contains("Out[F64]")
+  let pol = mlip.c_policy_json("C:\\models\\lib\"lj\".so", 99999999)
+  assert pol.contains("shiki_mlip_eval") && pol.contains("16777216") && pol.contains("\\\\models\\\\")
   let wb = mlip.default_wit_budget("shiki:mlip/potential@0.1.0")
-  assert wb.max_fuel > 0 && wb.max_memory_bytes > 0
+  assert wb.max_fuel > 0 && wb.max_memory_bytes > 0 && wb.max_transfer_bytes == 8388608
 
   // HDF5 validation on empty/invalid buffer.
   assert hdf5.read_h5md_frames([], "atoms").is_err()

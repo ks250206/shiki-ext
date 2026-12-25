@@ -480,16 +480,37 @@ pub fn polar_panel(slot: p.Slot, name: String, r_max: F64, series: Array[PolarSe
   Ok(out)
 }
 
-fn gradient_stops_from_map(map: raster.ColorMap, reverse: Bool) -> Result[Array[(F64, String)], String] {
+fn gradient_stops_from_map(map: raster.ColorMap, norm: Norm, reverse: Bool) -> Result[Array[(F64, String)], String] {
   let lut = raster.colormap_lut(map)?
-  let n = 16
-  let mut stops: Array[(F64, String)] = []
-  for i in 0..=n {
-    let frac = i.to_f64() / n.to_f64()
-    let t = if reverse { 1.0 - frac } else { frac }
-    stops = stops.push((frac, lut_color(lut, t)))
+  match norm {
+    Discrete(edges) => {
+      let bins = edges.len() - 1
+      if bins < 1 {
+        return Err("Discrete norm requires at least two edges")
+      }
+      let mut stops: Array[(F64, String)] = []
+      for i in 0..<bins {
+        let f0 = i.to_f64() / bins.to_f64()
+        let f1 = (i + 1).to_f64() / bins.to_f64()
+        let bin_idx = if reverse { bins - 1 - i } else { i }
+        let t = if bins == 1 { 0.5 } else { bin_idx.to_f64() / (bins - 1).to_f64() }
+        let col = lut_color(lut, t)
+        stops = stops.push((f0, col))
+        stops = stops.push((f1, col))
+      }
+      Ok(stops)
+    },
+    _ => {
+      let n = 16
+      let mut stops: Array[(F64, String)] = []
+      for i in 0..=n {
+        let frac = i.to_f64() / n.to_f64()
+        let t = if reverse { 1.0 - frac } else { frac }
+        stops = stops.push((frac, lut_color(lut, t)))
+      }
+      Ok(stops)
+    },
   }
-  Ok(stops)
 }
 
 /// Vertical colorbar rendered with a smooth native SVG `<linearGradient>` (supported across SVG, PDF, EPS, and PNG in Shiki v0.10.0+).
@@ -498,7 +519,7 @@ pub fn colorbar_gradient_vertical(slot: p.Slot, x: F64, y: F64, width: F64, heig
     return Err("invalid colorbar dimensions")
   }
   let _ = norm.bounds()?
-  let stops = gradient_stops_from_map(map, true)?
+  let stops = gradient_stops_from_map(map, norm, true)?
   let defs = chart.linear_gradient_def(grad_id, stops, true)?
   let mut out = defs + "<rect x='" + p.num(x) + "' y='" + p.num(y) + "' width='" + p.num(width) + "' height='" + p.num(height) + "' fill='url(#" + j.xml_escape(grad_id) + ")' stroke='" + j.xml_escape(slot.style.palette.frame) + "' stroke-width='0.5'/>"
   let s = slot.style
@@ -518,7 +539,7 @@ pub fn colorbar_gradient_horizontal(slot: p.Slot, x: F64, y: F64, width: F64, he
     return Err("invalid colorbar dimensions")
   }
   let _ = norm.bounds()?
-  let stops = gradient_stops_from_map(map, false)?
+  let stops = gradient_stops_from_map(map, norm, false)?
   let defs = chart.linear_gradient_def(grad_id, stops, false)?
   let mut out = defs + "<rect x='" + p.num(x) + "' y='" + p.num(y) + "' width='" + p.num(width) + "' height='" + p.num(height) + "' fill='url(#" + j.xml_escape(grad_id) + ")' stroke='" + j.xml_escape(slot.style.palette.frame) + "' stroke-width='0.5'/>"
   let s = slot.style

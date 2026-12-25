@@ -17,7 +17,7 @@ pub fn export_image(svg: String, kind: out.ExportFormat, dpi: Int) -> Result[Arr
 }
 /// Export an SVG figure using explicit `ExportOptions` (e.g. `ColorSpace.Cmyk` and loaded `Fonts`).
 pub fn export_options(svg: String, kind: out.ExportFormat, opts: out.ExportOptions) -> Result[Array[Int], String] {
-  if kind == out.Svg {
+  if kind == out.Svg && opts.color_space == out.Rgb {
     return bytes.utf8(svg)
   }
   Ok(out.encode_options(out.parse_svg(svg)?, kind, opts)?.to_array())

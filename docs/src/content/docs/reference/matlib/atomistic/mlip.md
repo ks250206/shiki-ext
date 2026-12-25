@@ -71,7 +71,7 @@ pub struct WitBudget {
 
 ### `default_wit_budget`
 
-保守的な既定 WIT コンポーネント予算（fuel `1e8`、RAM 256 MiB、転送 16 MiB）。
+保守的な既定 WIT コンポーネント予算（fuel `1e8`、RAM 256 MiB、転送 8 MiB — ADR 0378 上限）。
 
 ```shiki
 pub fn default_wit_budget(world: String) -> WitBudget
@@ -152,7 +152,7 @@ pub async fn with_c_model[T](params: Array[F64], body: async fn(Int) -> Result[T
 
 ### `c_policy_json`
 
-`library_path` から `shiki_mlip_*` C ABI シンボルを許可するための参照用 JSON ポリシースニペットを生成します。
+`library_path` から `shiki_mlip_*` C ABI シンボルを許可する参照用 JSON ポリシースニペットを生成します。`array_limit` は `[1024, 16777216]`（ADR 0375 の `2^24` 要素上限）に丸められます。
 
 ```shiki
 pub fn c_policy_json(library_path: String, array_limit: Int) -> String

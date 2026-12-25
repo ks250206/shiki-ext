@@ -71,7 +71,7 @@ pub struct WitBudget {
 
 ### `default_wit_budget`
 
-Default conservative WIT component budget (`1e8` fuel, 256 MiB RAM, 16 MiB transfer).
+Default conservative WIT component budget (`1e8` fuel, 256 MiB RAM, 8 MiB transfer — ADR 0378 max).
 
 ```shiki
 pub fn default_wit_budget(world: String) -> WitBudget
@@ -156,6 +156,7 @@ pub async fn with_c_model[T](params: Array[F64], body: async fn(Int) -> Result[T
 ### `c_policy_json`
 
 Reference JSON policy snippet authorizing `shiki_mlip_*` C ABI symbols from `library_path`.
+`array_limit` is clamped to `[1024, 16777216]` (the ADR 0375 `2^24` element ceiling).
 
 ```shiki
 pub fn c_policy_json(library_path: String, array_limit: Int) -> String
