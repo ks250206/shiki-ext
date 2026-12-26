@@ -1,0 +1,142 @@
+import state
+
+struct OvenCtx {
+  temp_c: F64,
+  door_closed: Bool,
+  cycles: Int,
+}
+
+fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
+  let states: Array[state.StateSpec[OvenCtx, F64]] = [
+    state.atomic("idle").with_entry(fn(c: OvenCtx) { (c, ["enter:idle"]) }),
+    state.compound("active", "heating")
+      .with_entry(fn(c: OvenCtx) { (c, ["enter:active"]) })
+      .with_exit(fn(c: OvenCtx) { (c, ["exit:active"]) }),
+    state.atomic("heating").under("active")
+      .with_entry(fn(c: OvenCtx) { (c, ["heater:on"]) })
+      .with_exit(fn(c: OvenCtx) { (c, ["heater:off"]) }),
+    state.atomic("holding").under("active")
+      .with_entry(fn(c: OvenCtx) { (c, ["hold:start"]) })
+      .with_exit(fn(c: OvenCtx) { (c, ["hold:end"]) }),
+    state.atomic("paused").with_entry(fn(c: OvenCtx) { (c, ["enter:paused"]) }),
+    state.atomic("fault").with_entry(fn(c: OvenCtx) { (c, ["alarm:on"]) }),
+  ]
+  let rules: Array[state.Rule[OvenCtx, F64]] = [
+    state.on("idle", "START", "active")
+      .with_guard(fn(c: OvenCtx, _p: F64) { c.door_closed })
+      .with_action(fn(c: OvenCtx, target: F64) { (OvenCtx { temp_c: target, cycles: c.cycles + 1, ..c }, ["target=" + target.to_string()]) }),
+    state.on("heating", "REACHED", "holding"),
+    // Event bubbling from compound parent "active"
+    state.on("active", "PAUSE", "paused"),
+    state.on("active", "ESTOP", "fault"),
+    // Shallow history re-entry into "active"
+    state.on("paused", "RESUME", "active").with_history(),
+    state.on("fault", "RESET", "idle"),
+  ]
+  state.Chart.new("idle", OvenCtx { temp_c: 25.0, door_closed: true, cycles: 0 }, states, rules).unwrap()
+}
+
+@test fn test_hierarchy_lca_guards_and_shallow_history() {
+  let (c0, init_acts) = build_oven_chart()
+  assert c0.current == "idle"
+  assert init_acts == ["enter:idle"]
+
+  // Guard blocks START when door is open
+  let open_door = state.Chart { context: OvenCtx { door_closed: false, ..c0.context }, ..c0 }
+  assert !open_door.can_handle("START", 300.0)
+  let (_, blocked) = open_door.send("START", 300.0).unwrap()
+  assert !blocked.changed && blocked.state == "idle"
+
+  // START enters active -> heating
+  let (c1, s1) = c0.send("START", 300.0).unwrap()
+  assert s1.changed && c1.current == "heating"
+  assert c1.in_state("active") && c1.in_state("heating")
+  assert c1.active_path() == ["active", "heating"]
+  assert s1.actions == ["target=300", "enter:active", "heater:on"]
+  assert c1.context.cycles == 1
+
+  // Transition within compound "active" does NOT exit/re-enter "active" (LCA = active)
+  let (c2, s2) = c1.send("REACHED", 300.0).unwrap()
+  assert c2.current == "holding"
+  assert s2.actions == ["heater:off", "hold:start"]
+
+  // Event bubbling on compound "active" exits holding -> active, remembers shallow history "holding"
+  let (c3, s3) = c2.send("PAUSE", 0.0).unwrap()
+  assert c3.current == "paused"
+  assert s3.actions == ["hold:end", "exit:active", "enter:paused"]
+
+  // RESUME with shallow history returns directly to "holding" (not default "heating")!
+  let (c4, s4) = c3.send("RESUME", 0.0).unwrap()
+  assert c4.current == "holding"
+  assert s4.actions == ["enter:active", "hold:start"]
+  assert c4.log.len() == 4
+}
+
+@test fn test_parallel_orthogonal_regions() {
+  let r1_states: Array[state.StateSpec[Int, Int]] = [state.atomic("off"), state.atomic("on")]
+  let r1_rules: Array[state.Rule[Int, Int]] = [
+    state.on("off", "ENABLE", "on").with_action(fn(c: Int, v: Int) { (c + v, ["power_on"]) }),
+    state.on("on", "ESTOP", "off").with_action(fn(c: Int, _v: Int) { (c, ["power_cut"]) }),
+  ]
+  let (ch1, _) = state.Chart.new("off", 0, r1_states, r1_rules).unwrap()
+
+  let r2_states: Array[state.StateSpec[Int, Int]] = [state.atomic("closed"), state.atomic("open")]
+  let r2_rules: Array[state.Rule[Int, Int]] = [
+    state.on("closed", "ENABLE", "open").with_action(fn(c: Int, _v: Int) { (c + 1, ["shutter_open"]) }),
+    state.on("open", "ESTOP", "closed").with_action(fn(c: Int, _v: Int) { (c, ["shutter_close"]) }),
+  ]
+  let (ch2, _) = state.Chart.new("closed", 0, r2_states, r2_rules).unwrap()
+
+  let p0 = state.Parallel.new([
+    state.Region { name: "power", chart: ch1 },
+    state.Region { name: "shutter", chart: ch2 },
+  ]).unwrap()
+  let (p1, acts1) = p0.broadcast("ENABLE", 10).unwrap()
+  assert p1.active_states() == [("power", "on"), ("shutter", "open")]
+  assert acts1 == [("power", "power_on"), ("shutter", "shutter_open")]
+  assert p1.region("power").unwrap().chart.context == 10
+
+  let (p2, acts2) = p1.broadcast("ESTOP", 0).unwrap()
+  assert p2.active_states() == [("power", "off"), ("shutter", "closed")]
+  assert acts2 == [("power", "power_cut"), ("shutter", "shutter_close")]
+}
+
+@test fn test_persistence_snapshot_and_replay() {
+  let (c0, _) = build_oven_chart()
+  let records = [
+    state.EventRecord { seq: 1, event_name: "START", payload_json: "450.0" },
+    state.EventRecord { seq: 2, event_name: "REACHED", payload_json: "450.0" },
+    state.EventRecord { seq: 3, event_name: "PAUSE", payload_json: "0.0" },
+    state.EventRecord { seq: 4, event_name: "RESUME", payload_json: "0.0" },
+  ]
+  let raw_log = state.export_log_json(records)
+  let loaded = state.import_log_json(raw_log).unwrap()
+  assert loaded.len() == 4
+
+  let replayed = state.replay(c0, loaded, fn(_name: String, payload: String) {
+    payload.to_f64().ok_or("expected float payload")
+  }).unwrap()
+  assert replayed.current == "holding"
+  assert (replayed.context.temp_c - 450.0).abs() < 1.0e-12
+
+  let snap = state.Snapshot {
+    state: replayed.current,
+    context_json: "{\"temp_c\":450.0}",
+    version: replayed.log.len(),
+    shallow_history: [("active", "holding")],
+  }
+  let decoded = state.decode_snapshot(state.encode_snapshot(snap)).unwrap()
+  assert decoded.state == "holding" && decoded.version == 4
+  assert decoded.shallow_history == [("active", "holding")]
+}
+
+@test fn test_std_fsm_static_verification_and_mermaid() {
+  let (c0, _) = build_oven_chart()
+  let report = state.analyze(c0).unwrap()
+  assert report.unreachable.is_empty()
+  assert report.deadlocks.is_empty()
+  assert report.reachable.contains("idle")
+  assert report.reachable.contains("holding")
+  assert report.reachable.contains("fault")
+  assert report.mermaid.contains("stateDiagram")
+}

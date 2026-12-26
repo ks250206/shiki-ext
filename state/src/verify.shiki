@@ -1,0 +1,100 @@
+import std.fsm
+import machine.{Chart}
+
+/// Static reachability, deadlock, and diagram analysis report produced via `std.fsm`.
+pub struct AnalysisReport {
+  pub reachable: Array[String],
+  pub unreachable: Array[String],
+  pub terminal: Array[String],
+  pub deadlocks: Array[String],
+  pub mermaid: String,
+}
+
+fn leaf_names[C, E](chart: Chart[C, E]) -> Array[String] {
+  let mut out: Array[String] = []
+  for s in chart.states {
+    if s.initial_child.is_none() {
+      out = out.push(s.name)
+    }
+  }
+  out
+}
+
+fn is_descendant[C, E](chart: Chart[C, E], leaf: String, ancestor: String) -> Bool {
+  let mut cur = Some(leaf)
+  let mut hops = 0
+  while let Some(name) = cur {
+    if name == ancestor {
+      return true
+    }
+    hops += 1
+    if hops > chart.states.len() + 1 {
+      return false
+    }
+    let mut next_parent: Option[String] = None
+    for s in chart.states {
+      if s.name == name {
+        next_parent = s.parent
+        break
+      }
+    }
+    cur = next_parent
+  }
+  false
+}
+
+fn default_leaf[C, E](chart: Chart[C, E], target: String) -> String {
+  let mut cur = target
+  let mut hops = 0
+  loop {
+    hops += 1
+    if hops > chart.states.len() + 1 {
+      return cur
+    }
+    let mut child: Option[String] = None
+    for s in chart.states {
+      if s.name == cur {
+        child = s.initial_child
+        break
+      }
+    }
+    match child {
+      Some(c) => { cur = c },
+      None => {
+        return cur
+      },
+    }
+  }
+}
+
+/// Project a hierarchical `Chart` (expanding compound state transitions to leaf states) into a `std.fsm.Machine`.
+pub fn to_fsm[C, E](chart: Chart[C, E]) -> Result[fsm.Machine, String] {
+  let leaves = leaf_names(chart)
+  let mut transitions: Array[fsm.Transition] = []
+  let mut seen: Array[String] = []
+  for leaf in leaves {
+    for r in chart.rules {
+      if is_descendant(chart, leaf, r.from) {
+        let tgt = default_leaf(chart, r.target)
+        let key = leaf + "|" + r.event_name + "|" + tgt
+        if !seen.contains(key) {
+          seen = seen.push(key)
+          transitions = transitions.push(fsm.transition(leaf, r.event_name, tgt))
+        }
+      }
+    }
+  }
+  fsm.machine(chart.initial, leaves, transitions)
+}
+
+/// Analyze a `Chart` for reachable/unreachable/terminal/deadlock states and emit a Mermaid state diagram via `std.fsm`.
+pub fn analyze[C, E](chart: Chart[C, E]) -> Result[AnalysisReport, String] {
+  let m = to_fsm(chart)?
+  Ok(AnalysisReport {
+    reachable: m.reachable_states(),
+    unreachable: m.unreachable_states(),
+    terminal: m.terminal_states(),
+    deadlocks: m.deadlock_states(),
+    mermaid: m.to_mermaid(),
+  })
+}

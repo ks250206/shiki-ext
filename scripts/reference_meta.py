@@ -184,6 +184,33 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "state": {
+        "ja": {
+            "summary": "`std.fsm` の上位層として、型付き状態コンテキスト・ガード条件・entry/exit/遷移アクション・階層状態（LCA 順実行＋Shallow History）・並列直交リージョン・イベントログ永続化リプレイ・`std.fsm` 静的検証を備えた Statechart パッケージです。",
+            "guide": "[型付き Statechart ガイド](../../guide/state/)",
+            "install": "shiki add state --path ../shiki-ext/state",
+            "quickstart_note": "最小限の例：ガード・アクション付きの状態機械を作成して遷移を実行します。",
+        },
+        "en": {
+            "summary": "Typed hierarchical Statechart package built on `std.fsm` with typed context, guards, entry/exit/transition actions, LCA ordering, shallow history, orthogonal parallel regions, JSON event-log replay, and static reachability/deadlock verification.",
+            "guide": "[Typed Statechart guide](../../guide/state/)",
+            "install": "shiki add state --path ../shiki-ext/state",
+            "quickstart_note": "Minimal example: build a guarded statechart and dispatch a transition event.",
+        },
+        "quickstart": """\
+import state
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let states: Array[state.StateSpec[Int, Int]] = [state.atomic("idle"), state.atomic("running")]
+  let rules: Array[state.Rule[Int, Int]] = [
+    state.on("idle", "START", "running").with_action(fn(c: Int, n: Int) { (c + n, ["started"]) }),
+  ]
+  let (c0, _) = state.Chart.new("idle", 0, states, rules)?
+  let (c1, step) = c0.send("START", 5)?
+  println(c1.current + " count=" + c1.context.to_string() + " changed=" + step.changed.to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -1178,5 +1205,32 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。",
         "en": "Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services.",
         "import": "import observe.runtime",
+    },
+
+    # ---------------- state (5) ----------------
+    "state": {
+        "ja": "`state` パッケージのトップレベルハブ。階層 Statechart（`Chart` / `StateSpec` / `Rule`）、並列リージョン（`Parallel` / `Region`）、永続化リプレイ、および `std.fsm` 静的検証を再公開します。",
+        "en": "Top-level hub for `state` re-exporting hierarchical Statecharts (`Chart`, `StateSpec`, `Rule`), orthogonal parallel regions (`Parallel`, `Region`), persistence/replay, and `std.fsm` static analysis.",
+        "import": "import state",
+    },
+    "state.machine": {
+        "ja": "型付きコンテキスト・ガード条件・entry/exit/遷移アクション・階層状態（イベントバブリングと LCA 順実行）・Shallow History を備えた Statechart エンジン `Chart[C, E]` を実装します。",
+        "en": "Core hierarchical Statechart engine `Chart[C, E]` with typed context, guards, entry/exit/transition hooks, event bubbling, LCA transition ordering, and shallow history.",
+        "import": "import state.machine",
+    },
+    "state.parallel": {
+        "ja": "複数の独立した直交リージョン（`Region`）を束ね、単一イベントのブロードキャストで同時遷移させる `Parallel[C, E]` を定義します。",
+        "en": "Orthogonal parallel state composition (`Parallel[C, E]` and `Region[C, E]`) dispatching shared events across concurrent regions.",
+        "import": "import state.parallel",
+    },
+    "state.persist": {
+        "ja": "イベントソーシング用ログ（`EventRecord`）とスナップショット（`Snapshot`）の JSON 読み書き、および決定的リプレイ（`replay`）を提供します。",
+        "en": "Event-sourcing log (`EventRecord`) and `Snapshot` JSON serialization plus deterministic Statechart `replay`.",
+        "import": "import state.persist",
+    },
+    "state.verify": {
+        "ja": "階層 Statechart を `std.fsm.Machine` へ射影し、到達可能・到達不能・終了・デッドロック状態の静的検証および Mermaid 状態遷移図を生成します。",
+        "en": "Projects hierarchical Statecharts to `std.fsm.Machine` for static reachability, unreachable/deadlock detection, and Mermaid diagram generation.",
+        "import": "import state.verify",
     },
 }

@@ -1,0 +1,135 @@
+import std.serde
+import machine.{Chart}
+
+/// Durable event-log record compatible with event sourcing and deterministic Statechart replay.
+pub struct EventRecord {
+  pub seq: Int,
+  pub event_name: String,
+  pub payload_json: String,
+}
+
+/// Serializable point-in-time Statechart snapshot for fast recovery.
+pub struct Snapshot {
+  pub state: String,
+  pub context_json: String,
+  pub version: Int,
+  pub shallow_history: Array[(String, String)],
+}
+
+/// Serialize an event log into a compact JSON array string.
+pub fn export_log_json(records: Array[EventRecord]) -> String {
+  let mut items: Array[serde.Value] = []
+  for r in records {
+    items = items.push(serde.Object([
+      ("seq", serde.Int(r.seq)),
+      ("event_name", serde.Text(r.event_name)),
+      ("payload_json", serde.Text(r.payload_json)),
+    ]))
+  }
+  serde.stringify_json(serde.List(items))
+}
+
+/// Parse an event log previously serialized with `export_log_json`.
+pub fn import_log_json(raw: String) -> Result[Array[EventRecord], String] {
+  let val = serde.parse_json(raw)?
+  let arr = match val.as_array() {
+    Some(a) => a,
+    None => {
+      return Err("expected JSON array of event records")
+    },
+  }
+  let mut out: Array[EventRecord] = []
+  for item in arr {
+    let obj = match item.as_object() {
+      Some(o) => o,
+      None => {
+        return Err("expected event record object")
+      },
+    }
+    let mut seq = 0
+    let mut event_name = ""
+    let mut payload_json = ""
+    let mut has_seq = false
+    let mut has_name = false
+    for (k, v) in obj {
+      if k == "seq" {
+        seq = v.as_int().ok_or("invalid seq")?
+        has_seq = true
+      } else if k == "event_name" {
+        event_name = v.as_string().ok_or("invalid event_name")?
+        has_name = true
+      } else if k == "payload_json" {
+        payload_json = v.as_string().ok_or("invalid payload_json")?
+      }
+    }
+    if !has_seq || !has_name {
+      return Err("missing required fields in event record")
+    }
+    out = out.push(EventRecord { seq, event_name, payload_json })
+  }
+  Ok(out)
+}
+
+/// Serialize a `Snapshot` into JSON text.
+pub fn encode_snapshot(snap: Snapshot) -> String {
+  let mut hist: Array[serde.Value] = []
+  for (k, v) in snap.shallow_history {
+    hist = hist.push(serde.List([serde.Text(k), serde.Text(v)]))
+  }
+  serde.stringify_json(serde.Object([
+    ("state", serde.Text(snap.state)),
+    ("context_json", serde.Text(snap.context_json)),
+    ("version", serde.Int(snap.version)),
+    ("shallow_history", serde.List(hist)),
+  ]))
+}
+
+/// Deserialize a `Snapshot` from JSON text.
+pub fn decode_snapshot(raw: String) -> Result[Snapshot, String] {
+  let val = serde.parse_json(raw)?
+  let obj = match val.as_object() {
+    Some(o) => o,
+    None => {
+      return Err("expected snapshot JSON object")
+    },
+  }
+  let mut st = ""
+  let mut ctx = ""
+  let mut ver = 0
+  let mut hist: Array[(String, String)] = []
+  let mut has_st = false
+  for (k, v) in obj {
+    if k == "state" {
+      st = v.as_string().ok_or("invalid state")?
+      has_st = true
+    } else if k == "context_json" {
+      ctx = v.as_string().ok_or("invalid context_json")?
+    } else if k == "version" {
+      ver = v.as_int().ok_or("invalid version")?
+    } else if k == "shallow_history" {
+      let arr = v.as_array().ok_or("invalid shallow_history")?
+      for pair_val in arr {
+        let pair = pair_val.as_array().ok_or("invalid history pair")?
+        if pair.len() != 2 {
+          return Err("history pair must have 2 elements")
+        }
+        hist = hist.push((pair[0].as_string().ok_or("invalid history key")?, pair[1].as_string().ok_or("invalid history value")?))
+      }
+    }
+  }
+  if !has_st {
+    return Err("snapshot missing state field")
+  }
+  Ok(Snapshot { state: st, context_json: ctx, version: ver, shallow_history: hist })
+}
+
+/// Deterministically replay a sequence of `EventRecord`s against an initial `Chart`.
+pub fn replay[C, E](initial: Chart[C, E], records: Array[EventRecord], decode_event: fn(String, String) -> Result[E, String]) -> Result[Chart[C, E], String] {
+  let mut cur = initial
+  for rec in records {
+    let ev = decode_event(rec.event_name, rec.payload_json)?
+    let (next, _) = cur.send(rec.event_name, ev)?
+    cur = next
+  }
+  Ok(cur)
+}
