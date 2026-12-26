@@ -1,0 +1,65 @@
+/// Resource and command specification for generating a Slurm HPC batch script.
+pub struct SlurmSpec {
+  pub job_name: String,
+  pub partition: String,
+  pub nodes: Int,
+  pub tasks_per_node: Int,
+  pub cpus_per_task: Int,
+  pub mem_mb: Int,
+  pub walltime: String,
+  pub workdir: String,
+  pub modules: Array[String],
+  pub commands: Array[String],
+}
+
+fn safe_token(s: String) -> Bool {
+  if s.is_empty() {
+    return false
+  }
+  for c in s.chars() {
+    if c == '\n' || c == '\r' || c == ';' || c == '&' || c == '|' || c == '`' || c == '$' {
+      return false
+    }
+  }
+  true
+}
+
+/// Validate resource bounds and render a reproducible `#SBATCH` shell script.
+pub fn render_slurm(spec: SlurmSpec) -> Result[String, String] {
+  if !safe_token(spec.job_name) || !safe_token(spec.partition) || !safe_token(spec.walltime) {
+    return Err("invalid Slurm metadata token")
+  }
+  if spec.nodes < 1 || spec.tasks_per_node < 1 || spec.cpus_per_task < 1 || spec.mem_mb < 1 {
+    return Err("Slurm resource counts must be positive")
+  }
+  if spec.commands.is_empty() {
+    return Err("Slurm job requires at least one command")
+  }
+  let mut lines = [
+    "#!/usr/bin/env bash",
+    "#SBATCH --job-name=" + spec.job_name,
+    "#SBATCH --partition=" + spec.partition,
+    "#SBATCH --nodes=" + spec.nodes.to_string(),
+    "#SBATCH --ntasks-per-node=" + spec.tasks_per_node.to_string(),
+    "#SBATCH --cpus-per-task=" + spec.cpus_per_task.to_string(),
+    "#SBATCH --mem=" + spec.mem_mb.to_string() + "M",
+    "#SBATCH --time=" + spec.walltime,
+    "set -euo pipefail",
+  ]
+  if !spec.workdir.is_empty() {
+    if !safe_token(spec.workdir) {
+      return Err("invalid Slurm workdir")
+    }
+    lines = lines.push("cd \"" + spec.workdir + "\"")
+  }
+  for m in spec.modules {
+    if !safe_token(m) {
+      return Err("invalid module name: " + m)
+    }
+    lines = lines.push("module load " + m)
+  }
+  for cmd in spec.commands {
+    lines = lines.push(cmd)
+  }
+  Ok(lines.join("\n") + "\n")
+}

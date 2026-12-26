@@ -1,0 +1,96 @@
+import std.hash
+import std.serde
+
+/// Content-addressed data artifact emitted by a workflow step.
+pub struct Artifact {
+  pub key: String,
+  pub digest: String,
+  pub media_type: String,
+  pub payload: String,
+  pub producer_step: String,
+}
+
+/// Cached step result indexed by its deterministic input/code content hash.
+pub struct CacheEntry {
+  pub cache_key: String,
+  pub step_id: String,
+  pub output: String,
+  pub output_digest: String,
+}
+
+/// Lineage edge connecting an upstream step's artifact digest to a downstream consumer step.
+pub struct ProvenanceEdge {
+  pub from_step: String,
+  pub to_step: String,
+  pub input_digest: String,
+}
+
+/// Content-addressed artifact store, cache table, and provenance lineage graph.
+pub struct ProvenanceGraph {
+  pub artifacts: Array[Artifact],
+  pub edges: Array[ProvenanceEdge],
+  pub cache: Map[String, CacheEntry],
+}
+
+/// Compute a deterministic SHA-256 cache key from step ID, version, upstream digests, and serialized parameters.
+pub fn content_hash(step_id: String, version: String, upstream_digests: Array[(String, String)], params_json: String) -> String {
+  let mut parts = [step_id, version, params_json]
+  for (dep, dig) in upstream_digests {
+    parts = parts.push(dep + "=" + dig)
+  }
+  hash.sha256_text(parts.join("|")).unwrap_or(step_id + ":" + version)
+}
+
+impl ProvenanceGraph {
+  /// Create an empty provenance graph and cache store.
+  pub fn new() -> ProvenanceGraph {
+    ProvenanceGraph { artifacts: [], edges: [], cache: Map.new() }
+  }
+
+  /// Look up a cached step execution by its deterministic content hash.
+  pub fn lookup(self: Self, cache_key: String) -> Option[CacheEntry] {
+    self.cache.get(cache_key)
+  }
+
+  /// Record a step output as a content-addressed artifact, update cache, and link provenance edges.
+  pub fn record(self: Self, step_id: String, cache_key: String, upstream_digests: Array[(String, String)], output: String, media_type: String) -> (ProvenanceGraph, Artifact) {
+    let dig = hash.sha256_text(output).unwrap_or("")
+    let art = Artifact { key: cache_key, digest: dig, media_type, payload: output, producer_step: step_id }
+    let entry = CacheEntry { cache_key, step_id, output, output_digest: dig }
+    let mut edges = self.edges
+    for (dep, dep_dig) in upstream_digests {
+      edges = edges.push(ProvenanceEdge { from_step: dep, to_step: step_id, input_digest: dep_dig })
+    }
+    let next = ProvenanceGraph {
+      artifacts: self.artifacts.push(art),
+      edges,
+      cache: self.cache.insert(cache_key, entry),
+    }
+    (next, art)
+  }
+
+  /// Serialize artifacts and provenance lineage edges to JSON.
+  pub fn to_json(self: Self) -> String {
+    let mut arts: Array[serde.Value] = []
+    for a in self.artifacts {
+      arts = arts.push(serde.Object([
+        ("key", serde.Text(a.key)),
+        ("digest", serde.Text(a.digest)),
+        ("media_type", serde.Text(a.media_type)),
+        ("producer_step", serde.Text(a.producer_step)),
+      ]))
+    }
+    let mut ed: Array[serde.Value] = []
+    for e in self.edges {
+      ed = ed.push(serde.Object([
+        ("from", serde.Text(e.from_step)),
+        ("to", serde.Text(e.to_step)),
+        ("input_digest", serde.Text(e.input_digest)),
+      ]))
+    }
+    serde.stringify_json(serde.Object([
+      ("artifacts", serde.List(arts)),
+      ("edges", serde.List(ed)),
+    ]))
+  }
+}

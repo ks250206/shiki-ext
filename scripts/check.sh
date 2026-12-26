@@ -13,7 +13,7 @@ if grep -nRE --include="*.shiki" "^(pub )?import science\b" matlib/src; then
   echo "science has been removed; import std modules" >&2
   exit 1
 fi
-for package in plot matlib tune parse observe state examples paper manual render compat; do
+for package in plot matlib tune parse observe state flow examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"

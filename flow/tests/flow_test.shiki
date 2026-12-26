@@ -1,0 +1,151 @@
+import std.serde
+import flow
+
+@test fn test_dag_validation_cycles_and_mermaid() {
+  let wf = flow.Workflow.new("dft_pipeline")
+    .add_step(flow.step("relax", "qe", []))
+    .add_step(flow.step("scf", "qe", ["relax"]))
+    .add_step(flow.step("dos", "qe", ["scf"]))
+    .add_step(flow.step("bands", "qe", ["scf"]))
+    .add_step(flow.step("report", "plot", ["dos", "bands"]))
+
+  let order = wf.validate().unwrap()
+  assert order.len() == 5
+  assert order[0] == "relax" && order[1] == "scf" && order[4] == "report"
+  let mmd = wf.to_mermaid()
+  assert mmd.contains("flowchart TD") && mmd.contains("scf --> dos")
+
+  // Cycle detection
+  let bad = flow.Workflow.new("cyclic")
+    .add_step(flow.step("a", "x", ["b"]))
+    .add_step(flow.step("b", "x", ["a"]))
+  assert bad.validate().is_err()
+
+  // Missing dependency
+  let missing = flow.Workflow.new("missing")
+    .add_step(flow.step("a", "x", ["ghost"]))
+  assert missing.validate().is_err()
+}
+
+@test fn test_durable_execution_approval_gate_and_provenance_cache() {
+  let wf = flow.Workflow.new("materials_calc")
+    .add_step(flow.step("prep", "build", []).with_version("1.0"))
+    .add_step(flow.step("dft", "qe", ["prep"]).with_version("1.0").gated())
+    .add_step(flow.step("analyze", "matlib", ["dft"]).with_version("1.0"))
+
+  let params: Map[String, String] = Map.new().insert("prep", "Si").insert("dft", "ecut=60")
+  let runner = fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] {
+    if id == "prep" {
+      Ok("poscar:" + param)
+    } else if id == "dft" {
+      Ok("energy=-22.8|" + deps.get("prep").unwrap_or("") + "|" + param)
+    } else {
+      Ok("summary(" + deps.get("dft").unwrap_or("") + ")")
+    }
+  }
+
+  // Run 1 pauses at the gated "dft" step
+  let st0 = flow.RunState.new("run-1", wf.name, 42)
+  let st1 = flow.execute_dag(wf, st0, params, runner).unwrap()
+  assert !st1.is_complete(wf)
+  assert st1.step_output("prep") == Some("poscar:Si")
+  let dft_status = st1.outcomes.get("dft").unwrap().status
+  assert match dft_status { flow.StepStatus.WaitingApproval => true, _ => false }
+
+  // Approve "dft" and resume: "prep" is skipped, "dft" and "analyze" finish
+  let st2 = flow.execute_dag(wf, st1.approve("dft"), params, runner).unwrap()
+  assert st2.is_complete(wf)
+  assert st2.step_output("analyze") == Some("summary(energy=-22.8|poscar:Si|ecut=60)")
+  assert st2.provenance.artifacts.len() == 3
+  assert st2.provenance.edges.len() == 2
+  assert serde.parse_json(st2.provenance.to_json()).is_ok()
+  assert serde.parse_json(st2.export_checkpoint_json()).is_ok()
+  assert st2.tracer.span_count() >= 4
+
+  // Run 2 reusing provenance graph hits cache for every step (0 runner calls!)
+  let fail_if_called = fn(_id: String, _deps: Map[String, String], _p: String) -> Result[String, String] {
+    Err("should have hit cache")
+  }
+  let cached_init = flow.RunState.new("run-2", wf.name, 99).with_provenance(st2.provenance)
+  let cached_done = flow.execute_dag(wf, cached_init, params, fail_if_called).unwrap()
+  assert cached_done.is_complete(wf)
+  let c_status = cached_done.outcomes.get("analyze").unwrap().status
+  assert match c_status { flow.StepStatus.Cached => true, _ => false }
+}
+
+@test fn test_slurm_script_generation() {
+  let script = flow.render_slurm(flow.SlurmSpec {
+    job_name: "llzo_neb",
+    partition: "compute",
+    nodes: 2,
+    tasks_per_node: 32,
+    cpus_per_task: 1,
+    mem_mb: 65536,
+    walltime: "12:00:00",
+    workdir: "/scratch/llzo",
+    modules: ["quantum-espresso/7.3"],
+    commands: ["srun pw.x -in neb.in > neb.out"],
+  }).unwrap()
+  assert script.contains("#SBATCH --job-name=llzo_neb")
+  assert script.contains("#SBATCH --mem=65536M")
+  assert script.contains("module load quantum-espresso/7.3")
+
+  // Reject shell metacharacters in metadata
+  let bad = flow.render_slurm(flow.SlurmSpec {
+    job_name: "bad;rm -rf /",
+    partition: "compute",
+    nodes: 1,
+    tasks_per_node: 1,
+    cpus_per_task: 1,
+    mem_mb: 1024,
+    walltime: "01:00:00",
+    workdir: "",
+    modules: [],
+    commands: ["echo hi"],
+  })
+  assert bad.is_err()
+}
+
+@test fn test_ai_agent_tool_loop_validation_retry_and_evals() {
+  let model = fn(_transcript: Array[String], step_idx: Int) -> Result[flow.ModelTurn, String] {
+    if step_idx == 0 {
+      Ok(flow.ModelTurn.CallTool(flow.ToolCall { name: "lookup_bandgap", args_json: "{\"formula\":\"Si\"}" }, 40))
+    } else if step_idx == 1 {
+      // First answer fails JSON validation -> triggers retry!
+      Ok(flow.ModelTurn.FinalAnswer("1.12 eV (not json)", 30))
+    } else {
+      Ok(flow.ModelTurn.FinalAnswer("{\"formula\":\"Si\",\"bandgap_ev\":1.12}", 35))
+    }
+  }
+  let tool = fn(call: flow.ToolCall) -> Result[String, String] {
+    if call.name == "lookup_bandgap" { Ok("1.12") } else { Err("unknown tool") }
+  }
+  let validate = fn(ans: String) -> Result[Unit, String] {
+    let _ = serde.parse_json(ans)?
+    Ok(())
+  }
+  let res = flow.run_agent("Find Si bandgap as JSON", flow.Budget { max_steps: 5, max_tokens: 500 }, model, tool, validate).unwrap()
+  assert res.validation_retries == 1
+  assert res.total_tokens == 105
+  assert res.steps.len() == 3
+  assert res.answer.contains("1.12")
+
+  // Token budget enforcement
+  assert flow.run_agent("tight", flow.Budget { max_steps: 5, max_tokens: 50 }, model, tool, validate).is_err()
+
+  // Evals suite
+  let cases = [
+    flow.EvalCase { id: "c1", prompt: "Si", expected: "1.12" },
+    flow.EvalCase { id: "c2", prompt: "GaAs", expected: "1.42" },
+  ]
+  let report = flow.run_evals(
+    cases,
+    fn(c: flow.EvalCase) { if c.id == "c1" { Ok(("1.12", 20)) } else { Ok(("1.40", 25)) } },
+    fn(actual: String, expected: String) { if actual == expected { 1.0 } else { 0.5 } },
+    0.8
+  )
+  assert report.total == 2 && report.passed == 1
+  assert (report.pass_rate - 0.5).abs() < 1.0e-12
+  assert (report.mean_score - 0.75).abs() < 1.0e-12
+  assert report.total_tokens == 45
+}

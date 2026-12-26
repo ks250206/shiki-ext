@@ -1,0 +1,283 @@
+import std.serde
+import observe
+import dag.{Workflow}
+import provenance.{ProvenanceGraph, content_hash}
+
+/// Execution lifecycle status of a workflow step.
+pub enum StepStatus {
+  Pending,
+  Cached,
+  WaitingApproval,
+  Succeeded,
+  Failed(String),
+}
+
+/// Recorded outcome of a single step within a workflow run.
+pub struct StepOutcome {
+  pub step_id: String,
+  pub status: StepStatus,
+  pub attempts: Int,
+  pub output: Option[String],
+  pub output_digest: String,
+  pub cache_key: String,
+}
+
+/// Durable execution state holding step outcomes, provenance cache, human approvals, and trace spans.
+pub struct RunState {
+  pub run_id: String,
+  pub workflow_name: String,
+  pub outcomes: Map[String, StepOutcome],
+  pub provenance: ProvenanceGraph,
+  pub approvals: Map[String, Bool],
+  pub tracer: observe.Tracer,
+  clock_seq: Int,
+}
+
+fn status_name(st: StepStatus) -> String {
+  match st {
+    Pending => "pending",
+    Cached => "cached",
+    WaitingApproval => "waiting_approval",
+    Succeeded => "succeeded",
+    Failed(_) => "failed",
+  }
+}
+
+fn is_done_status(st: StepStatus) -> Bool {
+  match st {
+    Cached => true,
+    Succeeded => true,
+    _ => false,
+  }
+}
+
+impl RunState {
+  /// Initialize a fresh durable run state for `workflow_name`.
+  pub fn new(run_id: String, workflow_name: String, seed: Int) -> RunState {
+    RunState {
+      run_id,
+      workflow_name,
+      outcomes: Map.new(),
+      provenance: ProvenanceGraph.new(),
+      approvals: Map.new(),
+      tracer: observe.Tracer.new("flow." + workflow_name, seed),
+      clock_seq: 0,
+    }
+  }
+
+  /// Seed this run with an existing `ProvenanceGraph` cache to reuse prior computations across runs.
+  pub fn with_provenance(self: Self, prov: ProvenanceGraph) -> RunState {
+    RunState { provenance: prov, ..self }
+  }
+
+  /// Grant human-in-the-loop approval for a gated step `step_id`.
+  pub fn approve(self: Self, step_id: String) -> RunState {
+    RunState { approvals: self.approvals.insert(step_id, true), ..self }
+  }
+
+  /// Retrieve the output string of a completed or cached step.
+  pub fn step_output(self: Self, step_id: String) -> Option[String] {
+    match self.outcomes.get(step_id) {
+      Some(out) => out.output,
+      None => None,
+    }
+  }
+
+  /// Return `true` when every step in `wf` has reached `Succeeded` or `Cached`.
+  pub fn is_complete(self: Self, wf: Workflow) -> Bool {
+    for s in wf.steps {
+      match self.outcomes.get(s.id) {
+        Some(out) => {
+          if !is_done_status(out.status) {
+            return false
+          }
+        },
+        None => {
+          return false
+        },
+      }
+    }
+    true
+  }
+
+  /// Export the current durable run checkpoint (outcomes + provenance summary) as JSON.
+  pub fn export_checkpoint_json(self: Self) -> String {
+    let mut rows: Array[serde.Value] = []
+    for key in self.outcomes.keys().collect().sorted() {
+      let out = self.outcomes.get(key).unwrap()
+      rows = rows.push(serde.Object([
+        ("step_id", serde.Text(out.step_id)),
+        ("status", serde.Text(status_name(out.status))),
+        ("attempts", serde.Int(out.attempts)),
+        ("cache_key", serde.Text(out.cache_key)),
+        ("output_digest", serde.Text(out.output_digest)),
+      ]))
+    }
+    serde.stringify_json(serde.Object([
+      ("run_id", serde.Text(self.run_id)),
+      ("workflow", serde.Text(self.workflow_name)),
+      ("steps", serde.List(rows)),
+      ("spans", serde.Int(self.tracer.span_count())),
+    ]))
+  }
+}
+
+/// Execute or resume a workflow DAG with deterministic caching, retries, approval gates, and tracing.
+pub fn execute_dag(
+  wf: Workflow,
+  initial: RunState,
+  params: Map[String, String],
+  runner: fn(String, Map[String, String], String) -> Result[String, String],
+) -> Result[RunState, String] {
+  let order = wf.validate()?
+  let mut st = initial
+  let (t_root, root_span) = st.tracer.start_root("workflow:" + wf.name, st.clock_seq * 1000)
+  st = RunState { tracer: t_root, clock_seq: st.clock_seq + 1, ..st }
+  let mut halted = false
+
+  for id in order {
+    if halted {
+      break
+    }
+    let spec = wf.get_step(id).unwrap()
+    // Durable resume: skip already completed/cached steps.
+    match st.outcomes.get(id) {
+      Some(existing) => {
+        if is_done_status(existing.status) {
+          continue
+        }
+      },
+      None => (),
+    }
+
+    // Gather upstream outputs and digests.
+    let mut dep_outputs: Map[String, String] = Map.new()
+    let mut dep_digests: Array[(String, String)] = []
+    for d in spec.deps {
+      match st.outcomes.get(d) {
+        Some(dout) => {
+          if !is_done_status(dout.status) {
+            halted = true
+            break
+          }
+          dep_outputs = dep_outputs.insert(d, dout.output.unwrap_or(""))
+          dep_digests = dep_digests.push((d, dout.output_digest))
+        },
+        None => {
+          halted = true
+          break
+        },
+      }
+    }
+    if halted {
+      break
+    }
+
+    let step_param = params.get(id).unwrap_or("")
+    let ckey = content_hash(spec.id, spec.version, dep_digests, step_param)
+
+    // Content-addressed cache lookup.
+    match st.provenance.lookup(ckey) {
+      Some(hit) => {
+        let out = StepOutcome {
+          step_id: id,
+          status: Cached,
+          attempts: 0,
+          output: Some(hit.output),
+          output_digest: hit.output_digest,
+          cache_key: ckey,
+        }
+        let (t2, sp) = st.tracer.start_child(root_span.context, "step:" + id, st.clock_seq * 1000)
+        let sp = sp.with_bool("cache.hit", true).set_ok().finish(st.clock_seq * 1000 + 50)
+        st = RunState {
+          outcomes: st.outcomes.insert(id, out),
+          tracer: t2.record(sp),
+          clock_seq: st.clock_seq + 1,
+          ..st
+        }
+        continue
+      },
+      None => (),
+    }
+
+    // Human-in-the-loop approval gate.
+    if spec.require_approval && !st.approvals.get(id).unwrap_or(false) {
+      let out = StepOutcome {
+        step_id: id,
+        status: WaitingApproval,
+        attempts: 0,
+        output: None,
+        output_digest: "",
+        cache_key: ckey,
+      }
+      st = RunState { outcomes: st.outcomes.insert(id, out), ..st }
+      halted = true
+      continue
+    }
+
+    // Execute with bounded retries.
+    let (t_step, sp_raw) = st.tracer.start_child(root_span.context, "step:" + id, st.clock_seq * 1000)
+    let start_ts = st.clock_seq * 1000
+    st = RunState { tracer: t_step, clock_seq: st.clock_seq + 1, ..st }
+    let max_attempts = spec.max_retries + 1
+    let mut attempt = 0
+    let mut succeeded: Option[String] = None
+    let mut last_err = ""
+    while attempt < max_attempts {
+      attempt += 1
+      match runner(id, dep_outputs, step_param) {
+        Ok(val) => {
+          succeeded = Some(val)
+          break
+        },
+        Err(msg) => {
+          last_err = msg
+        },
+      }
+    }
+    match succeeded {
+      Some(val) => {
+        let (next_prov, art) = st.provenance.record(id, ckey, dep_digests, val, "text/plain")
+        let out = StepOutcome {
+          step_id: id,
+          status: Succeeded,
+          attempts: attempt,
+          output: Some(val),
+          output_digest: art.digest,
+          cache_key: ckey,
+        }
+        let sp = sp_raw.with_bool("cache.hit", false).with_int("attempts", attempt).set_ok().finish(start_ts + attempt * 100)
+        st = RunState {
+          outcomes: st.outcomes.insert(id, out),
+          provenance: next_prov,
+          tracer: st.tracer.record(sp),
+          ..st
+        }
+      },
+      None => {
+        let out = StepOutcome {
+          step_id: id,
+          status: Failed(last_err),
+          attempts: attempt,
+          output: None,
+          output_digest: "",
+          cache_key: ckey,
+        }
+        let sp = sp_raw.with_int("attempts", attempt).set_error(last_err).finish(start_ts + attempt * 100)
+        st = RunState {
+          outcomes: st.outcomes.insert(id, out),
+          tracer: st.tracer.record(sp),
+          ..st
+        }
+        halted = true
+      },
+    }
+  }
+
+  let finished_root = if halted {
+    root_span.set_error("halted").finish(st.clock_seq * 1000)
+  } else {
+    root_span.set_ok().finish(st.clock_seq * 1000)
+  }
+  Ok(RunState { tracer: st.tracer.record(finished_root), ..st })
+}
