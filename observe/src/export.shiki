@@ -1,0 +1,214 @@
+import std.serde
+import metrics.{Registry}
+import trace.{Span, AttrValue, SpanStatus}
+
+fn escape_prom_label(v: String) -> String {
+  v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}
+
+fn format_prom_labels(labels: Array[(String, String)]) -> String {
+  if labels.is_empty() {
+    return ""
+  }
+  let mut parts: Array[String] = []
+  for (k, v) in labels {
+    parts = parts.push(k + "=\"" + escape_prom_label(v) + "\"")
+  }
+  "{" + parts.join(",") + "}"
+}
+
+/// Export all counters, gauges, and histograms in Prometheus / OpenMetrics text exposition format.
+pub fn to_prometheus(reg: Registry) -> String {
+  let mut lines: Array[String] = []
+  let mut seen_help: Array[String] = []
+
+  for c in reg.counters {
+    if !seen_help.contains(c.name) {
+      seen_help = seen_help.push(c.name)
+      lines = lines.push("# HELP " + c.name + " " + c.help)
+      lines = lines.push("# TYPE " + c.name + " counter")
+    }
+    lines = lines.push(c.name + format_prom_labels(c.labels) + " " + c.value.to_string())
+  }
+
+  for g in reg.gauges {
+    if !seen_help.contains(g.name) {
+      seen_help = seen_help.push(g.name)
+      lines = lines.push("# HELP " + g.name + " " + g.help)
+      lines = lines.push("# TYPE " + g.name + " gauge")
+    }
+    lines = lines.push(g.name + format_prom_labels(g.labels) + " " + g.value.to_string())
+  }
+
+  for h in reg.histograms {
+    if !seen_help.contains(h.name) {
+      seen_help = seen_help.push(h.name)
+      lines = lines.push("# HELP " + h.name + " " + h.help)
+      lines = lines.push("# TYPE " + h.name + " histogram")
+    }
+    for i in 0..<h.bounds.len() {
+      let b_labels = h.labels.push(("le", h.bounds[i].to_string()))
+      lines = lines.push(h.name + "_bucket" + format_prom_labels(b_labels) + " " + h.counts[i].to_string())
+    }
+    let inf_labels = h.labels.push(("le", "+Inf"))
+    lines = lines.push(h.name + "_bucket" + format_prom_labels(inf_labels) + " " + h.count.to_string())
+    lines = lines.push(h.name + "_sum" + format_prom_labels(h.labels) + " " + h.sum.to_string())
+    lines = lines.push(h.name + "_count" + format_prom_labels(h.labels) + " " + h.count.to_string())
+  }
+
+  lines.join("\n") + (if lines.is_empty() { "" } else { "\n" })
+}
+
+fn otlp_attr(key: String, val: AttrValue) -> serde.Value {
+  let inner = match val {
+    AttrValue.StrVal(s) => serde.Object([("stringValue", serde.Text(s))]),
+    AttrValue.IntVal(i) => serde.Object([("intValue", serde.Text(i.to_string()))]),
+    AttrValue.FloatVal(f) => serde.Object([("doubleValue", serde.Float(f))]),
+    AttrValue.BoolVal(b) => serde.Object([("boolValue", serde.Bool(b))]),
+  }
+  serde.Object([("key", serde.Text(key)), ("value", inner)])
+}
+
+fn otlp_status(status: SpanStatus) -> serde.Value {
+  match status {
+    SpanStatus.Unset => serde.Object([("code", serde.Int(0))]),
+    SpanStatus.OkStatus => serde.Object([("code", serde.Int(1))]),
+    SpanStatus.ErrorStatus(msg) => serde.Object([("code", serde.Int(2)), ("message", serde.Text(msg))]),
+  }
+}
+
+/// Serialize recorded spans into an OpenTelemetry OTLP/JSON `resourceSpans` payload.
+pub fn spans_to_otlp_json(service_name: String, spans: Array[Span]) -> Result[String, String] {
+  let mut span_vals: Array[serde.Value] = []
+  for s in spans {
+    let mut attrs: Array[serde.Value] = []
+    for (k, v) in s.attributes {
+      attrs = attrs.push(otlp_attr(k, v))
+    }
+    let mut evs: Array[serde.Value] = []
+    for e in s.events {
+      let mut e_attrs: Array[serde.Value] = []
+      for (k, v) in e.attributes {
+        e_attrs = e_attrs.push(otlp_attr(k, v))
+      }
+      evs = evs.push(serde.Object([
+        ("name", serde.Text(e.name)),
+        ("timeUnixNano", serde.Text(e.timestamp_ns.to_string())),
+        ("attributes", serde.List(e_attrs)),
+      ]))
+    }
+    let mut fields: Array[(String, serde.Value)] = [
+      ("traceId", serde.Text(s.context.trace_id)),
+      ("spanId", serde.Text(s.context.span_id)),
+      ("name", serde.Text(s.name)),
+      ("startTimeUnixNano", serde.Text(s.start_ns.to_string())),
+      ("endTimeUnixNano", serde.Text(s.end_ns.unwrap_or(s.start_ns).to_string())),
+      ("attributes", serde.List(attrs)),
+      ("events", serde.List(evs)),
+      ("status", otlp_status(s.status)),
+    ]
+    match s.parent_span_id {
+      Some(pid) => { fields = fields.push(("parentSpanId", serde.Text(pid))) },
+      None => (),
+    }
+    span_vals = span_vals.push(serde.Object(fields))
+  }
+  let root = serde.Object([
+    ("resourceSpans", serde.List([
+      serde.Object([
+        ("resource", serde.Object([
+          ("attributes", serde.List([otlp_attr("service.name", AttrValue.StrVal(service_name))])),
+        ])),
+        ("scopeSpans", serde.List([
+          serde.Object([
+            ("scope", serde.Object([("name", serde.Text("shiki.observe"))])),
+            ("spans", serde.List(span_vals)),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+  Ok(serde.stringify_json(root))
+}
+
+/// Serialize a metric `Registry` into an OpenTelemetry OTLP/JSON `resourceMetrics` payload.
+pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[String, String] {
+  let mut metric_vals: Array[serde.Value] = []
+  for c in reg.counters {
+    let mut attrs: Array[serde.Value] = []
+    for (k, v) in c.labels {
+      attrs = attrs.push(otlp_attr(k, AttrValue.StrVal(v)))
+    }
+    metric_vals = metric_vals.push(serde.Object([
+      ("name", serde.Text(c.name)),
+      ("description", serde.Text(c.help)),
+      ("sum", serde.Object([
+        ("isMonotonic", serde.Bool(true)),
+        ("dataPoints", serde.List([
+          serde.Object([("attributes", serde.List(attrs)), ("asDouble", serde.Float(c.value))]),
+        ])),
+      ])),
+    ]))
+  }
+  for g in reg.gauges {
+    let mut attrs: Array[serde.Value] = []
+    for (k, v) in g.labels {
+      attrs = attrs.push(otlp_attr(k, AttrValue.StrVal(v)))
+    }
+    metric_vals = metric_vals.push(serde.Object([
+      ("name", serde.Text(g.name)),
+      ("description", serde.Text(g.help)),
+      ("gauge", serde.Object([
+        ("dataPoints", serde.List([
+          serde.Object([("attributes", serde.List(attrs)), ("asDouble", serde.Float(g.value))]),
+        ])),
+      ])),
+    ]))
+  }
+  for h in reg.histograms {
+    let mut attrs: Array[serde.Value] = []
+    for (k, v) in h.labels {
+      attrs = attrs.push(otlp_attr(k, AttrValue.StrVal(v)))
+    }
+    let mut b_vals: Array[serde.Value] = []
+    for b in h.bounds { b_vals = b_vals.push(serde.Float(b)) }
+    let mut c_vals: Array[serde.Value] = []
+    let mut prev_cum = 0
+    for cum in h.counts {
+      c_vals = c_vals.push(serde.Int(cum - prev_cum))
+      prev_cum = cum
+    }
+    c_vals = c_vals.push(serde.Int(h.count - prev_cum))
+    metric_vals = metric_vals.push(serde.Object([
+      ("name", serde.Text(h.name)),
+      ("description", serde.Text(h.help)),
+      ("histogram", serde.Object([
+        ("dataPoints", serde.List([
+          serde.Object([
+            ("attributes", serde.List(attrs)),
+            ("count", serde.Int(h.count)),
+            ("sum", serde.Float(h.sum)),
+            ("explicitBounds", serde.List(b_vals)),
+            ("bucketCounts", serde.List(c_vals)),
+          ]),
+        ])),
+      ])),
+    ]))
+  }
+  let root = serde.Object([
+    ("resourceMetrics", serde.List([
+      serde.Object([
+        ("resource", serde.Object([
+          ("attributes", serde.List([otlp_attr("service.name", AttrValue.StrVal(service_name))])),
+        ])),
+        ("scopeMetrics", serde.List([
+          serde.Object([
+            ("scope", serde.Object([("name", serde.Text("shiki.observe"))])),
+            ("metrics", serde.List(metric_vals)),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+  Ok(serde.stringify_json(root))
+}

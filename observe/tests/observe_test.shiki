@@ -1,0 +1,208 @@
+import std.log
+import std.serde
+import observe
+
+@test fn test_w3c_traceparent_and_tracestate() {
+  let hdr = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  let ctx = observe.parse_traceparent(hdr).unwrap()
+  assert ctx.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736"
+  assert ctx.span_id == "00f067aa0ba902b7"
+  assert ctx.is_sampled()
+  assert ctx.to_traceparent() == hdr
+
+  let ts = observe.parse_tracestate("rojo=00f067aa0ba902b7, congo=t61rcWkgMzE").unwrap()
+  let ctx2 = ctx.with_tracestate(ts)
+  assert ctx2.to_tracestate() == "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"
+
+  // Invalid traceparents must fail
+  assert observe.parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_err()
+  assert observe.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01").is_err()
+  assert observe.parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").is_err()
+}
+
+@test fn test_hierarchical_spans_and_otlp_export() {
+  let t0 = observe.Tracer.new("shiki-worker", 7)
+  let (t1, root) = t0.start_root("http.request", 1000)
+  let root = root.with_str("http.method", "POST").with_int("http.status_code", 200)
+  let (t2, child) = t1.start_child(root.context, "db.query", 1200)
+  let child = child
+    .with_str("db.system", "sqlite")
+    .with_bool("db.cached", false)
+    .add_event("rows.fetched", 1450, [("count", observe.AttrValue.IntVal(12))])
+    .set_ok()
+    .finish(1500)
+  let root = root.set_ok().finish(1900)
+  let t3 = t2.record(child).record(root)
+
+  assert t3.span_count() == 2
+  assert child.context.trace_id == root.context.trace_id
+  assert child.parent_span_id == Some(root.context.span_id)
+  assert child.duration_ns() == Some(300)
+  assert root.duration_ns() == Some(900)
+
+  let otlp = observe.spans_to_otlp_json("shiki-worker", t3.finished).unwrap()
+  let parsed = serde.parse_json(otlp).unwrap()
+  assert parsed.as_object().is_some()
+  assert otlp.contains("shiki-worker")
+  assert otlp.contains("db.query")
+  assert otlp.contains(root.context.trace_id)
+}
+
+@test fn test_structured_logger_with_span_correlation() {
+  let t0 = observe.Tracer.new("xrd-pipeline", 1)
+  let (_, span) = t0.start_root("fit_peaks", 100)
+  let l0 = observe.Logger.new("matlib.xrd", log.Level.Info)
+    .with_field("sample", "Li7La3Zr2O12")
+    .with_span(span.context)
+  let l1 = l0
+    .debug("ignored below min_level", [])
+    .info("fit converged", [("r_wp", "0.042")])
+    .warn("high background", [("region", "low-angle")])
+
+  assert l1.count() == 2
+  let jsonl = l1.to_jsonl()
+  assert jsonl.contains("trace_id")
+  assert jsonl.contains(span.context.trace_id)
+  assert jsonl.contains("Li7La3Zr2O12")
+  assert jsonl.contains("0.042")
+  assert !jsonl.contains("ignored below min_level")
+}
+
+@test fn test_metrics_registry_prometheus_and_otlp() {
+  let r0 = observe.Registry.new()
+  let r1 = r0
+    .inc_counter("http_requests_total", "Total HTTP requests", [("method", "GET")]).unwrap()
+    .add_counter("http_requests_total", "Total HTTP requests", [("method", "GET")], 2.0).unwrap()
+    .set_gauge("active_workers", "Active worker tasks", [], 4.0).unwrap()
+    .observe_histogram("latency_ms", "Request latency in ms", [("route", "/fit")], [10.0, 50.0, 100.0], 5.0).unwrap()
+    .observe_histogram("latency_ms", "Request latency in ms", [("route", "/fit")], [10.0, 50.0, 100.0], 25.0).unwrap()
+    .observe_histogram("latency_ms", "Request latency in ms", [("route", "/fit")], [10.0, 50.0, 100.0], 80.0).unwrap()
+
+  assert r1.counter_value("http_requests_total", [("method", "GET")]) == Some(3.0)
+  assert r1.gauge_value("active_workers", []) == Some(4.0)
+  let h = r1.histogram("latency_ms", [("route", "/fit")]).unwrap()
+  assert h.count == 3
+  assert h.counts == [1, 2, 3]
+  assert (h.mean().unwrap() - (110.0 / 3.0)).abs() < 1.0e-12
+  let p50 = h.quantile(0.5).unwrap()
+  assert p50 >= 10.0 && p50 <= 50.0
+
+  let prom = observe.to_prometheus(r1)
+  assert prom.contains("# TYPE http_requests_total counter")
+  assert prom.contains("http_requests_total{method=\"GET\"} 3")
+  assert prom.contains("latency_ms_bucket{route=\"/fit\",le=\"50\"} 2")
+  assert prom.contains("latency_ms_bucket{route=\"/fit\",le=\"+Inf\"} 3")
+  assert prom.contains("latency_ms_count{route=\"/fit\"} 3")
+
+  let otlp = observe.metrics_to_otlp_json("api", r1).unwrap()
+  assert serde.parse_json(otlp).is_ok()
+  assert otlp.contains("resourceMetrics")
+  assert otlp.contains("latency_ms")
+}
+
+@test fn test_metric_validation_errors() {
+  assert observe.Counter.new("1bad", "bad", []).is_err()
+  let c = observe.Counter.new("ok_total", "ok", []).unwrap()
+  assert c.add(-1.0).is_err()
+  assert observe.Histogram.new("h", "h", [], [10.0, 5.0]).is_err()
+  assert observe.Histogram.new("h", "h", [], []).is_err()
+}
+
+@test fn test_label_order_normalization_and_cardinality_cap() {
+  let r0 = observe.Registry.new().with_max_series(2).unwrap()
+  let r1 = r0
+    .inc_counter("req_total", "Requests", [("status", "200"), ("method", "GET")]).unwrap()
+    .add_counter("req_total", "Requests", [("method", "GET"), ("status", "200")], 4.0).unwrap()
+  assert r1.series_count() == 1
+  assert r1.counter_value("req_total", [("status", "200"), ("method", "GET")]) == Some(5.0)
+  let r2 = r1.set_gauge("mem_mb", "Memory", [], 128.0).unwrap()
+  assert r2.series_count() == 2
+  // Third distinct series must be rejected by max_series = 2
+  assert r2.inc_counter("extra_total", "Overflow", []).is_err()
+}
+
+@test fn test_trace_samplers() {
+  let off = observe.Tracer.new("svc", 1).with_sampler(observe.Sampler.AlwaysOff)
+  let (off2, sp_off) = off.start_root("drop_me", 100)
+  assert !sp_off.context.is_sampled()
+  assert off2.record(sp_off.finish(200)).span_count() == 0
+
+  let parent_unsampled = observe.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00").unwrap()
+  let pb = observe.Tracer.new("svc", 2).with_sampler(observe.Sampler.ParentBased(true))
+  let (pb2, ch) = pb.start_child(parent_unsampled, "child", 100)
+  assert !ch.context.is_sampled()
+  assert pb2.record(ch.finish(150)).span_count() == 0
+}
+
+@test async fn test_shared_registry_and_async_tracer() effects { Async, Clock } {
+  let reg = (await observe.SharedRegistry.new(observe.Registry.new())).unwrap()
+  (await reg.inc_counter("jobs", "Jobs", [("kind", "dft")])).unwrap()
+  (await reg.set_gauge("temp_k", "Temp", [], 300.0)).unwrap()
+  let prom = (await reg.to_prometheus()).unwrap()
+  assert prom.contains("jobs{kind=\"dft\"} 1")
+  assert prom.contains("temp_k 300")
+
+  let tr = (await observe.AsyncTracer.new("async-svc", 9, observe.Sampler.AlwaysOn)).unwrap()
+  let root = (await tr.start_root("pipeline")).unwrap()
+  let child = (await tr.start_child(root.context, "step1")).unwrap()
+  let _ = (await tr.finish_and_record(child.set_ok())).unwrap()
+  let _ = (await tr.finish_and_record(root.set_ok())).unwrap()
+  let otlp = (await tr.to_otlp_json()).unwrap()
+  assert otlp.contains("async-svc") && otlp.contains("step1")
+}
+
+@test fn test_otlp_histogram_bucket_counts_non_cumulative() {
+  let r = observe.Registry.new()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 5.0).unwrap()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 25.0).unwrap()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 80.0).unwrap()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 250.0).unwrap()
+
+  let raw = observe.metrics_to_otlp_json("hist-svc", r).unwrap()
+  let root = serde.parse_json(raw).unwrap()
+  // Navigate resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints[0]
+  let rm = root.as_object().unwrap()
+  let mut dp_opt: Option[Array[(String, serde.Value)]] = None
+  for (k, v) in rm {
+    if k == "resourceMetrics" {
+      let sm_obj = v.as_array().unwrap()[0].as_object().unwrap()
+      for (k2, v2) in sm_obj {
+        if k2 == "scopeMetrics" {
+          let m_obj = v2.as_array().unwrap()[0].as_object().unwrap()
+          for (k3, v3) in m_obj {
+            if k3 == "metrics" {
+              let h_obj = v3.as_array().unwrap()[0].as_object().unwrap()
+              for (k4, v4) in h_obj {
+                if k4 == "histogram" {
+                  for (k5, v5) in v4.as_object().unwrap() {
+                    if k5 == "dataPoints" {
+                      dp_opt = v5.as_array().unwrap()[0].as_object()
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  let dp = dp_opt.unwrap()
+  let mut total_count = 0
+  let mut buckets: Array[Int] = []
+  for (k, v) in dp {
+    if k == "count" {
+      total_count = v.as_int().unwrap()
+    } else if k == "bucketCounts" {
+      for b in v.as_array().unwrap() {
+        buckets = buckets.push(b.as_int().unwrap())
+      }
+    }
+  }
+  assert total_count == 4
+  // bounds=[10, 50, 100] -> 4 non-cumulative buckets: (<=10)=1, (10..50]=1, (50..100]=1, (>100)=1
+  assert buckets == [1, 1, 1, 1]
+  let mut sum = 0
+  for b in buckets { sum += b }
+  assert sum == total_count
+}

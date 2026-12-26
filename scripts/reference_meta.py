@@ -160,6 +160,30 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "observe": {
+        "ja": {
+            "summary": "`std.log` の上に階層スパン分散トレース（W3C `traceparent` / `tracestate`）・コンテキスト付き構造化ログ・メトリクス（Counter / Gauge / Histogram）・Prometheus / OTLP JSON エクスポートを統合した観測基盤パッケージです。",
+            "guide": "[観測基盤ガイド（ログ・トレース・メトリクス）](../../guide/observe/)",
+            "install": "shiki add observe --path ../shiki-ext/observe",
+            "quickstart_note": "最小限の例：スパンを計測して Prometheus メトリクスとして出力します。",
+        },
+        "en": {
+            "summary": "Observability package built on `std.log` providing hierarchical distributed tracing (W3C `traceparent`/`tracestate`), span-correlated structured logging, metrics (`Counter`/`Gauge`/`Histogram`), and Prometheus + OTLP JSON exporters.",
+            "guide": "[Observability guide (logs, traces & metrics)](../../guide/observe/)",
+            "install": "shiki add observe --path ../shiki-ext/observe",
+            "quickstart_note": "Minimal example: record a traced span and export a Prometheus counter.",
+        },
+        "quickstart": """\
+import observe
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let (t, span) = observe.Tracer.new("worker", 1).start_root("job.run", 1000)
+  let t = t.record(span.with_str("kind", "dft").set_ok().finish(1450))
+  let reg = observe.Registry.new().inc_counter("jobs_total", "Completed jobs", [("kind", "dft")])?
+  println("spans=" + t.span_count().to_string() + " prom=" + observe.to_prometheus(reg).contains("jobs_total").to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -1122,5 +1146,37 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "バイト配列カーソル `ByteInput` と、マジックバイト検証・符号付き/なし整数（LE/BE）・IEEE-754 浮動小数点数・長さプレフィックス・UTF-8 読み取りを提供するバイナリパーサー群です。",
         "en": "Byte cursor `ByteInput` and structured binary parsers for magic headers, signed/unsigned LE/BE integers, IEEE-754 floats, length-prefixed frames, and UTF-8 slices.",
         "import": "import parse.binary",
+    },
+
+    # ---------------- observe (5) ----------------
+    "observe": {
+        "ja": "`observe` パッケージのトップレベルハブ。分散トレース（`Tracer` / `Span` / `SpanContext`）・構造化ロガー（`Logger`）・メトリクス（`Counter` / `Gauge` / `Histogram` / `Registry`）・エクスポーターを再公開します。",
+        "en": "Top-level hub for `observe` re-exporting distributed tracing (`Tracer`, `Span`, `SpanContext`), structured logging (`Logger`), metrics (`Counter`, `Gauge`, `Histogram`, `Registry`), and exporters.",
+        "import": "import observe",
+    },
+    "observe.trace": {
+        "ja": "W3C Trace Context（`traceparent` / `tracestate`）のパース・生成、階層スパン（`Span`）・属性・イベント・ステータス管理、決定的 ID 発行トレーサー（`Tracer`）を提供します。",
+        "en": "W3C Trace Context (`traceparent` / `tracestate`) parsing and formatting, hierarchical `Span` recording with typed attributes and events, and deterministic `Tracer`.",
+        "import": "import observe.trace",
+    },
+    "observe.logger": {
+        "ja": "`std.log` の上に永続フィールドと `SpanContext`（`trace_id` / `span_id` 自動付与）を備えたコンテキスト構造化ロガー `Logger` と JSONL / テキスト整形を提供します。",
+        "en": "Contextual structured `Logger` built on `std.log` with persistent fields, automatic `trace_id`/`span_id` correlation, and JSONL/text output.",
+        "import": "import observe.logger",
+    },
+    "observe.metrics": {
+        "ja": "ラベル付き `Counter`・`Gauge`・累積バケット＋分位推定対応の `Histogram`、および一括管理用 `Registry` を定義します。",
+        "en": "Labeled `Counter`, `Gauge`, cumulative-bucket `Histogram` with quantile estimation, and unified `Registry`.",
+        "import": "import observe.metrics",
+    },
+    "observe.export": {
+        "ja": "`Registry` の Prometheus / OpenMetrics テキスト形式出力（`to_prometheus`）およびスパン・メトリクスの OpenTelemetry OTLP/JSON 出力（`spans_to_otlp_json` / `metrics_to_otlp_json`）を提供します。",
+        "en": "Exporters for Prometheus / OpenMetrics text exposition (`to_prometheus`) and OpenTelemetry OTLP/JSON (`spans_to_otlp_json`, `metrics_to_otlp_json`).",
+        "import": "import observe.export",
+    },
+    "observe.runtime": {
+        "ja": "並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。",
+        "en": "Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services.",
+        "import": "import observe.runtime",
     },
 }

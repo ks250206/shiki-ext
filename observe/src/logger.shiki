@@ -1,0 +1,96 @@
+import std.log
+import trace.{SpanContext}
+
+/// Contextual structured logger built on `std.log` with automatic trace/span correlation and in-memory capture.
+pub struct Logger {
+  pub target: String,
+  pub min_level: log.Level,
+  pub fields: Array[(String, String)],
+  pub trace: Option[SpanContext],
+  pub entries: Array[log.Record],
+}
+
+impl Logger {
+  /// Create a structured logger targeting `target` with minimum severity `min_level`.
+  pub fn new(target: String, min_level: log.Level) -> Logger {
+    Logger { target, min_level, fields: [], trace: None, entries: [] }
+  }
+
+  /// Return a derived logger with an extra persistent key-value field.
+  pub fn with_field(self: Self, key: String, value: String) -> Logger {
+    Logger { fields: self.fields.push((key, value)), ..self }
+  }
+
+  /// Return a derived logger targeting a different module or subsystem name.
+  pub fn with_target(self: Self, target: String) -> Logger {
+    Logger { target, ..self }
+  }
+
+  /// Bind a `SpanContext` so every emitted log record automatically includes `trace_id` and `span_id`.
+  pub fn with_span(self: Self, ctx: SpanContext) -> Logger {
+    Logger { trace: Some(ctx), ..self }
+  }
+
+  /// Record a structured log entry if `level` meets `min_level`.
+  pub fn log(self: Self, level: log.Level, message: String, extra: Array[(String, String)]) -> Logger {
+    if !log.should_log(level, self.min_level) {
+      return self
+    }
+    let mut merged: Array[(String, String)] = []
+    match self.trace {
+      Some(ctx) => {
+        merged = merged.push(("trace_id", ctx.trace_id)).push(("span_id", ctx.span_id))
+      },
+      None => (),
+    }
+    for pair in self.fields {
+      merged = merged.push(pair)
+    }
+    for pair in extra {
+      merged = merged.push(pair)
+    }
+    let rec = log.record(level, self.target, message, merged)
+    Logger { entries: self.entries.push(rec), ..self }
+  }
+
+  /// Record a `Debug` message with optional structured fields.
+  pub fn debug(self: Self, message: String, extra: Array[(String, String)]) -> Logger {
+    self.log(log.Level.Debug, message, extra)
+  }
+
+  /// Record an `Info` message with optional structured fields.
+  pub fn info(self: Self, message: String, extra: Array[(String, String)]) -> Logger {
+    self.log(log.Level.Info, message, extra)
+  }
+
+  /// Record a `Warn` message with optional structured fields.
+  pub fn warn(self: Self, message: String, extra: Array[(String, String)]) -> Logger {
+    self.log(log.Level.Warn, message, extra)
+  }
+
+  /// Record an `Error` message with optional structured fields.
+  pub fn error(self: Self, message: String, extra: Array[(String, String)]) -> Logger {
+    self.log(log.Level.Error, message, extra)
+  }
+
+  /// Return the number of captured log records.
+  pub fn count(self: Self) -> Int { self.entries.len() }
+
+  /// Format all captured records as newline-delimited JSON (JSONL).
+  pub fn to_jsonl(self: Self) -> String {
+    let mut lines: Array[String] = []
+    for rec in self.entries {
+      lines = lines.push(log.format_json(rec))
+    }
+    lines.join("\n")
+  }
+
+  /// Format all captured records as human-readable text lines.
+  pub fn to_text_lines(self: Self) -> String {
+    let mut lines: Array[String] = []
+    for rec in self.entries {
+      lines = lines.push(log.format_text(rec))
+    }
+    lines.join("\n")
+  }
+}

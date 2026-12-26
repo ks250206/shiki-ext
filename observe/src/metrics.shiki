@@ -1,0 +1,337 @@
+/// Monotonically increasing counter metric with labels.
+pub struct Counter {
+  pub name: String,
+  pub help: String,
+  pub labels: Array[(String, String)],
+  pub value: F64,
+}
+
+/// Point-in-time gauge metric that can increase or decrease.
+pub struct Gauge {
+  pub name: String,
+  pub help: String,
+  pub labels: Array[(String, String)],
+  pub value: F64,
+}
+
+/// Cumulative bucket histogram metric with count, sum, and quantile estimation.
+pub struct Histogram {
+  pub name: String,
+  pub help: String,
+  pub labels: Array[(String, String)],
+  pub bounds: Array[F64],
+  pub counts: Array[Int],
+  pub count: Int,
+  pub sum: F64,
+}
+
+/// Collection of counters, gauges, and histograms keyed by metric name and normalized label set.
+pub struct Registry {
+  pub counters: Array[Counter],
+  pub gauges: Array[Gauge],
+  pub histograms: Array[Histogram],
+  pub max_series: Option[Int],
+}
+
+fn valid_metric_name(name: String) -> Bool {
+  if name.is_empty() {
+    return false
+  }
+  let cs = name.chars().collect()
+  let first = cs[0]
+  let first_ok = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_' || first == ':'
+  if !first_ok {
+    return false
+  }
+  for c in cs {
+    let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':'
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Sort label pairs lexicographically by key (keeping the last value for duplicate keys).
+pub fn normalize_labels(labels: Array[(String, String)]) -> Array[(String, String)] {
+  let mut m: Map[String, String] = Map.new()
+  for (k, v) in labels {
+    m = m.insert(k, v)
+  }
+  let mut out: Array[(String, String)] = []
+  for k in m.keys().collect().sorted() {
+    out = out.push((k, m.get(k).unwrap_or("")))
+  }
+  out
+}
+
+fn labels_equal(a: Array[(String, String)], b: Array[(String, String)]) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..<a.len() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
+      return false
+    }
+  }
+  true
+}
+
+impl Counter {
+  /// Create a counter initialized to `0.0` with normalized labels.
+  pub fn new(name: String, help: String, labels: Array[(String, String)]) -> Result[Counter, String] {
+    if !valid_metric_name(name) {
+      return Err("invalid metric name: " + name)
+    }
+    Ok(Counter { name, help, labels: normalize_labels(labels), value: 0.0 })
+  }
+
+  /// Increment the counter by a non-negative `delta`.
+  pub fn add(self: Self, delta: F64) -> Result[Counter, String] {
+    if delta < 0.0 || delta.is_nan() || delta.is_infinite() {
+      return Err("counter delta must be finite and non-negative")
+    }
+    Ok(Counter { value: self.value + delta, ..self })
+  }
+
+  /// Increment the counter by `1.0`.
+  pub fn inc(self: Self) -> Counter {
+    Counter { value: self.value + 1.0, ..self }
+  }
+}
+
+impl Gauge {
+  /// Create a gauge initialized to `0.0` with normalized labels.
+  pub fn new(name: String, help: String, labels: Array[(String, String)]) -> Result[Gauge, String] {
+    if !valid_metric_name(name) {
+      return Err("invalid metric name: " + name)
+    }
+    Ok(Gauge { name, help, labels: normalize_labels(labels), value: 0.0 })
+  }
+
+  /// Set the gauge to a finite `value`.
+  pub fn set(self: Self, value: F64) -> Result[Gauge, String] {
+    if value.is_nan() || value.is_infinite() {
+      return Err("gauge value must be finite")
+    }
+    Ok(Gauge { value, ..self })
+  }
+
+  /// Add `delta` (positive or negative) to the gauge.
+  pub fn add(self: Self, delta: F64) -> Result[Gauge, String] {
+    if delta.is_nan() || delta.is_infinite() {
+      return Err("gauge delta must be finite")
+    }
+    Ok(Gauge { value: self.value + delta, ..self })
+  }
+
+  /// Increment the gauge by `1.0`.
+  pub fn inc(self: Self) -> Gauge { Gauge { value: self.value + 1.0, ..self } }
+
+  /// Decrement the gauge by `1.0`.
+  pub fn dec(self: Self) -> Gauge { Gauge { value: self.value - 1.0, ..self } }
+}
+
+impl Histogram {
+  /// Create a histogram with strictly increasing finite upper bucket bounds.
+  pub fn new(name: String, help: String, labels: Array[(String, String)], bounds: Array[F64]) -> Result[Histogram, String] {
+    if !valid_metric_name(name) {
+      return Err("invalid metric name: " + name)
+    }
+    if bounds.is_empty() {
+      return Err("histogram requires at least one bucket bound")
+    }
+    let mut counts: Array[Int] = []
+    for i in 0..<bounds.len() {
+      let b = bounds[i]
+      if b.is_nan() || b.is_infinite() {
+        return Err("histogram bucket bound must be finite")
+      }
+      if i > 0 && b <= bounds[i - 1] {
+        return Err("histogram bucket bounds must be strictly increasing")
+      }
+      counts = counts.push(0)
+    }
+    Ok(Histogram { name, help, labels: normalize_labels(labels), bounds, counts, count: 0, sum: 0.0 })
+  }
+
+  /// Record a single finite observation into cumulative buckets.
+  pub fn observe(self: Self, value: F64) -> Result[Histogram, String] {
+    if value.is_nan() || value.is_infinite() {
+      return Err("histogram observation must be finite")
+    }
+    let mut next_counts: Array[Int] = []
+    for i in 0..<self.bounds.len() {
+      let c = if value <= self.bounds[i] { self.counts[i] + 1 } else { self.counts[i] }
+      next_counts = next_counts.push(c)
+    }
+    Ok(Histogram {
+      counts: next_counts,
+      count: self.count + 1,
+      sum: self.sum + value,
+      ..self
+    })
+  }
+
+  /// Return the sample mean of all observations, or `None` when empty.
+  pub fn mean(self: Self) -> Option[F64] {
+    if self.count == 0 { None } else { Some(self.sum / self.count.to_f64()) }
+  }
+
+  /// Estimate quantile `q` in `[0.0, 1.0]` by linear interpolation within Prometheus cumulative buckets.
+  pub fn quantile(self: Self, q: F64) -> Option[F64] {
+    if self.count == 0 || q < 0.0 || q > 1.0 || q.is_nan() {
+      return None
+    }
+    let rank = q * self.count.to_f64()
+    for i in 0..<self.bounds.len() {
+      let hi_count = self.counts[i].to_f64()
+      if hi_count >= rank {
+        let lo_count = if i == 0 { 0.0 } else { self.counts[i - 1].to_f64() }
+        let lo_bound = if i == 0 { 0.0 } else { self.bounds[i - 1] }
+        let hi_bound = self.bounds[i]
+        let span = hi_count - lo_count
+        if span <= 0.0 {
+          return Some(hi_bound)
+        }
+        let frac = (rank - lo_count) / span
+        return Some(lo_bound + (hi_bound - lo_bound) * frac)
+      }
+    }
+    Some(self.bounds[self.bounds.len() - 1])
+  }
+}
+
+impl Registry {
+  /// Create an empty metric registry with no cardinality cap.
+  pub fn new() -> Registry {
+    Registry { counters: [], gauges: [], histograms: [], max_series: None }
+  }
+
+  /// Enforce an upper bound on total distinct metric series to guard against high-cardinality OOM.
+  pub fn with_max_series(self: Self, limit: Int) -> Result[Registry, String] {
+    if limit < 1 {
+      return Err("max_series must be >= 1")
+    }
+    Ok(Registry { max_series: Some(limit), ..self })
+  }
+
+  /// Total number of registered counter, gauge, and histogram series.
+  pub fn series_count(self: Self) -> Int {
+    self.counters.len() + self.gauges.len() + self.histograms.len()
+  }
+
+  fn check_capacity(self: Self) -> Result[Unit, String] {
+    match self.max_series {
+      Some(cap) => {
+        if self.series_count() >= cap {
+          Err("metric cardinality limit exceeded (" + cap.to_string() + ")")
+        } else {
+          Ok(())
+        }
+      },
+      None => Ok(()),
+    }
+  }
+
+  /// Add `delta` to a counter (creating it if not yet registered).
+  pub fn add_counter(self: Self, name: String, help: String, labels: Array[(String, String)], delta: F64) -> Result[Registry, String] {
+    let norm = normalize_labels(labels)
+    let mut next: Array[Counter] = []
+    let mut found = false
+    for c in self.counters {
+      if c.name == name && labels_equal(c.labels, norm) {
+        next = next.push(c.add(delta)?)
+        found = true
+      } else {
+        next = next.push(c)
+      }
+    }
+    if !found {
+      self.check_capacity()?
+      let created = Counter.new(name, help, norm)?.add(delta)?
+      next = next.push(created)
+    }
+    Ok(Registry { counters: next, ..self })
+  }
+
+  /// Increment a counter by `1.0`.
+  pub fn inc_counter(self: Self, name: String, help: String, labels: Array[(String, String)]) -> Result[Registry, String] {
+    self.add_counter(name, help, labels, 1.0)
+  }
+
+  /// Set a gauge to `value` (creating it if not yet registered).
+  pub fn set_gauge(self: Self, name: String, help: String, labels: Array[(String, String)], value: F64) -> Result[Registry, String] {
+    let norm = normalize_labels(labels)
+    let mut next: Array[Gauge] = []
+    let mut found = false
+    for g in self.gauges {
+      if g.name == name && labels_equal(g.labels, norm) {
+        next = next.push(g.set(value)?)
+        found = true
+      } else {
+        next = next.push(g)
+      }
+    }
+    if !found {
+      self.check_capacity()?
+      let created = Gauge.new(name, help, norm)?.set(value)?
+      next = next.push(created)
+    }
+    Ok(Registry { gauges: next, ..self })
+  }
+
+  /// Observe `value` in a histogram (creating it with `bounds` if not yet registered).
+  pub fn observe_histogram(self: Self, name: String, help: String, labels: Array[(String, String)], bounds: Array[F64], value: F64) -> Result[Registry, String] {
+    let norm = normalize_labels(labels)
+    let mut next: Array[Histogram] = []
+    let mut found = false
+    for h in self.histograms {
+      if h.name == name && labels_equal(h.labels, norm) {
+        next = next.push(h.observe(value)?)
+        found = true
+      } else {
+        next = next.push(h)
+      }
+    }
+    if !found {
+      self.check_capacity()?
+      let created = Histogram.new(name, help, norm, bounds)?.observe(value)?
+      next = next.push(created)
+    }
+    Ok(Registry { histograms: next, ..self })
+  }
+
+  /// Look up a counter's current value by name and normalized label set.
+  pub fn counter_value(self: Self, name: String, labels: Array[(String, String)]) -> Option[F64] {
+    let norm = normalize_labels(labels)
+    for c in self.counters {
+      if c.name == name && labels_equal(c.labels, norm) {
+        return Some(c.value)
+      }
+    }
+    None
+  }
+
+  /// Look up a gauge's current value by name and normalized label set.
+  pub fn gauge_value(self: Self, name: String, labels: Array[(String, String)]) -> Option[F64] {
+    let norm = normalize_labels(labels)
+    for g in self.gauges {
+      if g.name == name && labels_equal(g.labels, norm) {
+        return Some(g.value)
+      }
+    }
+    None
+  }
+
+  /// Look up a registered histogram by name and normalized label set.
+  pub fn histogram(self: Self, name: String, labels: Array[(String, String)]) -> Option[Histogram] {
+    let norm = normalize_labels(labels)
+    for h in self.histograms {
+      if h.name == name && labels_equal(h.labels, norm) {
+        return Some(h)
+      }
+    }
+    None
+  }
+}

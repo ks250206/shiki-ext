@@ -12,6 +12,7 @@
 | [tune](https://ks250206.github.io/shiki-ext/guide/tune/) | Optuna / Rustuna スタイルのブラックボックス最適化（Define-by-run、TPE/MOTPE・CMA-ES・NSGA-II・GP、多目的・不等式制約、プルーナー、履歴破棄、PED-ANOVA 重要度、`tune.viz` 可視化） | 可視化に plot |
 | [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線・残差図・2D 場、画像とカラーバー、主要論文誌の実寸 SVG、PDF/EPS/PNG 出力、対話表示 | 式標準のみ |
 | [parse](https://ks250206.github.io/shiki-ext/guide/parse/) | `std.diag` 連携パーサーコンビネーター（テキスト・科学データヘッダ・小型 DSL・構造化バイナリ・波線診断エラー） | 式標準のみ |
+| [observe](https://ks250206.github.io/shiki-ext/guide/observe/) | 構造化ログ・階層スパン分散トレース（W3C `traceparent`）・メトリクス（Prometheus / OTLP JSON エクスポート） | 式標準のみ |
 
 従来の `science` パッケージは削除されました。数値計算・統計・信号処理・単位・不確かさは式の標準ライブラリ（`std.*`）を直接 import してください（[移行表](DESIGN.md#science-からの移行)）。
 
