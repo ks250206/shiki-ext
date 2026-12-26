@@ -352,6 +352,37 @@ pub fn repeat_bytes[T](count: Int, p: fn(ByteInput) -> Result[(T, ByteInput), By
 | `p` | `fn(ByteInput) -> Result[(T, ByteInput), ByteError]` | 関数（クロージャ） |
 | `inp` | `ByteInput` | `ByteInput` 型 |
 
+### `varint_u64`
+
+符号なし LEB128 可変長整数（最大 9 バイト / 63 ビット）を読み取ります。
+
+```shiki
+pub fn varint_u64(inp: ByteInput) -> Result[(Int, ByteInput), ByteError]
+```
+
+- **呼び出し方（関数）:** `binary.varint_u64(inp)`
+- **戻り値:** `Result[(Int, ByteInput), ByteError]` — 成功時は 2 要素のタプル、失敗時は `Err(ByteError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `inp` | `ByteInput` | `ByteInput` 型 |
+
+### `crc32_framed`
+
+長さプレフィックス付きバイナリフレーム（`u32_le` 長さ＋ペイロード＋末尾 `u32_le` CRC-32）を読み取り整合性を検証します。
+
+```shiki
+pub fn crc32_framed(max_len: Int, inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError]
+```
+
+- **呼び出し方（関数）:** `binary.crc32_framed(max_len, inp)`
+- **戻り値:** `Result[(Array[Int], ByteInput), ByteError]` — 成功時は 2 要素のタプル、失敗時は `Err(ByteError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `max_len` | `Int` | 整数 |
+| `inp` | `ByteInput` | `ByteInput` 型 |
+
 ## `ByteError`
 
 `ByteError` 型の関連関数（`ByteError.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。

@@ -357,6 +357,36 @@ pub fn quoted_string(inp: Input) -> Result[(String, Input), ParseError]
 | --- | --- | --- |
 | `inp` | `Input` | `Input` 型 |
 
+### `hex_int_lit`
+
+`0x` または `0X` で始まる 16 進整数リテラル（`_` 区切り許容）をパースします。
+
+```shiki
+pub fn hex_int_lit(inp: Input) -> Result[(Int, Input), ParseError]
+```
+
+- **呼び出し方（関数）:** `text.hex_int_lit(inp)`
+- **戻り値:** `Result[(Int, Input), ParseError]` — 成功時は 2 要素のタプル、失敗時は `Err(ParseError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `inp` | `Input` | `Input` 型 |
+
+### `bin_int_lit`
+
+`0b` または `0B` で始まる 2 進整数リテラル（`_` 区切り許容）をパースします。
+
+```shiki
+pub fn bin_int_lit(inp: Input) -> Result[(Int, Input), ParseError]
+```
+
+- **呼び出し方（関数）:** `text.bin_int_lit(inp)`
+- **戻り値:** `Result[(Int, Input), ParseError]` — 成功時は 2 要素のタプル、失敗時は `Err(ParseError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `inp` | `Input` | `Input` 型 |
+
 ### `bool_lit`
 
 真偽値リテラル（`true` または `false`）をパースします。

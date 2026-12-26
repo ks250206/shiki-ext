@@ -1,4 +1,5 @@
 import std.bytes
+import std.hash
 import parse
 
 // --- 1. Text primitives ---
@@ -237,4 +238,71 @@ fn parse_cif_line(inp: parse.Input) -> Result[(Option[CifEntry], parse.Input), p
   // Bounds check on length_prefixed_u32_le
   let bad_len = parse.ByteInput.new(bytes.u32_to_le(1000).unwrap()).unwrap()
   assert parse.length_prefixed_u32_le(64, bad_len).is_err()
+}
+
+@test fn test_hex_bin_unicode_and_right_assoc_prefix() {
+  assert parse.run(parse.hex_int_lit, "0xDE_AD").unwrap() == 57005
+  assert parse.run(parse.bin_int_lit, "0b1010_0101").unwrap() == 165
+  assert parse.run(parse.quoted_string, "\"\\u0041\\u03B1\"").unwrap() == "Aα"
+
+  let pow_p = fn(inp: parse.Input) {
+    parse.fold_right(
+      fn(i: parse.Input) { parse.padded(parse.f64_lit, i) },
+      fn(i: parse.Input) {
+        parse.pair(
+          fn(a: parse.Input) { parse.padded(fn(b: parse.Input) { parse.char_eq('^', b) }, a) },
+          fn(a: parse.Input) { parse.padded(parse.f64_lit, a) },
+          i
+        )
+      },
+      fn(lhs: F64, _op: Char, rhs: F64) { lhs.pow(rhs) },
+      inp
+    )
+  }
+  assert (parse.run(pow_p, "2 ^ 3 ^ 2").unwrap() - 512.0).abs() < 1.0e-9
+
+  let unary = fn(inp: parse.Input) {
+    parse.prefix_chain(
+      fn(i: parse.Input) { parse.char_eq('-', i) },
+      parse.int_lit,
+      fn(_op: Char, v: Int) { -v },
+      inp
+    )
+  }
+  assert parse.run(unary, "---7").unwrap() == -7
+  assert parse.run(unary, "--7").unwrap() == 7
+}
+
+@test fn test_multi_error_recovery() {
+  let stmt = fn(i: parse.Input) {
+    parse.terminated(
+      fn(a: parse.Input) { parse.padded(parse.int_lit, a) },
+      fn(a: parse.Input) { parse.padded(fn(b: parse.Input) { parse.char_eq(';', b) }, a) },
+      i
+    )
+  }
+  let rec = parse.many_recover(stmt, fn(a: parse.Input) { parse.char_eq(';', a) }, "10; bad1; 20; bad2; 30;")
+  assert rec.items == [10, 20, 30]
+  assert rec.errors.len() == 2
+}
+
+@test fn test_varint_and_crc32_framed() {
+  let vi = parse.ByteInput.new([0xAC, 0x02]).unwrap()
+  let (v, rest) = parse.varint_u64(vi).unwrap()
+  assert v == 300 && rest.is_eof()
+
+  let payload = bytes.utf8("LiFePO4").unwrap()
+  let crc = hash.crc32(payload).unwrap()
+  let mut frame: Array[Int] = []
+  for b in bytes.u32_to_le(payload.len()).unwrap() { frame = frame.push(b) }
+  for b in payload { frame = frame.push(b) }
+  for b in bytes.u32_to_le(crc).unwrap() { frame = frame.push(b) }
+
+  let fi = parse.ByteInput.new(frame).unwrap()
+  let (out, end) = parse.crc32_framed(1024, fi).unwrap()
+  assert bytes.from_utf8(out).unwrap() == "LiFePO4" && end.is_eof()
+
+  let mut bad = frame
+  bad[4] = bad[4] ^ 1
+  assert parse.crc32_framed(1024, parse.ByteInput.new(bad).unwrap()).is_err()
 }

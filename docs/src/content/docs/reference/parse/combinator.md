@@ -15,6 +15,22 @@ sidebar:
 
 ## 公開 API
 
+### `Recovered`
+
+複数エラー回復パースの結果（成功項目配列と収集エラー配列）です。
+
+```shiki
+pub struct Recovered[T] {
+  pub items: Array[T],
+  pub errors: Array[ParseError],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `items` | `Array[T]` | `T` 型の配列 |
+| `errors` | `Array[ParseError]` | `ParseError` 型の配列 |
+
 ### `run`
 
 入力文字列全体にパーサーを適用し、末尾（EOF）まで消費されることを要求します。
@@ -416,3 +432,73 @@ pub fn fold_left[T, Op](first_p: fn(Input) -> Result[(T, Input), ParseError], re
 | `rest_p` | `fn(Input) -> Result[((Op, T), Input), ParseError]` | 関数（クロージャ） |
 | `combine` | `fn(T, Op, T) -> T` | 関数（クロージャ） |
 | `inp` | `Input` | `Input` 型 |
+
+### `fold_right`
+
+べき乗 `a ^ b ^ c` のような右結合演算子チェーンを右から左へ畳み込んでパースします。
+
+```shiki
+pub fn fold_right[T, Op](first_p: fn(Input) -> Result[(T, Input), ParseError], rest_p: fn(Input) -> Result[((Op, T), Input), ParseError], combine: fn(T, Op, T) -> T, inp: Input) -> Result[(T, Input), ParseError]
+```
+
+- **呼び出し方（関数）:** `combinator.fold_right(first_p, rest_p, combine, inp)`
+- **戻り値:** `Result[(T, Input), ParseError]` — 成功時は 2 要素のタプル、失敗時は `Err(ParseError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `first_p` | `fn(Input) -> Result[(T, Input), ParseError]` | 関数（クロージャ） |
+| `rest_p` | `fn(Input) -> Result[((Op, T), Input), ParseError]` | 関数（クロージャ） |
+| `combine` | `fn(T, Op, T) -> T` | 関数（クロージャ） |
+| `inp` | `Input` | `Input` 型 |
+
+### `prefix_chain`
+
+0 個以上の前置単項演算子と被演算子をパースし、内側から外側へ順に適用します。
+
+```shiki
+pub fn prefix_chain[Op, T](op_p: fn(Input) -> Result[(Op, Input), ParseError], operand_p: fn(Input) -> Result[(T, Input), ParseError], apply: fn(Op, T) -> T, inp: Input) -> Result[(T, Input), ParseError]
+```
+
+- **呼び出し方（関数）:** `combinator.prefix_chain(op_p, operand_p, apply, inp)`
+- **戻り値:** `Result[(T, Input), ParseError]` — 成功時は 2 要素のタプル、失敗時は `Err(ParseError)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `op_p` | `fn(Input) -> Result[(Op, Input), ParseError]` | 関数（クロージャ） |
+| `operand_p` | `fn(Input) -> Result[(T, Input), ParseError]` | 関数（クロージャ） |
+| `apply` | `fn(Op, T) -> T` | 関数（クロージャ） |
+| `inp` | `Input` | `Input` 型 |
+
+### `recover_until`
+
+`p` を試し、失敗時は `sync` が一致する位置（または EOF）までスキップして回復します。
+
+```shiki
+pub fn recover_until[T, S](p: fn(Input) -> Result[(T, Input), ParseError], sync: fn(Input) -> Result[(S, Input), ParseError], inp: Input) -> (Option[T], Option[ParseError], Input)
+```
+
+- **呼び出し方（関数）:** `combinator.recover_until(p, sync, inp)`
+- **戻り値:** `(Option[T], Option[ParseError], Input)` — 3 要素のタプル
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `p` | `fn(Input) -> Result[(T, Input), ParseError]` | 関数（クロージャ） |
+| `sync` | `fn(Input) -> Result[(S, Input), ParseError]` | 関数（クロージャ） |
+| `inp` | `Input` | `Input` 型 |
+
+### `many_recover`
+
+失敗ごとに `sync` まで回復しながら EOF まで繰り返しパースし、1 パスで複数診断を収集します。
+
+```shiki
+pub fn many_recover[T, S](p: fn(Input) -> Result[(T, Input), ParseError], sync: fn(Input) -> Result[(S, Input), ParseError], source: String) -> Recovered[T]
+```
+
+- **呼び出し方（関数）:** `combinator.many_recover(p, sync, source)`
+- **戻り値:** `Recovered[T]` — `Recovered[T]` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `p` | `fn(Input) -> Result[(T, Input), ParseError]` | 関数（クロージャ） |
+| `sync` | `fn(Input) -> Result[(S, Input), ParseError]` | 関数（クロージャ） |
+| `source` | `String` | 文字列 |

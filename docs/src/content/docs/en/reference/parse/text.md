@@ -357,6 +357,36 @@ pub fn quoted_string(inp: Input) -> Result[(String, Input), ParseError]
 | --- | --- | --- |
 | `inp` | `Input` | `Input` value |
 
+### `hex_int_lit`
+
+Match a hexadecimal integer literal prefixed with `0x` or `0X` (allowing `_` separators).
+
+```shiki
+pub fn hex_int_lit(inp: Input) -> Result[(Int, Input), ParseError]
+```
+
+- **Call (function):** `text.hex_int_lit(inp)`
+- **Returns:** `Result[(Int, Input), ParseError]` — `Ok` with 2-element tuple, or `Err(ParseError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `inp` | `Input` | `Input` value |
+
+### `bin_int_lit`
+
+Match a binary integer literal prefixed with `0b` or `0B` (allowing `_` separators).
+
+```shiki
+pub fn bin_int_lit(inp: Input) -> Result[(Int, Input), ParseError]
+```
+
+- **Call (function):** `text.bin_int_lit(inp)`
+- **Returns:** `Result[(Int, Input), ParseError]` — `Ok` with 2-element tuple, or `Err(ParseError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `inp` | `Input` | `Input` value |
+
 ### `bool_lit`
 
 Match a boolean literal (`true` or `false`).

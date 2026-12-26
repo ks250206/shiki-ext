@@ -76,11 +76,11 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 These symbols can be imported directly from this module without importing their defining module.
 
-- [`parse.binary`](./binary/) · `ByteInput`, `ByteError`, `byte_eof`, `take_bytes`, `tag_bytes`, `u8`, `u16_le`, `u16_be`, `u32_le`, `u32_be`, `i32_le`, `i32_be`, `i64_le`, `i64_be`, `f32_le`, `f32_be`, `f64_le`, `f64_be`, `utf8_bytes`, `length_prefixed_u16_be`, `length_prefixed_u32_le`, `repeat_bytes`
-- [`parse.combinator`](./combinator/) · `run`, `run_prefix`, `run_pretty`, `spanned`, `map`, `map_res`, `verify`, `opt`, `cut`, `label`, `with_help`, `alt2`, `alt`, `pair`, `preceded`, `terminated`, `delimited`, `many0`, `many1`, `sep_by`, `sep_by1`, `sep_by_trailing`, `padded`, `fold_left`
+- [`parse.binary`](./binary/) · `ByteInput`, `ByteError`, `byte_eof`, `take_bytes`, `tag_bytes`, `u8`, `u16_le`, `u16_be`, `u32_le`, `u32_be`, `i32_le`, `i32_be`, `i64_le`, `i64_be`, `f32_le`, `f32_be`, `f64_le`, `f64_be`, `utf8_bytes`, `length_prefixed_u16_be`, `length_prefixed_u32_le`, `repeat_bytes`, `varint_u64`, `crc32_framed`
+- [`parse.combinator`](./combinator/) · `Recovered`, `run`, `run_prefix`, `run_pretty`, `spanned`, `map`, `map_res`, `verify`, `opt`, `cut`, `label`, `with_help`, `alt2`, `alt`, `pair`, `preceded`, `terminated`, `delimited`, `many0`, `many1`, `sep_by`, `sep_by1`, `sep_by_trailing`, `padded`, `fold_left`, `fold_right`, `prefix_chain`, `recover_until`, `many_recover`
 - [`parse.error`](./error/) · `ParseError`, `merge_errors`, `to_diagnostic`, `render_error`
 - [`parse.input`](./input/) · `Input`, `Spanned`
-- [`parse.text`](./text/) · `eof`, `any_char`, `char_eq`, `satisfy`, `one_of`, `none_of`, `tag`, `tag_ci`, `take_while`, `take_while1`, `take_until`, `ws`, `ws1`, `hspace`, `eol`, `rest_of_line`, `line_comment`, `ident`, `uint_lit`, `int_lit`, `f64_lit`, `quoted_string`, `bool_lit`
+- [`parse.text`](./text/) · `eof`, `any_char`, `char_eq`, `satisfy`, `one_of`, `none_of`, `tag`, `tag_ci`, `take_while`, `take_while1`, `take_until`, `ws`, `ws1`, `hspace`, `eol`, `rest_of_line`, `line_comment`, `ident`, `uint_lit`, `int_lit`, `hex_int_lit`, `bin_int_lit`, `f64_lit`, `quoted_string`, `bool_lit`
 
 ## Public API
 

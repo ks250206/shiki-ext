@@ -1,4 +1,5 @@
 import std.bytes
+import std.hash
 
 /// Immutable byte-slice cursor for structured binary protocol and file parsing.
 pub struct ByteInput {
@@ -261,4 +262,42 @@ pub fn repeat_bytes[T](count: Int, p: fn(ByteInput) -> Result[(T, ByteInput), By
     cur = next
   }
   Ok((items, cur))
+}
+
+/// Read an unsigned LEB128 variable-length integer (up to 9 bytes / 63 bits).
+pub fn varint_u64(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let start = inp.offset
+  let mut cur = inp
+  let mut val = 0
+  let mut shift = 0
+  for _ in 0..<9 {
+    let (b, next) = u8(cur)?
+    cur = next
+    val = val + ((b & 127) << shift)
+    if (b & 128) == 0 {
+      return Ok((val, cur))
+    }
+    shift += 7
+  }
+  Err(ByteError.at(start, "LEB128 varint (at most 9 bytes)").with_detail("unterminated continuation bits"))
+}
+
+/// Read a length-prefixed binary frame (`u32_le` length + payload + trailing `u32_le` CRC-32 checksum) and verify integrity.
+pub fn crc32_framed(max_len: Int, inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError] {
+  let (payload, after_payload) = length_prefixed_u32_le(max_len, inp)?
+  let crc_pos = after_payload.offset
+  let (expected_crc, end) = u32_le(after_payload)?
+  match hash.crc32(payload) {
+    Ok(actual_crc) => {
+      if actual_crc != expected_crc {
+        Err(
+          ByteError.at(crc_pos, "CRC-32 " + actual_crc.to_string())
+            .with_detail("found " + expected_crc.to_string())
+        )
+      } else {
+        Ok((payload, end))
+      }
+    },
+    Err(msg) => Err(ByteError.at(crc_pos, "valid CRC-32").with_detail(msg)),
+  }
 }

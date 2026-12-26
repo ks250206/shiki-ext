@@ -338,3 +338,98 @@ pub fn fold_left[T, Op](first_p: fn(Input) -> Result[(T, Input), ParseError], re
   }
   Ok((acc, cur))
 }
+
+/// Parse a right-associative chain (such as exponentiation `a ^ b ^ c`), combining from right to left.
+pub fn fold_right[T, Op](first_p: fn(Input) -> Result[(T, Input), ParseError], rest_p: fn(Input) -> Result[((Op, T), Input), ParseError], combine: fn(T, Op, T) -> T, inp: Input) -> Result[(T, Input), ParseError] {
+  let (first, mut cur) = first_p(inp)?
+  let mut ops: Array[Op] = []
+  let mut vals: Array[T] = [first]
+  loop {
+    match rest_p(cur) {
+      Ok(((op, rhs), next)) => {
+        if next.offset == cur.offset {
+          return Err(ParseError.at(cur.offset, "progress inside fold_right").cut())
+        }
+        ops = ops.push(op)
+        vals = vals.push(rhs)
+        cur = next
+      },
+      Err(err) => {
+        if err.committed {
+          return Err(err)
+        }
+        break
+      },
+    }
+  }
+  let mut acc = vals[vals.len() - 1]
+  let mut idx = ops.len()
+  while idx > 0 {
+    idx -= 1
+    acc = combine(vals[idx], ops[idx], acc)
+  }
+  Ok((acc, cur))
+}
+
+/// Parse zero or more unary prefix operators followed by an operand, applying operators from innermost to outermost.
+pub fn prefix_chain[Op, T](op_p: fn(Input) -> Result[(Op, Input), ParseError], operand_p: fn(Input) -> Result[(T, Input), ParseError], apply: fn(Op, T) -> T, inp: Input) -> Result[(T, Input), ParseError] {
+  let (ops, after_ops) = many0(op_p, inp)?
+  let (mut val, end) = operand_p(after_ops)?
+  let mut i = ops.len()
+  while i > 0 {
+    i -= 1
+    val = apply(ops[i], val)
+  }
+  Ok((val, end))
+}
+
+/// Result of multi-error recovery parsing containing all successfully parsed items and collected failures.
+pub struct Recovered[T] {
+  pub items: Array[T],
+  pub errors: Array[ParseError],
+}
+
+/// Attempt `p`; on failure, skip forward until `sync` matches (consuming `sync`) or EOF is reached, returning `(None, Some(err), next)`.
+pub fn recover_until[T, S](p: fn(Input) -> Result[(T, Input), ParseError], sync: fn(Input) -> Result[(S, Input), ParseError], inp: Input) -> (Option[T], Option[ParseError], Input) {
+  match p(inp) {
+    Ok((val, next)) => (Some(val), None, next),
+    Err(err) => {
+      let mut cur = inp
+      while !cur.is_eof() {
+        match sync(cur) {
+          Ok((_, after_sync)) => {
+            if after_sync.offset > cur.offset {
+              return (None, Some(err), after_sync)
+            }
+            cur = cur.advance(1)
+          },
+          Err(_) => {
+            cur = cur.advance(1)
+          },
+        }
+      }
+      (None, Some(err), cur)
+    },
+  }
+}
+
+/// Parse repeated items to EOF, recovering to `sync` on each failure so multiple diagnostics can be reported in a single pass.
+pub fn many_recover[T, S](p: fn(Input) -> Result[(T, Input), ParseError], sync: fn(Input) -> Result[(S, Input), ParseError], source: String) -> Recovered[T] {
+  let mut cur = Input.new(source)
+  let mut items: Array[T] = []
+  let mut errors: Array[ParseError] = []
+  while !cur.is_eof() {
+    let before = cur.offset
+    let (item_opt, err_opt, next) = recover_until(p, sync, cur)
+    match item_opt {
+      Some(v) => { items = items.push(v) },
+      None => (),
+    }
+    match err_opt {
+      Some(e) => { errors = errors.push(e) },
+      None => (),
+    }
+    cur = if next.offset == before { next.advance(1) } else { next }
+  }
+  Recovered { items, errors }
+}

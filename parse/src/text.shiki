@@ -340,9 +340,43 @@ pub fn quoted_string(inp: Input) -> Result[(String, Input), ParseError] {
             out = out + "\r"
           } else if esc == 't' {
             out = out + "\t"
+          } else if esc == 'u' {
+            if cur.remaining() < 4 {
+              return Err(
+                ParseError.span(esc_pos, cur.offset, "4 hex digits after \\u")
+                  .with_found(cur.found_snippet(4))
+                  .cut()
+              )
+            }
+            let hex = cur.slice_range(cur.offset, cur.offset + 4)
+            let mut code = 0
+            for hc in hex.chars() {
+              let nib = hex_val(hc)
+              if nib < 0 {
+                return Err(
+                  ParseError.span(esc_pos, cur.offset + 4, "4 hex digits after \\u")
+                    .with_found("'\\u" + hex + "'")
+                    .cut()
+                )
+              }
+              code = code * 16 + nib
+            }
+            match Char.from_int(code) {
+              Some(uch) => {
+                out = out + uch.to_string()
+                cur = cur.advance(4)
+              },
+              None => {
+                return Err(
+                  ParseError.span(esc_pos, cur.offset + 4, "valid Unicode scalar value")
+                    .with_found("'\\u" + hex + "'")
+                    .cut()
+                )
+              },
+            }
           } else {
             return Err(
-              ParseError.span(esc_pos, cur.offset, "escape sequence (\\\", \\\\, \\n, \\r, \\t)")
+              ParseError.span(esc_pos, cur.offset, "escape sequence (\\\", \\\\, \\n, \\r, \\t, \\uXXXX)")
                 .with_found("'\\" + esc.to_string() + "'")
                 .cut()
             )
@@ -367,6 +401,54 @@ pub fn quoted_string(inp: Input) -> Result[(String, Input), ParseError] {
       .with_help("add a matching '\"' to terminate the string literal")
       .cut()
   )
+}
+
+fn hex_val(c: Char) -> Int {
+  if c >= '0' && c <= '9' {
+    c.to_int() - '0'.to_int()
+  } else if c >= 'a' && c <= 'f' {
+    10 + c.to_int() - 'a'.to_int()
+  } else if c >= 'A' && c <= 'F' {
+    10 + c.to_int() - 'A'.to_int()
+  } else {
+    -1
+  }
+}
+
+/// Match a hexadecimal integer literal prefixed with `0x` or `0X` (allowing `_` separators).
+pub fn hex_int_lit(inp: Input) -> Result[(Int, Input), ParseError] {
+  let start = inp.offset
+  let (_, after_prefix) = tag_ci("0x", inp)?
+  let (raw, next) = take_while1("hexadecimal digits", fn(c: Char) { hex_val(c) >= 0 || c == '_' }, after_prefix)?
+  let mut val = 0
+  let mut digits = 0
+  for c in raw.chars() {
+    if c == '_' { continue }
+    val = val * 16 + hex_val(c)
+    digits += 1
+  }
+  if digits == 0 {
+    return Err(ParseError.span(start, next.offset, "hexadecimal digits").with_found("'" + raw + "'"))
+  }
+  Ok((val, next))
+}
+
+/// Match a binary integer literal prefixed with `0b` or `0B` (allowing `_` separators).
+pub fn bin_int_lit(inp: Input) -> Result[(Int, Input), ParseError] {
+  let start = inp.offset
+  let (_, after_prefix) = tag_ci("0b", inp)?
+  let (raw, next) = take_while1("binary digits", fn(c: Char) { c == '0' || c == '1' || c == '_' }, after_prefix)?
+  let mut val = 0
+  let mut digits = 0
+  for c in raw.chars() {
+    if c == '_' { continue }
+    val = val * 2 + (if c == '1' { 1 } else { 0 })
+    digits += 1
+  }
+  if digits == 0 {
+    return Err(ParseError.span(start, next.offset, "binary digits").with_found("'" + raw + "'"))
+  }
+  Ok((val, next))
 }
 
 /// Match a boolean literal (`true` or `false`).

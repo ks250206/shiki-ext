@@ -15,6 +15,22 @@ Execution helpers (`run`, `run_pretty`), mapping/validation (`map`, `map_res`, `
 
 ## Public API
 
+### `Recovered`
+
+Result of multi-error recovery parsing containing all successfully parsed items and collected failures.
+
+```shiki
+pub struct Recovered[T] {
+  pub items: Array[T],
+  pub errors: Array[ParseError],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `items` | `Array[T]` | array of `T` value |
+| `errors` | `Array[ParseError]` | array of `ParseError` value |
+
 ### `run`
 
 Run a parser on the full input string, requiring all characters to be consumed.
@@ -416,3 +432,73 @@ pub fn fold_left[T, Op](first_p: fn(Input) -> Result[(T, Input), ParseError], re
 | `rest_p` | `fn(Input) -> Result[((Op, T), Input), ParseError]` | callback function / closure |
 | `combine` | `fn(T, Op, T) -> T` | callback function / closure |
 | `inp` | `Input` | `Input` value |
+
+### `fold_right`
+
+Parse a right-associative chain (such as exponentiation `a ^ b ^ c`), combining from right to left.
+
+```shiki
+pub fn fold_right[T, Op](first_p: fn(Input) -> Result[(T, Input), ParseError], rest_p: fn(Input) -> Result[((Op, T), Input), ParseError], combine: fn(T, Op, T) -> T, inp: Input) -> Result[(T, Input), ParseError]
+```
+
+- **Call (function):** `combinator.fold_right(first_p, rest_p, combine, inp)`
+- **Returns:** `Result[(T, Input), ParseError]` — `Ok` with 2-element tuple, or `Err(ParseError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `first_p` | `fn(Input) -> Result[(T, Input), ParseError]` | callback function / closure |
+| `rest_p` | `fn(Input) -> Result[((Op, T), Input), ParseError]` | callback function / closure |
+| `combine` | `fn(T, Op, T) -> T` | callback function / closure |
+| `inp` | `Input` | `Input` value |
+
+### `prefix_chain`
+
+Parse zero or more unary prefix operators followed by an operand, applying operators from innermost to outermost.
+
+```shiki
+pub fn prefix_chain[Op, T](op_p: fn(Input) -> Result[(Op, Input), ParseError], operand_p: fn(Input) -> Result[(T, Input), ParseError], apply: fn(Op, T) -> T, inp: Input) -> Result[(T, Input), ParseError]
+```
+
+- **Call (function):** `combinator.prefix_chain(op_p, operand_p, apply, inp)`
+- **Returns:** `Result[(T, Input), ParseError]` — `Ok` with 2-element tuple, or `Err(ParseError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `op_p` | `fn(Input) -> Result[(Op, Input), ParseError]` | callback function / closure |
+| `operand_p` | `fn(Input) -> Result[(T, Input), ParseError]` | callback function / closure |
+| `apply` | `fn(Op, T) -> T` | callback function / closure |
+| `inp` | `Input` | `Input` value |
+
+### `recover_until`
+
+Attempt `p`; on failure, skip forward until `sync` matches (consuming `sync`) or EOF is reached, returning `(None, Some(err), next)`.
+
+```shiki
+pub fn recover_until[T, S](p: fn(Input) -> Result[(T, Input), ParseError], sync: fn(Input) -> Result[(S, Input), ParseError], inp: Input) -> (Option[T], Option[ParseError], Input)
+```
+
+- **Call (function):** `combinator.recover_until(p, sync, inp)`
+- **Returns:** `(Option[T], Option[ParseError], Input)` — 3-element tuple
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `p` | `fn(Input) -> Result[(T, Input), ParseError]` | callback function / closure |
+| `sync` | `fn(Input) -> Result[(S, Input), ParseError]` | callback function / closure |
+| `inp` | `Input` | `Input` value |
+
+### `many_recover`
+
+Parse repeated items to EOF, recovering to `sync` on each failure so multiple diagnostics can be reported in a single pass.
+
+```shiki
+pub fn many_recover[T, S](p: fn(Input) -> Result[(T, Input), ParseError], sync: fn(Input) -> Result[(S, Input), ParseError], source: String) -> Recovered[T]
+```
+
+- **Call (function):** `combinator.many_recover(p, sync, source)`
+- **Returns:** `Recovered[T]` — `Recovered[T]` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `p` | `fn(Input) -> Result[(T, Input), ParseError]` | callback function / closure |
+| `sync` | `fn(Input) -> Result[(S, Input), ParseError]` | callback function / closure |
+| `source` | `String` | string |

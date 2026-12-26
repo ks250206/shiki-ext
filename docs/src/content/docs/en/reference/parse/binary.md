@@ -352,6 +352,37 @@ pub fn repeat_bytes[T](count: Int, p: fn(ByteInput) -> Result[(T, ByteInput), By
 | `p` | `fn(ByteInput) -> Result[(T, ByteInput), ByteError]` | callback function / closure |
 | `inp` | `ByteInput` | `ByteInput` value |
 
+### `varint_u64`
+
+Read an unsigned LEB128 variable-length integer (up to 9 bytes / 63 bits).
+
+```shiki
+pub fn varint_u64(inp: ByteInput) -> Result[(Int, ByteInput), ByteError]
+```
+
+- **Call (function):** `binary.varint_u64(inp)`
+- **Returns:** `Result[(Int, ByteInput), ByteError]` — `Ok` with 2-element tuple, or `Err(ByteError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `inp` | `ByteInput` | `ByteInput` value |
+
+### `crc32_framed`
+
+Read a length-prefixed binary frame (`u32_le` length + payload + trailing `u32_le` CRC-32 checksum) and verify integrity.
+
+```shiki
+pub fn crc32_framed(max_len: Int, inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError]
+```
+
+- **Call (function):** `binary.crc32_framed(max_len, inp)`
+- **Returns:** `Result[(Array[Int], ByteInput), ByteError]` — `Ok` with 2-element tuple, or `Err(ByteError)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `max_len` | `Int` | integer |
+| `inp` | `ByteInput` | `ByteInput` value |
+
 ## `ByteError`
 
 Associated functions (`ByteError.fn_name(...)`) and methods (`value.method(...)`) on `ByteError`.
