@@ -1,12 +1,14 @@
 import std.serde
+import std.retry
 import observe
-import dag.{Workflow}
+import dag.{StepSpec, Workflow}
 import provenance.{ProvenanceGraph, content_hash}
 
 /// Execution lifecycle status of a workflow step.
 pub enum StepStatus {
   Pending,
   Cached,
+  Skipped,
   WaitingApproval,
   Succeeded,
   Failed(String),
@@ -33,22 +35,70 @@ pub struct RunState {
   clock_seq: Int,
 }
 
+struct AsyncJob {
+  step_id: String,
+  max_retries: Int,
+  retry_base_ms: Int,
+  retry_max_ms: Int,
+  dep_outputs: Map[String, String],
+  dep_digests: Array[(String, String)],
+  step_param: String,
+  cache_key: String,
+}
+
+struct AsyncJobResult {
+  job: AsyncJob,
+  attempts: Int,
+  start_ns: Int,
+  end_ns: Int,
+  result: Result[String, String],
+}
+
 fn status_name(st: StepStatus) -> String {
   match st {
     Pending => "pending",
     Cached => "cached",
+    Skipped => "skipped",
     WaitingApproval => "waiting_approval",
     Succeeded => "succeeded",
     Failed(_) => "failed",
   }
 }
 
+fn parse_status(name: String, err_msg: String) -> Result[StepStatus, String] {
+  if name == "pending" {
+    Ok(Pending)
+  } else if name == "cached" {
+    Ok(Cached)
+  } else if name == "skipped" {
+    Ok(Skipped)
+  } else if name == "waiting_approval" {
+    Ok(WaitingApproval)
+  } else if name == "succeeded" {
+    Ok(Succeeded)
+  } else if name == "failed" {
+    Ok(Failed(err_msg))
+  } else {
+    Err("unknown step status: " + name)
+  }
+}
+
 fn is_done_status(st: StepStatus) -> Bool {
   match st {
     Cached => true,
+    Skipped => true,
     Succeeded => true,
     _ => false,
   }
+}
+
+/// Compute the deterministic jittered exponential backoff schedule (in milliseconds) for `spec` via `std.retry`.
+pub fn retry_schedule_ms(spec: StepSpec, seed: Int) -> Result[Array[Int], String] {
+  let max_attempts = (spec.max_retries + 1).min(64)
+  let base = spec.retry_base_ms.max(0)
+  let cap = spec.retry_max_ms.max(base)
+  let opts = retry.backoff_options(max_attempts, base, cap, seed)?
+  retry.schedule(opts)
 }
 
 impl RunState {
@@ -83,7 +133,7 @@ impl RunState {
     }
   }
 
-  /// Return `true` when every step in `wf` has reached `Succeeded` or `Cached`.
+  /// Return `true` when every step in `wf` has reached `Succeeded`, `Cached`, or `Skipped`.
   pub fn is_complete(self: Self, wf: Workflow) -> Bool {
     for s in wf.steps {
       match self.outcomes.get(s.id) {
@@ -100,29 +150,126 @@ impl RunState {
     true
   }
 
-  /// Export the current durable run checkpoint (outcomes + provenance summary) as JSON.
+  /// Export the current durable run checkpoint (outcomes, outputs, approvals, and span summary) as JSON.
   pub fn export_checkpoint_json(self: Self) -> String {
     let mut rows: Array[serde.Value] = []
     for key in self.outcomes.keys().collect().sorted() {
       let out = self.outcomes.get(key).unwrap()
+      let out_val = match out.output {
+        Some(v) => serde.Text(v),
+        None => serde.Null,
+      }
+      let err_val = match out.status {
+        Failed(msg) => serde.Text(msg),
+        _ => serde.Null,
+      }
       rows = rows.push(serde.Object([
         ("step_id", serde.Text(out.step_id)),
         ("status", serde.Text(status_name(out.status))),
         ("attempts", serde.Int(out.attempts)),
+        ("output", out_val),
+        ("error", err_val),
         ("cache_key", serde.Text(out.cache_key)),
         ("output_digest", serde.Text(out.output_digest)),
       ]))
+    }
+    let mut approved: Array[serde.Value] = []
+    for k in self.approvals.keys().collect().sorted() {
+      if self.approvals.get(k).unwrap_or(false) {
+        approved = approved.push(serde.Text(k))
+      }
     }
     serde.stringify_json(serde.Object([
       ("run_id", serde.Text(self.run_id)),
       ("workflow", serde.Text(self.workflow_name)),
       ("steps", serde.List(rows)),
+      ("approvals", serde.List(approved)),
       ("spans", serde.Int(self.tracer.span_count())),
     ]))
   }
 }
 
-/// Execute or resume a workflow DAG with deterministic caching, retries, approval gates, and tracing.
+/// Restore a durable `RunState` from JSON previously created by `RunState.export_checkpoint_json`.
+pub fn import_checkpoint_json(raw: String, seed: Int) -> Result[RunState, String] {
+  let val = serde.parse_json(raw)?
+  let obj = val.as_object().ok_or("expected checkpoint JSON object")?
+  let mut run_id = ""
+  let mut workflow_name = ""
+  let mut has_run_id = false
+  let mut has_wf = false
+  let mut outcomes: Map[String, StepOutcome] = Map.new()
+  let mut approvals: Map[String, Bool] = Map.new()
+  for (k, v) in obj {
+    if k == "run_id" {
+      run_id = v.as_string().ok_or("invalid run_id")?
+      has_run_id = true
+    } else if k == "workflow" {
+      workflow_name = v.as_string().ok_or("invalid workflow")?
+      has_wf = true
+    } else if k == "approvals" {
+      let arr = v.as_array().ok_or("invalid approvals array")?
+      for item in arr {
+        let step_id = item.as_string().ok_or("invalid approved step id")?
+        approvals = approvals.insert(step_id, true)
+      }
+    } else if k == "steps" {
+      let rows = v.as_array().ok_or("invalid steps array")?
+      for row_val in rows {
+        let row = row_val.as_object().ok_or("invalid step outcome object")?
+        let mut step_id = ""
+        let mut status_str = ""
+        let mut attempts = 0
+        let mut output: Option[String] = None
+        let mut err_msg = ""
+        let mut cache_key = ""
+        let mut output_digest = ""
+        for (rk, rv) in row {
+          if rk == "step_id" {
+            step_id = rv.as_string().ok_or("invalid step_id")?
+          } else if rk == "status" {
+            status_str = rv.as_string().ok_or("invalid status")?
+          } else if rk == "attempts" {
+            attempts = rv.as_int().ok_or("invalid attempts")?
+          } else if rk == "output" {
+            output = rv.as_string()
+          } else if rk == "error" {
+            err_msg = rv.as_string().unwrap_or("")
+          } else if rk == "cache_key" {
+            cache_key = rv.as_string().ok_or("invalid cache_key")?
+          } else if rk == "output_digest" {
+            output_digest = rv.as_string().ok_or("invalid output_digest")?
+          }
+        }
+        if step_id.is_empty() || status_str.is_empty() {
+          return Err("checkpoint step missing step_id or status")
+        }
+        let st = parse_status(status_str, err_msg)?
+        outcomes = outcomes.insert(step_id, StepOutcome {
+          step_id,
+          status: st,
+          attempts,
+          output,
+          output_digest,
+          cache_key,
+        })
+      }
+    }
+  }
+  if !has_run_id || !has_wf {
+    return Err("checkpoint JSON missing run_id or workflow")
+  }
+  Ok(RunState {
+    run_id,
+    workflow_name,
+    outcomes,
+    provenance: ProvenanceGraph.new(),
+    approvals,
+    tracer: observe.Tracer.new("flow." + workflow_name, seed),
+    clock_seq: outcomes.len(),
+  })
+}
+
+/// Execute or resume a workflow DAG with deterministic caching, conditional skip (`when_cond`), retries, approval gates, and tracing.
 pub fn execute_dag(
   wf: Workflow,
   initial: RunState,
@@ -140,7 +287,7 @@ pub fn execute_dag(
       break
     }
     let spec = wf.get_step(id).unwrap()
-    // Durable resume: skip already completed/cached steps.
+    // Durable resume: skip already completed/cached/skipped steps.
     match st.outcomes.get(id) {
       Some(existing) => {
         if is_done_status(existing.status) {
@@ -160,7 +307,10 @@ pub fn execute_dag(
             halted = true
             break
           }
-          dep_outputs = dep_outputs.insert(d, dout.output.unwrap_or(""))
+          match dout.output {
+            Some(v) => { dep_outputs = dep_outputs.insert(d, v) },
+            None => (),
+          }
           dep_digests = dep_digests.push((d, dout.output_digest))
         },
         None => {
@@ -175,6 +325,31 @@ pub fn execute_dag(
 
     let step_param = params.get(id).unwrap_or("")
     let ckey = content_hash(spec.id, spec.version, dep_digests, step_param)
+
+    // Conditional execution predicate.
+    let should_run = match spec.when {
+      Some(pred) => pred(dep_outputs),
+      None => true,
+    }
+    if !should_run {
+      let out = StepOutcome {
+        step_id: id,
+        status: Skipped,
+        attempts: 0,
+        output: None,
+        output_digest: "skipped",
+        cache_key: ckey,
+      }
+      let (t2, sp) = st.tracer.start_child(root_span.context, "step:" + id, st.clock_seq * 1000)
+      let sp = sp.with_bool("step.skipped", true).set_ok().finish(st.clock_seq * 1000 + 10)
+      st = RunState {
+        outcomes: st.outcomes.insert(id, out),
+        tracer: t2.record(sp),
+        clock_seq: st.clock_seq + 1,
+        ..st
+      }
+      continue
+    }
 
     // Content-addressed cache lookup.
     match st.provenance.lookup(ckey) {
@@ -278,6 +453,222 @@ pub fn execute_dag(
     root_span.set_error("halted").finish(st.clock_seq * 1000)
   } else {
     root_span.set_ok().finish(st.clock_seq * 1000)
+  }
+  Ok(RunState { tracer: st.tracer.record(finished_root), ..st })
+}
+
+/// Execute or resume a workflow DAG asynchronously, running independent steps within each topological wave concurrently via `Task.all` with `std.retry` exponential backoff and monotonic `Clock` span timestamps.
+pub async fn execute_dag_async(
+  wf: Workflow,
+  initial: RunState,
+  params: Map[String, String],
+  max_concurrency: Int,
+  seed: Int,
+  runner: async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock },
+) -> Result[RunState, String] effects { Async, Clock } {
+  let waves = wf.levels()?
+  let limit = max_concurrency.max(1)
+  let mut st = initial
+  let root_start = (await Clock.monotonic_nanos()).unwrap_or(st.clock_seq * 1000)
+  let (t_root, root_span) = st.tracer.start_root("workflow:" + wf.name, root_start)
+  st = RunState { tracer: t_root, clock_seq: st.clock_seq + 1, ..st }
+  let mut halted = false
+
+  for wave in waves {
+    if halted {
+      break
+    }
+    let mut ready_jobs: Array[AsyncJob] = []
+    for id in wave {
+      let spec = wf.get_step(id).unwrap()
+      match st.outcomes.get(id) {
+        Some(existing) => {
+          if is_done_status(existing.status) {
+            continue
+          }
+        },
+        None => (),
+      }
+      let mut dep_outputs: Map[String, String] = Map.new()
+      let mut dep_digests: Array[(String, String)] = []
+      let mut deps_ok = true
+      for d in spec.deps {
+        match st.outcomes.get(d) {
+          Some(dout) => {
+            if !is_done_status(dout.status) {
+              deps_ok = false
+              break
+            }
+            match dout.output {
+              Some(v) => { dep_outputs = dep_outputs.insert(d, v) },
+              None => (),
+            }
+            dep_digests = dep_digests.push((d, dout.output_digest))
+          },
+          None => {
+            deps_ok = false
+            break
+          },
+        }
+      }
+      if !deps_ok {
+        halted = true
+        continue
+      }
+      let step_param = params.get(id).unwrap_or("")
+      let ckey = content_hash(spec.id, spec.version, dep_digests, step_param)
+      let should_run = match spec.when {
+        Some(pred) => pred(dep_outputs),
+        None => true,
+      }
+      if !should_run {
+        let now = (await Clock.monotonic_nanos()).unwrap_or(st.clock_seq * 1000)
+        let out = StepOutcome {
+          step_id: id,
+          status: Skipped,
+          attempts: 0,
+          output: None,
+          output_digest: "skipped",
+          cache_key: ckey,
+        }
+        let (t2, sp) = st.tracer.start_child(root_span.context, "step:" + id, now)
+        let sp = sp.with_bool("step.skipped", true).set_ok().finish(now)
+        st = RunState {
+          outcomes: st.outcomes.insert(id, out),
+          tracer: t2.record(sp),
+          clock_seq: st.clock_seq + 1,
+          ..st
+        }
+        continue
+      }
+      match st.provenance.lookup(ckey) {
+        Some(hit) => {
+          let now = (await Clock.monotonic_nanos()).unwrap_or(st.clock_seq * 1000)
+          let out = StepOutcome {
+            step_id: id,
+            status: Cached,
+            attempts: 0,
+            output: Some(hit.output),
+            output_digest: hit.output_digest,
+            cache_key: ckey,
+          }
+          let (t2, sp) = st.tracer.start_child(root_span.context, "step:" + id, now)
+          let sp = sp.with_bool("cache.hit", true).set_ok().finish(now)
+          st = RunState {
+            outcomes: st.outcomes.insert(id, out),
+            tracer: t2.record(sp),
+            clock_seq: st.clock_seq + 1,
+            ..st
+          }
+          continue
+        },
+        None => (),
+      }
+      if spec.require_approval && !st.approvals.get(id).unwrap_or(false) {
+        let out = StepOutcome {
+          step_id: id,
+          status: WaitingApproval,
+          attempts: 0,
+          output: None,
+          output_digest: "",
+          cache_key: ckey,
+        }
+        st = RunState { outcomes: st.outcomes.insert(id, out), ..st }
+        halted = true
+        continue
+      }
+      ready_jobs = ready_jobs.push(AsyncJob {
+        step_id: spec.id,
+        max_retries: spec.max_retries,
+        retry_base_ms: spec.retry_base_ms,
+        retry_max_ms: spec.retry_max_ms,
+        dep_outputs,
+        dep_digests,
+        step_param,
+        cache_key: ckey,
+      })
+    }
+
+    if !ready_jobs.is_empty() {
+      let results = await Task.all(ready_jobs, limit, async fn(job: AsyncJob) -> AsyncJobResult effects { Async, Clock } {
+        let start_ns = (await Clock.monotonic_nanos()).unwrap_or(0)
+        let max_attempts = (job.max_retries + 1).min(64)
+        let base = job.retry_base_ms.max(0)
+        let cap = job.retry_max_ms.max(base)
+        let opts = retry.backoff_options(max_attempts, base, cap, seed).unwrap()
+        let mut attempt = 0
+        let mut final_res: Result[String, String] = Err("no attempts executed")
+        while attempt < max_attempts {
+          attempt += 1
+          match await runner(job.step_id, job.dep_outputs, job.step_param) {
+            Ok(v) => {
+              final_res = Ok(v)
+              break
+            },
+            Err(msg) => {
+              final_res = Err(msg)
+              if attempt < max_attempts {
+                let wait = retry.delay_ms(opts, attempt - 1).unwrap_or(0)
+                if wait > 0 {
+                  let _ = await Task.sleep(wait)
+                }
+              }
+            },
+          }
+        }
+        let end_ns = (await Clock.monotonic_nanos()).unwrap_or(start_ns)
+        AsyncJobResult { job, attempts: attempt, start_ns, end_ns, result: final_res }
+      })
+      for res in results {
+        let id = res.job.step_id
+        let (t_step, sp_raw) = st.tracer.start_child(root_span.context, "step:" + id, res.start_ns)
+        st = RunState { tracer: t_step, clock_seq: st.clock_seq + 1, ..st }
+        match res.result {
+          Ok(val) => {
+            let (next_prov, art) = st.provenance.record(id, res.job.cache_key, res.job.dep_digests, val, "text/plain")
+            let out = StepOutcome {
+              step_id: id,
+              status: Succeeded,
+              attempts: res.attempts,
+              output: Some(val),
+              output_digest: art.digest,
+              cache_key: res.job.cache_key,
+            }
+            let sp = sp_raw.with_bool("cache.hit", false).with_int("attempts", res.attempts).set_ok().finish(res.end_ns)
+            st = RunState {
+              outcomes: st.outcomes.insert(id, out),
+              provenance: next_prov,
+              tracer: st.tracer.record(sp),
+              ..st
+            }
+          },
+          Err(msg) => {
+            let out = StepOutcome {
+              step_id: id,
+              status: Failed(msg),
+              attempts: res.attempts,
+              output: None,
+              output_digest: "",
+              cache_key: res.job.cache_key,
+            }
+            let sp = sp_raw.with_int("attempts", res.attempts).set_error(msg).finish(res.end_ns)
+            st = RunState {
+              outcomes: st.outcomes.insert(id, out),
+              tracer: st.tracer.record(sp),
+              ..st
+            }
+            halted = true
+          },
+        }
+      }
+    }
+  }
+
+  let root_end = (await Clock.monotonic_nanos()).unwrap_or(st.clock_seq * 1000)
+  let finished_root = if halted {
+    root_span.set_error("halted").finish(root_end)
+  } else {
+    root_span.set_ok().finish(root_end)
   }
   Ok(RunState { tracer: st.tracer.record(finished_root), ..st })
 }

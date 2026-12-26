@@ -69,7 +69,7 @@ These symbols can be imported directly from this module without importing their 
 
 - [`flow.agent`](./agent/) · `Budget`, `ToolCall`, `ModelTurn`, `AgentStep`, `AgentResult`, `EvalCase`, `EvalOutcome`, `EvalReport`, `run_agent`, `run_evals`
 - [`flow.dag`](./dag/) · `StepSpec`, `Workflow`, `step`
-- [`flow.engine`](./engine/) · `StepStatus`, `StepOutcome`, `RunState`, `execute_dag`
+- [`flow.engine`](./engine/) · `StepStatus`, `StepOutcome`, `RunState`, `retry_schedule_ms`, `import_checkpoint_json`, `execute_dag`, `execute_dag_async`
 - [`flow.hpc`](./hpc/) · `SlurmSpec`, `render_slurm`
 - [`flow.provenance`](./provenance/) · `Artifact`, `CacheEntry`, `ProvenanceEdge`, `ProvenanceGraph`, `content_hash`
 

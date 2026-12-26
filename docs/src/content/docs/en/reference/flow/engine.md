@@ -23,6 +23,7 @@ Execution lifecycle status of a workflow step.
 pub enum StepStatus {
   Pending,
   Cached,
+  Skipped,
   WaitingApproval,
   Succeeded,
   Failed(String),
@@ -33,6 +34,7 @@ pub enum StepStatus {
 | --- | --- | --- |
 | `Pending` | none | `StepStatus.Pending` |
 | `Cached` | none | `StepStatus.Cached` |
+| `Skipped` | none | `StepStatus.Skipped` |
 | `WaitingApproval` | none | `StepStatus.WaitingApproval` |
 | `Succeeded` | none | `StepStatus.Succeeded` |
 | `Failed` | `(String)` | `StepStatus.Failed(...)` (string) |
@@ -79,9 +81,41 @@ pub struct RunState {
 
 - **Fields:** Private (construct via associated functions and operate via the methods below).
 
+### `retry_schedule_ms`
+
+Compute the deterministic jittered exponential backoff schedule (in milliseconds) for `spec` via `std.retry`.
+
+```shiki
+pub fn retry_schedule_ms(spec: StepSpec, seed: Int) -> Result[Array[Int], String]
+```
+
+- **Call (function):** `engine.retry_schedule_ms(spec, seed)`
+- **Returns:** `Result[Array[Int], String]` — `Ok` with array of integers (e.g. `[0, 1, 2]`), or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `spec` | `StepSpec` | `StepSpec` value |
+| `seed` | `Int` | Deterministic RNG seed |
+
+### `import_checkpoint_json`
+
+Restore a durable `RunState` from JSON previously created by `RunState.export_checkpoint_json`.
+
+```shiki
+pub fn import_checkpoint_json(raw: String, seed: Int) -> Result[RunState, String]
+```
+
+- **Call (function):** `engine.import_checkpoint_json(raw, seed)`
+- **Returns:** `Result[RunState, String]` — `Ok` with `RunState` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `raw` | `String` | string |
+| `seed` | `Int` | Deterministic RNG seed |
+
 ### `execute_dag`
 
-Execute or resume a workflow DAG with deterministic caching, retries, approval gates, and tracing.
+Execute or resume a workflow DAG with deterministic caching, conditional skip (`when_cond`), retries, approval gates, and tracing.
 
 ```shiki
 pub fn execute_dag(
@@ -101,6 +135,33 @@ pub fn execute_dag(
 | `initial` | `RunState` | `RunState` value |
 | `params` | `Map[String, String]` | `Map[String, String]` value |
 | `runner` | `fn(String, Map[String, String], String) -> Result[String, String]` | callback function / closure |
+
+### `execute_dag_async`
+
+Execute or resume a workflow DAG asynchronously, running independent steps within each topological wave concurrently via `Task.all` with `std.retry` exponential backoff and monotonic `Clock` span timestamps.
+
+```shiki
+pub async fn execute_dag_async(
+  wf: Workflow,
+  initial: RunState,
+  params: Map[String, String],
+  max_concurrency: Int,
+  seed: Int,
+  runner: async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock },
+) -> Result[RunState, String] effects { Async, Clock }
+```
+
+- **Call (function):** `engine.execute_dag_async(wf, initial, params, max_concurrency, seed, runner)` · Required effects: `effects { Async, Clock }`
+- **Returns:** `Result[RunState, String]` — `Ok` with `RunState` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `wf` | `Workflow` | `Workflow` value |
+| `initial` | `RunState` | `RunState` value |
+| `params` | `Map[String, String]` | `Map[String, String]` value |
+| `max_concurrency` | `Int` | integer |
+| `seed` | `Int` | Deterministic RNG seed |
+| `runner` | `async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock }` | `async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock }` value |
 
 ## `RunState`
 
@@ -170,7 +231,7 @@ pub fn step_output(self: Self, step_id: String) -> Option[String]
 
 ### `is_complete`
 
-Return `true` when every step in `wf` has reached `Succeeded` or `Cached`.
+Return `true` when every step in `wf` has reached `Succeeded`, `Cached`, or `Skipped`.
 
 ```shiki
 pub fn is_complete(self: Self, wf: Workflow) -> Bool
@@ -185,7 +246,7 @@ pub fn is_complete(self: Self, wf: Workflow) -> Bool
 
 ### `export_checkpoint_json`
 
-Export the current durable run checkpoint (outcomes + provenance summary) as JSON.
+Export the current durable run checkpoint (outcomes, outputs, approvals, and span summary) as JSON.
 
 ```shiki
 pub fn export_checkpoint_json(self: Self) -> String

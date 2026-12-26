@@ -23,6 +23,7 @@ sidebar:
 pub enum StepStatus {
   Pending,
   Cached,
+  Skipped,
   WaitingApproval,
   Succeeded,
   Failed(String),
@@ -33,6 +34,7 @@ pub enum StepStatus {
 | --- | --- | --- |
 | `Pending` | なし | `StepStatus.Pending` |
 | `Cached` | なし | `StepStatus.Cached` |
+| `Skipped` | なし | `StepStatus.Skipped` |
 | `WaitingApproval` | なし | `StepStatus.WaitingApproval` |
 | `Succeeded` | なし | `StepStatus.Succeeded` |
 | `Failed` | `(String)` | `StepStatus.Failed(...)`（文字列） |
@@ -79,9 +81,41 @@ pub struct RunState {
 
 - **フィールド:** 非公開（関連関数・コンストラクタから生成し、下のメソッドから操作します）
 
+### `retry_schedule_ms`
+
+Compute the deterministic jittered exponential backoff schedule (in milliseconds) for `spec` via `std.retry`.
+
+```shiki
+pub fn retry_schedule_ms(spec: StepSpec, seed: Int) -> Result[Array[Int], String]
+```
+
+- **呼び出し方（関数）:** `engine.retry_schedule_ms(spec, seed)`
+- **戻り値:** `Result[Array[Int], String]` — 成功時は 整数の配列（例: `[0, 1, 2]`）、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `spec` | `StepSpec` | `StepSpec` 型 |
+| `seed` | `Int` | 再現可能な乱数シード（整数） |
+
+### `import_checkpoint_json`
+
+Restore a durable `RunState` from JSON previously created by `RunState.export_checkpoint_json`.
+
+```shiki
+pub fn import_checkpoint_json(raw: String, seed: Int) -> Result[RunState, String]
+```
+
+- **呼び出し方（関数）:** `engine.import_checkpoint_json(raw, seed)`
+- **戻り値:** `Result[RunState, String]` — 成功時は `RunState` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `raw` | `String` | 文字列 |
+| `seed` | `Int` | 再現可能な乱数シード（整数） |
+
 ### `execute_dag`
 
-キャッシュ・リトライ・承認ゲート・`observe` トレース付きで DAG を実行または途中再開します。
+Execute or resume a workflow DAG with deterministic caching, conditional skip (`when_cond`), retries, approval gates, and tracing.
 
 ```shiki
 pub fn execute_dag(
@@ -101,6 +135,33 @@ pub fn execute_dag(
 | `initial` | `RunState` | `RunState` 型 |
 | `params` | `Map[String, String]` | `Map[String, String]` 型 |
 | `runner` | `fn(String, Map[String, String], String) -> Result[String, String]` | 関数（クロージャ） |
+
+### `execute_dag_async`
+
+Execute or resume a workflow DAG asynchronously, running independent steps within each topological wave concurrently via `Task.all` with `std.retry` exponential backoff and monotonic `Clock` span timestamps.
+
+```shiki
+pub async fn execute_dag_async(
+  wf: Workflow,
+  initial: RunState,
+  params: Map[String, String],
+  max_concurrency: Int,
+  seed: Int,
+  runner: async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock },
+) -> Result[RunState, String] effects { Async, Clock }
+```
+
+- **呼び出し方（関数）:** `engine.execute_dag_async(wf, initial, params, max_concurrency, seed, runner)` · 必要なエフェクト: `effects { Async, Clock }`
+- **戻り値:** `Result[RunState, String]` — 成功時は `RunState` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `wf` | `Workflow` | `Workflow` 型 |
+| `initial` | `RunState` | `RunState` 型 |
+| `params` | `Map[String, String]` | `Map[String, String]` 型 |
+| `max_concurrency` | `Int` | 整数 |
+| `seed` | `Int` | 再現可能な乱数シード（整数） |
+| `runner` | `async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock }` | `async fn(String, Map[String, String], String) -> Result[String, String] effects { Async, Clock }` 型 |
 
 ## `RunState`
 
@@ -170,7 +231,7 @@ pub fn step_output(self: Self, step_id: String) -> Option[String]
 
 ### `is_complete`
 
-`wf` 内の全ステップが `Succeeded` または `Cached` に達していれば `true` を返します。
+Return `true` when every step in `wf` has reached `Succeeded`, `Cached`, or `Skipped`.
 
 ```shiki
 pub fn is_complete(self: Self, wf: Workflow) -> Bool
@@ -185,7 +246,7 @@ pub fn is_complete(self: Self, wf: Workflow) -> Bool
 
 ### `export_checkpoint_json`
 
-現在の実行チェックポイント（ステップ結果とスパン件数）を JSON へ書き出します。
+Export the current durable run checkpoint (outcomes, outputs, approvals, and span summary) as JSON.
 
 ```shiki
 pub fn export_checkpoint_json(self: Self) -> String

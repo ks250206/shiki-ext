@@ -26,7 +26,10 @@ pub struct StepSpec {
   pub deps: Array[String],
   pub version: String,
   pub max_retries: Int,
+  pub retry_base_ms: Int,
+  pub retry_max_ms: Int,
   pub require_approval: Bool,
+  pub when: Option[fn(Map[String, String]) -> Bool],
 }
 ```
 
@@ -37,7 +40,10 @@ pub struct StepSpec {
 | `deps` | `Array[String]` | 文字列の配列 |
 | `version` | `String` | 文字列 |
 | `max_retries` | `Int` | 整数 |
+| `retry_base_ms` | `Int` | 整数 |
+| `retry_max_ms` | `Int` | 整数 |
 | `require_approval` | `Bool` | 真偽値（`true` / `false`） |
+| `when` | `Option[fn(Map[String, String]) -> Bool]` | 省略可能（`Some(...)` または `None`、中身: 関数（クロージャ）） |
 
 ### `Workflow`
 
@@ -106,6 +112,23 @@ pub fn with_retries(self: Self, max_retries: Int) -> StepSpec
 | --- | --- | --- |
 | `max_retries` | `Int` | 整数 |
 
+### `with_backoff`
+
+Configure retries with exponential backoff bounds `(base_ms, max_ms)` used by `std.retry`.
+
+```shiki
+pub fn with_backoff(self: Self, max_retries: Int, base_ms: Int, max_ms: Int) -> StepSpec
+```
+
+- **呼び出し方（メソッド）:** `value.with_backoff(max_retries, base_ms, max_ms)`
+- **戻り値:** `StepSpec` — `StepSpec` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `max_retries` | `Int` | 整数 |
+| `base_ms` | `Int` | 整数 |
+| `max_ms` | `Int` | 整数 |
+
 ### `gated`
 
 このステップの実行前に明示的な人間承認（承認ゲート）を必須にします。
@@ -116,6 +139,21 @@ pub fn gated(self: Self) -> StepSpec
 
 - **呼び出し方（メソッド）:** `value.gated()`
 - **戻り値:** `StepSpec` — `StepSpec` 型
+
+### `when_cond`
+
+Attach a conditional execution predicate evaluated on upstream dependency outputs; if `false`, the step is marked `Skipped`.
+
+```shiki
+pub fn when_cond(self: Self, pred: fn(Map[String, String]) -> Bool) -> StepSpec
+```
+
+- **呼び出し方（メソッド）:** `value.when_cond(pred)`
+- **戻り値:** `StepSpec` — `StepSpec` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `pred` | `fn(Map[String, String]) -> Bool` | 関数（クロージャ） |
 
 ## `Workflow`
 
@@ -176,6 +214,17 @@ pub fn validate(self: Self) -> Result[Array[String], String]
 
 - **呼び出し方（メソッド）:** `value.validate()`
 - **戻り値:** `Result[Array[String], String]` — 成功時は 文字列の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+### `levels`
+
+Validate the workflow DAG and partition step IDs into topological execution waves (steps within each wave are independent and can run concurrently).
+
+```shiki
+pub fn levels(self: Self) -> Result[Array[Array[String]], String]
+```
+
+- **呼び出し方（メソッド）:** `value.levels()`
+- **戻り値:** `Result[Array[Array[String]], String]` — 成功時は 文字列の配列の配列、失敗時は `Err(String)`（`?` で値を取り出し）
 
 ### `to_mermaid`
 

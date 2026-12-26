@@ -26,7 +26,10 @@ pub struct StepSpec {
   pub deps: Array[String],
   pub version: String,
   pub max_retries: Int,
+  pub retry_base_ms: Int,
+  pub retry_max_ms: Int,
   pub require_approval: Bool,
+  pub when: Option[fn(Map[String, String]) -> Bool],
 }
 ```
 
@@ -37,7 +40,10 @@ pub struct StepSpec {
 | `deps` | `Array[String]` | array of strings |
 | `version` | `String` | string |
 | `max_retries` | `Int` | integer |
+| `retry_base_ms` | `Int` | integer |
+| `retry_max_ms` | `Int` | integer |
 | `require_approval` | `Bool` | boolean (`true` / `false`) |
+| `when` | `Option[fn(Map[String, String]) -> Bool]` | optional (`Some(...)` or `None`; inner: callback function / closure) |
 
 ### `Workflow`
 
@@ -106,6 +112,23 @@ pub fn with_retries(self: Self, max_retries: Int) -> StepSpec
 | --- | --- | --- |
 | `max_retries` | `Int` | integer |
 
+### `with_backoff`
+
+Configure retries with exponential backoff bounds `(base_ms, max_ms)` used by `std.retry`.
+
+```shiki
+pub fn with_backoff(self: Self, max_retries: Int, base_ms: Int, max_ms: Int) -> StepSpec
+```
+
+- **Call (method):** `value.with_backoff(max_retries, base_ms, max_ms)`
+- **Returns:** `StepSpec` — `StepSpec` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `max_retries` | `Int` | integer |
+| `base_ms` | `Int` | integer |
+| `max_ms` | `Int` | integer |
+
 ### `gated`
 
 Require explicit human approval before executing this step.
@@ -116,6 +139,21 @@ pub fn gated(self: Self) -> StepSpec
 
 - **Call (method):** `value.gated()`
 - **Returns:** `StepSpec` — `StepSpec` value
+
+### `when_cond`
+
+Attach a conditional execution predicate evaluated on upstream dependency outputs; if `false`, the step is marked `Skipped`.
+
+```shiki
+pub fn when_cond(self: Self, pred: fn(Map[String, String]) -> Bool) -> StepSpec
+```
+
+- **Call (method):** `value.when_cond(pred)`
+- **Returns:** `StepSpec` — `StepSpec` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `pred` | `fn(Map[String, String]) -> Bool` | callback function / closure |
 
 ## `Workflow`
 
@@ -176,6 +214,17 @@ pub fn validate(self: Self) -> Result[Array[String], String]
 
 - **Call (method):** `value.validate()`
 - **Returns:** `Result[Array[String], String]` — `Ok` with array of strings, or `Err(String)` on failure (unwrap with `?`)
+
+### `levels`
+
+Validate the workflow DAG and partition step IDs into topological execution waves (steps within each wave are independent and can run concurrently).
+
+```shiki
+pub fn levels(self: Self) -> Result[Array[Array[String]], String]
+```
+
+- **Call (method):** `value.levels()`
+- **Returns:** `Result[Array[Array[String]], String]` — `Ok` with array of array of strings, or `Err(String)` on failure (unwrap with `?`)
 
 ### `to_mermaid`
 

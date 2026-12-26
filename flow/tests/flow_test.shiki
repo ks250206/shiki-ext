@@ -149,3 +149,103 @@ import flow
   assert (report.mean_score - 0.75).abs() < 1.0e-12
   assert report.total_tokens == 45
 }
+
+@test fn test_checkpoint_json_roundtrip_and_conditional_skip() {
+  let wf = flow.Workflow.new("conditional_pipe")
+    .add_step(flow.step("check", "inspect", []))
+    .add_step(flow.step("heavy_dft", "qe", ["check"]).when_cond(fn(deps: Map[String, String]) {
+      deps.get("check").unwrap_or("") == "needs_dft"
+    }))
+    .add_step(flow.step("publish", "report", ["check", "heavy_dft"]).gated())
+
+  let runner = fn(id: String, deps: Map[String, String], _p: String) -> Result[String, String] {
+    if id == "check" {
+      Ok("already_converged")
+    } else if id == "heavy_dft" {
+      Err("heavy_dft must be skipped")
+    } else {
+      let dft_out = deps.get("heavy_dft").unwrap_or("skipped")
+      Ok("published:" + deps.get("check").unwrap_or("") + ":" + dft_out)
+    }
+  }
+
+  let st1 = flow.execute_dag(wf, flow.RunState.new("ckpt-1", wf.name, 7), Map.new(), runner).unwrap()
+  assert !st1.is_complete(wf)
+  assert match st1.outcomes.get("heavy_dft").unwrap().status { flow.StepStatus.Skipped => true, _ => false }
+  assert match st1.outcomes.get("publish").unwrap().status { flow.StepStatus.WaitingApproval => true, _ => false }
+
+  // Serialize checkpoint to JSON, reload into a brand-new RunState, approve "publish", and resume!
+  let raw = st1.export_checkpoint_json()
+  let reloaded = flow.import_checkpoint_json(raw, 77).unwrap()
+  assert reloaded.step_output("check") == Some("already_converged")
+
+  let resume_runner = fn(id: String, deps: Map[String, String], _p: String) -> Result[String, String] {
+    if id == "check" {
+      return Err("check should not re-run after checkpoint import")
+    }
+    Ok("published:" + deps.get("check").unwrap_or("") + ":" + deps.get("heavy_dft").unwrap_or("skipped"))
+  }
+  let st2 = flow.execute_dag(wf, reloaded.approve("publish"), Map.new(), resume_runner).unwrap()
+  assert st2.is_complete(wf)
+  assert st2.step_output("publish") == Some("published:already_converged:skipped")
+}
+
+@test fn test_retry_backoff_schedule_and_levels() {
+  let s = flow.step("api", "llm", []).with_backoff(3, 10, 50)
+  let delays = flow.retry_schedule_ms(s, 123).unwrap()
+  assert delays.len() == 3
+  assert delays[0] >= 5 && delays[0] <= 10
+  assert delays[1] >= 10 && delays[1] <= 20
+  assert delays[2] >= 20 && delays[2] <= 40
+
+  let wf = flow.Workflow.new("diamond")
+    .add_step(flow.step("a", "k", []))
+    .add_step(flow.step("b", "k", ["a"]))
+    .add_step(flow.step("c", "k", ["a"]))
+    .add_step(flow.step("d", "k", ["b", "c"]))
+  let waves = wf.levels().unwrap()
+  assert waves.len() == 3
+  assert waves[0] == ["a"]
+  assert waves[1].len() == 2 && waves[1].contains("b") && waves[1].contains("c")
+  assert waves[2] == ["d"]
+}
+
+@test async fn test_execute_dag_async_wave_parallel_and_retry() -> Result[Unit, String] effects { Async, Clock } {
+  let wf = flow.Workflow.new("async_diamond")
+    .add_step(flow.step("root", "init", []))
+    .add_step(flow.step("left", "calc", ["root"]).with_backoff(2, 1, 5))
+    .add_step(flow.step("right", "calc", ["root"]))
+    .add_step(flow.step("merge", "join", ["left", "right"]))
+
+  let left_tries = await Atomic.new(0)?
+  let st0 = flow.RunState.new("async-1", wf.name, 9)
+  let done = await flow.execute_dag_async(
+    wf,
+    st0,
+    Map.new(),
+    2,
+    42,
+    async fn(id: String, deps: Map[String, String], _p: String) -> Result[String, String] effects { Async, Clock } {
+      if id == "root" {
+        Ok("seed")
+      } else if id == "left" {
+        let prev = await Atomic.fetch_add(left_tries, 1)?
+        if prev == 0 {
+          Err("transient failure")
+        } else {
+          Ok("L(" + deps.get("root").unwrap_or("") + ")")
+        }
+      } else if id == "right" {
+        let _ = await Task.sleep(1)
+        Ok("R(" + deps.get("root").unwrap_or("") + ")")
+      } else {
+        Ok(deps.get("left").unwrap_or("") + "+" + deps.get("right").unwrap_or(""))
+      }
+    },
+  )?
+  assert done.is_complete(wf)
+  assert done.step_output("merge") == Some("L(seed)+R(seed)")
+  assert done.outcomes.get("left").unwrap().attempts == 2
+  assert done.tracer.span_count() == 5
+  Ok(())
+}
