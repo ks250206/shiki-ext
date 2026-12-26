@@ -95,6 +95,30 @@ pub struct VirtualBench {
 | `history` | `Array[Reading]` | array of `Reading` value |
 | `clock_ms` | `Int` | integer |
 
+### `AsyncDevice`
+
+Async hardware abstraction trait for non-blocking instrument drivers (SCPI, Modbus, OPC UA, MQTT, or virtual benches).
+
+```shiki
+pub trait AsyncDevice {
+  async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock }
+  async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock }
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock }
+}
+```
+
+### `AsyncVirtualBench`
+
+Concurrency-safe async wrapper around `VirtualBench` implementing `AsyncDevice`.
+
+```shiki
+pub struct AsyncVirtualBench {
+  /* private fields */
+}
+```
+
+- **Fields:** Private (construct via associated functions and operate via the methods below).
+
 ### `sensor`
 
 Define a read-only sensor channel with physical `unit`.
@@ -146,6 +170,70 @@ pub fn scpi_read[T: std.scpi.ScpiTransport](transport: T, channel: String, comma
 | `command` | `String` | string |
 | `unit` | `String` | string |
 | `timestamp_ms` | `Int` | integer |
+
+## `AsyncVirtualBench`
+
+Associated functions (`AsyncVirtualBench.fn_name(...)`) and methods (`value.method(...)`) on `AsyncVirtualBench`.
+
+### `new`
+
+Wrap an existing `VirtualBench` inside a `Mutex` for async `RunEngine` execution.
+
+```shiki
+pub async fn new(bench: VirtualBench) -> Result[AsyncVirtualBench, String] effects { Async }
+```
+
+- **Call (associated function):** `AsyncVirtualBench.new(bench)` · Required effects: `effects { Async }`
+- **Returns:** `Result[AsyncVirtualBench, String]` — `Ok` with `AsyncVirtualBench` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `bench` | `VirtualBench` | `VirtualBench` value |
+
+### `snapshot`
+
+Take a consistent snapshot of the underlying `VirtualBench`.
+
+```shiki
+pub async fn snapshot(self: Self) -> Result[VirtualBench, String] effects { Async }
+```
+
+- **Call (method):** `value.snapshot()` · Required effects: `effects { Async }`
+- **Returns:** `Result[VirtualBench, String]` — `Ok` with `VirtualBench` value, or `Err(String)` on failure (unwrap with `?`)
+
+### `update_sensor`
+
+Update a simulated sensor reading safely under the bench mutex.
+
+```shiki
+pub async fn update_sensor(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async }
+```
+
+- **Call (method):** `value.update_sensor(channel, value)` · Required effects: `effects { Async }`
+- **Returns:** `Result[Unit, String]` — `Ok(())` on success or `Err(String)` on failure (propagate with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `channel` | `String` | string |
+| `value` | `F64` | 64-bit float |
+
+### `set_channel`
+
+```shiki
+async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock }
+```
+
+### `read_channel`
+
+```shiki
+async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock }
+```
+
+### `safe_stop`
+
+```shiki
+async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock }
+```
 
 ## `RangeLimit`
 

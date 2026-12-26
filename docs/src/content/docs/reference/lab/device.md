@@ -95,6 +95,30 @@ pub struct VirtualBench {
 | `history` | `Array[Reading]` | `Reading` 型の配列 |
 | `clock_ms` | `Int` | 整数 |
 
+### `AsyncDevice`
+
+Async hardware abstraction trait for non-blocking instrument drivers (SCPI, Modbus, OPC UA, MQTT, or virtual benches).
+
+```shiki
+pub trait AsyncDevice {
+  async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock }
+  async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock }
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock }
+}
+```
+
+### `AsyncVirtualBench`
+
+Concurrency-safe async wrapper around `VirtualBench` implementing `AsyncDevice`.
+
+```shiki
+pub struct AsyncVirtualBench {
+  /* private fields */
+}
+```
+
+- **フィールド:** 非公開（関連関数・コンストラクタから生成し、下のメソッドから操作します）
+
 ### `sensor`
 
 物理単位 `unit` を持つ読み取り専用センサチャネルを定義します。
@@ -146,6 +170,70 @@ pub fn scpi_read[T: std.scpi.ScpiTransport](transport: T, channel: String, comma
 | `command` | `String` | 文字列 |
 | `unit` | `String` | 文字列 |
 | `timestamp_ms` | `Int` | 整数 |
+
+## `AsyncVirtualBench`
+
+`AsyncVirtualBench` 型の関連関数（`AsyncVirtualBench.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
+
+### `new`
+
+Wrap an existing `VirtualBench` inside a `Mutex` for async `RunEngine` execution.
+
+```shiki
+pub async fn new(bench: VirtualBench) -> Result[AsyncVirtualBench, String] effects { Async }
+```
+
+- **呼び出し方（関連関数）:** `AsyncVirtualBench.new(bench)` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[AsyncVirtualBench, String]` — 成功時は `AsyncVirtualBench` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `bench` | `VirtualBench` | `VirtualBench` 型 |
+
+### `snapshot`
+
+Take a consistent snapshot of the underlying `VirtualBench`.
+
+```shiki
+pub async fn snapshot(self: Self) -> Result[VirtualBench, String] effects { Async }
+```
+
+- **呼び出し方（メソッド）:** `value.snapshot()` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[VirtualBench, String]` — 成功時は `VirtualBench` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+### `update_sensor`
+
+Update a simulated sensor reading safely under the bench mutex.
+
+```shiki
+pub async fn update_sensor(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async }
+```
+
+- **呼び出し方（メソッド）:** `value.update_sensor(channel, value)` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[Unit, String]` — 成功時は `Ok(())`、失敗時は `Err(String)`（`?` でエラー伝播）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `channel` | `String` | 文字列 |
+| `value` | `F64` | 実数（倍精度浮動小数点） |
+
+### `set_channel`
+
+```shiki
+async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock }
+```
+
+### `read_channel`
+
+```shiki
+async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock }
+```
+
+### `safe_stop`
+
+```shiki
+async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock }
+```
 
 ## `RangeLimit`
 

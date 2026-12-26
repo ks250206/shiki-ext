@@ -162,3 +162,59 @@ pub fn scpi_read[T: scpi.ScpiTransport](transport: T, channel: String, command: 
   let val = scpi.query_f64(transport, command)?
   Ok(Reading { channel, value: val, unit, timestamp_ms })
 }
+
+/// Async hardware abstraction trait for non-blocking instrument drivers (SCPI, Modbus, OPC UA, MQTT, or virtual benches).
+pub trait AsyncDevice {
+  async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock }
+  async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock }
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock }
+}
+
+/// Concurrency-safe async wrapper around `VirtualBench` implementing `AsyncDevice`.
+pub struct AsyncVirtualBench {
+  state: Mutex[VirtualBench],
+}
+
+impl AsyncVirtualBench {
+  /// Wrap an existing `VirtualBench` inside a `Mutex` for async `RunEngine` execution.
+  pub async fn new(bench: VirtualBench) -> Result[AsyncVirtualBench, String] effects { Async } {
+    let state = await Mutex.new(bench)?
+    Ok(AsyncVirtualBench { state })
+  }
+
+  /// Take a consistent snapshot of the underlying `VirtualBench`.
+  pub async fn snapshot(self: Self) -> Result[VirtualBench, String] effects { Async } {
+    await Mutex.with(self.state, fn(b: VirtualBench) { (b, b) })
+  }
+
+  /// Update a simulated sensor reading safely under the bench mutex.
+  pub async fn update_sensor(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async } {
+    await Mutex.with(self.state, fn(b: VirtualBench) { (b.update_sensor(channel, value), ()) })
+  }
+}
+
+impl AsyncDevice for AsyncVirtualBench {
+  async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock } {
+    let res = await Mutex.with(self.state, fn(b: VirtualBench) {
+      match b.set(channel, value) {
+        Ok(next) => (next, Ok(())),
+        Err(msg) => (b, Err(msg)),
+      }
+    })?
+    res
+  }
+
+  async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock } {
+    let res = await Mutex.with(self.state, fn(b: VirtualBench) {
+      match b.read(channel) {
+        Ok((next, rec)) => (next, Ok(rec)),
+        Err(msg) => (b, Err(msg)),
+      }
+    })?
+    res
+  }
+
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock } {
+    await Mutex.with(self.state, fn(b: VirtualBench) { (b.safe_shutdown(), ()) })
+  }
+}

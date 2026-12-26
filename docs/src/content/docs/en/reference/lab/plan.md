@@ -15,6 +15,48 @@ Declarative scan plans (`count`, `scan_1d`, `grid_2d`, `list_scan`) plus closed-
 
 ## Public API
 
+### `PidSpec`
+
+Configurable PID controller parameters used by `PlanStep.SettlePidWith`.
+
+```shiki
+pub struct PidSpec {
+  pub kp: F64,
+  pub ki: F64,
+  pub kd: F64,
+  pub dt: F64,
+  pub out_min: F64,
+  pub out_max: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `kp` | `F64` | 64-bit float |
+| `ki` | `F64` | 64-bit float |
+| `kd` | `F64` | 64-bit float |
+| `dt` | `F64` | Time step size |
+| `out_min` | `F64` | 64-bit float |
+| `out_max` | `F64` | 64-bit float |
+
+### `AxisRange`
+
+Bounded continuous search axis for multi-dimensional autonomous experiments.
+
+```shiki
+pub struct AxisRange {
+  pub name: String,
+  pub lo: F64,
+  pub hi: F64,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | `String` | Panel title or series name |
+| `lo` | `F64` | 64-bit float |
+| `hi` | `F64` | 64-bit float |
+
 ### `PlanStep`
 
 Atomic Bluesky-style orchestration instruction executed by the `RunEngine`.
@@ -24,6 +66,7 @@ pub enum PlanStep {
   Stage(Array[String]),
   MoveTo(String, F64),
   SettlePid(String, F64, F64, Int),
+  SettlePidWith(String, F64, F64, Int, PidSpec),
   TriggerRead(Array[String]),
   Checkpoint(String),
   Unstage(Array[String]),
@@ -35,6 +78,7 @@ pub enum PlanStep {
 | `Stage` | `(Array[String])` | `PlanStep.Stage(...)` (array of strings) |
 | `MoveTo` | `(String, F64)` | `PlanStep.MoveTo(...)` (2-element tuple) |
 | `SettlePid` | `(String, F64, F64, Int)` | `PlanStep.SettlePid(...)` (4-element tuple) |
+| `SettlePidWith` | `(String, F64, F64, Int, PidSpec)` | `PlanStep.SettlePidWith(...)` (5-element tuple) |
 | `TriggerRead` | `(Array[String])` | `PlanStep.TriggerRead(...)` (array of strings) |
 | `Checkpoint` | `(String)` | `PlanStep.Checkpoint(...)` (string) |
 | `Unstage` | `(Array[String])` | `PlanStep.Unstage(...)` (array of strings) |
@@ -144,3 +188,45 @@ pub fn adaptive_tpe_scan(
 | `seed` | `Int` | Deterministic RNG seed |
 | `direction` | `Direction` | `Direction` value |
 | `measure` | `fn(F64) -> Result[F64, String]` | callback function / closure |
+
+### `adaptive_gp_scan`
+
+Run a multi-dimensional, safety-constrained Bayesian optimization experiment using `tune`'s Gaussian Process sampler (`constraints[i] <= 0.0` indicates feasible).
+
+```shiki
+pub fn adaptive_gp_scan(
+  study_name: String,
+  axes: Array[AxisRange],
+  n_trials: Int,
+  seed: Int,
+  direction: Direction,
+  measure: fn(Array[F64]) -> Result[(F64, Array[F64]), String],
+) -> Result[Study, String]
+```
+
+- **Call (function):** `plan.adaptive_gp_scan(study_name, axes, n_trials, seed, direction, measure)`
+- **Returns:** `Result[Study, String]` — `Ok` with `Study` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `study_name` | `String` | string |
+| `axes` | `Array[AxisRange]` | array of `AxisRange` value |
+| `n_trials` | `Int` | integer |
+| `seed` | `Int` | Deterministic RNG seed |
+| `direction` | `Direction` | `Direction` value |
+| `measure` | `fn(Array[F64]) -> Result[(F64, Array[F64]), String]` | callback function / closure |
+
+## `PidSpec`
+
+Associated functions (`PidSpec.fn_name(...)`) and methods (`value.method(...)`) on `PidSpec`.
+
+### `default_pid`
+
+Default conservative PID tuning (`kp=0.6, ki=0.05, kd=0.0, dt=1.0, [-1000, 1000]`).
+
+```shiki
+pub fn default_pid() -> PidSpec
+```
+
+- **Call (associated function):** `PidSpec.default_pid()`
+- **Returns:** `PidSpec` — `PidSpec` value

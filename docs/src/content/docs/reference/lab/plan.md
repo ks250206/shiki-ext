@@ -15,6 +15,48 @@ sidebar:
 
 ## 公開 API
 
+### `PidSpec`
+
+Configurable PID controller parameters used by `PlanStep.SettlePidWith`.
+
+```shiki
+pub struct PidSpec {
+  pub kp: F64,
+  pub ki: F64,
+  pub kd: F64,
+  pub dt: F64,
+  pub out_min: F64,
+  pub out_max: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `kp` | `F64` | 実数（倍精度浮動小数点） |
+| `ki` | `F64` | 実数（倍精度浮動小数点） |
+| `kd` | `F64` | 実数（倍精度浮動小数点） |
+| `dt` | `F64` | 時間刻み幅 |
+| `out_min` | `F64` | 実数（倍精度浮動小数点） |
+| `out_max` | `F64` | 実数（倍精度浮動小数点） |
+
+### `AxisRange`
+
+Bounded continuous search axis for multi-dimensional autonomous experiments.
+
+```shiki
+pub struct AxisRange {
+  pub name: String,
+  pub lo: F64,
+  pub hi: F64,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `name` | `String` | パネルタイトルまたは系列名 |
+| `lo` | `F64` | 実数（倍精度浮動小数点） |
+| `hi` | `F64` | 実数（倍精度浮動小数点） |
+
 ### `PlanStep`
 
 `RunEngine` が順次実行する Bluesky 風の最小オーケストレーション命令です。
@@ -24,6 +66,7 @@ pub enum PlanStep {
   Stage(Array[String]),
   MoveTo(String, F64),
   SettlePid(String, F64, F64, Int),
+  SettlePidWith(String, F64, F64, Int, PidSpec),
   TriggerRead(Array[String]),
   Checkpoint(String),
   Unstage(Array[String]),
@@ -35,6 +78,7 @@ pub enum PlanStep {
 | `Stage` | `(Array[String])` | `PlanStep.Stage(...)`（文字列の配列） |
 | `MoveTo` | `(String, F64)` | `PlanStep.MoveTo(...)`（2 要素のタプル） |
 | `SettlePid` | `(String, F64, F64, Int)` | `PlanStep.SettlePid(...)`（4 要素のタプル） |
+| `SettlePidWith` | `(String, F64, F64, Int, PidSpec)` | `PlanStep.SettlePidWith(...)`（5 要素のタプル） |
 | `TriggerRead` | `(Array[String])` | `PlanStep.TriggerRead(...)`（文字列の配列） |
 | `Checkpoint` | `(String)` | `PlanStep.Checkpoint(...)`（文字列） |
 | `Unstage` | `(Array[String])` | `PlanStep.Unstage(...)`（文字列の配列） |
@@ -144,3 +188,45 @@ pub fn adaptive_tpe_scan(
 | `seed` | `Int` | 再現可能な乱数シード（整数） |
 | `direction` | `Direction` | `Direction` 型 |
 | `measure` | `fn(F64) -> Result[F64, String]` | 関数（クロージャ） |
+
+### `adaptive_gp_scan`
+
+Run a multi-dimensional, safety-constrained Bayesian optimization experiment using `tune`'s Gaussian Process sampler (`constraints[i] <= 0.0` indicates feasible).
+
+```shiki
+pub fn adaptive_gp_scan(
+  study_name: String,
+  axes: Array[AxisRange],
+  n_trials: Int,
+  seed: Int,
+  direction: Direction,
+  measure: fn(Array[F64]) -> Result[(F64, Array[F64]), String],
+) -> Result[Study, String]
+```
+
+- **呼び出し方（関数）:** `plan.adaptive_gp_scan(study_name, axes, n_trials, seed, direction, measure)`
+- **戻り値:** `Result[Study, String]` — 成功時は `Study` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `study_name` | `String` | 文字列 |
+| `axes` | `Array[AxisRange]` | `AxisRange` 型の配列 |
+| `n_trials` | `Int` | 整数 |
+| `seed` | `Int` | 再現可能な乱数シード（整数） |
+| `direction` | `Direction` | `Direction` 型 |
+| `measure` | `fn(Array[F64]) -> Result[(F64, Array[F64]), String]` | 関数（クロージャ） |
+
+## `PidSpec`
+
+`PidSpec` 型の関連関数（`PidSpec.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
+
+### `default_pid`
+
+Default conservative PID tuning (`kp=0.6, ki=0.05, kd=0.0, dt=1.0, [-1000, 1000]`).
+
+```shiki
+pub fn default_pid() -> PidSpec
+```
+
+- **呼び出し方（関連関数）:** `PidSpec.default_pid()`
+- **戻り値:** `PidSpec` — `PidSpec` 型

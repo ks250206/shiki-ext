@@ -119,3 +119,104 @@ fn build_iv_bench() -> lab.VirtualBench {
   ).unwrap()
   assert study.best_value().unwrap() > 90.0
 }
+
+@test fn test_configurable_pid_and_adaptive_gp_scan() {
+  let t_lim = lab.RangeLimit.new(20.0, 500.0, 25.0).unwrap()
+  let b0 = lab.VirtualBench.new().register(lab.actuator("heater_c", "C", t_lim), 25.0).unwrap()
+  let fast_pid = lab.PidSpec { kp: 0.8, ki: 0.1, kd: 0.02, dt: 0.5, out_min: -50.0, out_max: 50.0 }
+  let steps = [
+    lab.PlanStep.Stage(["heater_c"]),
+    lab.PlanStep.SettlePidWith("heater_c", 120.0, 0.25, 40, fast_pid),
+    lab.PlanStep.TriggerRead(["heater_c"]),
+    lab.PlanStep.Unstage(["heater_c"]),
+  ]
+  let rep = lab.run_plan("run-pid-custom", "pid_custom", [], steps, b0, [], fn(b: lab.VirtualBench) { b }).unwrap()
+  assert rep.status == "success"
+  assert (rep.bench.readings.get("heater_c").unwrap_or(0.0) - 120.0).abs() <= 0.5
+
+  // Multi-dimensional safety-constrained GP optimization: maximize -(x-1.5)^2 - (y-1.0)^2 subject to x + y <= 3.0
+  let axes = [
+    lab.AxisRange { name: "x", lo: 0.0, hi: 3.0 },
+    lab.AxisRange { name: "y", lo: 0.0, hi: 3.0 },
+  ]
+  let study = lab.adaptive_gp_scan(
+    "2d_safe_opt",
+    axes,
+    18,
+    7,
+    tune.Direction.Maximize,
+    fn(coords: Array[F64]) {
+      let x = coords[0]
+      let y = coords[1]
+      let score = 10.0 - (x - 1.5) * (x - 1.5) - (y - 1.0) * (y - 1.0)
+      let safety_violation = x + y - 3.0
+      Ok((score, [safety_violation]))
+    },
+  ).unwrap()
+  assert study.best_value().unwrap() > 8.5
+}
+
+@test fn test_checkpoint_pause_park_and_resume() {
+  let bench = build_iv_bench()
+  let steps = lab.scan_1d("bias_v", 0.0, 4.0, 5, ["current_ma"]).unwrap()
+  let plant = fn(b: lab.VirtualBench) -> lab.VirtualBench {
+    let v = b.setpoints.get("bias_v").unwrap_or(0.0)
+    b.update_sensor("current_ma", 10.0 * v)
+  }
+
+  // Pause at checkpoint "scan_1" (after 2nd event) and park bias_v to safe_val = 0.0
+  let out1 = lab.run_plan_resumable("run-pause", "iv_sweep", [], steps, bench, [], plant, Some("scan_1"), true).unwrap()
+  let paused = match out1 {
+    lab.PlanOutcome.Paused(p) => p,
+    lab.PlanOutcome.Completed(_) => {
+      assert false
+      return ()
+    },
+  }
+  assert paused.paused_at == "scan_1"
+  assert paused.events == 2
+  assert paused.safety.current == "paused"
+  assert paused.bench.setpoints.get("bias_v") == Some(0.0)
+
+  // Resume from checkpoint: safety chart returns via Shallow History to "running", finishes remaining 3 points -> "idle"
+  let out2 = lab.resume_plan(paused, steps, [], plant, None, false).unwrap()
+  let rep = match out2 {
+    lab.PlanOutcome.Completed(r) => r,
+    lab.PlanOutcome.Paused(_) => {
+      assert false
+      return ()
+    },
+  }
+  assert rep.status == "success"
+  assert rep.safety_state == "idle"
+  assert rep.events == 5
+}
+
+@test async fn test_run_plan_async_and_safe_stop() -> Result[Unit, String] effects { Async, Clock } {
+  let bench = build_iv_bench()
+  let dev = await lab.AsyncVirtualBench.new(bench)?
+  let steps = lab.scan_1d("bias_v", 0.0, 2.0, 3, ["temp_c"]).unwrap()
+  let rep = await lab.run_plan_async("async-01", "bias_sweep", [("mode", "async")], steps, dev, [])?
+  assert rep.status == "success"
+  assert rep.events == 3
+  assert rep.safety_state == "idle"
+  assert rep.tracer.span_count() == 4
+
+  // Trigger an interlock trip asynchronously -> safe_stop parks bias_v back to 0.0
+  let dev2 = await lab.AsyncVirtualBench.new(bench)?
+  await dev2.update_sensor("temp_c", 95.0)?
+  let rules = [
+    lab.InterlockRule {
+      name: "over_temp",
+      condition: lab.TripCondition.AboveMax("temp_c", 80.0),
+      message: "heater over-temperature",
+    },
+  ]
+  let rep2 = await lab.run_plan_async("async-trip", "bias_sweep", [], steps, dev2, rules)?
+  assert rep2.status == "aborted"
+  assert rep2.safety_state == "safe_stop"
+  assert rep2.tripped.is_some()
+  let snap = await dev2.snapshot()?
+  assert snap.setpoints.get("bias_v") == Some(0.0)
+  Ok(())
+}

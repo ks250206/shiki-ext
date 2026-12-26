@@ -63,9 +63,147 @@ pub struct RunReport {
 | `documents` | `Array[Document]` | `Document` 型の配列 |
 | `tracer` | `observe.Tracer` | `Tracer` 型 |
 
+### `PausedRun`
+
+Suspended experiment state captured cleanly at a `PlanStep.Checkpoint` for later resumption via `resume_plan`.
+
+```shiki
+pub struct PausedRun {
+  pub run_uid: String,
+  pub plan_name: String,
+  pub next_step_idx: Int,
+  pub paused_at: String,
+  pub events: Int,
+  pub described: Bool,
+  pub bench: VirtualBench,
+  pub prev_vals: Map[String, F64],
+  pub documents: Array[Document],
+  pub safety: state.Chart[Int, String],
+  pub tracer: observe.Tracer,
+  pub root_span: observe.Span,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `run_uid` | `String` | 文字列 |
+| `plan_name` | `String` | 文字列 |
+| `next_step_idx` | `Int` | 整数 |
+| `paused_at` | `String` | 文字列 |
+| `events` | `Int` | 整数 |
+| `described` | `Bool` | 真偽値（`true` / `false`） |
+| `bench` | `VirtualBench` | `VirtualBench` 型 |
+| `prev_vals` | `Map[String, F64]` | `Map[String, F64]` 型 |
+| `documents` | `Array[Document]` | `Document` 型の配列 |
+| `safety` | `state.Chart[Int, String]` | `Chart[Int, String]` 型 |
+| `tracer` | `observe.Tracer` | `Tracer` 型 |
+| `root_span` | `observe.Span` | `Span` 型 |
+
+### `PlanOutcome`
+
+Outcome of a resumable plan execution: either finished (`Completed`) or cleanly suspended at a checkpoint (`Paused`).
+
+```shiki
+pub enum PlanOutcome {
+  Completed(RunReport),
+  Paused(PausedRun),
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `Completed` | `(RunReport)` | `PlanOutcome.Completed(...)`（`RunReport` 型） |
+| `Paused` | `(PausedRun)` | `PlanOutcome.Paused(...)`（`PausedRun` 型） |
+
+### `AsyncRunReport`
+
+Complete record of an async `RunEngine` execution over any `AsyncDevice`.
+
+```shiki
+pub struct AsyncRunReport {
+  pub run_uid: String,
+  pub status: String,
+  pub events: Int,
+  pub tripped: Option[TripEvent],
+  pub safety_state: String,
+  pub documents: Array[Document],
+  pub tracer: observe.Tracer,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `run_uid` | `String` | 文字列 |
+| `status` | `String` | 文字列 |
+| `events` | `Int` | 整数 |
+| `tripped` | `Option[TripEvent]` | 省略可能（`Some(...)` または `None`、中身: `TripEvent` 型） |
+| `safety_state` | `String` | 文字列 |
+| `documents` | `Array[Document]` | `Document` 型の配列 |
+| `tracer` | `observe.Tracer` | `Tracer` 型 |
+
+### `run_plan_resumable`
+
+Execute a declarative `PlanStep` sequence on `bench` with optional suspension at a matching `PlanStep.Checkpoint(label)` (parking actuators if `park_on_pause` is `true`).
+
+```shiki
+pub fn run_plan_resumable(
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  initial_bench: VirtualBench,
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String]
+```
+
+- **呼び出し方（関数）:** `engine.run_plan_resumable(run_uid, plan_name, metadata, steps, initial_bench, interlocks, plant_step, pause_at, park_on_pause)`
+- **戻り値:** `Result[PlanOutcome, String]` — 成功時は `PlanOutcome` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `run_uid` | `String` | 文字列 |
+| `plan_name` | `String` | 文字列 |
+| `metadata` | `Array[(String, String)]` | 2 要素のタプルの配列 |
+| `steps` | `Array[PlanStep]` | 分割数または反復ステップ数 |
+| `initial_bench` | `VirtualBench` | `VirtualBench` 型 |
+| `interlocks` | `Array[InterlockRule]` | `InterlockRule` 型の配列 |
+| `plant_step` | `fn(VirtualBench) -> VirtualBench` | 関数（クロージャ） |
+| `pause_at` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+| `park_on_pause` | `Bool` | 真偽値（`true` / `false`） |
+
+### `resume_plan`
+
+Resume a `PausedRun` suspended at a checkpoint, transitioning the safety chart via Shallow History (`RESUME`) and continuing from `paused.next_step_idx`.
+
+```shiki
+pub fn resume_plan(
+  paused: PausedRun,
+  steps: Array[PlanStep],
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  next_pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String]
+```
+
+- **呼び出し方（関数）:** `engine.resume_plan(paused, steps, interlocks, plant_step, next_pause_at, park_on_pause)`
+- **戻り値:** `Result[PlanOutcome, String]` — 成功時は `PlanOutcome` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `paused` | `PausedRun` | `PausedRun` 型 |
+| `steps` | `Array[PlanStep]` | 分割数または反復ステップ数 |
+| `interlocks` | `Array[InterlockRule]` | `InterlockRule` 型の配列 |
+| `plant_step` | `fn(VirtualBench) -> VirtualBench` | 関数（クロージャ） |
+| `next_pause_at` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+| `park_on_pause` | `Bool` | 真偽値（`true` / `false`） |
+
 ### `run_plan`
 
-安全インターロック常時監視・自動 `safe_shutdown`・`observe` トレース付きで `PlanStep` 列を実行します。
+Execute a declarative `PlanStep` sequence on `bench` to completion with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
 
 ```shiki
 pub fn run_plan(
@@ -91,6 +229,33 @@ pub fn run_plan(
 | `initial_bench` | `VirtualBench` | `VirtualBench` 型 |
 | `interlocks` | `Array[InterlockRule]` | `InterlockRule` 型の配列 |
 | `plant_step` | `fn(VirtualBench) -> VirtualBench` | 関数（クロージャ） |
+
+### `run_plan_async`
+
+Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, automatic `safe_stop()`, and monotonic-clock tracing.
+
+```shiki
+pub async fn run_plan_async[D: AsyncDevice](
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  device: D,
+  interlocks: Array[InterlockRule],
+) -> Result[AsyncRunReport, String] effects { Async, Clock }
+```
+
+- **呼び出し方（関数）:** `engine.run_plan_async(run_uid, plan_name, metadata, steps, device, interlocks)` · 必要なエフェクト: `effects { Async, Clock }`
+- **戻り値:** `Result[AsyncRunReport, String]` — 成功時は `AsyncRunReport` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `run_uid` | `String` | 文字列 |
+| `plan_name` | `String` | 文字列 |
+| `metadata` | `Array[(String, String)]` | 2 要素のタプルの配列 |
+| `steps` | `Array[PlanStep]` | 分割数または反復ステップ数 |
+| `device` | `D` | `D` 型 |
+| `interlocks` | `Array[InterlockRule]` | `InterlockRule` 型の配列 |
 
 ### `documents_to_csv`
 

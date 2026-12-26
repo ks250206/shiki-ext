@@ -68,9 +68,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 以下のシンボルは元のモジュールを直接 import せず、このモジュールからそのまま利用できます。
 
-- [`lab.device`](./device/) · `RangeLimit`, `ChannelSpec`, `Reading`, `VirtualBench`, `sensor`, `actuator`, `scpi_read`
-- [`lab.engine`](./engine/) · `Document`, `RunReport`, `run_plan`, `documents_to_csv`, `documents_to_jsonl`
-- [`lab.plan`](./plan/) · `PlanStep`, `count`, `scan_1d`, `grid_2d`, `list_scan`, `adaptive_tpe_scan`
+- [`lab.device`](./device/) · `RangeLimit`, `ChannelSpec`, `Reading`, `VirtualBench`, `AsyncDevice`, `AsyncVirtualBench`, `sensor`, `actuator`, `scpi_read`
+- [`lab.engine`](./engine/) · `Document`, `RunReport`, `PausedRun`, `PlanOutcome`, `AsyncRunReport`, `run_plan`, `run_plan_resumable`, `resume_plan`, `run_plan_async`, `documents_to_csv`, `documents_to_jsonl`
+- [`lab.plan`](./plan/) · `PidSpec`, `AxisRange`, `PlanStep`, `count`, `scan_1d`, `grid_2d`, `list_scan`, `adaptive_tpe_scan`, `adaptive_gp_scan`
 - [`lab.safety`](./safety/) · `TripCondition`, `InterlockRule`, `TripEvent`, `check_interlocks`, `safety_chart`
 
 ## 公開 API

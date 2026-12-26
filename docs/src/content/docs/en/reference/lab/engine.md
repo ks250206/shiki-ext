@@ -63,9 +63,147 @@ pub struct RunReport {
 | `documents` | `Array[Document]` | array of `Document` value |
 | `tracer` | `observe.Tracer` | `Tracer` value |
 
+### `PausedRun`
+
+Suspended experiment state captured cleanly at a `PlanStep.Checkpoint` for later resumption via `resume_plan`.
+
+```shiki
+pub struct PausedRun {
+  pub run_uid: String,
+  pub plan_name: String,
+  pub next_step_idx: Int,
+  pub paused_at: String,
+  pub events: Int,
+  pub described: Bool,
+  pub bench: VirtualBench,
+  pub prev_vals: Map[String, F64],
+  pub documents: Array[Document],
+  pub safety: state.Chart[Int, String],
+  pub tracer: observe.Tracer,
+  pub root_span: observe.Span,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `run_uid` | `String` | string |
+| `plan_name` | `String` | string |
+| `next_step_idx` | `Int` | integer |
+| `paused_at` | `String` | string |
+| `events` | `Int` | integer |
+| `described` | `Bool` | boolean (`true` / `false`) |
+| `bench` | `VirtualBench` | `VirtualBench` value |
+| `prev_vals` | `Map[String, F64]` | `Map[String, F64]` value |
+| `documents` | `Array[Document]` | array of `Document` value |
+| `safety` | `state.Chart[Int, String]` | `Chart[Int, String]` value |
+| `tracer` | `observe.Tracer` | `Tracer` value |
+| `root_span` | `observe.Span` | `Span` value |
+
+### `PlanOutcome`
+
+Outcome of a resumable plan execution: either finished (`Completed`) or cleanly suspended at a checkpoint (`Paused`).
+
+```shiki
+pub enum PlanOutcome {
+  Completed(RunReport),
+  Paused(PausedRun),
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `Completed` | `(RunReport)` | `PlanOutcome.Completed(...)` (`RunReport` value) |
+| `Paused` | `(PausedRun)` | `PlanOutcome.Paused(...)` (`PausedRun` value) |
+
+### `AsyncRunReport`
+
+Complete record of an async `RunEngine` execution over any `AsyncDevice`.
+
+```shiki
+pub struct AsyncRunReport {
+  pub run_uid: String,
+  pub status: String,
+  pub events: Int,
+  pub tripped: Option[TripEvent],
+  pub safety_state: String,
+  pub documents: Array[Document],
+  pub tracer: observe.Tracer,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `run_uid` | `String` | string |
+| `status` | `String` | string |
+| `events` | `Int` | integer |
+| `tripped` | `Option[TripEvent]` | optional (`Some(...)` or `None`; inner: `TripEvent` value) |
+| `safety_state` | `String` | string |
+| `documents` | `Array[Document]` | array of `Document` value |
+| `tracer` | `observe.Tracer` | `Tracer` value |
+
+### `run_plan_resumable`
+
+Execute a declarative `PlanStep` sequence on `bench` with optional suspension at a matching `PlanStep.Checkpoint(label)` (parking actuators if `park_on_pause` is `true`).
+
+```shiki
+pub fn run_plan_resumable(
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  initial_bench: VirtualBench,
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String]
+```
+
+- **Call (function):** `engine.run_plan_resumable(run_uid, plan_name, metadata, steps, initial_bench, interlocks, plant_step, pause_at, park_on_pause)`
+- **Returns:** `Result[PlanOutcome, String]` — `Ok` with `PlanOutcome` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `run_uid` | `String` | string |
+| `plan_name` | `String` | string |
+| `metadata` | `Array[(String, String)]` | array of 2-element tuple |
+| `steps` | `Array[PlanStep]` | Number of subdivisions or iterations |
+| `initial_bench` | `VirtualBench` | `VirtualBench` value |
+| `interlocks` | `Array[InterlockRule]` | array of `InterlockRule` value |
+| `plant_step` | `fn(VirtualBench) -> VirtualBench` | callback function / closure |
+| `pause_at` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+| `park_on_pause` | `Bool` | boolean (`true` / `false`) |
+
+### `resume_plan`
+
+Resume a `PausedRun` suspended at a checkpoint, transitioning the safety chart via Shallow History (`RESUME`) and continuing from `paused.next_step_idx`.
+
+```shiki
+pub fn resume_plan(
+  paused: PausedRun,
+  steps: Array[PlanStep],
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  next_pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String]
+```
+
+- **Call (function):** `engine.resume_plan(paused, steps, interlocks, plant_step, next_pause_at, park_on_pause)`
+- **Returns:** `Result[PlanOutcome, String]` — `Ok` with `PlanOutcome` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `paused` | `PausedRun` | `PausedRun` value |
+| `steps` | `Array[PlanStep]` | Number of subdivisions or iterations |
+| `interlocks` | `Array[InterlockRule]` | array of `InterlockRule` value |
+| `plant_step` | `fn(VirtualBench) -> VirtualBench` | callback function / closure |
+| `next_pause_at` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+| `park_on_pause` | `Bool` | boolean (`true` / `false`) |
+
 ### `run_plan`
 
-Execute a declarative `PlanStep` sequence on `bench` with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
+Execute a declarative `PlanStep` sequence on `bench` to completion with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
 
 ```shiki
 pub fn run_plan(
@@ -91,6 +229,33 @@ pub fn run_plan(
 | `initial_bench` | `VirtualBench` | `VirtualBench` value |
 | `interlocks` | `Array[InterlockRule]` | array of `InterlockRule` value |
 | `plant_step` | `fn(VirtualBench) -> VirtualBench` | callback function / closure |
+
+### `run_plan_async`
+
+Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, automatic `safe_stop()`, and monotonic-clock tracing.
+
+```shiki
+pub async fn run_plan_async[D: AsyncDevice](
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  device: D,
+  interlocks: Array[InterlockRule],
+) -> Result[AsyncRunReport, String] effects { Async, Clock }
+```
+
+- **Call (function):** `engine.run_plan_async(run_uid, plan_name, metadata, steps, device, interlocks)` · Required effects: `effects { Async, Clock }`
+- **Returns:** `Result[AsyncRunReport, String]` — `Ok` with `AsyncRunReport` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `run_uid` | `String` | string |
+| `plan_name` | `String` | string |
+| `metadata` | `Array[(String, String)]` | array of 2-element tuple |
+| `steps` | `Array[PlanStep]` | Number of subdivisions or iterations |
+| `device` | `D` | `D` value |
+| `interlocks` | `Array[InterlockRule]` | array of `InterlockRule` value |
 
 ### `documents_to_csv`
 
