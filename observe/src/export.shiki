@@ -173,7 +173,12 @@ pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[Strin
     let mut b_vals: Array[serde.Value] = []
     for b in h.bounds { b_vals = b_vals.push(serde.Float(b)) }
     let mut c_vals: Array[serde.Value] = []
-    for cnt in h.counts { c_vals = c_vals.push(serde.Int(cnt)) }
+    let mut prev_cum = 0
+    for cum in h.counts {
+      c_vals = c_vals.push(serde.Int(cum - prev_cum))
+      prev_cum = cum
+    }
+    c_vals = c_vals.push(serde.Int(h.count - prev_cum))
     metric_vals = metric_vals.push(serde.Object([
       ("name", serde.Text(h.name)),
       ("description", serde.Text(h.help)),

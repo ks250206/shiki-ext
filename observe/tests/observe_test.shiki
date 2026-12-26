@@ -150,3 +150,59 @@ import observe
   let otlp = (await tr.to_otlp_json()).unwrap()
   assert otlp.contains("async-svc") && otlp.contains("step1")
 }
+
+@test fn test_otlp_histogram_bucket_counts_non_cumulative() {
+  let r = observe.Registry.new()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 5.0).unwrap()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 25.0).unwrap()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 80.0).unwrap()
+    .observe_histogram("dur_ms", "Duration", [], [10.0, 50.0, 100.0], 250.0).unwrap()
+
+  let raw = observe.metrics_to_otlp_json("hist-svc", r).unwrap()
+  let root = serde.parse_json(raw).unwrap()
+  // Navigate resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints[0]
+  let rm = root.as_object().unwrap()
+  let mut dp_opt: Option[Array[(String, serde.Value)]] = None
+  for (k, v) in rm {
+    if k == "resourceMetrics" {
+      let sm_obj = v.as_array().unwrap()[0].as_object().unwrap()
+      for (k2, v2) in sm_obj {
+        if k2 == "scopeMetrics" {
+          let m_obj = v2.as_array().unwrap()[0].as_object().unwrap()
+          for (k3, v3) in m_obj {
+            if k3 == "metrics" {
+              let h_obj = v3.as_array().unwrap()[0].as_object().unwrap()
+              for (k4, v4) in h_obj {
+                if k4 == "histogram" {
+                  for (k5, v5) in v4.as_object().unwrap() {
+                    if k5 == "dataPoints" {
+                      dp_opt = v5.as_array().unwrap()[0].as_object()
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  let dp = dp_opt.unwrap()
+  let mut total_count = 0
+  let mut buckets: Array[Int] = []
+  for (k, v) in dp {
+    if k == "count" {
+      total_count = v.as_int().unwrap()
+    } else if k == "bucketCounts" {
+      for b in v.as_array().unwrap() {
+        buckets = buckets.push(b.as_int().unwrap())
+      }
+    }
+  }
+  assert total_count == 4
+  // bounds=[10, 50, 100] -> 4 non-cumulative buckets: (<=10)=1, (10..50]=1, (50..100]=1, (>100)=1
+  assert buckets == [1, 1, 1, 1]
+  let mut sum = 0
+  for b in buckets { sum += b }
+  assert sum == total_count
+}
