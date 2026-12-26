@@ -1174,4 +1174,9 @@ fn main() -> Result[Unit, String] effects { Console } {
         "en": "Exporters for Prometheus / OpenMetrics text exposition (`to_prometheus`) and OpenTelemetry OTLP/JSON (`spans_to_otlp_json`, `metrics_to_otlp_json`).",
         "import": "import observe.export",
     },
+    "observe.runtime": {
+        "ja": "並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。",
+        "en": "Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services.",
+        "import": "import observe.runtime",
+    },
 }

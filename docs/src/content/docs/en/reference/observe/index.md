@@ -57,6 +57,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | [`export`](./export/) | Exporters for Prometheus / OpenMetrics text exposition (`to_prometheus`) and OpenTelemetry OTLP/JSON (`spans_to_otlp_json`, `metrics_to_otlp_json`). |
 | [`logger`](./logger/) | Contextual structured `Logger` built on `std.log` with persistent fields, automatic `trace_id`/`span_id` correlation, and JSONL/text output. |
 | [`metrics`](./metrics/) | Labeled `Counter`, `Gauge`, cumulative-bucket `Histogram` with quantile estimation, and unified `Registry`. |
+| [`runtime`](./runtime/) | Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services. |
 | [`trace`](./trace/) | W3C Trace Context (`traceparent` / `tracestate`) parsing and formatting, hierarchical `Span` recording with typed attributes and events, and deterministic `Tracer`. |
 
 ## Re-exported symbols
@@ -65,8 +66,9 @@ These symbols can be imported directly from this module without importing their 
 
 - [`observe.export`](./export/) · `to_prometheus`, `spans_to_otlp_json`, `metrics_to_otlp_json`
 - [`observe.logger`](./logger/) · `Logger`
-- [`observe.metrics`](./metrics/) · `Counter`, `Gauge`, `Histogram`, `Registry`
-- [`observe.trace`](./trace/) · `SpanContext`, `SpanStatus`, `AttrValue`, `SpanEvent`, `Span`, `Tracer`, `parse_traceparent`, `parse_tracestate`
+- [`observe.metrics`](./metrics/) · `Counter`, `Gauge`, `Histogram`, `Registry`, `normalize_labels`
+- [`observe.runtime`](./runtime/) · `SharedRegistry`, `AsyncTracer`
+- [`observe.trace`](./trace/) · `SpanContext`, `SpanStatus`, `AttrValue`, `SpanEvent`, `Span`, `Sampler`, `Tracer`, `parse_traceparent`, `parse_tracestate`
 
 ## Public API
 

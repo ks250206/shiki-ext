@@ -1,0 +1,110 @@
+import trace.{Span, SpanContext, Sampler, Tracer}
+import metrics.{Registry}
+import export.{to_prometheus, spans_to_otlp_json}
+
+/// Concurrency-safe shared metric registry backed by a `Mutex`.
+pub struct SharedRegistry {
+  state: Mutex[Registry],
+}
+
+/// Concurrency-safe async tracer backed by a `Mutex` with automatic monotonic-clock span timing.
+pub struct AsyncTracer {
+  service_name: String,
+  state: Mutex[Tracer],
+}
+
+impl SharedRegistry {
+  /// Create a shared registry wrapping `initial`.
+  pub async fn new(initial: Registry) -> Result[SharedRegistry, String] effects { Async } {
+    let state = await Mutex.new(initial)?
+    Ok(SharedRegistry { state })
+  }
+
+  /// Increment a counter by `1.0` across concurrent tasks.
+  pub async fn inc_counter(self: Self, name: String, help: String, labels: Array[(String, String)]) -> Result[Unit, String] effects { Async } {
+    await self.add_counter(name, help, labels, 1.0)
+  }
+
+  /// Add `delta` to a counter safely under the registry mutex.
+  pub async fn add_counter(self: Self, name: String, help: String, labels: Array[(String, String)], delta: F64) -> Result[Unit, String] effects { Async } {
+    let res = await Mutex.with(self.state, fn(r: Registry) {
+      match r.add_counter(name, help, labels, delta) {
+        Ok(next) => (next, Ok(())),
+        Err(msg) => (r, Err(msg)),
+      }
+    })?
+    res
+  }
+
+  /// Set a gauge safely under the registry mutex.
+  pub async fn set_gauge(self: Self, name: String, help: String, labels: Array[(String, String)], value: F64) -> Result[Unit, String] effects { Async } {
+    let res = await Mutex.with(self.state, fn(r: Registry) {
+      match r.set_gauge(name, help, labels, value) {
+        Ok(next) => (next, Ok(())),
+        Err(msg) => (r, Err(msg)),
+      }
+    })?
+    res
+  }
+
+  /// Record a histogram observation safely under the registry mutex.
+  pub async fn observe_histogram(self: Self, name: String, help: String, labels: Array[(String, String)], bounds: Array[F64], value: F64) -> Result[Unit, String] effects { Async } {
+    let res = await Mutex.with(self.state, fn(r: Registry) {
+      match r.observe_histogram(name, help, labels, bounds, value) {
+        Ok(next) => (next, Ok(())),
+        Err(msg) => (r, Err(msg)),
+      }
+    })?
+    res
+  }
+
+  /// Take a consistent snapshot of the underlying `Registry`.
+  pub async fn snapshot(self: Self) -> Result[Registry, String] effects { Async } {
+    await Mutex.with(self.state, fn(r: Registry) { (r, r) })
+  }
+
+  /// Render a Prometheus exposition snapshot directly from the shared registry.
+  pub async fn to_prometheus(self: Self) -> Result[String, String] effects { Async } {
+    let snap = await self.snapshot()?
+    Ok(to_prometheus(snap))
+  }
+}
+
+impl AsyncTracer {
+  /// Create a concurrency-safe async tracer with `service_name`, `seed`, and head `sampler`.
+  pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async } {
+    let state = await Mutex.new(Tracer.new(service_name, seed).with_sampler(sampler))?
+    Ok(AsyncTracer { service_name, state })
+  }
+
+  /// Start a new root span timestamped with `Clock.monotonic_nanos()`.
+  pub async fn start_root(self: Self, name: String) -> Result[Span, String] effects { Async, Clock } {
+    let now = (await Clock.monotonic_nanos()).unwrap_or(0)
+    await Mutex.with(self.state, fn(t: Tracer) { t.start_root(name, now) })
+  }
+
+  /// Start a child span linked to `parent`, timestamped with `Clock.monotonic_nanos()`.
+  pub async fn start_child(self: Self, parent: SpanContext, name: String) -> Result[Span, String] effects { Async, Clock } {
+    let now = (await Clock.monotonic_nanos()).unwrap_or(0)
+    await Mutex.with(self.state, fn(t: Tracer) { t.start_child(parent, name, now) })
+  }
+
+  /// Close `span` at the current monotonic timestamp and store it in the shared tracer.
+  pub async fn finish_and_record(self: Self, span: Span) -> Result[Span, String] effects { Async, Clock } {
+    let now = (await Clock.monotonic_nanos()).unwrap_or(span.start_ns)
+    let done = span.finish(now)
+    let _ = await Mutex.with(self.state, fn(t: Tracer) { (t.record(done), ()) })?
+    Ok(done)
+  }
+
+  /// Return all recorded spans as a snapshot.
+  pub async fn spans(self: Self) -> Result[Array[Span], String] effects { Async } {
+    await Mutex.with(self.state, fn(t: Tracer) { (t, t.finished) })
+  }
+
+  /// Export recorded spans as an OpenTelemetry OTLP/JSON payload.
+  pub async fn to_otlp_json(self: Self) -> Result[String, String] effects { Async } {
+    let all = await self.spans()?
+    spans_to_otlp_json(self.service_name, all)
+  }
+}

@@ -107,3 +107,46 @@ import observe
   assert observe.Histogram.new("h", "h", [], [10.0, 5.0]).is_err()
   assert observe.Histogram.new("h", "h", [], []).is_err()
 }
+
+@test fn test_label_order_normalization_and_cardinality_cap() {
+  let r0 = observe.Registry.new().with_max_series(2).unwrap()
+  let r1 = r0
+    .inc_counter("req_total", "Requests", [("status", "200"), ("method", "GET")]).unwrap()
+    .add_counter("req_total", "Requests", [("method", "GET"), ("status", "200")], 4.0).unwrap()
+  assert r1.series_count() == 1
+  assert r1.counter_value("req_total", [("status", "200"), ("method", "GET")]) == Some(5.0)
+  let r2 = r1.set_gauge("mem_mb", "Memory", [], 128.0).unwrap()
+  assert r2.series_count() == 2
+  // Third distinct series must be rejected by max_series = 2
+  assert r2.inc_counter("extra_total", "Overflow", []).is_err()
+}
+
+@test fn test_trace_samplers() {
+  let off = observe.Tracer.new("svc", 1).with_sampler(observe.Sampler.AlwaysOff)
+  let (off2, sp_off) = off.start_root("drop_me", 100)
+  assert !sp_off.context.is_sampled()
+  assert off2.record(sp_off.finish(200)).span_count() == 0
+
+  let parent_unsampled = observe.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00").unwrap()
+  let pb = observe.Tracer.new("svc", 2).with_sampler(observe.Sampler.ParentBased(true))
+  let (pb2, ch) = pb.start_child(parent_unsampled, "child", 100)
+  assert !ch.context.is_sampled()
+  assert pb2.record(ch.finish(150)).span_count() == 0
+}
+
+@test async fn test_shared_registry_and_async_tracer() effects { Async, Clock } {
+  let reg = (await observe.SharedRegistry.new(observe.Registry.new())).unwrap()
+  (await reg.inc_counter("jobs", "Jobs", [("kind", "dft")])).unwrap()
+  (await reg.set_gauge("temp_k", "Temp", [], 300.0)).unwrap()
+  let prom = (await reg.to_prometheus()).unwrap()
+  assert prom.contains("jobs{kind=\"dft\"} 1")
+  assert prom.contains("temp_k 300")
+
+  let tr = (await observe.AsyncTracer.new("async-svc", 9, observe.Sampler.AlwaysOn)).unwrap()
+  let root = (await tr.start_root("pipeline")).unwrap()
+  let child = (await tr.start_child(root.context, "step1")).unwrap()
+  let _ = (await tr.finish_and_record(child.set_ok())).unwrap()
+  let _ = (await tr.finish_and_record(root.set_ok())).unwrap()
+  let otlp = (await tr.to_otlp_json()).unwrap()
+  assert otlp.contains("async-svc") && otlp.contains("step1")
+}

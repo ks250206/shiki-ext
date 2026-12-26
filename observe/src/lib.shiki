@@ -1,7 +1,8 @@
-pub import trace.{SpanContext, SpanStatus, AttrValue, SpanEvent, Span, Tracer, parse_traceparent, parse_tracestate}
+pub import trace.{SpanContext, SpanStatus, AttrValue, SpanEvent, Span, Sampler, Tracer, parse_traceparent, parse_tracestate}
 pub import logger.{Logger}
-pub import metrics.{Counter, Gauge, Histogram, Registry}
+pub import metrics.{Counter, Gauge, Histogram, Registry, normalize_labels}
 pub import export.{to_prometheus, spans_to_otlp_json, metrics_to_otlp_json}
+pub import runtime.{SharedRegistry, AsyncTracer}
 
 /// Version of the Shiki `observe` package.
 pub fn version() -> String { "0.1.0" }

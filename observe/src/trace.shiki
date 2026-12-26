@@ -42,11 +42,20 @@ pub struct Span {
   pub events: Array[SpanEvent],
 }
 
+/// Head-based trace sampling strategy evaluated when starting new spans.
+pub enum Sampler {
+  AlwaysOn,
+  AlwaysOff,
+  TraceIdRatio(F64),
+  ParentBased(Bool),
+}
+
 /// Deterministic in-memory span tracer that mints W3C-valid IDs and collects finished spans.
 pub struct Tracer {
   pub service_name: String,
   seed: Int,
   seq: Int,
+  pub sampler: Sampler,
   pub finished: Array[Span],
 }
 
@@ -237,10 +246,44 @@ fn mint_hex(service: String, seed: Int, seq: Int, salt: String, width: Int) -> S
   if is_all_zero(id) { "1".repeat(width) } else { id }
 }
 
+fn ratio_sampled(trace_id: String, ratio: F64) -> Bool {
+  if ratio <= 0.0 || ratio.is_nan() {
+    return false
+  }
+  if ratio >= 1.0 {
+    return true
+  }
+  let head = trace_id.substring(0, 4).unwrap_or("0000")
+  let mut v = 0
+  for c in head.chars() {
+    let n = hex_nibble(c).unwrap_or(0)
+    v = v * 16 + n
+  }
+  (v.to_f64() / 65536.0) < ratio
+}
+
+fn decide_flags(sampler: Sampler, trace_id: String, parent_sampled: Option[Bool]) -> Int {
+  let sampled = match sampler {
+    AlwaysOn => true,
+    AlwaysOff => false,
+    TraceIdRatio(r) => ratio_sampled(trace_id, r),
+    ParentBased(root_default) => match parent_sampled {
+      Some(p) => p,
+      None => root_default,
+    },
+  }
+  if sampled { 1 } else { 0 }
+}
+
 impl Tracer {
   /// Create a new tracer for `service_name` with deterministic ID seed `seed`.
   pub fn new(service_name: String, seed: Int) -> Tracer {
-    Tracer { service_name, seed, seq: 0, finished: [] }
+    Tracer { service_name, seed, seq: 0, sampler: AlwaysOn, finished: [] }
+  }
+
+  /// Configure the head-based `Sampler` used when starting root and child spans.
+  pub fn with_sampler(self: Self, sampler: Sampler) -> Tracer {
+    Tracer { sampler, ..self }
   }
 
   /// Start a new root span at `start_ns`, returning `(updated_tracer, span)`.
@@ -248,7 +291,8 @@ impl Tracer {
     let next_seq = self.seq + 1
     let tid = mint_hex(self.service_name, self.seed, next_seq, "trace", 32)
     let sid = mint_hex(self.service_name, self.seed, next_seq, "span", 16)
-    let ctx = SpanContext { trace_id: tid, span_id: sid, trace_flags: 1, trace_state: [] }
+    let flags = decide_flags(self.sampler, tid, None)
+    let ctx = SpanContext { trace_id: tid, span_id: sid, trace_flags: flags, trace_state: [] }
     let span = Span {
       name,
       context: ctx,
@@ -266,10 +310,11 @@ impl Tracer {
   pub fn start_child(self: Self, parent: SpanContext, name: String, start_ns: Int) -> (Tracer, Span) {
     let next_seq = self.seq + 1
     let sid = mint_hex(self.service_name, self.seed, next_seq, "child", 16)
+    let flags = decide_flags(self.sampler, parent.trace_id, Some(parent.is_sampled()))
     let ctx = SpanContext {
       trace_id: parent.trace_id,
       span_id: sid,
-      trace_flags: parent.trace_flags,
+      trace_flags: flags,
       trace_state: parent.trace_state,
     }
     let span = Span {
@@ -285,8 +330,11 @@ impl Tracer {
     (Tracer { seq: next_seq, ..self }, span)
   }
 
-  /// Store a completed span in the tracer's in-memory buffer.
+  /// Store a completed span in the tracer's in-memory buffer when sampled.
   pub fn record(self: Self, span: Span) -> Tracer {
+    if !span.context.is_sampled() {
+      return self
+    }
     Tracer { finished: self.finished.push(span), ..self }
   }
 

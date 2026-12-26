@@ -119,6 +119,26 @@ pub struct Span {
 | `attributes` | `Array[(String, AttrValue)]` | 2 要素のタプルの配列 |
 | `events` | `Array[SpanEvent]` | `SpanEvent` 型の配列 |
 
+### `Sampler`
+
+新規スパン開始時に評価されるヘッドベースサンプリング戦略です。
+
+```shiki
+pub enum Sampler {
+  AlwaysOn,
+  AlwaysOff,
+  TraceIdRatio(F64),
+  ParentBased(Bool),
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `AlwaysOn` | なし | `Sampler.AlwaysOn` |
+| `AlwaysOff` | なし | `Sampler.AlwaysOff` |
+| `TraceIdRatio` | `(F64)` | `Sampler.TraceIdRatio(...)`（実数（倍精度浮動小数点）） |
+| `ParentBased` | `(Bool)` | `Sampler.ParentBased(...)`（真偽値（`true` / `false`）） |
+
 ### `Tracer`
 
 W3C 準拠の ID を決定的に発行し完了スパンを収集するインメモリトレーサーです。
@@ -126,6 +146,7 @@ W3C 準拠の ID を決定的に発行し完了スパンを収集するインメ
 ```shiki
 pub struct Tracer {
   pub service_name: String,
+  pub sampler: Sampler,
   pub finished: Array[Span],
   /* private fields */
 }
@@ -388,6 +409,21 @@ pub fn new(service_name: String, seed: Int) -> Tracer
 | `service_name` | `String` | 文字列 |
 | `seed` | `Int` | 再現可能な乱数シード（整数） |
 
+### `with_sampler`
+
+ルート／子スパン開始時に適用するヘッドベース `Sampler` を設定します。
+
+```shiki
+pub fn with_sampler(self: Self, sampler: Sampler) -> Tracer
+```
+
+- **呼び出し方（メソッド）:** `value.with_sampler(sampler)`
+- **戻り値:** `Tracer` — `Tracer` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `sampler` | `Sampler` | `Sampler` 型 |
+
 ### `start_root`
 
 `start_ns` を開始時刻とするルートスパンを開始し、`(更新後トレーサー, スパン)` を返します。
@@ -423,7 +459,7 @@ pub fn start_child(self: Self, parent: SpanContext, name: String, start_ns: Int)
 
 ### `record`
 
-完了したスパンをトレーサーのバッファに記録します。
+サンプリング対象のスパンのみトレーサーのバッファへ記録します。
 
 ```shiki
 pub fn record(self: Self, span: Span) -> Tracer

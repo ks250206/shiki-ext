@@ -119,6 +119,26 @@ pub struct Span {
 | `attributes` | `Array[(String, AttrValue)]` | array of 2-element tuple |
 | `events` | `Array[SpanEvent]` | array of `SpanEvent` value |
 
+### `Sampler`
+
+Head-based trace sampling strategy evaluated when starting new spans.
+
+```shiki
+pub enum Sampler {
+  AlwaysOn,
+  AlwaysOff,
+  TraceIdRatio(F64),
+  ParentBased(Bool),
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `AlwaysOn` | none | `Sampler.AlwaysOn` |
+| `AlwaysOff` | none | `Sampler.AlwaysOff` |
+| `TraceIdRatio` | `(F64)` | `Sampler.TraceIdRatio(...)` (64-bit float) |
+| `ParentBased` | `(Bool)` | `Sampler.ParentBased(...)` (boolean (`true` / `false`)) |
+
 ### `Tracer`
 
 Deterministic in-memory span tracer that mints W3C-valid IDs and collects finished spans.
@@ -126,6 +146,7 @@ Deterministic in-memory span tracer that mints W3C-valid IDs and collects finish
 ```shiki
 pub struct Tracer {
   pub service_name: String,
+  pub sampler: Sampler,
   pub finished: Array[Span],
   /* private fields */
 }
@@ -388,6 +409,21 @@ pub fn new(service_name: String, seed: Int) -> Tracer
 | `service_name` | `String` | string |
 | `seed` | `Int` | Deterministic RNG seed |
 
+### `with_sampler`
+
+Configure the head-based `Sampler` used when starting root and child spans.
+
+```shiki
+pub fn with_sampler(self: Self, sampler: Sampler) -> Tracer
+```
+
+- **Call (method):** `value.with_sampler(sampler)`
+- **Returns:** `Tracer` — `Tracer` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `sampler` | `Sampler` | `Sampler` value |
+
 ### `start_root`
 
 Start a new root span at `start_ns`, returning `(updated_tracer, span)`.
@@ -423,7 +459,7 @@ pub fn start_child(self: Self, parent: SpanContext, name: String, start_ns: Int)
 
 ### `record`
 
-Store a completed span in the tracer's in-memory buffer.
+Store a completed span in the tracer's in-memory buffer when sampled.
 
 ```shiki
 pub fn record(self: Self, span: Span) -> Tracer

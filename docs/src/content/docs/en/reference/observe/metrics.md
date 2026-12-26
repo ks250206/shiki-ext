@@ -83,13 +83,14 @@ pub struct Histogram {
 
 ### `Registry`
 
-Collection of counters, gauges, and histograms keyed by metric name and label set.
+Collection of counters, gauges, and histograms keyed by metric name and normalized label set.
 
 ```shiki
 pub struct Registry {
   pub counters: Array[Counter],
   pub gauges: Array[Gauge],
   pub histograms: Array[Histogram],
+  pub max_series: Option[Int],
 }
 ```
 
@@ -98,6 +99,22 @@ pub struct Registry {
 | `counters` | `Array[Counter]` | array of `Counter` value |
 | `gauges` | `Array[Gauge]` | array of `Gauge` value |
 | `histograms` | `Array[Histogram]` | array of `Histogram` value |
+| `max_series` | `Option[Int]` | optional (`Some(...)` or `None`; inner: integer) |
+
+### `normalize_labels`
+
+Sort label pairs lexicographically by key (keeping the last value for duplicate keys).
+
+```shiki
+pub fn normalize_labels(labels: Array[(String, String)]) -> Array[(String, String)]
+```
+
+- **Call (function):** `metrics.normalize_labels(labels)`
+- **Returns:** `Array[(String, String)]` — array of 2-element tuple
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `labels` | `Array[(String, String)]` | Group or item label strings |
 
 ## `Counter`
 
@@ -105,7 +122,7 @@ Associated functions (`Counter.fn_name(...)`) and methods (`value.method(...)`) 
 
 ### `new`
 
-Create a counter initialized to `0.0`.
+Create a counter initialized to `0.0` with normalized labels.
 
 ```shiki
 pub fn new(name: String, help: String, labels: Array[(String, String)]) -> Result[Counter, String]
@@ -152,7 +169,7 @@ Associated functions (`Gauge.fn_name(...)`) and methods (`value.method(...)`) on
 
 ### `new`
 
-Create a gauge initialized to `0.0`.
+Create a gauge initialized to `0.0` with normalized labels.
 
 ```shiki
 pub fn new(name: String, help: String, labels: Array[(String, String)]) -> Result[Gauge, String]
@@ -288,7 +305,7 @@ Associated functions (`Registry.fn_name(...)`) and methods (`value.method(...)`)
 
 ### `new`
 
-Create an empty metric registry.
+Create an empty metric registry with no cardinality cap.
 
 ```shiki
 pub fn new() -> Registry
@@ -296,6 +313,32 @@ pub fn new() -> Registry
 
 - **Call (associated function):** `Registry.new()`
 - **Returns:** `Registry` — `Registry` value
+
+### `with_max_series`
+
+Enforce an upper bound on total distinct metric series to guard against high-cardinality OOM.
+
+```shiki
+pub fn with_max_series(self: Self, limit: Int) -> Result[Registry, String]
+```
+
+- **Call (method):** `value.with_max_series(limit)`
+- **Returns:** `Result[Registry, String]` — `Ok` with `Registry` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `limit` | `Int` | integer |
+
+### `series_count`
+
+Total number of registered counter, gauge, and histogram series.
+
+```shiki
+pub fn series_count(self: Self) -> Int
+```
+
+- **Call (method):** `value.series_count()`
+- **Returns:** `Int` — integer
 
 ### `add_counter`
 
@@ -371,7 +414,7 @@ pub fn observe_histogram(self: Self, name: String, help: String, labels: Array[(
 
 ### `counter_value`
 
-Look up a counter's current value by name and label set.
+Look up a counter's current value by name and normalized label set.
 
 ```shiki
 pub fn counter_value(self: Self, name: String, labels: Array[(String, String)]) -> Option[F64]
@@ -387,7 +430,7 @@ pub fn counter_value(self: Self, name: String, labels: Array[(String, String)]) 
 
 ### `gauge_value`
 
-Look up a gauge's current value by name and label set.
+Look up a gauge's current value by name and normalized label set.
 
 ```shiki
 pub fn gauge_value(self: Self, name: String, labels: Array[(String, String)]) -> Option[F64]
@@ -403,7 +446,7 @@ pub fn gauge_value(self: Self, name: String, labels: Array[(String, String)]) ->
 
 ### `histogram`
 
-Look up a registered histogram by name and label set.
+Look up a registered histogram by name and normalized label set.
 
 ```shiki
 pub fn histogram(self: Self, name: String, labels: Array[(String, String)]) -> Option[Histogram]

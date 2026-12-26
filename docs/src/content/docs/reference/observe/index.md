@@ -57,6 +57,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | [`export`](./export/) | `Registry` の Prometheus / OpenMetrics テキスト形式出力（`to_prometheus`）およびスパン・メトリクスの OpenTelemetry OTLP/JSON 出力（`spans_to_otlp_json` / `metrics_to_otlp_json`）を提供します。 |
 | [`logger`](./logger/) | `std.log` の上に永続フィールドと `SpanContext`（`trace_id` / `span_id` 自動付与）を備えたコンテキスト構造化ロガー `Logger` と JSONL / テキスト整形を提供します。 |
 | [`metrics`](./metrics/) | ラベル付き `Counter`・`Gauge`・累積バケット＋分位推定対応の `Histogram`、および一括管理用 `Registry` を定義します。 |
+| [`runtime`](./runtime/) | 並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。 |
 | [`trace`](./trace/) | W3C Trace Context（`traceparent` / `tracestate`）のパース・生成、階層スパン（`Span`）・属性・イベント・ステータス管理、決定的 ID 発行トレーサー（`Tracer`）を提供します。 |
 
 ## 再公開シンボル
@@ -65,8 +66,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 - [`observe.export`](./export/) · `to_prometheus`, `spans_to_otlp_json`, `metrics_to_otlp_json`
 - [`observe.logger`](./logger/) · `Logger`
-- [`observe.metrics`](./metrics/) · `Counter`, `Gauge`, `Histogram`, `Registry`
-- [`observe.trace`](./trace/) · `SpanContext`, `SpanStatus`, `AttrValue`, `SpanEvent`, `Span`, `Tracer`, `parse_traceparent`, `parse_tracestate`
+- [`observe.metrics`](./metrics/) · `Counter`, `Gauge`, `Histogram`, `Registry`, `normalize_labels`
+- [`observe.runtime`](./runtime/) · `SharedRegistry`, `AsyncTracer`
+- [`observe.trace`](./trace/) · `SpanContext`, `SpanStatus`, `AttrValue`, `SpanEvent`, `Span`, `Sampler`, `Tracer`, `parse_traceparent`, `parse_tracestate`
 
 ## 公開 API
 

@@ -83,13 +83,14 @@ pub struct Histogram {
 
 ### `Registry`
 
-メトリクス名とラベル組で Counter / Gauge / Histogram を一括管理するレジストリです。
+メトリクス名と正規化済みラベル組で Counter / Gauge / Histogram を一括管理するレジストリです。
 
 ```shiki
 pub struct Registry {
   pub counters: Array[Counter],
   pub gauges: Array[Gauge],
   pub histograms: Array[Histogram],
+  pub max_series: Option[Int],
 }
 ```
 
@@ -98,6 +99,22 @@ pub struct Registry {
 | `counters` | `Array[Counter]` | `Counter` 型の配列 |
 | `gauges` | `Array[Gauge]` | `Gauge` 型の配列 |
 | `histograms` | `Array[Histogram]` | `Histogram` 型の配列 |
+| `max_series` | `Option[Int]` | 省略可能（`Some(...)` または `None`、中身: 整数） |
+
+### `normalize_labels`
+
+ラベル配列をキーの辞書順に正規化ソートします（重複キーは後勝ち）。
+
+```shiki
+pub fn normalize_labels(labels: Array[(String, String)]) -> Array[(String, String)]
+```
+
+- **呼び出し方（関数）:** `metrics.normalize_labels(labels)`
+- **戻り値:** `Array[(String, String)]` — 2 要素のタプルの配列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `labels` | `Array[(String, String)]` | 各項目・群のラベル配列 |
 
 ## `Counter`
 
@@ -105,7 +122,7 @@ pub struct Registry {
 
 ### `new`
 
-初期値 `0.0` のカウンターを作成します。
+正規化済みラベル付きで初期値 `0.0` のカウンターを作成します。
 
 ```shiki
 pub fn new(name: String, help: String, labels: Array[(String, String)]) -> Result[Counter, String]
@@ -152,7 +169,7 @@ pub fn inc(self: Self) -> Counter
 
 ### `new`
 
-初期値 `0.0` のゲージを作成します。
+正規化済みラベル付きで初期値 `0.0` のゲージを作成します。
 
 ```shiki
 pub fn new(name: String, help: String, labels: Array[(String, String)]) -> Result[Gauge, String]
@@ -288,7 +305,7 @@ pub fn quantile(self: Self, q: F64) -> Option[F64]
 
 ### `new`
 
-空のメトリクスレジストリを作成します。
+カーディナリティ上限なしの空のメトリクスレジストリを作成します。
 
 ```shiki
 pub fn new() -> Registry
@@ -296,6 +313,32 @@ pub fn new() -> Registry
 
 - **呼び出し方（関連関数）:** `Registry.new()`
 - **戻り値:** `Registry` — `Registry` 型
+
+### `with_max_series`
+
+高カーディナリティによるメモリ枯渇を防ぐため総系列数の上限を設定します。
+
+```shiki
+pub fn with_max_series(self: Self, limit: Int) -> Result[Registry, String]
+```
+
+- **呼び出し方（メソッド）:** `value.with_max_series(limit)`
+- **戻り値:** `Result[Registry, String]` — 成功時は `Registry` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `limit` | `Int` | 整数 |
+
+### `series_count`
+
+登録済みカウンター・ゲージ・ヒストグラムの総系列数を返します。
+
+```shiki
+pub fn series_count(self: Self) -> Int
+```
+
+- **呼び出し方（メソッド）:** `value.series_count()`
+- **戻り値:** `Int` — 整数
 
 ### `add_counter`
 
@@ -371,7 +414,7 @@ pub fn observe_histogram(self: Self, name: String, help: String, labels: Array[(
 
 ### `counter_value`
 
-名前とラベル組からカウンターの現在値を参照します。
+名前と正規化済みラベル組からカウンター現在値を取得します。
 
 ```shiki
 pub fn counter_value(self: Self, name: String, labels: Array[(String, String)]) -> Option[F64]
@@ -387,7 +430,7 @@ pub fn counter_value(self: Self, name: String, labels: Array[(String, String)]) 
 
 ### `gauge_value`
 
-名前とラベル組からゲージの現在値を参照します。
+名前と正規化済みラベル組からゲージ現在値を取得します。
 
 ```shiki
 pub fn gauge_value(self: Self, name: String, labels: Array[(String, String)]) -> Option[F64]
@@ -403,7 +446,7 @@ pub fn gauge_value(self: Self, name: String, labels: Array[(String, String)]) ->
 
 ### `histogram`
 
-名前とラベル組から登録済みヒストグラムを取得します。
+名前と正規化済みラベル組からヒストグラムを取得します。
 
 ```shiki
 pub fn histogram(self: Self, name: String, labels: Array[(String, String)]) -> Option[Histogram]
