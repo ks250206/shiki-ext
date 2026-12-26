@@ -249,3 +249,70 @@ import flow
   assert done.tracer.span_count() == 5
   Ok(())
 }
+
+@test async fn test_resume_invalidates_stale_params_sync_and_async() -> Result[Unit, String] effects { Async, Clock } {
+  let wf = flow.Workflow.new("param_change_resume")
+    .add_step(flow.step("prep", "build", []).with_version("1.0"))
+    .add_step(flow.step("dft", "qe", ["prep"]).with_version("1.0").gated())
+    .add_step(flow.step("analyze", "matlib", ["dft"]).with_version("1.0"))
+
+  let sync_runner = fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] {
+    if id == "prep" {
+      Ok("poscar:" + param)
+    } else if id == "dft" {
+      Ok("energy(" + deps.get("prep").unwrap_or("") + ")")
+    } else {
+      Ok("summary:" + deps.get("dft").unwrap_or(""))
+    }
+  }
+
+  let params_si: Map[String, String] = Map.new().insert("prep", "Si")
+  let params_ge: Map[String, String] = Map.new().insert("prep", "Ge")
+
+  // Sync: pause at gated "dft" with prep="Si", then change prep="Ge" on resume -> must recompute prep & pass poscar:Ge!
+  let st1 = flow.execute_dag(wf, flow.RunState.new("r-sync", wf.name, 1), params_si, sync_runner)?
+  assert st1.step_output("prep") == Some("poscar:Si")
+  let st2 = flow.execute_dag(wf, st1.approve("dft"), params_ge, sync_runner)?
+  assert st2.is_complete(wf)
+  assert st2.step_output("prep") == Some("poscar:Ge")
+  assert st2.step_output("analyze") == Some("summary:energy(poscar:Ge)")
+
+  // Async: same invalidation behavior when resuming with modified params!
+  let ast1 = await flow.execute_dag_async(
+    wf,
+    flow.RunState.new("r-async", wf.name, 2),
+    params_si,
+    2,
+    11,
+    async fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] effects { Async, Clock } {
+      if id == "prep" {
+        Ok("poscar:" + param)
+      } else if id == "dft" {
+        Ok("energy(" + deps.get("prep").unwrap_or("") + ")")
+      } else {
+        Ok("summary:" + deps.get("dft").unwrap_or(""))
+      }
+    },
+  )?
+  assert ast1.step_output("prep") == Some("poscar:Si")
+  let ast2 = await flow.execute_dag_async(
+    wf,
+    ast1.approve("dft"),
+    params_ge,
+    2,
+    11,
+    async fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] effects { Async, Clock } {
+      if id == "prep" {
+        Ok("poscar:" + param)
+      } else if id == "dft" {
+        Ok("energy(" + deps.get("prep").unwrap_or("") + ")")
+      } else {
+        Ok("summary:" + deps.get("dft").unwrap_or(""))
+      }
+    },
+  )?
+  assert ast2.is_complete(wf)
+  assert ast2.step_output("prep") == Some("poscar:Ge")
+  assert ast2.step_output("analyze") == Some("summary:energy(poscar:Ge)")
+  Ok(())
+}

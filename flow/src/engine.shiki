@@ -287,17 +287,8 @@ pub fn execute_dag(
       break
     }
     let spec = wf.get_step(id).unwrap()
-    // Durable resume: skip already completed/cached/skipped steps.
-    match st.outcomes.get(id) {
-      Some(existing) => {
-        if is_done_status(existing.status) {
-          continue
-        }
-      },
-      None => (),
-    }
 
-    // Gather upstream outputs and digests.
+    // Gather upstream outputs and digests first so cache_key reflects current inputs.
     let mut dep_outputs: Map[String, String] = Map.new()
     let mut dep_digests: Array[(String, String)] = []
     for d in spec.deps {
@@ -331,6 +322,24 @@ pub fn execute_dag(
       Some(pred) => pred(dep_outputs),
       None => true,
     }
+
+    // Durable resume: reuse a prior outcome only when its cache_key still matches current inputs/version/deps.
+    match st.outcomes.get(id) {
+      Some(existing) => {
+        if existing.cache_key == ckey {
+          let reusable = if should_run {
+            match existing.status { Cached => true, Succeeded => true, _ => false }
+          } else {
+            match existing.status { Skipped => true, _ => false }
+          }
+          if reusable {
+            continue
+          }
+        }
+      },
+      None => (),
+    }
+
     if !should_run {
       let out = StepOutcome {
         step_id: id,
@@ -481,14 +490,6 @@ pub async fn execute_dag_async(
     let mut ready_jobs: Array[AsyncJob] = []
     for id in wave {
       let spec = wf.get_step(id).unwrap()
-      match st.outcomes.get(id) {
-        Some(existing) => {
-          if is_done_status(existing.status) {
-            continue
-          }
-        },
-        None => (),
-      }
       let mut dep_outputs: Map[String, String] = Map.new()
       let mut dep_digests: Array[(String, String)] = []
       let mut deps_ok = true
@@ -520,6 +521,21 @@ pub async fn execute_dag_async(
       let should_run = match spec.when {
         Some(pred) => pred(dep_outputs),
         None => true,
+      }
+      match st.outcomes.get(id) {
+        Some(existing) => {
+          if existing.cache_key == ckey {
+            let reusable = if should_run {
+              match existing.status { Cached => true, Succeeded => true, _ => false }
+            } else {
+              match existing.status { Skipped => true, _ => false }
+            }
+            if reusable {
+              continue
+            }
+          }
+        },
+        None => (),
       }
       if !should_run {
         let now = (await Clock.monotonic_nanos()).unwrap_or(st.clock_seq * 1000)
