@@ -1,0 +1,121 @@
+import std.scpi
+import std.serde
+import tune
+import state
+import lab
+
+fn build_iv_bench() -> lab.VirtualBench {
+  let v_lim = lab.RangeLimit.new(0.0, 5.0, 0.0).unwrap()
+  lab.VirtualBench.new()
+    .register(lab.actuator("bias_v", "V", v_lim), 0.0).unwrap()
+    .register(lab.sensor("current_ma", "mA"), 0.0).unwrap()
+    .register(lab.sensor("temp_c", "C"), 25.0).unwrap()
+}
+
+@test fn test_scpi_adapter_and_soft_limits() {
+  let mock = scpi.mock_device(Map.new().insert("MEAS:VOLT?", "3.715"))
+  let r = lab.scpi_read(mock, "cell_v", "MEAS:VOLT?", "V", 1000).unwrap()
+  assert r.channel == "cell_v" && r.unit == "V"
+  assert (r.value - 3.715).abs() < 1.0e-12
+
+  let b = build_iv_bench()
+  assert b.set("bias_v", 6.0).is_err()
+  assert b.set("current_ma", 1.0).is_err()
+}
+
+@test fn test_scan_1d_documents_csv_and_jsonl() {
+  let bench = build_iv_bench()
+  let steps = lab.scan_1d("bias_v", 0.0, 4.0, 5, ["current_ma"]).unwrap()
+  let plant = fn(b: lab.VirtualBench) -> lab.VirtualBench {
+    let v = b.setpoints.get("bias_v").unwrap_or(0.0)
+    // Ohm's law: R = 100 ohm => I(mA) = 10 * V
+    b.update_sensor("current_ma", 10.0 * v)
+  }
+  let rules = [
+    lab.InterlockRule {
+      name: "over_current",
+      condition: lab.TripCondition.AboveMax("current_ma", 100.0),
+      message: "current exceeded 100 mA",
+    },
+  ]
+  let rep = lab.run_plan("run-iv-01", "iv_sweep", [("sample", "NMC811")], steps, bench, rules, plant).unwrap()
+  assert rep.status == "success"
+  assert rep.safety_state == "idle"
+  assert rep.events == 5
+  assert rep.tripped.is_none()
+  assert rep.tracer.span_count() == 6
+
+  let csv = lab.documents_to_csv(rep.documents)
+  assert csv.contains("seq,timestamp_ms,channel,value,unit")
+  assert csv.contains("current_ma,40,mA")
+
+  let jsonl = lab.documents_to_jsonl(rep.documents)
+  let lines = jsonl.trim().split("\n")
+  assert lines.len() == 8 // start + descriptor + 5 events + stop
+  assert serde.parse_json(lines[0]).is_ok()
+}
+
+@test fn test_interlock_trip_triggers_safe_shutdown() {
+  let bench = build_iv_bench()
+  let steps = lab.scan_1d("bias_v", 0.0, 4.0, 5, ["current_ma"]).unwrap()
+  let plant = fn(b: lab.VirtualBench) -> lab.VirtualBench {
+    let v = b.setpoints.get("bias_v").unwrap_or(0.0)
+    // Faulty low-resistance short: I(mA) = 50 * V (trips 100 mA limit at 3V!)
+    b.update_sensor("current_ma", 50.0 * v)
+  }
+  let rules = [
+    lab.InterlockRule {
+      name: "over_current",
+      condition: lab.TripCondition.AboveMax("current_ma", 100.0),
+      message: "short-circuit over-current detected",
+    },
+  ]
+  let rep = lab.run_plan("run-iv-trip", "iv_sweep", [], steps, bench, rules, plant).unwrap()
+  assert rep.status == "aborted"
+  assert rep.safety_state == "safe_stop"
+  assert rep.tripped.is_some()
+  assert rep.tripped.unwrap().rule_name == "over_current"
+  // Actuator must be driven back to safe_val = 0.0 automatically!
+  assert rep.bench.setpoints.get("bias_v") == Some(0.0)
+
+  // Verify safety_chart itself has zero deadlocks via state.analyze
+  let (sc, _) = lab.safety_chart().unwrap()
+  let analysis = state.analyze(sc).unwrap()
+  assert analysis.deadlocks.is_empty() && analysis.unreachable.is_empty()
+}
+
+@test fn test_pid_settling_and_grid_2d() {
+  let t_lim = lab.RangeLimit.new(20.0, 500.0, 25.0).unwrap()
+  let b0 = lab.VirtualBench.new().register(lab.actuator("heater_c", "C", t_lim), 25.0).unwrap()
+  let steps = [
+    lab.PlanStep.Stage(["heater_c"]),
+    lab.PlanStep.SettlePid("heater_c", 100.0, 0.5, 40),
+    lab.PlanStep.TriggerRead(["heater_c"]),
+    lab.PlanStep.Unstage(["heater_c"]),
+  ]
+  let rep = lab.run_plan("run-pid", "pid_ramp", [], steps, b0, [], fn(b: lab.VirtualBench) { b }).unwrap()
+  assert rep.status == "success"
+  let final_t = rep.bench.readings.get("heater_c").unwrap_or(0.0)
+  assert (final_t - 100.0).abs() <= 1.0
+
+  let g = lab.grid_2d("x", 0.0, 1.0, 2, "y", 0.0, 2.0, 3, ["det"]).unwrap()
+  assert g.len() > 8
+}
+
+@test fn test_adaptive_tpe_autonomous_experiment() {
+  // Autonomous alignment maximizing a Gaussian detector signal centered at x = 2.75 mm
+  let study = lab.adaptive_tpe_scan(
+    "beam_align",
+    "stage_mm",
+    0.0,
+    5.0,
+    35,
+    42,
+    tune.Direction.Maximize,
+    fn(pos: F64) {
+      let d = pos - 2.75
+      Ok(100.0 * (-(d * d) / 0.5).exp())
+    }
+  ).unwrap()
+  assert study.best_value().unwrap() > 90.0
+}

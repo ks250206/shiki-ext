@@ -1,0 +1,7 @@
+pub import device.{RangeLimit, ChannelSpec, Reading, VirtualBench, sensor, actuator, scpi_read}
+pub import safety.{TripCondition, InterlockRule, TripEvent, check_interlocks, safety_chart}
+pub import plan.{PlanStep, count, scan_1d, grid_2d, list_scan, adaptive_tpe_scan}
+pub import engine.{Document, RunReport, run_plan, documents_to_csv, documents_to_jsonl}
+
+/// Version of the Shiki `lab` package.
+pub fn version() -> String { "0.1.0" }

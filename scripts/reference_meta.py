@@ -238,6 +238,35 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "lab": {
+        "ja": {
+            "summary": "`std.scpi`・`std.control`・`state`・`observe`・`tune` を統合した Bluesky / Ophyd スタイルの実験装置オーケストレーションパッケージ。ソフトリミット付きチャネル抽象、安全インターロック＋自動非常停止、宣言的スキャン計画（`count`/`scan_1d`/`grid_2d`/`list_scan`）、TPE 自律実験、Bluesky 風ドキュメントストリーム（CSV / JSONL）を提供します。",
+            "guide": "[実験装置オーケストレーションガイド](../../guide/lab/)",
+            "install": "shiki add lab --path ../shiki-ext/lab",
+            "quickstart_note": "最小限の例：電圧スイープの 1D スキャンを安全インターロック付きで実行し、イベント件数と安全状態を確認します。",
+        },
+        "en": {
+            "summary": "Bluesky/Ophyd-style instrument orchestration package uniting `std.scpi`, `std.control`, `state`, `observe`, and `tune` with soft-limited channels, safety interlocks with automatic safe shutdown, declarative scan plans, autonomous TPE experiments, and CSV/JSONL document streams.",
+            "guide": "[Lab orchestration guide](../../guide/lab/)",
+            "install": "shiki add lab --path ../shiki-ext/lab",
+            "quickstart_note": "Minimal example: run a 1D voltage sweep with an over-current safety interlock.",
+        },
+        "quickstart": """\
+import lab
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let lim = lab.RangeLimit.new(0.0, 5.0, 0.0)?
+  let bench = lab.VirtualBench.new()
+    .register(lab.actuator("bias_v", "V", lim), 0.0)?
+    .register(lab.sensor("current_ma", "mA"), 0.0)?
+  let steps = lab.scan_1d("bias_v", 0.0, 3.0, 4, ["current_ma"])?
+  let rep = lab.run_plan("run-1", "iv", [], steps, bench, [], fn(b: lab.VirtualBench) {
+    b.update_sensor("current_ma", 10.0 * b.setpoints.get("bias_v").unwrap_or(0.0))
+  })?
+  println("status=" + rep.status + " events=" + rep.events.to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -1291,5 +1320,32 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "ステップ／トークン上限管理・ツール呼び出し・構造化出力バリデーション再試行を備えた AI エージェントループ（`run_agent`）と評価スイート（`run_evals`）を提供します。",
         "en": "Bounded AI agent loop (`run_agent`) with tool calling, token/step budgets, and structured-output validation retries, plus an evaluation runner (`run_evals`).",
         "import": "import flow.agent",
+    },
+
+    # ---------------- lab (5) ----------------
+    "lab": {
+        "ja": "`lab` パッケージのトップレベルハブ。デバイス抽象（`VirtualBench` / `RangeLimit` / `scpi_read`）、安全インターロック、宣言的＆適応スキャン計画、Bluesky 風 `run_plan` を再公開します。",
+        "en": "Top-level hub for `lab` re-exporting device abstractions (`VirtualBench`, `RangeLimit`, `scpi_read`), safety interlocks, declarative/adaptive plans, and the Bluesky-style `run_plan` engine.",
+        "import": "import lab",
+    },
+    "lab.device": {
+        "ja": "物理量ソフトリミット（`RangeLimit`）・センサ/アクチュエータ仕様（`ChannelSpec`）・計測レコード（`Reading`）・自動安全停止付き仮想ベンチ（`VirtualBench`）・`std.scpi` アダプタを提供します。",
+        "en": "Soft limits (`RangeLimit`), channel metadata (`ChannelSpec`), timestamped `Reading`s, `VirtualBench` with `safe_shutdown`, and `std.scpi` transport bridge.",
+        "import": "import lab.device",
+    },
+    "lab.safety": {
+        "ja": "上限・下限・変化率のインターロック監視（`InterlockRule` / `check_interlocks`）と、`state` パッケージによる検証済み安全状態機械（`safety_chart`）を提供します。",
+        "en": "Threshold and rate-of-change safety interlocks (`InterlockRule`, `check_interlocks`) paired with a verified `state`-backed safety lifecycle chart (`safety_chart`).",
+        "import": "import lab.safety",
+    },
+    "lab.plan": {
+        "ja": "宣言的スキャン計画（`count`・`scan_1d`・`grid_2d`・`list_scan`）および `tune` の TPE サンプラーによる自律最適探索（`adaptive_tpe_scan`）を提供します。",
+        "en": "Declarative scan plans (`count`, `scan_1d`, `grid_2d`, `list_scan`) plus closed-loop autonomous optimization (`adaptive_tpe_scan`) powered by `tune`.",
+        "import": "import lab.plan",
+    },
+    "lab.engine": {
+        "ja": "安全インターロック監視・PID 整定（`std.control`）・自動安全停止・`observe` トレースを備えた Bluesky 風 `RunEngine`（`run_plan`）と CSV / JSONL エクスポートを実装します。",
+        "en": "Bluesky-style `RunEngine` (`run_plan`) with continuous interlock monitoring, PID settling (`std.control`), automatic safe shutdown, `observe` tracing, and CSV/JSONL export.",
+        "import": "import lab.engine",
     },
 }

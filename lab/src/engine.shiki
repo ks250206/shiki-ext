@@ -1,0 +1,225 @@
+import std.control
+import std.serde
+import observe
+import device.{Reading, VirtualBench}
+import safety.{InterlockRule, TripEvent, check_interlocks, safety_chart}
+import plan.{PlanStep}
+
+/// Bluesky-style structured experiment document emitted during a `RunEngine` execution.
+pub enum Document {
+  StartDoc(String, String, Array[(String, String)]),
+  DescriptorDoc(String, Array[String]),
+  EventDoc(Int, Array[Reading]),
+  StopDoc(String, String, Int),
+}
+
+/// Complete record of an orchestrated experiment run including safety state, documents, and trace spans.
+pub struct RunReport {
+  pub run_uid: String,
+  pub status: String,
+  pub events: Int,
+  pub tripped: Option[TripEvent],
+  pub safety_state: String,
+  pub bench: VirtualBench,
+  pub documents: Array[Document],
+  pub tracer: observe.Tracer,
+}
+
+/// Execute a declarative `PlanStep` sequence on `bench` with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
+pub fn run_plan(
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  initial_bench: VirtualBench,
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+) -> Result[RunReport, String] {
+  let (sc0, _) = safety_chart()?
+  let (sc1, _) = sc0.send("ARM", run_uid)?
+  let (mut sc, _) = sc1.send("START", plan_name)?
+
+  let t0 = observe.Tracer.new("lab.run_engine", 1)
+  let (mut tracer, root_span) = t0.start_root("plan:" + plan_name, 0)
+  let mut bench = initial_bench
+  let mut docs: Array[Document] = [StartDoc(run_uid, plan_name, metadata)]
+  let mut prev_vals = bench.readings
+  let mut seq = 0
+  let mut described = false
+  let mut tripped: Option[TripEvent] = None
+
+  for st in steps {
+    match st {
+      PlanStep.Stage(chs) => {
+        if !described {
+          docs = docs.push(DescriptorDoc(run_uid, chs))
+          described = true
+        }
+      },
+      PlanStep.MoveTo(ch, val) => {
+        let next_bench = match bench.set(ch, val) {
+          Ok(b) => plant_step(b),
+          Err(msg) => {
+            let (sc_stop, _) = sc.send("ESTOP", msg)?
+            sc = sc_stop
+            bench = bench.safe_shutdown()
+            tripped = Some(TripEvent { rule_name: "soft_limit", channel: ch, observed: val, message: msg })
+            break
+          },
+        }
+        bench = next_bench
+      },
+      PlanStep.SettlePid(ch, target, tol, max_iters) => {
+        let cfg = control.pid_config(0.6, 0.05, 0.0, -1000.0, 1000.0)?
+        let mut pid = control.pid(cfg)
+        for _ in 0..<max_iters {
+          let cur = bench.readings.get(ch).unwrap_or(0.0)
+          if (target - cur).abs() <= tol {
+            break
+          }
+          let (u, next_pid) = pid.step(target, cur, 1.0)?
+          pid = next_pid
+          let next_val = cur + u
+          match bench.set(ch, next_val) {
+            Ok(b) => { bench = plant_step(b) },
+            Err(msg) => {
+              let (sc_stop, _) = sc.send("ESTOP", msg)?
+              sc = sc_stop
+              bench = bench.safe_shutdown()
+              tripped = Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg })
+              break
+            },
+          }
+        }
+        if tripped.is_some() {
+          break
+        }
+      },
+      PlanStep.TriggerRead(chs) => {
+        let mut batch: Array[Reading] = []
+        for ch in chs {
+          let (b2, r) = bench.read(ch)?
+          bench = b2
+          batch = batch.push(r)
+        }
+        match check_interlocks(interlocks, batch, prev_vals) {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            bench = bench.safe_shutdown()
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+        for r in batch {
+          prev_vals = prev_vals.insert(r.channel, r.value)
+        }
+        seq += 1
+        docs = docs.push(EventDoc(seq, batch))
+        let (t2, sp) = tracer.start_child(root_span.context, "event:" + seq.to_string(), bench.clock_ms * 1000000)
+        tracer = t2.record(sp.with_int("seq", seq).set_ok().finish(bench.clock_ms * 1000000 + 1000))
+      },
+      PlanStep.Checkpoint(_) => (),
+      PlanStep.Unstage(_) => (),
+    }
+  }
+
+  let status = match tripped {
+    Some(ev) => {
+      docs = docs.push(StopDoc(run_uid, "aborted:" + ev.rule_name, seq))
+      tracer = tracer.record(root_span.set_error(ev.message).finish(bench.clock_ms * 1000000))
+      "aborted"
+    },
+    None => {
+      let (sc_done, _) = sc.send("COMPLETE", run_uid)?
+      sc = sc_done
+      docs = docs.push(StopDoc(run_uid, "success", seq))
+      tracer = tracer.record(root_span.set_ok().finish(bench.clock_ms * 1000000))
+      "success"
+    },
+  }
+
+  Ok(RunReport {
+    run_uid,
+    status,
+    events: seq,
+    tripped,
+    safety_state: sc.current,
+    bench,
+    documents: docs,
+    tracer,
+  })
+}
+
+/// Export all `EventDoc` measurements from a run document stream as CSV (`seq,timestamp_ms,channel,value,unit`).
+pub fn documents_to_csv(docs: Array[Document]) -> String {
+  let mut lines = ["seq,timestamp_ms,channel,value,unit"]
+  for d in docs {
+    match d {
+      EventDoc(seq, readings) => {
+        for r in readings {
+          lines = lines.push(
+            seq.to_string() + "," + r.timestamp_ms.to_string() + "," + r.channel + "," + r.value.to_string() + "," + r.unit
+          )
+        }
+      },
+      _ => (),
+    }
+  }
+  lines.join("\n") + "\n"
+}
+
+/// Export the full Bluesky-style document stream (`start`, `descriptor`, `event`, `stop`) as JSONL.
+pub fn documents_to_jsonl(docs: Array[Document]) -> String {
+  let mut lines: Array[String] = []
+  for d in docs {
+    let val = match d {
+      StartDoc(uid, plan_name, meta) => {
+        let mut m_fields: Array[(String, serde.Value)] = []
+        for (k, v) in meta { m_fields = m_fields.push((k, serde.Text(v))) }
+        serde.Object([
+          ("doc", serde.Text("start")),
+          ("uid", serde.Text(uid)),
+          ("plan", serde.Text(plan_name)),
+          ("metadata", serde.Object(m_fields)),
+        ])
+      },
+      DescriptorDoc(uid, chs) => {
+        let mut names: Array[serde.Value] = []
+        for ch in chs { names = names.push(serde.Text(ch)) }
+        serde.Object([
+          ("doc", serde.Text("descriptor")),
+          ("uid", serde.Text(uid)),
+          ("channels", serde.List(names)),
+        ])
+      },
+      EventDoc(seq, readings) => {
+        let mut rs: Array[serde.Value] = []
+        for r in readings {
+          rs = rs.push(serde.Object([
+            ("channel", serde.Text(r.channel)),
+            ("value", serde.Float(r.value)),
+            ("unit", serde.Text(r.unit)),
+            ("timestamp_ms", serde.Int(r.timestamp_ms)),
+          ]))
+        }
+        serde.Object([
+          ("doc", serde.Text("event")),
+          ("seq", serde.Int(seq)),
+          ("readings", serde.List(rs)),
+        ])
+      },
+      StopDoc(uid, exit_status, count) => {
+        serde.Object([
+          ("doc", serde.Text("stop")),
+          ("uid", serde.Text(uid)),
+          ("exit_status", serde.Text(exit_status)),
+          ("num_events", serde.Int(count)),
+        ])
+      },
+    }
+    lines = lines.push(serde.stringify_json(val))
+  }
+  lines.join("\n") + "\n"
+}

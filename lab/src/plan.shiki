@@ -1,0 +1,94 @@
+import tune.{Direction, Outcome, Study, Trial}
+import tune.sampler
+
+/// Atomic Bluesky-style orchestration instruction executed by the `RunEngine`.
+pub enum PlanStep {
+  Stage(Array[String]),
+  MoveTo(String, F64),
+  SettlePid(String, F64, F64, Int),
+  TriggerRead(Array[String]),
+  Checkpoint(String),
+  Unstage(Array[String]),
+}
+
+/// Build a time-series count plan reading `detectors` `num` consecutive times.
+pub fn count(detectors: Array[String], num: Int) -> Result[Array[PlanStep], String] {
+  if detectors.is_empty() || num < 1 {
+    return Err("count plan requires non-empty detectors and num >= 1")
+  }
+  let mut steps: Array[PlanStep] = [Stage(detectors)]
+  for i in 0..<num {
+    steps = steps.push(TriggerRead(detectors)).push(Checkpoint("pt_" + i.to_string()))
+  }
+  Ok(steps.push(Unstage(detectors)))
+}
+
+/// Build a 1D linear scan plan sweeping `motor` across `points` evenly spaced positions from `start` to `stop`.
+pub fn scan_1d(motor: String, start: F64, stop: F64, points: Int, detectors: Array[String]) -> Result[Array[PlanStep], String] {
+  if motor.is_empty() || detectors.is_empty() || points < 2 {
+    return Err("scan_1d requires motor, detectors, and points >= 2")
+  }
+  let all = [motor].concat(detectors)
+  let mut steps: Array[PlanStep] = [Stage(all)]
+  let denom = (points - 1).to_f64()
+  for i in 0..<points {
+    let pos = start + (stop - start) * (i.to_f64() / denom)
+    steps = steps.push(MoveTo(motor, pos)).push(TriggerRead(all)).push(Checkpoint("scan_" + i.to_string()))
+  }
+  Ok(steps.push(Unstage(all)))
+}
+
+/// Build a 2D Cartesian grid scan sweeping outer actuator `m1` and inner actuator `m2`.
+pub fn grid_2d(m1: String, s1: F64, e1: F64, n1: Int, m2: String, s2: F64, e2: F64, n2: Int, detectors: Array[String]) -> Result[Array[PlanStep], String] {
+  if m1.is_empty() || m2.is_empty() || detectors.is_empty() || n1 < 2 || n2 < 2 {
+    return Err("grid_2d requires two motors, detectors, and n1, n2 >= 2")
+  }
+  let all = [m1, m2].concat(detectors)
+  let mut steps: Array[PlanStep] = [Stage(all)]
+  let d1 = (n1 - 1).to_f64()
+  let d2 = (n2 - 1).to_f64()
+  for i in 0..<n1 {
+    let p1 = s1 + (e1 - s1) * (i.to_f64() / d1)
+    steps = steps.push(MoveTo(m1, p1))
+    for j in 0..<n2 {
+      let p2 = s2 + (e2 - s2) * (j.to_f64() / d2)
+      steps = steps.push(MoveTo(m2, p2)).push(TriggerRead(all))
+    }
+  }
+  Ok(steps.push(Unstage(all)))
+}
+
+/// Build an arbitrary-trajectory scan visiting each setpoint in `positions`.
+pub fn list_scan(motor: String, positions: Array[F64], detectors: Array[String]) -> Result[Array[PlanStep], String] {
+  if motor.is_empty() || positions.is_empty() || detectors.is_empty() {
+    return Err("list_scan requires motor, non-empty positions, and detectors")
+  }
+  let all = [motor].concat(detectors)
+  let mut steps: Array[PlanStep] = [Stage(all)]
+  for pos in positions {
+    steps = steps.push(MoveTo(motor, pos)).push(TriggerRead(all))
+  }
+  Ok(steps.push(Unstage(all)))
+}
+
+/// Run an autonomous closed-loop experiment optimizing `motor` in `[lo, hi]` via `tune` TPE sampling.
+pub fn adaptive_tpe_scan(
+  study_name: String,
+  motor: String,
+  lo: F64,
+  hi: F64,
+  n_trials: Int,
+  seed: Int,
+  direction: Direction,
+  measure: fn(F64) -> Result[F64, String],
+) -> Result[Study, String] {
+  if n_trials < 1 || lo >= hi {
+    return Err("adaptive_tpe_scan requires lo < hi and n_trials >= 1")
+  }
+  Study.create(study_name, direction, sampler.tpe_default(), seed)?
+    .optimize(n_trials, fn(t: Trial) {
+      let (t, pos) = t.suggest_float(motor, lo, hi)?
+      let score = measure(pos)?
+      Ok((t, Outcome.Value(score)))
+    })
+}
