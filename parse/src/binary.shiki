@@ -1,0 +1,303 @@
+import std.bytes
+import std.hash
+
+/// Immutable byte-slice cursor for structured binary protocol and file parsing.
+pub struct ByteInput {
+  data: Array[Int],
+  pub offset: Int,
+}
+
+/// Structured binary parse failure with byte offset and expected field description.
+pub struct ByteError {
+  pub offset: Int,
+  pub expected: String,
+  pub detail: Option[String],
+}
+
+impl ByteError {
+  /// Create a `ByteError` at byte offset `offset`.
+  pub fn at(offset: Int, expected: String) -> ByteError {
+    ByteError { offset, expected, detail: None }
+  }
+
+  /// Attach additional diagnostic detail to this error.
+  pub fn with_detail(self: Self, detail: String) -> ByteError {
+    ByteError { detail: Some(detail), ..self }
+  }
+
+  /// Format a readable error message including the byte offset.
+  pub fn summary(self: Self) -> String {
+    let base = "byte " + self.offset.to_string() + ": expected " + self.expected
+    match self.detail {
+      Some(d) => base + " (" + d + ")",
+      None => base,
+    }
+  }
+}
+
+impl ByteInput {
+  /// Construct a `ByteInput` after validating every element is in `0..=255`.
+  pub fn new(data: Array[Int]) -> Result[ByteInput, String] {
+    for b in data {
+      if b < 0 || b > 255 {
+        return Err("byte value out of range: " + b.to_string())
+      }
+    }
+    Ok(ByteInput { data, offset: 0 })
+  }
+
+  /// Total byte length of the underlying buffer.
+  pub fn len(self: Self) -> Int { self.data.len() }
+
+  /// Number of unconsumed bytes remaining.
+  pub fn remaining(self: Self) -> Int {
+    let rem = self.data.len() - self.offset
+    if rem < 0 { 0 } else { rem }
+  }
+
+  /// Return `true` when all bytes have been consumed.
+  pub fn is_eof(self: Self) -> Bool { self.offset >= self.data.len() }
+
+  /// Inspect the next byte without advancing.
+  pub fn peek(self: Self) -> Option[Int] {
+    if self.offset < self.data.len() { Some(self.data[self.offset]) } else { None }
+  }
+
+  /// Extract bytes in `[start, end)`.
+  pub fn slice(self: Self, start: Int, end: Int) -> Array[Int] {
+    self.data.slice(start, end).unwrap_or([])
+  }
+}
+
+/// Succeed only when all bytes in `inp` have been consumed.
+pub fn byte_eof(inp: ByteInput) -> Result[(Unit, ByteInput), ByteError] {
+  if inp.is_eof() {
+    Ok(((), inp))
+  } else {
+    Err(ByteError.at(inp.offset, "end of binary input").with_detail(inp.remaining().to_string() + " trailing byte(s)"))
+  }
+}
+
+/// Consume exactly `n` raw bytes.
+pub fn take_bytes(n: Int, inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError] {
+  if n < 0 {
+    return Err(ByteError.at(inp.offset, "non-negative byte count"))
+  }
+  if inp.remaining() < n {
+    return Err(
+      ByteError.at(inp.offset, n.to_string() + " bytes")
+        .with_detail("only " + inp.remaining().to_string() + " available")
+    )
+  }
+  let end = inp.offset + n
+  let chunk = inp.slice(inp.offset, end)
+  Ok((chunk, ByteInput { offset: end, ..inp }))
+}
+
+/// Match an exact byte sequence (such as a file magic header).
+pub fn tag_bytes(magic: Array[Int], inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(magic.len(), inp)?
+  for i in 0..<magic.len() {
+    if chunk[i] != magic[i] {
+      return Err(
+        ByteError.at(inp.offset + i, "byte " + magic[i].to_string())
+          .with_detail("found " + chunk[i].to_string())
+      )
+    }
+  }
+  Ok((chunk, next))
+}
+
+/// Read an unsigned 8-bit integer.
+pub fn u8(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(1, inp)?
+  Ok((chunk[0], next))
+}
+
+/// Read an unsigned 16-bit little-endian integer.
+pub fn u16_le(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(2, inp)?
+  match bytes.u16_from_le(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "u16_le").with_detail(msg)),
+  }
+}
+
+/// Read an unsigned 16-bit big-endian integer.
+pub fn u16_be(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(2, inp)?
+  match bytes.u16_from_be(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "u16_be").with_detail(msg)),
+  }
+}
+
+/// Read an unsigned 32-bit little-endian integer.
+pub fn u32_le(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(4, inp)?
+  match bytes.u32_from_le(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "u32_le").with_detail(msg)),
+  }
+}
+
+/// Read an unsigned 32-bit big-endian integer.
+pub fn u32_be(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(4, inp)?
+  match bytes.u32_from_be(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "u32_be").with_detail(msg)),
+  }
+}
+
+/// Read a signed 32-bit little-endian integer.
+pub fn i32_le(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(4, inp)?
+  match bytes.i32_from_le(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "i32_le").with_detail(msg)),
+  }
+}
+
+/// Read a signed 32-bit big-endian integer.
+pub fn i32_be(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(4, inp)?
+  match bytes.i32_from_be(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "i32_be").with_detail(msg)),
+  }
+}
+
+/// Read a signed 64-bit little-endian integer.
+pub fn i64_le(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(8, inp)?
+  match bytes.i64_from_le(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "i64_le").with_detail(msg)),
+  }
+}
+
+/// Read a signed 64-bit big-endian integer.
+pub fn i64_be(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(8, inp)?
+  match bytes.i64_from_be(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "i64_be").with_detail(msg)),
+  }
+}
+
+/// Read an IEEE-754 32-bit little-endian float.
+pub fn f32_le(inp: ByteInput) -> Result[(F64, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(4, inp)?
+  match bytes.f32_from_le(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "f32_le").with_detail(msg)),
+  }
+}
+
+/// Read an IEEE-754 32-bit big-endian float.
+pub fn f32_be(inp: ByteInput) -> Result[(F64, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(4, inp)?
+  match bytes.f32_from_be(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "f32_be").with_detail(msg)),
+  }
+}
+
+/// Read an IEEE-754 64-bit little-endian float.
+pub fn f64_le(inp: ByteInput) -> Result[(F64, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(8, inp)?
+  match bytes.f64_from_le(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "f64_le").with_detail(msg)),
+  }
+}
+
+/// Read an IEEE-754 64-bit big-endian float.
+pub fn f64_be(inp: ByteInput) -> Result[(F64, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(8, inp)?
+  match bytes.f64_from_be(chunk) {
+    Ok(v) => Ok((v, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "f64_be").with_detail(msg)),
+  }
+}
+
+/// Read `n` bytes and decode them as UTF-8 text.
+pub fn utf8_bytes(n: Int, inp: ByteInput) -> Result[(String, ByteInput), ByteError] {
+  let (chunk, next) = take_bytes(n, inp)?
+  match bytes.from_utf8(chunk) {
+    Ok(s) => Ok((s, next)),
+    Err(msg) => Err(ByteError.at(inp.offset, "valid UTF-8").with_detail(msg)),
+  }
+}
+
+/// Read a big-endian `u16` length prefix followed by that many payload bytes.
+pub fn length_prefixed_u16_be(inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError] {
+  let (n, mid) = u16_be(inp)?
+  take_bytes(n, mid)
+}
+
+/// Read a little-endian `u32` length prefix followed by that many payload bytes (capped by `max_len`).
+pub fn length_prefixed_u32_le(max_len: Int, inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError] {
+  let (n, mid) = u32_le(inp)?
+  if n > max_len {
+    return Err(
+      ByteError.at(inp.offset, "length <= " + max_len.to_string())
+        .with_detail("found length " + n.to_string())
+    )
+  }
+  take_bytes(n, mid)
+}
+
+/// Parse exactly `count` binary items in sequence.
+pub fn repeat_bytes[T](count: Int, p: fn(ByteInput) -> Result[(T, ByteInput), ByteError], inp: ByteInput) -> Result[(Array[T], ByteInput), ByteError] {
+  if count < 0 {
+    return Err(ByteError.at(inp.offset, "non-negative repeat count"))
+  }
+  let mut items: Array[T] = []
+  let mut cur = inp
+  for _ in 0..<count {
+    let (val, next) = p(cur)?
+    items = items.push(val)
+    cur = next
+  }
+  Ok((items, cur))
+}
+
+/// Read an unsigned LEB128 variable-length integer (up to 9 bytes / 63 bits).
+pub fn varint_u64(inp: ByteInput) -> Result[(Int, ByteInput), ByteError] {
+  let start = inp.offset
+  let mut cur = inp
+  let mut val = 0
+  let mut shift = 0
+  for _ in 0..<9 {
+    let (b, next) = u8(cur)?
+    cur = next
+    val = val + ((b & 127) << shift)
+    if (b & 128) == 0 {
+      return Ok((val, cur))
+    }
+    shift += 7
+  }
+  Err(ByteError.at(start, "LEB128 varint (at most 9 bytes)").with_detail("unterminated continuation bits"))
+}
+
+/// Read a length-prefixed binary frame (`u32_le` length + payload + trailing `u32_le` CRC-32 checksum) and verify integrity.
+pub fn crc32_framed(max_len: Int, inp: ByteInput) -> Result[(Array[Int], ByteInput), ByteError] {
+  let (payload, after_payload) = length_prefixed_u32_le(max_len, inp)?
+  let crc_pos = after_payload.offset
+  let (expected_crc, end) = u32_le(after_payload)?
+  match hash.crc32(payload) {
+    Ok(actual_crc) => {
+      if actual_crc != expected_crc {
+        Err(
+          ByteError.at(crc_pos, "CRC-32 " + actual_crc.to_string())
+            .with_detail("found " + expected_crc.to_string())
+        )
+      } else {
+        Ok((payload, end))
+      }
+    },
+    Err(msg) => Err(ByteError.at(crc_pos, "valid CRC-32").with_detail(msg)),
+  }
+}

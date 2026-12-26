@@ -11,6 +11,7 @@
 | [matlib](https://ks250206.github.io/shiki-ext/guide/materials/) | 組成、結晶、熱力学、分光、電気化学、[電池](https://ks250206.github.io/shiki-ext/guide/battery/)、顕微鏡、弾性、引張試験、多層膜、相図、[拡散と析出](https://ks250206.github.io/shiki-ext/guide/kinetics/)、[強度と寿命](https://ks250206.github.io/shiki-ext/guide/reliability/)、[EBSD](https://ks250206.github.io/shiki-ext/guide/texture/)、[高圧](https://ks250206.github.io/shiki-ext/guide/pressure/)、OPTIMADE 検索、[原子シミュレーション（`matlib.atomistic`）](https://ks250206.github.io/shiki-ext/guide/atomistic/)、[CALPHAD 状態図・凝固（`matlib.calphad`）](https://ks250206.github.io/shiki-ext/guide/calphad/)、[2D フェーズフィールド（`matlib.phasefield`）](https://ks250206.github.io/shiki-ext/guide/phasefield/) | 分野別の図に plot |
 | [tune](https://ks250206.github.io/shiki-ext/guide/tune/) | Optuna / Rustuna スタイルのブラックボックス最適化（Define-by-run、TPE/MOTPE・CMA-ES・NSGA-II・GP、多目的・不等式制約、プルーナー、履歴破棄、PED-ANOVA 重要度、`tune.viz` 可視化） | 可視化に plot |
 | [plot](https://ks250206.github.io/shiki-ext/guide/plot/) | 汎用の曲線・残差図・2D 場、画像とカラーバー、主要論文誌の実寸 SVG、PDF/EPS/PNG 出力、対話表示 | 式標準のみ |
+| [parse](https://ks250206.github.io/shiki-ext/guide/parse/) | `std.diag` 連携パーサーコンビネーター（テキスト・科学データヘッダ・小型 DSL・構造化バイナリ・波線診断エラー） | 式標準のみ |
 
 従来の `science` パッケージは削除されました。数値計算・統計・信号処理・単位・不確かさは式の標準ライブラリ（`std.*`）を直接 import してください（[移行表](DESIGN.md#science-からの移行)）。
 

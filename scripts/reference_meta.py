@@ -124,6 +124,42 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "parse": {
+        "ja": {
+            "summary": "`std.diag` と直結した純 Shiki のパーサーコンビネーターパッケージ。テキスト・科学データ・小型 DSL・構造化バイナリの解析を、バックトラック制御（`cut`）・最遠エラー統合・行番号と波線付きの診断メッセージで簡潔に記述できます。",
+            "guide": "[パーサーコンビネーターガイド](../../guide/parse/)",
+            "install": "shiki add parse --path ../shiki-ext/parse",
+            "quickstart_note": "最小限の例：カンマ区切りの整数配列をパースし、失敗時は `std.diag` 形式で整形します。",
+        },
+        "en": {
+            "summary": "Pure-Shiki parser combinators integrated with `std.diag` for text formats, scientific metadata headers, mini-DSLs, and structured binary protocols, featuring `cut` error commitment, furthest-error merging, and source-snippet diagnostics.",
+            "guide": "[Parser combinators guide](../../guide/parse/)",
+            "install": "shiki add parse --path ../shiki-ext/parse",
+            "quickstart_note": "Minimal example: parse a bracketed comma-separated integer list with `std.diag` error rendering.",
+        },
+        "quickstart": """\
+import parse
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let list_p = fn(i: parse.Input) {
+    parse.delimited(
+      fn(a: parse.Input) { parse.char_eq('[', a) },
+      fn(b: parse.Input) {
+        parse.sep_by(
+          fn(x: parse.Input) { parse.padded(parse.int_lit, x) },
+          fn(x: parse.Input) { parse.char_eq(',', x) },
+          b
+        )
+      },
+      fn(c: parse.Input) { parse.char_eq(']', c) },
+      i
+    )
+  }
+  let xs = parse.run_pretty(list_p, "input.txt", "[10, 20, 30]")?
+  println("sum=" + (xs[0] + xs[1] + xs[2]).to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -1054,5 +1090,37 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "最適化履歴・スライス・2D 等高線・パレートフロント・パラメータ重要度・中間値推移（プルーニング）の 6 種の論文品質 SVG パネルを生成します。",
         "en": "Six publication-quality `plot.plate`-compatible SVG panels: optimization history, 1D slice, 2D contour, Pareto front, parameter importances, and intermediate pruning curves.",
         "import": "import tune.viz",
+    },
+
+    # ---------------- parse (6) ----------------
+    "parse": {
+        "ja": "`parse` パッケージのトップレベルハブ。`Input`・`ParseError`・`Spanned`・テキストプリミティブ・コンビネーター・バイナリ解析器（`ByteInput`）を一括で再公開します。",
+        "en": "Top-level hub for `parse` re-exporting `Input`, `ParseError`, `Spanned`, text primitives, combinators, and structured binary parsers (`ByteInput`).",
+        "import": "import parse",
+    },
+    "parse.error": {
+        "ja": "構造化パースエラー（`ParseError`）、最遠エラー統合（`merge_errors`）、`std.diag` への変換・波線付き診断レンダリング（`to_diagnostic` / `render_error`）を提供します。",
+        "en": "Structured parse failures (`ParseError`), furthest-error merging (`merge_errors`), and `std.diag` diagnostic conversion and rendering (`to_diagnostic`, `render_error`).",
+        "import": "import parse.error",
+    },
+    "parse.input": {
+        "ja": "Unicode 文字配列を内部保持して O(1) 先読み・前進を行うイミュータブルなテキストカーソル `Input` と、ソース範囲付き結果 `Spanned[T]` を定義します。",
+        "en": "Immutable Unicode character cursor `Input` with O(1) peek/advance and source-spanned wrapper `Spanned[T]`.",
+        "import": "import parse.input",
+    },
+    "parse.text": {
+        "ja": "リテラル一致（`tag` / `tag_ci`）、文字述語、空白・改行・行コメント、識別子、整数・指数表記浮動小数点数、エスケープ対応文字列リテラルなどの基本パーサー群です。",
+        "en": "Text primitives including exact and case-insensitive literals (`tag`, `tag_ci`), character predicates, whitespace/newlines/comments, identifiers, integers, scientific floats, and quoted strings.",
+        "import": "import parse.text",
+    },
+    "parse.combinator": {
+        "ja": "実行ヘルパー（`run` / `run_pretty`）、変換・検証（`map` / `map_res` / `verify`）、選択・バックトラック制御（`alt` / `alt2` / `cut` / `label`）、繰り返し・区切り（`many0` / `sep_by`）、左結合畳み込み（`fold_left`）を提供します。",
+        "en": "Execution helpers (`run`, `run_pretty`), mapping/validation (`map`, `map_res`, `verify`), branching and error commitment (`alt`, `alt2`, `cut`, `label`), repetition (`many0`, `sep_by`), and left-associative folding (`fold_left`).",
+        "import": "import parse.combinator",
+    },
+    "parse.binary": {
+        "ja": "バイト配列カーソル `ByteInput` と、マジックバイト検証・符号付き/なし整数（LE/BE）・IEEE-754 浮動小数点数・長さプレフィックス・UTF-8 読み取りを提供するバイナリパーサー群です。",
+        "en": "Byte cursor `ByteInput` and structured binary parsers for magic headers, signed/unsigned LE/BE integers, IEEE-754 floats, length-prefixed frames, and UTF-8 slices.",
+        "import": "import parse.binary",
     },
 }

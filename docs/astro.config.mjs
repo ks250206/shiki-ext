@@ -21,12 +21,13 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/tune', 'guide/plot', 'guide/compat'] },
+          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
           items: [
             { label: 'matlib', collapsed: false, items: [{ autogenerate: { directory: 'reference/matlib', collapsed: true } }] },
             { label: 'tune', collapsed: true, items: [{ autogenerate: { directory: 'reference/tune', collapsed: true } }] },
             { label: 'plot', collapsed: true, items: [{ autogenerate: { directory: 'reference/plot', collapsed: true } }] },
+            { label: 'parse', collapsed: true, items: [{ autogenerate: { directory: 'reference/parse', collapsed: true } }] },
           ] },
       ],
     }),
