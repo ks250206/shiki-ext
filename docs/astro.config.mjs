@@ -21,7 +21,7 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/observe', 'guide/state', 'guide/flow', 'guide/lab', 'guide/compat'] },
+          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/observe', 'guide/state', 'guide/flow', 'guide/lab', 'guide/book', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
           items: [
             { label: 'matlib', collapsed: false, items: [{ autogenerate: { directory: 'reference/matlib', collapsed: true } }] },
@@ -32,6 +32,7 @@ export default defineConfig({
             { label: 'state', collapsed: true, items: [{ autogenerate: { directory: 'reference/state', collapsed: true } }] },
             { label: 'flow', collapsed: true, items: [{ autogenerate: { directory: 'reference/flow', collapsed: true } }] },
             { label: 'lab', collapsed: true, items: [{ autogenerate: { directory: 'reference/lab', collapsed: true } }] },
+            { label: 'book', collapsed: true, items: [{ autogenerate: { directory: 'reference/book', collapsed: true } }] },
           ] },
       ],
     }),

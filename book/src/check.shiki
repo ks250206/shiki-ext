@@ -1,0 +1,179 @@
+import markdown.{ParsedPage}
+
+/// Category of static link or route integrity error detected during documentation build.
+pub enum LinkIssueKind {
+  BrokenPage,
+  BrokenAnchor,
+  DuplicateRoute,
+}
+
+/// Actionable link validation diagnostic reporting source page, target href, line number, and error kind.
+pub struct LinkIssue {
+  pub source_route: String,
+  pub href: String,
+  pub line: Int,
+  pub kind: LinkIssueKind,
+  pub message: String,
+}
+
+fn is_external_href(href: String) -> Bool {
+  let l = href.trim().to_lower()
+  l.starts_with("http://") ||
+    l.starts_with("https://") ||
+    l.starts_with("mailto:") ||
+    l.starts_with("tel:") ||
+    l.starts_with("//")
+}
+
+/// Normalize a documentation route into canonical form (leading `/`, no trailing `/` except root `"/"`, stripping `.md` / `/index.md`).
+pub fn normalize_route(raw: String) -> String {
+  let mut s = raw.trim().replace("\\", "/")
+  if s.ends_with(".md") && s.len() >= 3 {
+    s = s.substring(0, s.len() - 3).unwrap_or(s)
+  } else if s.ends_with(".html") && s.len() >= 5 {
+    s = s.substring(0, s.len() - 5).unwrap_or(s)
+  }
+  if !s.starts_with("/") {
+    s = "/" + s
+  }
+  while s.contains("//") {
+    s = s.replace("//", "/")
+  }
+  while s.len() > 1 && s.ends_with("/") {
+    s = s.substring(0, s.len() - 1).unwrap_or("/")
+  }
+  if s == "/index" {
+    "/"
+  } else if s.ends_with("/index") && s.len() > 6 {
+    s.substring(0, s.len() - 6).unwrap_or("/")
+  } else {
+    s
+  }
+}
+
+fn parent_dir(route: String) -> String {
+  let norm = normalize_route(route)
+  if norm == "/" {
+    return "/"
+  }
+  let parts = norm.split("/")
+  if parts.len() <= 2 {
+    return "/"
+  }
+  let mut out: Array[String] = []
+  for i in 1..<(parts.len() - 1) {
+    out = out.push(parts[i])
+  }
+  "/" + out.join("/")
+}
+
+fn resolve_relative_route(source_route: String, raw_target: String) -> String {
+  let trimmed = raw_target.trim()
+  if trimmed.starts_with("/") {
+    return normalize_route(trimmed)
+  }
+  let base = parent_dir(source_route)
+  let mut segs: Array[String] = []
+  for p in base.split("/") {
+    if !p.is_empty() {
+      segs = segs.push(p)
+    }
+  }
+  for p in trimmed.split("/") {
+    if p.is_empty() || p == "." {
+      continue
+    } else if p == ".." {
+      if !segs.is_empty() {
+        let mut shorter: Array[String] = []
+        for i in 0..<(segs.len() - 1) {
+          shorter = shorter.push(segs[i])
+        }
+        segs = shorter
+      }
+    } else {
+      segs = segs.push(p)
+    }
+  }
+  normalize_route("/" + segs.join("/"))
+}
+
+/// Statically verify all internal links and `#anchor` fragments across a set of `(route, ParsedPage)` pairs.
+pub fn check_links(pages: Array[(String, ParsedPage)]) -> Array[LinkIssue] {
+  let mut issues: Array[LinkIssue] = []
+  let mut anchors_by_route: Map[String, Array[String]] = Map.new()
+
+  for (raw_route, page) in pages {
+    let route = normalize_route(raw_route)
+    if anchors_by_route.get(route).is_some() {
+      issues = issues.push(LinkIssue {
+        source_route: route,
+        href: route,
+        line: 1,
+        kind: LinkIssueKind.DuplicateRoute,
+        message: "duplicate documentation route: " + route,
+      })
+    }
+    let mut ids: Array[String] = []
+    for h in page.headings {
+      ids = ids.push(h.id)
+    }
+    anchors_by_route = anchors_by_route.insert(route, ids)
+  }
+
+  for (raw_route, page) in pages {
+    let route = normalize_route(raw_route)
+    for link in page.links {
+      let href = link.href.trim()
+      if href.is_empty() || is_external_href(href) {
+        continue
+      }
+      // Strip query string if any before checking path/anchor
+      let no_query = match href.split_once("?") {
+        Some((before, after)) => {
+          match after.split_once("#") {
+            Some((_, frag)) => before + "#" + frag,
+            None => before,
+          }
+        },
+        None => href,
+      }
+      let (path_part, frag_opt) = match no_query.split_once("#") {
+        Some((p, f)) => (p.trim(), Some(f.trim())),
+        None => (no_query.trim(), None),
+      }
+      let target_route = if path_part.is_empty() {
+        route
+      } else {
+        resolve_relative_route(route, path_part)
+      }
+      match anchors_by_route.get(target_route) {
+        None => {
+          issues = issues.push(LinkIssue {
+            source_route: route,
+            href,
+            line: link.line,
+            kind: LinkIssueKind.BrokenPage,
+            message: "broken link '" + href + "' from " + route + " (resolved to missing route " + target_route + ")",
+          })
+        },
+        Some(valid_anchors) => {
+          match frag_opt {
+            Some(frag) if !frag.is_empty() => {
+              if !valid_anchors.contains(frag) {
+                issues = issues.push(LinkIssue {
+                  source_route: route,
+                  href,
+                  line: link.line,
+                  kind: LinkIssueKind.BrokenAnchor,
+                  message: "broken anchor '#" + frag + "' in target route " + target_route,
+                })
+              }
+            },
+            _ => (),
+          }
+        },
+      }
+    }
+  }
+  issues
+}

@@ -267,6 +267,32 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "book": {
+        "ja": {
+            "summary": "Node.js 不要・純 Shiki 製の Starlight / Fumadocs 級 HTML ドキュメント生成パッケージ。YAML Frontmatter・GFM テーブル・コールアウト・タブ・純 Shiki シンタックスハイライト・3 カラム レスポンシブ UI（ライト／ダーク）・日英全文検索（`Cmd+K`）・多言語 i18n・静的リンク切れ検査・`std.web` ローカルプレビューサーバーを統合します。",
+            "guide": "[HTML ドキュメント生成ガイド](../../guide/book/)",
+            "install": "shiki add book --path ../shiki-ext/book",
+            "quickstart_note": "最小限の例：Markdown から静的ドキュメントサイト一式（HTML・CSS・JS・検索インデックス・サイトマップ）を生成し、リンク切れがないことを確認します。",
+        },
+        "en": {
+            "summary": "Zero-Node, pure-Shiki Starlight/Fumadocs-class HTML documentation generator featuring YAML frontmatter, GFM tables, callouts, interactive tabs, pure-Shiki syntax highlighting, a 3-column responsive light/dark UI, bilingual full-text search (`Cmd+K`), i18n, static link checking, and a `std.web` local preview server.",
+            "guide": "[HTML documentation generator guide](../../guide/book/)",
+            "install": "shiki add book --path ../shiki-ext/book",
+            "quickstart_note": "Minimal example: build a complete static documentation site bundle (HTML, CSS, JS, search index, sitemap) with strict link checking.",
+        },
+        "quickstart": """\
+import book
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let cfg = book.SiteConfig.new("My Docs").strict()
+  let bundle = book.SiteBuilder.new(cfg)
+    .add_page("index.md", "---\\ntitle: Welcome\\n---\\n\\nSee [Guide](guide/start.md#setup).\\n")
+    .add_page("guide/start.md", "---\\ntitle: Getting Started\\n---\\n\\n## Setup\\n\\n~~~shiki\\nlet x = 42\\n~~~\\n")
+    .build()?
+  println("routes=" + bundle.routes.len().to_string() + " files=" + bundle.files.len().to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -1347,5 +1373,52 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "安全インターロック監視・PID 整定（`std.control`）・自動安全停止・`observe` トレースを備えた Bluesky 風 `RunEngine`（`run_plan`）と CSV / JSONL エクスポートを実装します。",
         "en": "Bluesky-style `RunEngine` (`run_plan`) with continuous interlock monitoring, PID settling (`std.control`), automatic safe shutdown, `observe` tracing, and CSV/JSONL export.",
         "import": "import lab.engine",
+    },
+
+    # ---------------- book (9) ----------------
+    "book": {
+        "ja": "`book` パッケージのトップレベルハブ。拡張 Markdown レンダラ、純 Shiki シンタックスハイライト、サイドバーナビ、日英全文検索、静的リンク検査、3 カラムテーマ、静的サイトビルダー、および `std.web` プレビューサーバーを再公開します。",
+        "en": "Top-level hub for `book` re-exporting extended Markdown rendering, pure-Shiki syntax highlighting, sidebar navigation, bilingual full-text search, static link checking, the 3-column responsive theme, static site builder, and `std.web` preview server.",
+        "import": "import book",
+    },
+    "book.markdown": {
+        "ja": "YAML Frontmatter・GFM テーブル（列揃え）・タスクリスト・コールアウト（`:::note` / `> [!NOTE]`）・対話タブ（`:::tabs`）・数式・Mermaid・日本語対応スラッグ＆TOC 抽出・内部リンク書き換えを備えた拡張 Markdown パーサーです。",
+        "en": "Extended Markdown parser with YAML frontmatter, GFM tables, task lists, callouts (`:::note` & `> [!NOTE]`), interactive tabs (`:::tabs`), math/Mermaid passthrough, Unicode/Japanese heading slugs & TOC extraction, and internal link rewriting.",
+        "import": "import book.markdown",
+    },
+    "book.highlight": {
+        "ja": "Shiki・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS に対応したゼロ依存シンタックスハイライター。ファイル名ヘッダ・行番号・行ハイライト（`{2,4-5}`）・コピーボタンを生成します。",
+        "en": "Zero-dependency syntax highlighter supporting Shiki, Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, and HTML/CSS with filename headers, line numbers, line highlights (`{2,4-5}`), and copy buttons.",
+        "import": "import book.highlight",
+    },
+    "book.nav": {
+        "ja": "入れ子折りたたみサイドバー（`NavItem`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、自動グルーピング、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。",
+        "en": "Nested collapsible sidebar trees (`NavItem`), mdBook-compatible `SUMMARY.md` parser (`parse_summary`), directory auto-grouping, `prev_next` pagination, and `breadcrumbs`.",
+        "import": "import book.nav",
+    },
+    "book.search": {
+        "ja": "英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、関連度順検索（`query`）とクライアント側 `Cmd+K` モーダル向け `search-index.json` を生成します。",
+        "en": "Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with ranked `query` and compact `search-index.json` export for the client `Cmd+K` modal.",
+        "import": "import book.search",
+    },
+    "book.check": {
+        "ja": "ドキュメント内のすべての内部ページリンク・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。",
+        "en": "Static build-time link checker validating internal page routes, `#anchor` fragments, and duplicate routes across all documentation pages.",
+        "import": "import book.check",
+    },
+    "book.theme": {
+        "ja": "Fumadocs / Starlight 風 3 カラム レスポンシブ HTML テンプレート・ライト／ダーク CSS・ゼロ依存クライアント JS（`Cmd+K` 検索・タブ・コードコピー・TOC スクロール連動）を生成します。",
+        "en": "Fumadocs/Starlight-inspired 3-column responsive HTML layout, light/dark CSS stylesheet, and zero-dependency client JS (`Cmd+K` search, tabs, code copy, mobile drawer, TOC scroll-spy).",
+        "import": "import book.theme",
+    },
+    "book.site": {
+        "ja": "多言語ロケール（`LocaleConfig`）・`base_path`・下書き除外・`sitemap.xml`・`robots.txt`・`404.html` に対応したインメモリおよびファイルシステム静的サイトビルダー（`SiteBuilder` / `build_dir`）です。",
+        "en": "Multi-locale static documentation site builder (`SiteBuilder`, `build_dir`) generating clean-URL HTML pages, assets, `search-index.json`, `sitemap.xml`, `robots.txt`, and `404.html`.",
+        "import": "import book.site",
+    },
+    "book.serve": {
+        "ja": "生成済み `SiteBundle` をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。",
+        "en": "`std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback.",
+        "import": "import book.serve",
     },
 }
