@@ -1,0 +1,99 @@
+import machine.{Chart}
+
+/// Named orthogonal region inside a parallel Statechart.
+pub struct Region[C, E] {
+  pub name: String,
+  pub chart: Chart[C, E],
+}
+
+/// Composite parallel Statechart coordinating multiple orthogonal regions on shared events.
+pub struct Parallel[C, E] {
+  pub regions: Array[Region[C, E]],
+}
+
+impl[C, E] Parallel[C, E] {
+  /// Create a parallel Statechart from non-empty uniquely named orthogonal regions.
+  pub fn new(regions: Array[Region[C, E]]) -> Result[Parallel[C, E], String] {
+    if regions.is_empty() {
+      return Err("parallel statechart requires at least one region")
+    }
+    let mut names: Array[String] = []
+    for r in regions {
+      if r.name.is_empty() || names.contains(r.name) {
+        return Err("invalid or duplicate region name: " + r.name)
+      }
+      names = names.push(r.name)
+    }
+    Ok(Parallel { regions })
+  }
+
+  /// Broadcast `(event_name, event)` to every orthogonal region, returning updated regions and tagged emitted actions.
+  pub fn broadcast(self: Self, event_name: String, event: E) -> Result[(Parallel[C, E], Array[(String, String)]), String] {
+    let mut next_regions: Array[Region[C, E]] = []
+    let mut actions: Array[(String, String)] = []
+    for reg in self.regions {
+      let (next_chart, step) = reg.chart.send(event_name, event)?
+      next_regions = next_regions.push(Region { name: reg.name, chart: next_chart })
+      for act in step.actions {
+        actions = actions.push((reg.name, act))
+      }
+    }
+    Ok((Parallel { regions: next_regions }, actions))
+  }
+
+  /// Return `(region_name, current_state)` for every orthogonal region.
+  pub fn active_states(self: Self) -> Array[(String, String)] {
+    let mut out: Array[(String, String)] = []
+    for reg in self.regions {
+      out = out.push((reg.name, reg.chart.current))
+    }
+    out
+  }
+
+  /// Look up an orthogonal region by name.
+  pub fn region(self: Self, name: String) -> Option[Region[C, E]] {
+    for reg in self.regions {
+      if reg.name == name {
+        return Some(reg)
+      }
+    }
+    None
+  }
+
+  /// Return `true` when every orthogonal region is currently inside `state_name` (leaf or ancestor).
+  pub fn all_in(self: Self, state_name: String) -> Bool {
+    for reg in self.regions {
+      if !reg.chart.in_state(state_name) {
+        return false
+      }
+    }
+    true
+  }
+
+  /// Return `true` when at least one orthogonal region is currently inside `state_name`.
+  pub fn any_in(self: Self, state_name: String) -> Bool {
+    for reg in self.regions {
+      if reg.chart.in_state(state_name) {
+        return true
+      }
+    }
+    false
+  }
+
+  /// Return `true` when every `(region_name, expected_state)` synchronization target is satisfied.
+  pub fn join_ready(self: Self, targets: Array[(String, String)]) -> Bool {
+    for (reg_name, expected) in targets {
+      match self.region(reg_name) {
+        Some(reg) => {
+          if !reg.chart.in_state(expected) {
+            return false
+          }
+        },
+        None => {
+          return false
+        },
+      }
+    }
+    true
+  }
+}

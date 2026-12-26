@@ -1,0 +1,223 @@
+import std.serde
+import machine.{Chart}
+
+/// Durable event-log record compatible with event sourcing and deterministic Statechart replay.
+pub struct EventRecord {
+  pub seq: Int,
+  pub event_name: String,
+  pub payload_json: String,
+}
+
+/// Serializable point-in-time Statechart snapshot for fast recovery.
+pub struct Snapshot {
+  pub state: String,
+  pub context_json: String,
+  pub version: Int,
+  pub shallow_history: Array[(String, String)],
+  pub deep_history: Array[(String, String)],
+}
+
+/// Serialize an event log into a compact JSON array string.
+pub fn export_log_json(records: Array[EventRecord]) -> String {
+  let mut items: Array[serde.Value] = []
+  for r in records {
+    items = items.push(serde.Object([
+      ("seq", serde.Int(r.seq)),
+      ("event_name", serde.Text(r.event_name)),
+      ("payload_json", serde.Text(r.payload_json)),
+    ]))
+  }
+  serde.stringify_json(serde.List(items))
+}
+
+/// Parse an event log previously serialized with `export_log_json`.
+pub fn import_log_json(raw: String) -> Result[Array[EventRecord], String] {
+  let val = serde.parse_json(raw)?
+  let arr = match val.as_array() {
+    Some(a) => a,
+    None => {
+      return Err("expected JSON array of event records")
+    },
+  }
+  let mut out: Array[EventRecord] = []
+  for item in arr {
+    let obj = match item.as_object() {
+      Some(o) => o,
+      None => {
+        return Err("expected event record object")
+      },
+    }
+    let mut seq = 0
+    let mut event_name = ""
+    let mut payload_json = ""
+    let mut has_seq = false
+    let mut has_name = false
+    for (k, v) in obj {
+      if k == "seq" {
+        seq = v.as_int().ok_or("invalid seq")?
+        has_seq = true
+      } else if k == "event_name" {
+        event_name = v.as_string().ok_or("invalid event_name")?
+        has_name = true
+      } else if k == "payload_json" {
+        payload_json = v.as_string().ok_or("invalid payload_json")?
+      }
+    }
+    if !has_seq || !has_name {
+      return Err("missing required fields in event record")
+    }
+    out = out.push(EventRecord { seq, event_name, payload_json })
+  }
+  Ok(out)
+}
+
+fn encode_history_pairs(pairs: Array[(String, String)]) -> serde.Value {
+  let mut hist: Array[serde.Value] = []
+  for (k, v) in pairs {
+    hist = hist.push(serde.List([serde.Text(k), serde.Text(v)]))
+  }
+  serde.List(hist)
+}
+
+fn decode_history_pairs(val: serde.Value, field: String) -> Result[Array[(String, String)], String] {
+  let arr = val.as_array().ok_or("invalid " + field)?
+  let mut out: Array[(String, String)] = []
+  for pair_val in arr {
+    let pair = pair_val.as_array().ok_or("invalid history pair in " + field)?
+    if pair.len() != 2 {
+      return Err("history pair must have 2 elements in " + field)
+    }
+    out = out.push((pair[0].as_string().ok_or("invalid history key")?, pair[1].as_string().ok_or("invalid history value")?))
+  }
+  Ok(out)
+}
+
+/// Serialize a `Snapshot` into JSON text.
+pub fn encode_snapshot(snap: Snapshot) -> String {
+  serde.stringify_json(serde.Object([
+    ("state", serde.Text(snap.state)),
+    ("context_json", serde.Text(snap.context_json)),
+    ("version", serde.Int(snap.version)),
+    ("shallow_history", encode_history_pairs(snap.shallow_history)),
+    ("deep_history", encode_history_pairs(snap.deep_history)),
+  ]))
+}
+
+/// Deserialize a `Snapshot` from JSON text.
+pub fn decode_snapshot(raw: String) -> Result[Snapshot, String] {
+  let val = serde.parse_json(raw)?
+  let obj = match val.as_object() {
+    Some(o) => o,
+    None => {
+      return Err("expected snapshot JSON object")
+    },
+  }
+  let mut st = ""
+  let mut ctx = ""
+  let mut ver = 0
+  let mut sh: Array[(String, String)] = []
+  let mut dh: Array[(String, String)] = []
+  let mut has_st = false
+  for (k, v) in obj {
+    if k == "state" {
+      st = v.as_string().ok_or("invalid state")?
+      has_st = true
+    } else if k == "context_json" {
+      ctx = v.as_string().ok_or("invalid context_json")?
+    } else if k == "version" {
+      ver = v.as_int().ok_or("invalid version")?
+    } else if k == "shallow_history" {
+      sh = decode_history_pairs(v, "shallow_history")?
+    } else if k == "deep_history" {
+      dh = decode_history_pairs(v, "deep_history")?
+    }
+  }
+  if !has_st {
+    return Err("snapshot missing state field")
+  }
+  Ok(Snapshot { state: st, context_json: ctx, version: ver, shallow_history: sh, deep_history: dh })
+}
+
+/// Capture a `Snapshot` directly from a live `Chart` using `encode_ctx` to serialize its context.
+pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> Snapshot {
+  let mut sh: Array[(String, String)] = []
+  let mut dh: Array[(String, String)] = []
+  for s in chart.states {
+    match chart.shallow_history.get(s.name) {
+      Some(child) => {
+        sh = sh.push((s.name, child))
+      },
+      None => (),
+    }
+    match chart.deep_history.get(s.name) {
+      Some(leaf) => {
+        dh = dh.push((s.name, leaf))
+      },
+      None => (),
+    }
+  }
+  Snapshot {
+    state: chart.current,
+    context_json: encode_ctx(chart.context),
+    version: chart.event_version,
+    shallow_history: sh,
+    deep_history: dh,
+  }
+}
+
+/// Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, shallow/deep history, and `event_version`) and replay only delta events with `seq > snap.version`.
+pub fn restore_from_snapshot[C, E](
+  template: Chart[C, E],
+  snap: Snapshot,
+  decode_ctx: fn(String) -> Result[C, String],
+  delta_records: Array[EventRecord],
+  decode_event: fn(String, String) -> Result[E, String],
+) -> Result[Chart[C, E], String] {
+  let mut found = false
+  for s in template.states {
+    if s.name == snap.state {
+      found = true
+      break
+    }
+  }
+  if !found {
+    return Err("snapshot state not found in chart: " + snap.state)
+  }
+  let ctx = decode_ctx(snap.context_json)?
+  let mut sh: Map[String, String] = Map.new()
+  for (parent, child) in snap.shallow_history {
+    sh = sh.insert(parent, child)
+  }
+  let mut dh: Map[String, String] = Map.new()
+  for (parent, leaf) in snap.deep_history {
+    dh = dh.insert(parent, leaf)
+  }
+  let mut cur = Chart {
+    current: snap.state,
+    context: ctx,
+    shallow_history: sh,
+    deep_history: dh,
+    event_version: snap.version,
+    log: [],
+    ..template
+  }
+  for rec in delta_records {
+    if rec.seq > snap.version {
+      let ev = decode_event(rec.event_name, rec.payload_json)?
+      let (next, _) = cur.send(rec.event_name, ev)?
+      cur = Chart { event_version: rec.seq, ..next }
+    }
+  }
+  Ok(cur)
+}
+
+/// Deterministically replay a sequence of `EventRecord`s against an initial `Chart`.
+pub fn replay[C, E](initial: Chart[C, E], records: Array[EventRecord], decode_event: fn(String, String) -> Result[E, String]) -> Result[Chart[C, E], String] {
+  let mut cur = initial
+  for rec in records {
+    let ev = decode_event(rec.event_name, rec.payload_json)?
+    let (next, _) = cur.send(rec.event_name, ev)?
+    cur = Chart { event_version: rec.seq, ..next }
+  }
+  Ok(cur)
+}

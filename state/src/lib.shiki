@@ -1,0 +1,7 @@
+pub import machine.{StateSpec, Rule, HistoryEntry, StepResult, Chart, atomic, final_state, compound, on, always}
+pub import parallel.{Region, Parallel}
+pub import persist.{EventRecord, Snapshot, export_log_json, import_log_json, encode_snapshot, decode_snapshot, take_snapshot, restore_from_snapshot, replay}
+pub import verify.{AnalysisReport, to_fsm, analyze}
+
+/// Version of the Shiki `state` package.
+pub fn version() -> String { "0.1.0" }
