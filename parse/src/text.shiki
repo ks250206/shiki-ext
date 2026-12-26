@@ -1,0 +1,381 @@
+import error.{ParseError}
+import input.{Input}
+
+fn is_ascii_digit(c: Char) -> Bool { c >= '0' && c <= '9' }
+
+fn is_ascii_alpha(c: Char) -> Bool {
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+fn is_ident_start(c: Char) -> Bool { is_ascii_alpha(c) || c == '_' }
+
+fn is_ident_continue(c: Char) -> Bool {
+  is_ascii_alpha(c) || is_ascii_digit(c) || c == '_'
+}
+
+fn is_whitespace(c: Char) -> Bool {
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+fn is_hspace(c: Char) -> Bool { c == ' ' || c == '\t' }
+
+fn ascii_lower(c: Char) -> Char {
+  if c >= 'A' && c <= 'Z' {
+    let code = c.to_int() + 32
+    Char.from_int(code).unwrap_or(c)
+  } else {
+    c
+  }
+}
+
+/// Succeed only at the end of input.
+pub fn eof(inp: Input) -> Result[(Unit, Input), ParseError] {
+  if inp.is_eof() {
+    Ok(((), inp))
+  } else {
+    Err(ParseError.at(inp.offset, "end of input").with_found(inp.found_snippet(8)))
+  }
+}
+
+/// Consume and return any single character.
+pub fn any_char(inp: Input) -> Result[(Char, Input), ParseError] {
+  match inp.peek() {
+    Some(c) => Ok((c, inp.advance(1))),
+    None => Err(ParseError.at(inp.offset, "any character").with_found("end of input")),
+  }
+}
+
+/// Match a single character equal to `expected`.
+pub fn char_eq(expected: Char, inp: Input) -> Result[(Char, Input), ParseError] {
+  match inp.peek() {
+    Some(c) => {
+      if c == expected {
+        Ok((c, inp.advance(1)))
+      } else {
+        Err(ParseError.at(inp.offset, "'" + expected.to_string() + "'").with_found(inp.found_snippet(1)))
+      }
+    },
+    None => Err(ParseError.at(inp.offset, "'" + expected.to_string() + "'").with_found("end of input")),
+  }
+}
+
+/// Match a single character satisfying `pred`, using `label` in diagnostics.
+pub fn satisfy(label: String, pred: fn(Char) -> Bool, inp: Input) -> Result[(Char, Input), ParseError] {
+  match inp.peek() {
+    Some(c) => {
+      if pred(c) {
+        Ok((c, inp.advance(1)))
+      } else {
+        Err(ParseError.at(inp.offset, label).with_found(inp.found_snippet(1)))
+      }
+    },
+    None => Err(ParseError.at(inp.offset, label).with_found("end of input")),
+  }
+}
+
+/// Match any character contained in `allowed`.
+pub fn one_of(allowed: String, inp: Input) -> Result[(Char, Input), ParseError] {
+  let set = allowed.chars().collect()
+  satisfy("one of '" + allowed + "'", fn(c: Char) { set.contains(c) }, inp)
+}
+
+/// Match any character not contained in `forbidden`.
+pub fn none_of(forbidden: String, inp: Input) -> Result[(Char, Input), ParseError] {
+  let set = forbidden.chars().collect()
+  satisfy("character not in '" + forbidden + "'", fn(c: Char) { !set.contains(c) }, inp)
+}
+
+/// Match an exact string literal `lit`.
+pub fn tag(lit: String, inp: Input) -> Result[(String, Input), ParseError] {
+  let expected = lit.chars().collect()
+  let n = expected.len()
+  if inp.remaining() < n {
+    return Err(ParseError.at(inp.offset, "'" + lit + "'").with_found(inp.found_snippet(n.max(1))))
+  }
+  for i in 0..<n {
+    match inp.peek_at(i) {
+      Some(c) => {
+        if c != expected[i] {
+          return Err(ParseError.span(inp.offset, inp.offset + n, "'" + lit + "'").with_found(inp.found_snippet(n.max(1))))
+        }
+      },
+      None => {
+        return Err(ParseError.at(inp.offset, "'" + lit + "'").with_found("end of input"))
+      },
+    }
+  }
+  Ok((lit, inp.advance(n)))
+}
+
+/// Match an ASCII case-insensitive literal `lit`, returning the matched slice from input.
+pub fn tag_ci(lit: String, inp: Input) -> Result[(String, Input), ParseError] {
+  let expected = lit.chars().collect()
+  let n = expected.len()
+  if inp.remaining() < n {
+    return Err(ParseError.at(inp.offset, "'" + lit + "'").with_found(inp.found_snippet(n.max(1))))
+  }
+  for i in 0..<n {
+    match inp.peek_at(i) {
+      Some(c) => {
+        if ascii_lower(c) != ascii_lower(expected[i]) {
+          return Err(ParseError.span(inp.offset, inp.offset + n, "'" + lit + "'").with_found(inp.found_snippet(n.max(1))))
+        }
+      },
+      None => {
+        return Err(ParseError.at(inp.offset, "'" + lit + "'").with_found("end of input"))
+      },
+    }
+  }
+  let matched = inp.slice_range(inp.offset, inp.offset + n)
+  Ok((matched, inp.advance(n)))
+}
+
+/// Consume zero or more consecutive characters satisfying `pred`.
+pub fn take_while(pred: fn(Char) -> Bool, inp: Input) -> Result[(String, Input), ParseError] {
+  let start = inp.offset
+  let mut cur = inp
+  while let Some(c) = cur.peek() {
+    if pred(c) {
+      cur = cur.advance(1)
+    } else {
+      break
+    }
+  }
+  Ok((inp.slice_range(start, cur.offset), cur))
+}
+
+/// Consume one or more consecutive characters satisfying `pred`.
+pub fn take_while1(label: String, pred: fn(Char) -> Bool, inp: Input) -> Result[(String, Input), ParseError] {
+  let (text, next) = take_while(pred, inp)?
+  if next.offset == inp.offset {
+    Err(ParseError.at(inp.offset, label).with_found(inp.found_snippet(1)))
+  } else {
+    Ok((text, next))
+  }
+}
+
+/// Consume characters up to (but not including) the delimiter `delim`.
+pub fn take_until(delim: String, inp: Input) -> Result[(String, Input), ParseError] {
+  if delim.is_empty() {
+    return Ok(("", inp))
+  }
+  let start = inp.offset
+  let mut cur = inp
+  while !cur.is_eof() {
+    if tag(delim, cur).is_ok() {
+      return Ok((inp.slice_range(start, cur.offset), cur))
+    }
+    cur = cur.advance(1)
+  }
+  Err(ParseError.at(cur.offset, "delimiter '" + delim + "'").with_found("end of input"))
+}
+
+/// Consume zero or more ASCII whitespace characters (`' '`, `'\t'`, `'\n'`, `'\r'`).
+pub fn ws(inp: Input) -> Result[(String, Input), ParseError] {
+  take_while(is_whitespace, inp)
+}
+
+/// Consume one or more ASCII whitespace characters.
+pub fn ws1(inp: Input) -> Result[(String, Input), ParseError] {
+  take_while1("whitespace", is_whitespace, inp)
+}
+
+/// Consume zero or more horizontal space characters (`' '` or `'\t'`).
+pub fn hspace(inp: Input) -> Result[(String, Input), ParseError] {
+  take_while(is_hspace, inp)
+}
+
+/// Match a Unix (`\n`) or Windows (`\r\n`) line ending.
+pub fn eol(inp: Input) -> Result[(String, Input), ParseError] {
+  if let Ok(pair) = tag("\r\n", inp) {
+    return Ok(pair)
+  }
+  if let Ok(pair) = tag("\n", inp) {
+    return Ok(pair)
+  }
+  Err(ParseError.at(inp.offset, "end of line").with_found(inp.found_snippet(4)))
+}
+
+/// Consume all characters up to the next line ending or end of input (without consuming the newline).
+pub fn rest_of_line(inp: Input) -> Result[(String, Input), ParseError] {
+  take_while(fn(c: Char) { c != '\n' && c != '\r' }, inp)
+}
+
+/// Match a line comment beginning with `prefix` and running to the end of the line.
+pub fn line_comment(prefix: String, inp: Input) -> Result[(String, Input), ParseError] {
+  let (_, after_prefix) = tag(prefix, inp)?
+  rest_of_line(after_prefix)
+}
+
+/// Match an ASCII identifier `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn ident(inp: Input) -> Result[(String, Input), ParseError] {
+  let start = inp.offset
+  let (_, after_first) = satisfy("identifier", is_ident_start, inp)?
+  let (_, after_rest) = take_while(is_ident_continue, after_first)?
+  Ok((inp.slice_range(start, after_rest.offset), after_rest))
+}
+
+/// Match an unsigned base-10 integer.
+pub fn uint_lit(inp: Input) -> Result[(Int, Input), ParseError] {
+  let (digits, next) = take_while1("unsigned integer", is_ascii_digit, inp)?
+  match digits.to_int() {
+    Some(v) => Ok((v, next)),
+    None => Err(ParseError.span(inp.offset, next.offset, "64-bit unsigned integer").with_found("'" + digits + "'")),
+  }
+}
+
+/// Match a signed base-10 integer with optional leading `+` or `-`.
+pub fn int_lit(inp: Input) -> Result[(Int, Input), ParseError] {
+  let start = inp.offset
+  let mut cur = inp
+  match cur.peek() {
+    Some(c) => {
+      if c == '+' || c == '-' {
+        cur = cur.advance(1)
+      }
+    },
+    None => (),
+  }
+  let (_, next) = take_while1("integer", is_ascii_digit, cur).map_err(fn(_e: ParseError) {
+    ParseError.at(start, "integer").with_found(inp.found_snippet(8))
+  })?
+  let raw = inp.slice_range(start, next.offset)
+  let clean = if raw.starts_with("+") { raw.substring(1, raw.len()).unwrap_or("") } else { raw }
+  match clean.to_int() {
+    Some(v) => Ok((v, next)),
+    None => Err(ParseError.span(start, next.offset, "64-bit integer").with_found("'" + raw + "'")),
+  }
+}
+
+/// Match a floating-point literal including optional sign, fractional part, and scientific exponent.
+pub fn f64_lit(inp: Input) -> Result[(F64, Input), ParseError] {
+  let start = inp.offset
+  let mut cur = inp
+  match cur.peek() {
+    Some(c) => {
+      if c == '+' || c == '-' {
+        cur = cur.advance(1)
+      }
+    },
+    None => (),
+  }
+  let (int_part, after_int) = take_while(is_ascii_digit, cur)?
+  cur = after_int
+  let mut has_frac = false
+  if cur.peek() == Some('.') {
+    let after_dot = cur.advance(1)
+    let (frac_part, after_frac) = take_while(is_ascii_digit, after_dot)?
+    if !int_part.is_empty() || !frac_part.is_empty() {
+      has_frac = !frac_part.is_empty()
+      cur = after_frac
+    }
+  }
+  if int_part.is_empty() && !has_frac {
+    return Err(ParseError.at(start, "floating-point number").with_found(inp.found_snippet(8)))
+  }
+  match cur.peek() {
+    Some(e_ch) => {
+      if e_ch == 'e' || e_ch == 'E' {
+        let mut exp_cur = cur.advance(1)
+        match exp_cur.peek() {
+          Some(sign_ch) => {
+            if sign_ch == '+' || sign_ch == '-' {
+              exp_cur = exp_cur.advance(1)
+            }
+          },
+          None => (),
+        }
+        let (exp_digits, after_exp) = take_while(is_ascii_digit, exp_cur)?
+        if exp_digits.is_empty() {
+          return Err(
+            ParseError.span(cur.offset, exp_cur.offset, "exponent digits")
+              .with_found(exp_cur.found_snippet(4))
+              .cut()
+          )
+        }
+        cur = after_exp
+      }
+    },
+    None => (),
+  }
+  let raw = inp.slice_range(start, cur.offset)
+  let clean = if raw.starts_with("+") { raw.substring(1, raw.len()).unwrap_or("") } else { raw }
+  match clean.to_f64() {
+    Some(v) => Ok((v, cur)),
+    None => Err(ParseError.span(start, cur.offset, "floating-point number").with_found("'" + raw + "'")),
+  }
+}
+
+/// Match a double-quoted string literal supporting `\"`, `\\`, `\n`, `\r`, and `\t` escapes.
+pub fn quoted_string(inp: Input) -> Result[(String, Input), ParseError] {
+  let open_pos = inp.offset
+  let (_, after_open) = char_eq('"', inp)?
+  let mut cur = after_open
+  let mut out = ""
+  while let Some(c) = cur.peek() {
+    if c == '"' {
+      return Ok((out, cur.advance(1)))
+    }
+    if c == '\n' || c == '\r' {
+      return Err(
+        ParseError.span(open_pos, cur.offset, "closing '\"'")
+          .with_found(cur.found_snippet(1))
+          .with_help("close the string literal on the same line or escape newlines with \\n")
+          .cut()
+      )
+    }
+    if c == '\\' {
+      let esc_pos = cur.offset
+      cur = cur.advance(1)
+      match cur.peek() {
+        Some(esc) => {
+          cur = cur.advance(1)
+          if esc == '"' {
+            out = out + "\""
+          } else if esc == '\\' {
+            out = out + "\\"
+          } else if esc == 'n' {
+            out = out + "\n"
+          } else if esc == 'r' {
+            out = out + "\r"
+          } else if esc == 't' {
+            out = out + "\t"
+          } else {
+            return Err(
+              ParseError.span(esc_pos, cur.offset, "escape sequence (\\\", \\\\, \\n, \\r, \\t)")
+                .with_found("'\\" + esc.to_string() + "'")
+                .cut()
+            )
+          }
+        },
+        None => {
+          return Err(
+            ParseError.span(open_pos, cur.offset, "escape character")
+              .with_found("end of input")
+              .cut()
+          )
+        },
+      }
+    } else {
+      out = out + c.to_string()
+      cur = cur.advance(1)
+    }
+  }
+  Err(
+    ParseError.span(open_pos, cur.offset, "closing '\"'")
+      .with_found("end of input")
+      .with_help("add a matching '\"' to terminate the string literal")
+      .cut()
+  )
+}
+
+/// Match a boolean literal (`true` or `false`).
+pub fn bool_lit(inp: Input) -> Result[(Bool, Input), ParseError] {
+  if let Ok((_, next)) = tag("true", inp) {
+    return Ok((true, next))
+  }
+  if let Ok((_, next)) = tag("false", inp) {
+    return Ok((false, next))
+  }
+  Err(ParseError.at(inp.offset, "'true' or 'false'").with_found(inp.found_snippet(5)))
+}

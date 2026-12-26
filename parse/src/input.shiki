@@ -1,0 +1,103 @@
+import std.diag
+
+/// Immutable text cursor backed by a pre-split Unicode character array for $O(1)$ peek and advance.
+pub struct Input {
+  pub source: String,
+  chars: Array[Char],
+  pub offset: Int,
+}
+
+/// Parsed value paired with its `std.diag.Span` in the original source text.
+pub struct Spanned[T] {
+  pub value: T,
+  pub span: diag.Span,
+}
+
+impl Input {
+  /// Construct a new cursor positioned at offset 0 of `source`.
+  pub fn new(source: String) -> Input {
+    Input { source, chars: source.chars().collect(), offset: 0 }
+  }
+
+  /// Total number of Unicode scalar values in the underlying source.
+  pub fn len(self: Self) -> Int { self.chars.len() }
+
+  /// Number of unconsumed characters remaining from the current offset.
+  pub fn remaining(self: Self) -> Int {
+    let rem = self.chars.len() - self.offset
+    if rem < 0 { 0 } else { rem }
+  }
+
+  /// Return `true` when the cursor has reached the end of input.
+  pub fn is_eof(self: Self) -> Bool { self.offset >= self.chars.len() }
+
+  /// Inspect the next character without advancing the cursor.
+  pub fn peek(self: Self) -> Option[Char] {
+    if self.offset < self.chars.len() { Some(self.chars[self.offset]) } else { None }
+  }
+
+  /// Inspect the character at `offset + delta` without advancing the cursor.
+  pub fn peek_at(self: Self, delta: Int) -> Option[Char] {
+    let idx = self.offset + delta
+    if idx >= 0 && idx < self.chars.len() { Some(self.chars[idx]) } else { None }
+  }
+
+  /// Return a new cursor advanced by `n` characters (clamped to `[0, len]`).
+  pub fn advance(self: Self, n: Int) -> Input {
+    let next = (self.offset + n).max(0).min(self.chars.len())
+    Input { offset: next, ..self }
+  }
+
+  /// Extract the substring covering character range `[start, end)`.
+  pub fn slice_range(self: Self, start: Int, end: Int) -> String {
+    let lo = start.max(0).min(self.chars.len())
+    let hi = end.max(lo).min(self.chars.len())
+    if lo == hi {
+      return ""
+    }
+    let mut out = ""
+    for i in lo..<hi {
+      out = out + self.chars[i].to_string()
+    }
+    out
+  }
+
+  /// Return the unconsumed remainder of the input as a string.
+  pub fn rest(self: Self) -> String {
+    self.slice_range(self.offset, self.chars.len())
+  }
+
+  /// Build a `std.diag.Span` from `start` up to the current cursor offset.
+  pub fn span_from(self: Self, start: Int) -> Result[diag.Span, String] {
+    let lo = start.max(0).min(self.offset)
+    diag.span(lo, self.offset)
+  }
+
+  /// Compute the 1-based line and column of the current cursor position.
+  pub fn location(self: Self) -> Result[diag.Location, String] {
+    diag.line_col(self.source, self.offset)
+  }
+
+  /// Describe the current token or end-of-input for diagnostic `found` fields.
+  pub fn found_snippet(self: Self, max_chars: Int) -> String {
+    if self.is_eof() {
+      return "end of input"
+    }
+    let limit = if max_chars < 1 { 1 } else { max_chars }
+    let end = (self.offset + limit).min(self.chars.len())
+    let raw = self.slice_range(self.offset, end)
+    let mut escaped = ""
+    for c in raw.chars() {
+      if c == '\n' {
+        escaped = escaped + "\\n"
+      } else if c == '\r' {
+        escaped = escaped + "\\r"
+      } else if c == '\t' {
+        escaped = escaped + "\\t"
+      } else {
+        escaped = escaped + c.to_string()
+      }
+    }
+    "'" + escaped + "'"
+  }
+}

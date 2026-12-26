@@ -1,0 +1,240 @@
+import std.bytes
+import parse
+
+// --- 1. Text primitives ---
+
+@test fn test_text_primitives() {
+  let r1 = parse.run(fn(i: parse.Input) { parse.tag("hello", i) }, "hello").unwrap()
+  assert r1 == "hello"
+
+  let r2 = parse.run(fn(i: parse.Input) { parse.tag_ci("data_", i) }, "DATA_").unwrap()
+  assert r2 == "DATA_"
+
+  assert parse.run(parse.ident, "cell_length_a1").unwrap() == "cell_length_a1"
+  assert parse.run(parse.uint_lit, "42").unwrap() == 42
+  assert parse.run(parse.int_lit, "-128").unwrap() == -128
+  assert parse.run(parse.int_lit, "+7").unwrap() == 7
+
+  assert (parse.run(parse.f64_lit, "3.14159").unwrap() - 3.14159).abs() < 1.0e-12
+  assert (parse.run(parse.f64_lit, "-1.25e-4").unwrap() - (-1.25e-4)).abs() < 1.0e-15
+  assert (parse.run(parse.f64_lit, "+.5E+2").unwrap() - 50.0).abs() < 1.0e-12
+  assert (parse.run(parse.f64_lit, "42.").unwrap() - 42.0).abs() < 1.0e-12
+  assert parse.run(parse.f64_lit, "1.0e").is_err()
+
+  assert parse.run(parse.bool_lit, "true").unwrap()
+  assert !parse.run(parse.bool_lit, "false").unwrap()
+
+  let q = parse.run(parse.quoted_string, "\"a\\nb\\t\\\"c\\\"\\\\\"").unwrap()
+  assert q == "a\nb\t\"c\"\\"
+  assert parse.run(parse.quoted_string, "\"unterminated").is_err()
+}
+
+@test fn test_lines_comments_and_take_until() {
+  let (c, r) = parse.run_prefix(fn(i: parse.Input) { parse.line_comment("#", i) }, "# silicon lattice\n5.43").unwrap()
+  assert c == " silicon lattice"
+  let (nl, r2) = parse.eol(r).unwrap()
+  assert nl == "\n"
+  let (val, r3) = parse.f64_lit(r2).unwrap()
+  assert (val - 5.43).abs() < 1.0e-12
+  assert r3.is_eof()
+
+  let (body, rest) = parse.run_prefix(fn(i: parse.Input) { parse.take_until("END", i) }, "alpha beta END!").unwrap()
+  assert body == "alpha beta "
+  assert rest.rest() == "END!"
+}
+
+// --- 2. Combinators, cut, furthest error, and std.diag rendering ---
+
+@test fn test_combinators_and_sep_by() {
+  let csv_ints = fn(i: parse.Input) -> Result[(Array[Int], parse.Input), parse.ParseError] {
+    parse.delimited(
+      fn(a: parse.Input) { parse.char_eq('[', a) },
+      fn(b: parse.Input) {
+        parse.sep_by_trailing(
+          fn(x: parse.Input) { parse.padded(parse.int_lit, x) },
+          fn(x: parse.Input) { parse.char_eq(',', x) },
+          b
+        )
+      },
+      fn(c: parse.Input) { parse.preceded(parse.ws, fn(d: parse.Input) { parse.char_eq(']', d) }, c) },
+      i
+    )
+  }
+  let xs = parse.run(csv_ints, "[1, 2, 3,]").unwrap()
+  assert xs == [1, 2, 3]
+  let empty = parse.run(csv_ints, "[]").unwrap()
+  assert empty.is_empty()
+}
+
+@test fn test_cut_and_diag_rendering() {
+  let kv = fn(i: parse.Input) -> Result[((String, Int), parse.Input), parse.ParseError] {
+    parse.label("key-value entry", fn(a: parse.Input) {
+      let (k, b) = parse.ident(a)?
+      let (_, c) = parse.padded(fn(x: parse.Input) { parse.char_eq('=', x) }, b)?
+      let (v, d) = parse.cut(
+        fn(x: parse.Input) { parse.with_help("provide an integer value after '='", parse.int_lit, x) },
+        c
+      )?
+      Ok(((k, v), d))
+    }, i)
+  }
+  // Even inside alt2, a committed (cut) error after '=' must not backtrack to the fallback branch.
+  let entry = fn(i: parse.Input) {
+    parse.alt2(kv, fn(a: parse.Input) {
+      parse.map(parse.ident, fn(s: String) { (s, 0) }, a)
+    }, i)
+  }
+  let src = "steps = abc"
+  let rendered = parse.run_pretty(entry, "config.ini", src).unwrap_err()
+  assert rendered.contains("error[PARSE]:")
+  assert rendered.contains("config.ini:1:9")
+  assert rendered.contains("steps = abc")
+  assert rendered.contains("key-value entry")
+  assert rendered.contains("provide an integer value after '='")
+}
+
+@test fn test_many0_prevents_infinite_loop() {
+  let res = parse.run_prefix(fn(i: parse.Input) { parse.many0(parse.ws, i) }, "abc")
+  assert res.is_err()
+}
+
+@test fn test_spanned_and_verify() {
+  let positive = fn(i: parse.Input) {
+    parse.spanned(fn(a: parse.Input) {
+      parse.verify(parse.int_lit, "positive integer", fn(n: Int) { n > 0 }, a)
+    }, i)
+  }
+  let s = parse.run(positive, "123").unwrap()
+  assert s.value == 123 && s.span.start == 0 && s.span.end == 3
+  assert parse.run(positive, "0").is_err()
+}
+
+// --- 3. Expression parser with precedence (fold_left) ---
+
+fn parse_atom(inp: parse.Input) -> Result[(F64, parse.Input), parse.ParseError] {
+  parse.padded(fn(i: parse.Input) {
+    parse.alt2(
+      parse.f64_lit,
+      fn(a: parse.Input) {
+        parse.delimited(
+          fn(x: parse.Input) { parse.char_eq('(', x) },
+          parse_expr,
+          fn(x: parse.Input) { parse.cut(fn(y: parse.Input) { parse.char_eq(')', y) }, x) },
+          a
+        )
+      },
+      i
+    )
+  }, inp)
+}
+
+fn parse_term(inp: parse.Input) -> Result[(F64, parse.Input), parse.ParseError] {
+  parse.fold_left(
+    parse_atom,
+    fn(i: parse.Input) {
+      parse.pair(
+        fn(a: parse.Input) { parse.padded(fn(b: parse.Input) { parse.one_of("*/", b) }, a) },
+        parse_atom,
+        i
+      )
+    },
+    fn(lhs: F64, op: Char, rhs: F64) { if op == '*' { lhs * rhs } else { lhs / rhs } },
+    inp
+  )
+}
+
+fn parse_expr(inp: parse.Input) -> Result[(F64, parse.Input), parse.ParseError] {
+  parse.fold_left(
+    parse_term,
+    fn(i: parse.Input) {
+      parse.pair(
+        fn(a: parse.Input) { parse.padded(fn(b: parse.Input) { parse.one_of("+-", b) }, a) },
+        parse_term,
+        i
+      )
+    },
+    fn(lhs: F64, op: Char, rhs: F64) { if op == '+' { lhs + rhs } else { lhs - rhs } },
+    inp
+  )
+}
+
+@test fn test_arithmetic_precedence() {
+  let v1 = parse.run(parse_expr, "2 + 3 * 4 - 10 / 2").unwrap()
+  assert (v1 - 9.0).abs() < 1.0e-12
+  let v2 = parse.run(parse_expr, "(2 + 3) * (4 - 1.5)").unwrap()
+  assert (v2 - 12.5).abs() < 1.0e-12
+}
+
+// --- 4. Scientific CIF-like metadata parser ---
+
+struct CifEntry {
+  key: String,
+  value: String,
+}
+
+fn parse_cif_line(inp: parse.Input) -> Result[(Option[CifEntry], parse.Input), parse.ParseError] {
+  let (_, a) = parse.hspace(inp)?
+  if let Ok((_, b)) = parse.line_comment("#", a) {
+    let (_, c) = parse.opt(parse.eol, b)?
+    return Ok((None, c))
+  }
+  if let Ok((_, b)) = parse.eol(a) {
+    return Ok((None, b))
+  }
+  let (k, b) = parse.ident(a)?
+  let (_, c) = parse.hspace(b)?
+  let (v, d) = parse.alt2(
+    parse.quoted_string,
+    fn(x: parse.Input) { parse.take_while1("value", fn(ch: Char) { ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' }, x) },
+    c
+  )?
+  let (_, e) = parse.hspace(d)?
+  let (_, f) = parse.opt(parse.eol, e)?
+  Ok((Some(CifEntry { key: k, value: v }), f))
+}
+
+@test fn test_scientific_header_parser() {
+  let src = "# Silicon unit cell\n_cell_length_a 5.431\n_space_group \"Fd-3m\"\n"
+  let raw = parse.run(fn(i: parse.Input) { parse.many0(parse_cif_line, i) }, src).unwrap()
+  let mut entries: Array[CifEntry] = []
+  for item in raw {
+    match item {
+      Some(e) => { entries = entries.push(e) },
+      None => (),
+    }
+  }
+  assert entries.len() == 2
+  assert entries[0].key == "_cell_length_a" && entries[0].value == "5.431"
+  assert entries[1].key == "_space_group" && entries[1].value == "Fd-3m"
+}
+
+// --- 5. Binary protocol parser ---
+
+@test fn test_binary_parser() {
+  let mut packet: Array[Int] = [0x53, 0x4B] // magic "SK"
+  packet = packet.push(1) // version u8
+  for b in bytes.u16_to_be(3).unwrap() { packet = packet.push(b) } // label len = 3
+  for b in bytes.utf8("XRD").unwrap() { packet = packet.push(b) }
+  for b in bytes.u32_to_le(2).unwrap() { packet = packet.push(b) } // 2 samples
+  for b in bytes.f64_to_le(1.5406).unwrap() { packet = packet.push(b) }
+  for b in bytes.f64_to_le(28.442).unwrap() { packet = packet.push(b) }
+
+  let inp0 = parse.ByteInput.new(packet).unwrap()
+  let (_, inp1) = parse.tag_bytes([0x53, 0x4B], inp0).unwrap()
+  let (ver, inp2) = parse.u8(inp1).unwrap()
+  let (raw_label, inp3) = parse.length_prefixed_u16_be(inp2).unwrap()
+  let label = bytes.from_utf8(raw_label).unwrap()
+  let (count, inp4) = parse.u32_le(inp3).unwrap()
+  let (vals, inp5) = parse.repeat_bytes(count, parse.f64_le, inp4).unwrap()
+  let (_, _) = parse.byte_eof(inp5).unwrap()
+
+  assert ver == 1
+  assert label == "XRD"
+  assert vals.len() == 2
+  assert (vals[0] - 1.5406).abs() < 1.0e-12
+  assert (vals[1] - 28.442).abs() < 1.0e-12
+
+  // Bounds check on length_prefixed_u32_le
+  let bad_len = parse.ByteInput.new(bytes.u32_to_le(1000).unwrap()).unwrap()
+  assert parse.length_prefixed_u32_le(64, bad_len).is_err()
+}

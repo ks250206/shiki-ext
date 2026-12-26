@@ -1,0 +1,151 @@
+import std.diag
+
+/// Structured parse failure with source span, expected token descriptions,
+/// context stack, optional help text, and cut (committed) state.
+pub struct ParseError {
+  pub offset: Int,
+  pub end: Int,
+  pub expected: Array[String],
+  pub found: Option[String],
+  pub context: Array[String],
+  pub help: Option[String],
+  pub committed: Bool,
+}
+
+impl ParseError {
+  /// Create a soft parse error at a single character offset.
+  pub fn at(offset: Int, expected: String) -> ParseError {
+    let pos = if offset < 0 { 0 } else { offset }
+    ParseError {
+      offset: pos,
+      end: pos,
+      expected: [expected],
+      found: None,
+      context: [],
+      help: None,
+      committed: false,
+    }
+  }
+
+  /// Create a soft parse error covering the character range `[start, end)`.
+  pub fn span(start: Int, end: Int, expected: String) -> ParseError {
+    let lo = if start < 0 { 0 } else { start }
+    let hi = if end < lo { lo } else { end }
+    ParseError {
+      offset: lo,
+      end: hi,
+      expected: [expected],
+      found: None,
+      context: [],
+      help: None,
+      committed: false,
+    }
+  }
+
+  /// Attach the unexpected snippet or token that was found at the error position.
+  pub fn with_found(self: Self, found: String) -> ParseError {
+    ParseError { found: Some(found), ..self }
+  }
+
+  /// Push a surrounding grammar rule name onto the error context stack.
+  pub fn with_context(self: Self, label: String) -> ParseError {
+    ParseError { context: self.context.push(label), ..self }
+  }
+
+  /// Attach an actionable help message rendered below the diagnostic snippet.
+  pub fn with_help(self: Self, hint: String) -> ParseError {
+    ParseError { help: Some(hint), ..self }
+  }
+
+  /// Mark this error as committed so enclosing `alt` combinators stop backtracking.
+  pub fn cut(self: Self) -> ParseError {
+    ParseError { committed: true, ..self }
+  }
+
+  /// Format a concise one-line summary of the expected and found tokens.
+  pub fn summary(self: Self) -> String {
+    let exp = if self.expected.is_empty() {
+      "valid input"
+    } else if self.expected.len() == 1 {
+      self.expected[0]
+    } else {
+      self.expected.join(" or ")
+    }
+    let base = match self.found {
+      Some(f) => "expected " + exp + ", found " + f,
+      None => "expected " + exp,
+    }
+    if self.context.is_empty() {
+      base
+    } else {
+      base + " (while parsing " + self.context.join(" > ") + ")"
+    }
+  }
+}
+
+fn push_unique(items: Array[String], value: String) -> Array[String] {
+  if items.contains(value) { items } else { items.push(value) }
+}
+
+/// Merge two soft parse errors, retaining the furthest offset and deduplicating expectations when tied.
+pub fn merge_errors(a: ParseError, b: ParseError) -> ParseError {
+  if a.committed {
+    return a
+  }
+  if b.committed {
+    return b
+  }
+  if b.offset > a.offset {
+    return b
+  }
+  if a.offset > b.offset {
+    return a
+  }
+  let mut expected = a.expected
+  for item in b.expected {
+    expected = push_unique(expected, item)
+  }
+  let mut context = a.context
+  for item in b.context {
+    context = push_unique(context, item)
+  }
+  let found = match a.found {
+    Some(_) => a.found,
+    None => b.found,
+  }
+  let help = match a.help {
+    Some(_) => a.help,
+    None => b.help,
+  }
+  let end = if b.end > a.end { b.end } else { a.end }
+  ParseError { offset: a.offset, end, expected, found, context, help, committed: false }
+}
+
+/// Convert a `ParseError` into a `std.diag.Diagnostic` anchored in `source`.
+pub fn to_diagnostic(err: ParseError, filename: String, source: String) -> Result[diag.Diagnostic, String] {
+  let max_len = source.chars().collect().len()
+  let start = err.offset.max(0).min(max_len)
+  let mut end = err.end.max(start).min(max_len)
+  if end == start && start < max_len {
+    end = start + 1
+  }
+  let s = diag.span(start, end)?
+  let mut d = diag.error(err.summary(), filename, s).with_code("PARSE")
+  let lbl = if err.expected.is_empty() {
+    "unexpected input"
+  } else {
+    "expected " + err.expected.join(" or ")
+  }
+  d = d.with_label(lbl)
+  match err.help {
+    Some(h) => { d = d.with_help(h) },
+    None => (),
+  }
+  Ok(d)
+}
+
+/// Render a `ParseError` with source line numbers, caret underline, and optional help text via `std.diag`.
+pub fn render_error(err: ParseError, filename: String, source: String) -> Result[String, String] {
+  let d = to_diagnostic(err, filename, source)?
+  diag.render(source, d)
+}
