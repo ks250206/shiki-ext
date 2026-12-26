@@ -1,6 +1,7 @@
 import std.fs
 import std.html
-import markdown.{ParsedPage, render_markdown_for_route}
+import std.serde
+import markdown.{ParsedPage, render_markdown_for_source}
 import nav.{
   NavItem,
   PageMeta,
@@ -273,8 +274,58 @@ fn render_robots(site_url: String, base_path: String) -> String {
 struct BuiltPage {
   route: String,
   rel_path: String,
+  source_path: String,
   locale: LocaleConfig,
   parsed: ParsedPage,
+}
+
+fn is_index_source_path(rel_path: String) -> Bool {
+  let mut p = rel_path.trim().replace("\\", "/")
+  while p.starts_with("./") {
+    p = p.substring(2, p.len()).unwrap_or("")
+  }
+  while p.starts_with("/") {
+    p = p.substring(1, p.len()).unwrap_or("")
+  }
+  let l = p.to_lower()
+  l == "index.md" || l.ends_with("/index.md") || l == "index.html" || l.ends_with("/index.html")
+}
+
+fn edit_source_path(loc: LocaleConfig, rel_path: String) -> String {
+  let mut p = rel_path.trim().replace("\\", "/")
+  while p.starts_with("./") {
+    p = p.substring(2, p.len()).unwrap_or("")
+  }
+  while p.starts_with("/") {
+    p = p.substring(1, p.len()).unwrap_or("")
+  }
+  if loc.is_default || p.is_empty() {
+    p
+  } else {
+    let prefix = loc.code + "/"
+    if p.starts_with(prefix) { p } else { prefix + p }
+  }
+}
+
+fn prefix_nav_items_for_locale(items: Array[NavItem], loc: LocaleConfig) -> Array[NavItem] {
+  if loc.is_default {
+    return items
+  }
+  let loc_root = "/" + loc.code
+  let loc_prefix = loc_root + "/"
+  let mut out: Array[NavItem] = []
+  for item in items {
+    let next_route = if item.route.is_empty() {
+      ""
+    } else if item.route == loc_root || item.route.starts_with(loc_prefix) {
+      item.route
+    } else {
+      route_with_locale(loc, item.route)
+    }
+    let next_children = prefix_nav_items_for_locale(item.children, loc)
+    out = out.push(NavItem { route: next_route, children: next_children, ..item })
+  }
+  out
 }
 
 fn build_page_meta(bp: BuiltPage) -> PageMeta {
@@ -369,11 +420,13 @@ impl SiteBuilder {
     for src in self.pages {
       let loc = find_locale(self.config, src.locale)
       let route = route_with_locale(loc, src.rel_path)
-      let parsed = render_markdown_for_route(src.markdown, route, self.config.base_path)?
+      let is_idx = is_index_source_path(src.rel_path)
+      let parsed = render_markdown_for_source(src.markdown, route, is_idx, self.config.base_path)?
       if parsed.frontmatter.draft && !self.config.include_drafts {
         continue
       }
-      built = built.push(BuiltPage { route, rel_path: src.rel_path, locale: loc, parsed })
+      let source_path = edit_source_path(loc, src.rel_path)
+      built = built.push(BuiltPage { route, rel_path: src.rel_path, source_path, locale: loc, parsed })
       check_inputs = check_inputs.push((route, parsed))
       route_set = route_set.insert(route, true)
     }
@@ -403,7 +456,7 @@ impl SiteBuilder {
             Some(specs) => resolve_sidebar_specs(specs, loc_metas, loc.code, loc.is_default),
             None => {
               match self.locale_summaries.get(loc.code) {
-                Some(loc_sum) => parse_summary(loc_sum),
+                Some(loc_sum) => prefix_nav_items_for_locale(parse_summary(loc_sum), loc),
                 None => {
                   match self.summary_md {
                     Some(sum_md) if loc.is_default => parse_summary(sum_md),
@@ -484,7 +537,7 @@ impl SiteBuilder {
         canonical_url,
         alternates,
         current_route: bp.route,
-        rel_source_path: bp.rel_path,
+        rel_source_path: bp.source_path,
         body_html: bp.parsed.html,
         headings: bp.parsed.headings,
         tags: fm.tags,
@@ -672,37 +725,6 @@ pub async fn load_public_dir(builder: SiteBuilder, public_dir: String) -> Result
   Ok(out)
 }
 
-/// Write every generated text and binary file in `bundle` to `out_dir`, creating subdirectories as needed, and return the count of written files.
-pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem } {
-  let mut root = out_dir.trim()
-  while root.ends_with("/") && root.len() > 1 {
-    root = root.substring(0, root.len() - 1).unwrap_or(root)
-  }
-  await fs.create_dir_all(root)?
-  let mut count = 0
-  for rel in bundle.files.keys().collect().sorted() {
-    let full = root + "/" + rel
-    match parent_fs_dir(full) {
-      Some(dir) => { await fs.create_dir_all(dir)? },
-      None => (),
-    }
-    let content = bundle.files.get(rel).unwrap_or("")
-    await fs.write_text(full, content)?
-    count += 1
-  }
-  for rel in bundle.binary_files.keys().collect().sorted() {
-    let full = root + "/" + rel
-    match parent_fs_dir(full) {
-      Some(dir) => { await fs.create_dir_all(dir)? },
-      None => (),
-    }
-    let data = bundle.binary_files.get(rel).unwrap_or([])
-    await fs.write_bytes(full, data)?
-    count += 1
-  }
-  Ok(count)
-}
-
 fn bytes_equal(a: Array[Int], b: Array[Int]) -> Bool {
   if a.len() != b.len() {
     return false
@@ -715,53 +737,187 @@ fn bytes_equal(a: Array[Int], b: Array[Int]) -> Bool {
   true
 }
 
-/// Incrementally write `bundle` to `out_dir`, skipping files whose content on disk already matches, and return the count of newly written or updated files.
-pub async fn write_bundle_incremental(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem } {
+fn is_safe_manifest_rel(rel: String) -> Bool {
+  if rel.is_empty() || rel.starts_with("/") || rel.contains("\\") {
+    return false
+  }
+  for seg in rel.split("/") {
+    if seg == ".." || seg == "." || seg.is_empty() {
+      return false
+    }
+  }
+  true
+}
+
+fn parse_manifest_paths(raw: String) -> Array[String] {
+  let mut out: Array[String] = []
+  match serde.parse_json(raw) {
+    Ok(serde.Object(entries)) => {
+      for (k, v) in entries {
+        if k == "files" {
+          match v {
+            serde.List(items) => {
+              for it in items {
+                match it {
+                  serde.Text(p) if is_safe_manifest_rel(p) => { out = out.push(p) },
+                  _ => (),
+                }
+              }
+            },
+            _ => (),
+          }
+        }
+      }
+    },
+    _ => (),
+  }
+  out
+}
+
+fn serialize_manifest_paths(paths: Array[String]) -> String {
+  let mut vals: Array[serde.Value] = []
+  for p in paths.sorted() {
+    vals = vals.push(serde.Text(p))
+  }
+  serde.stringify_json(serde.Object([
+    ("version", serde.Int(1)),
+    ("files", serde.List(vals)),
+  ]))
+}
+
+async fn write_or_replace_text(full: String, content: String) -> Result[Unit, String] effects { Async, FileSystem } {
+  match parent_fs_dir(full) {
+    Some(dir) => { await fs.create_dir_all(dir)? },
+    None => (),
+  }
+  if await fs.exists(full)? {
+    await fs.replace_text(full, content)
+  } else {
+    await fs.write_text(full, content)
+  }
+}
+
+async fn write_or_replace_bytes(full: String, data: Array[Int]) -> Result[Unit, String] effects { Async, FileSystem } {
+  match parent_fs_dir(full) {
+    Some(dir) => { await fs.create_dir_all(dir)? },
+    None => (),
+  }
+  if await fs.exists(full)? {
+    await fs.replace_bytes(full, data)
+  } else {
+    await fs.write_bytes(full, data)
+  }
+}
+
+async fn prune_empty_parents(root: String, file_path: String) -> Unit effects { Async, FileSystem } {
+  let root_prefix = root + "/"
+  let mut cur = parent_fs_dir(file_path)
+  while true {
+    match cur {
+      Some(dir) if dir != root && dir.starts_with(root_prefix) => {
+        match await fs.list(dir) {
+          Ok(entries) if entries.is_empty() => {
+            let _ = await fs.remove(dir)
+            cur = parent_fs_dir(dir)
+          },
+          _ => { break },
+        }
+      },
+      _ => { break },
+    }
+  }
+}
+
+async fn sync_bundle_to_dir(bundle: SiteBundle, out_dir: String, incremental: Bool) -> Result[Int, String] effects { Async, FileSystem } {
   let mut root = out_dir.trim()
   while root.ends_with("/") && root.len() > 1 {
     root = root.substring(0, root.len() - 1).unwrap_or(root)
   }
   await fs.create_dir_all(root)?
+
+  let manifest_path = root + "/.book-manifest.json"
+  let mut prev_paths: Array[String] = []
+  let mut prev_manifest_raw = ""
+  let had_manifest = await fs.exists(manifest_path)?
+  if had_manifest {
+    match await fs.read_text(manifest_path) {
+      Ok(raw) => {
+        prev_manifest_raw = raw
+        prev_paths = parse_manifest_paths(raw)
+      },
+      Err(_) => (),
+    }
+  }
+
+  let mut new_paths: Array[String] = []
+  let mut new_set: Map[String, Bool] = Map.new()
   let mut written = 0
+
   for rel in bundle.files.keys().collect().sorted() {
+    new_paths = new_paths.push(rel)
+    new_set = new_set.insert(rel, true)
     let full = root + "/" + rel
     let content = bundle.files.get(rel).unwrap_or("")
     let mut same = false
-    if await fs.exists(full)? {
+    if incremental && await fs.exists(full)? {
       match await fs.read_text(full) {
         Ok(existing) => { same = existing == content },
         Err(_) => (),
       }
     }
     if !same {
-      match parent_fs_dir(full) {
-        Some(dir) => { await fs.create_dir_all(dir)? },
-        None => (),
-      }
-      await fs.write_text(full, content)?
+      await write_or_replace_text(full, content)?
       written += 1
     }
   }
+
   for rel in bundle.binary_files.keys().collect().sorted() {
+    if new_set.get(rel).is_none() {
+      new_paths = new_paths.push(rel)
+      new_set = new_set.insert(rel, true)
+    }
     let full = root + "/" + rel
     let data = bundle.binary_files.get(rel).unwrap_or([])
     let mut same = false
-    if await fs.exists(full)? {
+    if incremental && await fs.exists(full)? {
       match await fs.read_bytes(full) {
         Ok(existing) => { same = bytes_equal(existing, data) },
         Err(_) => (),
       }
     }
     if !same {
-      match parent_fs_dir(full) {
-        Some(dir) => { await fs.create_dir_all(dir)? },
-        None => (),
-      }
-      await fs.write_bytes(full, data)?
+      await write_or_replace_bytes(full, data)?
       written += 1
     }
   }
+
+  // Remove previously generated files that are no longer part of the current bundle (drafts, deletes, renames, removed assets)
+  for old_rel in prev_paths {
+    if new_set.get(old_rel).is_none() {
+      let full = root + "/" + old_rel
+      if await fs.exists(full)? {
+        await fs.remove(full)?
+        await prune_empty_parents(root, full)
+      }
+    }
+  }
+
+  let next_manifest = serialize_manifest_paths(new_paths)
+  if !incremental || !had_manifest || prev_manifest_raw != next_manifest {
+    await write_or_replace_text(manifest_path, next_manifest)?
+  }
+
   Ok(written)
+}
+
+/// Write or replace every generated text and binary file in `bundle` to `out_dir`, pruning obsolete previously-generated outputs tracked in `.book-manifest.json`, and return the count of written files.
+pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem } {
+  await sync_bundle_to_dir(bundle, out_dir, false)
+}
+
+/// Incrementally synchronize `bundle` to `out_dir`, updating changed files in place, skipping unchanged files, pruning obsolete previously-generated outputs, and returning the count of newly written or updated files.
+pub async fn write_bundle_incremental(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem } {
+  await sync_bundle_to_dir(bundle, out_dir, true)
 }
 
 /// End-to-end filesystem static site build: load Markdown from `src_dir`, build the `SiteBundle`, and write all generated files to `out_dir`.

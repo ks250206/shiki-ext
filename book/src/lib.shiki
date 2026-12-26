@@ -7,9 +7,13 @@ pub import markdown.{
   PageSection,
   ParsedPage,
   SidebarMeta,
+  is_static_asset_href,
+  normalize_doc_route,
   parse_frontmatter,
   render_markdown,
   render_markdown_for_route,
+  render_markdown_for_source,
+  resolve_doc_target,
   sanitize_html,
   slugify,
 }

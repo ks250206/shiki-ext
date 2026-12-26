@@ -57,7 +57,7 @@ pub struct LinkIssue {
 
 ### `normalize_route`
 
-ドキュメントルートを正規化します（先頭 `/`、ルート以外の末尾 `/` および `.md`・`/index.md` を除去）。
+ドキュメントルートを正規形へ変換します（先頭 `/`、ルート `"/"` 以外の末尾 `/` 除去、`.md`/`.html` および `/index` の除去）。
 
 ```shiki
 pub fn normalize_route(raw: String) -> String
@@ -72,7 +72,7 @@ pub fn normalize_route(raw: String) -> String
 
 ### `check_links`
 
-全 `(route, ParsedPage)` 間の内部ページリンク・`#anchor` フラグメント・重複ルートを静的検証します。
+HTML 生成時と完全に同一の解決規則を用いて、`(route, ParsedPage)` の組に対する全内部リンクと `#anchor` フラグメントを静的検証します。
 
 ```shiki
 pub fn check_links(pages: Array[(String, ParsedPage)]) -> Array[LinkIssue]

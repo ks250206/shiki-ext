@@ -183,7 +183,7 @@ pub async fn load_public_dir(builder: SiteBuilder, public_dir: String) -> Result
 
 ### `write_bundle`
 
-`bundle` 内のすべての生成テキストおよびバイナリファイルを必要ディレクトリを作成しながら `out_dir` に書き出し、書き出しファイル数を返します。
+`bundle` 内のすべての生成テキストおよびバイナリファイルを `out_dir` に書き出し（既存ファイルは置換）、`.book-manifest.json` で追跡されていた不要な旧出力を削除して書き出しファイル数を返します。
 
 ```shiki
 pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem }
@@ -199,7 +199,7 @@ pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, St
 
 ### `write_bundle_incremental`
 
-`bundle` を `out_dir` へ差分出力し、ディスク上と内容が一致するファイルの上書きをスキップして新規・更新ファイル数のみを返します。
+`bundle` を `out_dir` へ差分同期し、変更されたファイルのみ上書き更新・未変更ファイルはスキップ・不要になった旧出力を自動削除して、新規または更新されたファイル数を返します。
 
 ```shiki
 pub async fn write_bundle_incremental(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem }

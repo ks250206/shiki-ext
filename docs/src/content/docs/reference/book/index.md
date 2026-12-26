@@ -73,7 +73,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 - [`book.check`](./check/) · `LinkIssue`, `LinkIssueKind`, `check_links`, `normalize_route`
 - [`book.config`](./config/) · `load_book_toml`, `parse_book_toml`
 - [`book.highlight`](./highlight/) · `CodeMeta`, `highlight_code`, `highlight_code_with_meta`, `highlight_line`, `parse_code_meta`, `parse_highlight_lines`
-- [`book.markdown`](./markdown/) · `Frontmatter`, `HeadingEntry`, `HeroAction`, `HeroSpec`, `LinkRef`, `PageSection`, `ParsedPage`, `SidebarMeta`, `parse_frontmatter`, `render_markdown`, `render_markdown_for_route`, `sanitize_html`, `slugify`
+- [`book.markdown`](./markdown/) · `Frontmatter`, `HeadingEntry`, `HeroAction`, `HeroSpec`, `LinkRef`, `PageSection`, `ParsedPage`, `SidebarMeta`, `is_static_asset_href`, `normalize_doc_route`, `parse_frontmatter`, `render_markdown`, `render_markdown_for_route`, `render_markdown_for_source`, `resolve_doc_target`, `sanitize_html`, `slugify`
 - [`book.nav`](./nav/) · `Breadcrumb`, `NavItem`, `PageLink`, `PageMeta`, `SidebarSpec`, `breadcrumbs`, `build_sidebar_from_pages`, `build_sidebar_tree`, `flatten_nav`, `parse_summary`, `prev_next`, `resolve_sidebar_specs`
 - [`book.search`](./search/) · `SearchDoc`, `SearchHit`, `SearchIndex`, `make_excerpt`, `tokenize_search`
 - [`book.serve`](./serve/) · `resolve_request`, `serve_bundle`

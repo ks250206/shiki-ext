@@ -550,3 +550,68 @@ import book
   assert auto_nav[1].children[0].badge == "New"
   assert auto_nav[1].children[1].route == "/guide/a_second"
 }
+
+@test fn test_review_fixes_index_html_subpath_assets_locale_summary_and_edit_links() {
+  let mut theme = book.ThemeOptions.default_theme()
+  theme = book.ThemeOptions {
+    edit_url_base: "https://github.com/ks250206/shiki-ext/edit/main/docs/",
+    ..theme
+  }
+  let cfg = book.SiteConfig.new("Review Suite")
+    .with_base_path("/docs")
+    .with_locales([
+      book.LocaleConfig.root("ja", "日本語", "ja"),
+      book.LocaleConfig.prefixed("en", "English", "en"),
+    ])
+    .with_theme(theme)
+    .strict()
+
+  let bundle = book.SiteBuilder.new(cfg)
+    .with_summary("# ガイド\n- [概要](guide/index.md)\n- [開始](guide/start.md)\n")
+    .with_locale_summary("en", "# Guide\n- [Intro](guide/start.md)\n")
+    .add_locale_page(
+      "ja",
+      "index.md",
+      "---\ntitle: ホーム\n---\n\nSee [Guide](guide.html), ![pic](/img/pic.svg), and [PDF](/manual.pdf).\n\n<figure><img src=\"/img/pic.svg\" alt=\"Raw\" /></figure>\n",
+    )
+    .add_locale_page("ja", "guide/index.md", "---\ntitle: ガイド概要\n---\n\nGo to [Start](start.md) or [Home](../index.md).\n")
+    .add_locale_page("ja", "guide/start.md", "---\ntitle: 開始\n---\n\nStarted.\n")
+    .add_locale_page("en", "index.md", "---\ntitle: Home\n---\n\nSee [Intro](guide/start.md).\n")
+    .add_locale_page("en", "guide/start.md", "---\ntitle: Intro\n---\n\nEnglish guide.\n")
+    .add_asset_text("img/pic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
+    .add_asset_bytes("manual.pdf", [37, 80, 68, 70])
+    .build().unwrap()
+
+  assert bundle.link_issues.is_empty()
+
+  // 1. Subdirectory guide/index.md -> [Start](start.md) resolves to /docs/guide/start/
+  let guide_idx_html = bundle.files.get("guide/index.html").unwrap()
+  assert guide_idx_html.contains("href=\"/docs/guide/start/\"")
+  assert guide_idx_html.contains("href=\"/docs/\"")
+
+  // 2. [Guide](guide.html) resolves identically to /docs/guide/ (200 in preview router, not /docs/guide.html/)
+  let home_html = bundle.files.get("index.html").unwrap()
+  assert home_html.contains("href=\"/docs/guide/\"")
+  assert !home_html.contains("guide.html")
+  let r_guide = book.resolve_request(bundle, "/docs", http.get("/docs/guide/")).unwrap()
+  assert r_guide.status == 200
+
+  // 3. Subpath root-relative images and PDFs receive base_path without trailing slash and serve 200
+  assert home_html.contains("src=\"/docs/img/pic.svg\"")
+  assert home_html.contains("href=\"/docs/manual.pdf\"")
+  assert !home_html.contains("/manual.pdf/")
+  let r_svg = book.resolve_request(bundle, "/docs", http.get("/docs/img/pic.svg")).unwrap()
+  assert r_svg.status == 200
+  let r_pdf = book.resolve_request(bundle, "/docs", http.get("/docs/manual.pdf")).unwrap()
+  assert r_pdf.status == 200 && r_pdf.body == [37, 80, 68, 70]
+
+  // 4. Locale SUMMARY.md resolves relative entries under /en/ and marks current page active
+  let en_start_html = bundle.files.get("en/guide/start/index.html").unwrap()
+  assert en_start_html.contains("href=\"/docs/en/guide/start/\"")
+  assert en_start_html.contains("class=\"nav-link is-active\" href=\"/docs/en/guide/start/\"")
+
+  // 5. Translated page edit link preserves the locale directory prefix (en/guide/start.md)
+  assert en_start_html.contains("edit/main/docs/en/guide/start.md")
+  let ja_start_html = bundle.files.get("guide/start/index.html").unwrap()
+  assert ja_start_html.contains("edit/main/docs/guide/start.md")
+}

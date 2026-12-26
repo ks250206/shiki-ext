@@ -57,7 +57,7 @@ pub struct LinkIssue {
 
 ### `normalize_route`
 
-Normalize a documentation route into canonical form (leading `/`, no trailing `/` except root `"/"`, stripping `.md` / `/index.md`).
+Normalize a documentation route into canonical form (leading `/`, no trailing `/` except root `"/"`, stripping `.md`/`.html` and `/index`).
 
 ```shiki
 pub fn normalize_route(raw: String) -> String
@@ -72,7 +72,7 @@ pub fn normalize_route(raw: String) -> String
 
 ### `check_links`
 
-Statically verify all internal links and `#anchor` fragments across a set of `(route, ParsedPage)` pairs.
+Statically verify all internal links and `#anchor` fragments across a set of `(route, ParsedPage)` pairs using the exact same resolution rules as HTML generation.
 
 ```shiki
 pub fn check_links(pages: Array[(String, ParsedPage)]) -> Array[LinkIssue]

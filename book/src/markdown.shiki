@@ -72,6 +72,7 @@ pub struct ParsedPage {
   pub sections: Array[PageSection],
   pub links: Array[LinkRef],
   pub plain_text: String,
+  pub source_is_index: Bool,
 }
 
 impl SidebarMeta {
@@ -624,10 +625,22 @@ fn find_double_char(cs: Array[Char], target: Char, from: Int) -> Option[Int] {
   None
 }
 
-fn is_external_or_asset(href: String) -> Bool {
+fn is_external_href(href: String) -> Bool {
   let l = href.trim().to_lower()
-  if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") || l.starts_with("tel:") || l.starts_with("//") || l.starts_with("#") {
-    return true
+  l.starts_with("http://") ||
+    l.starts_with("https://") ||
+    l.starts_with("mailto:") ||
+    l.starts_with("tel:") ||
+    l.starts_with("data:") ||
+    l.starts_with("//") ||
+    l.starts_with("#")
+}
+
+/// Return true if `href` points to a non-page static asset file (such as `.svg`, `.png`, `.pdf`, `.css`, `.js`) rather than a Markdown/HTML documentation route.
+pub fn is_static_asset_href(href: String) -> Bool {
+  let l = href.trim().to_lower()
+  if is_external_href(l) {
+    return false
   }
   let path_only = match l.split_once("#") {
     Some((p, _)) => p,
@@ -643,17 +656,126 @@ fn is_external_or_asset(href: String) -> Bool {
       last = seg
     }
   }
-  if last.is_empty() || last == "." || last == ".." || last.ends_with(".md") || last.ends_with(".html") || !last.contains(".") {
+  if last.is_empty() || last == "." || last == ".." || last.ends_with(".md") || last.ends_with(".html") {
     false
   } else {
-    true
+    last.contains(".")
   }
 }
 
-fn rewrite_internal_href(href: String, source_route: String, base_path: String) -> String {
+/// Normalize a documentation route into canonical form (leading `/`, no trailing `/` except `"/"`, stripping `.md`/`.html` and `/index`).
+pub fn normalize_doc_route(raw: String) -> String {
+  let mut s = raw.trim().replace("\\", "/")
+  let lower = s.to_lower()
+  if lower.ends_with(".md") && s.len() >= 3 {
+    s = s.substring(0, s.len() - 3).unwrap_or(s)
+  } else if lower.ends_with(".html") && s.len() >= 5 {
+    s = s.substring(0, s.len() - 5).unwrap_or(s)
+  }
+  if !s.starts_with("/") {
+    s = "/" + s
+  }
+  while s.contains("//") {
+    s = s.replace("//", "/")
+  }
+  while s.len() > 1 && s.ends_with("/") {
+    s = s.substring(0, s.len() - 1).unwrap_or("/")
+  }
+  if s == "/index" {
+    "/"
+  } else if s.ends_with("/index") && s.len() > 6 {
+    s.substring(0, s.len() - 6).unwrap_or("/")
+  } else {
+    s
+  }
+}
+
+/// Resolve an internal documentation path `raw_path` from `source_route` (respecting whether the source file is an `index.md` directory index) into a canonical route shared by HTML generation and static link checking.
+pub fn resolve_doc_target(source_route: String, source_is_index: Bool, raw_path: String) -> String {
+  let trimmed = raw_path.trim()
+  if trimmed.starts_with("/") {
+    return normalize_doc_route(trimmed)
+  }
+  let norm_src = if source_route.trim().is_empty() {
+    "/"
+  } else {
+    normalize_doc_route(source_route)
+  }
+  let mut base_segs: Array[String] = []
+  for seg in norm_src.split("/") {
+    if !seg.is_empty() {
+      base_segs = base_segs.push(seg)
+    }
+  }
+  let rl = trimmed.to_lower()
+  let is_source_file_link = rl.ends_with(".md") || rl.ends_with(".html")
+  if is_source_file_link && !source_is_index && !base_segs.is_empty() {
+    let mut parent: Array[String] = []
+    for k in 0..<(base_segs.len() - 1) {
+      parent = parent.push(base_segs[k])
+    }
+    base_segs = parent
+  }
+  for seg in trimmed.split("/") {
+    if seg.is_empty() || seg == "." {
+      continue
+    } else if seg == ".." {
+      if !base_segs.is_empty() {
+        let mut shorter: Array[String] = []
+        for k in 0..<(base_segs.len() - 1) {
+          shorter = shorter.push(base_segs[k])
+        }
+        base_segs = shorter
+      }
+    } else {
+      base_segs = base_segs.push(seg)
+    }
+  }
+  normalize_doc_route("/" + base_segs.join("/"))
+}
+
+fn clean_base_prefix(base_path: String) -> String {
+  let mut b = base_path.trim()
+  while b.ends_with("/") && b.len() > 0 {
+    b = b.substring(0, b.len() - 1).unwrap_or("")
+  }
+  b
+}
+
+fn prefix_root_asset(href: String, base_path: String) -> String {
   let trimmed = href.trim()
-  if trimmed.is_empty() || is_external_or_asset(trimmed) {
+  let b = clean_base_prefix(base_path)
+  if b.is_empty() || !trimmed.starts_with("/") || trimmed.starts_with("//") {
     return trimmed
+  }
+  if trimmed == b || trimmed.starts_with(b + "/") {
+    return trimmed
+  }
+  b + trimmed
+}
+
+fn rewrite_raw_html_base(raw_html: String, base_path: String) -> String {
+  let b = clean_base_prefix(base_path)
+  if b.is_empty() {
+    return raw_html
+  }
+  let sentinel_dq = "src=\"__BOOK_BASE_KEEP__"
+  let sentinel_sq = "src='__BOOK_BASE_KEEP__"
+  let s1 = raw_html.replace("src=\"" + b + "/", sentinel_dq)
+  let s2 = s1.replace("src=\"/", "src=\"" + b + "/")
+  let s3 = s2.replace(sentinel_dq, "src=\"" + b + "/")
+  let s4 = s3.replace("src='" + b + "/", sentinel_sq)
+  let s5 = s4.replace("src='/", "src='" + b + "/")
+  s5.replace(sentinel_sq, "src='" + b + "/")
+}
+
+fn rewrite_internal_href(href: String, source_route: String, source_is_index: Bool, base_path: String) -> String {
+  let trimmed = href.trim()
+  if trimmed.is_empty() || is_external_href(trimmed) {
+    return trimmed
+  }
+  if is_static_asset_href(trimmed) {
+    return prefix_root_asset(trimmed, base_path)
   }
   let (path_and_q, frag) = match trimmed.split_once("#") {
     Some((p, f)) => (p, "#" + f),
@@ -663,64 +785,28 @@ fn rewrite_internal_href(href: String, source_route: String, base_path: String) 
     Some((p, q)) => (p, "?" + q),
     None => (path_and_q, ""),
   }
-  let mut resolved = ""
-  if raw_path.starts_with("/") {
-    resolved = raw_path
-  } else if source_route.is_empty() {
-    resolved = raw_path
+  let resolved = if source_route.is_empty() && !raw_path.starts_with("/") {
+    normalize_doc_route(raw_path)
   } else {
-    let mut base_segs: Array[String] = []
-    let sr_parts = source_route.split("/")
-    let rl = raw_path.to_lower()
-    let is_source_file_link = rl.ends_with(".md") || rl.ends_with(".html")
-    let end_idx = if is_source_file_link && sr_parts.len() > 1 {
-      sr_parts.len() - 1
-    } else {
-      sr_parts.len()
-    }
-    for si in 0..<end_idx {
-      if !sr_parts[si].is_empty() {
-        base_segs = base_segs.push(sr_parts[si])
-      }
-    }
-    for seg in raw_path.split("/") {
-      if seg.is_empty() || seg == "." {
-        continue
-      } else if seg == ".." {
-        if !base_segs.is_empty() {
-          let mut shorter: Array[String] = []
-          for k in 0..<(base_segs.len() - 1) { shorter = shorter.push(base_segs[k]) }
-          base_segs = shorter
-        }
-      } else {
-        base_segs = base_segs.push(seg)
-      }
-    }
-    resolved = "/" + base_segs.join("/")
+    resolve_doc_target(source_route, source_is_index, raw_path)
   }
-  if resolved.ends_with(".md") && resolved.len() >= 3 {
-    resolved = resolved.substring(0, resolved.len() - 3).unwrap_or(resolved)
-  }
-  if resolved == "/index" {
-    resolved = "/"
-  } else if resolved.ends_with("/index") && resolved.len() > 6 {
-    resolved = resolved.substring(0, resolved.len() - 6).unwrap_or("/")
-  }
-  let mut b = base_path.trim()
-  while b.ends_with("/") && b.len() > 0 {
-    b = b.substring(0, b.len() - 1).unwrap_or("")
-  }
-  let full = if resolved.starts_with("/") {
-    let with_b = if b.is_empty() { resolved } else if resolved == "/" { b + "/" } else { b + resolved }
-    if with_b == "/" || with_b.ends_with("/") { with_b } else { with_b + "/" }
-  } else {
+  let b = clean_base_prefix(base_path)
+  let with_b = if b.is_empty() {
     resolved
+  } else if resolved == "/" {
+    b + "/"
+  } else if resolved == b || resolved.starts_with(b + "/") {
+    resolved
+  } else {
+    b + resolved
   }
+  let full = if with_b == "/" || with_b.ends_with("/") { with_b } else { with_b + "/" }
   full + query + frag
 }
 
 struct InlineCtx {
   source_route: String,
+  source_is_index: Bool,
   base_path: String,
   ref_defs: Map[String, String],
   footnote_defs: Map[String, String],
@@ -828,7 +914,7 @@ fn render_inline(
           }
           match sanitize_tag_inner(inner) {
             Some(clean_tag) => {
-              html_out = html_out.push(clean_tag)
+              html_out = html_out.push(rewrite_raw_html_base(clean_tag, ictx.base_path))
               i = end + 1
               continue
             },
@@ -860,7 +946,8 @@ fn render_inline(
               let alt = slice_chars(cs, i + 2, rb)
               let src = slice_chars(cs, rb + 2, rp).trim()
               if is_safe_url(src) {
-                html_out = html_out.push("<img src=\"" + html.escape(src) + "\" alt=\"" + html.escape(alt) + "\" loading=\"lazy\" />")
+                let final_src = prefix_root_asset(src, ictx.base_path)
+                html_out = html_out.push("<img src=\"" + html.escape(final_src) + "\" alt=\"" + html.escape(alt) + "\" loading=\"lazy\" />")
               } else {
                 html_out = html_out.push(html.escape(alt))
               }
@@ -914,7 +1001,7 @@ fn render_inline(
               fn_used = fn2
               if is_safe_url(href) {
                 let final_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
-                  rewrite_internal_href(href, ictx.source_route, ictx.base_path)
+                  rewrite_internal_href(href, ictx.source_route, ictx.source_is_index, ictx.base_path)
                 } else {
                   href
                 }
@@ -947,7 +1034,7 @@ fn render_inline(
                   fn_used = fn2
                   if is_safe_url(href) {
                     let final_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
-                      rewrite_internal_href(href, ictx.source_route, ictx.base_path)
+                      rewrite_internal_href(href, ictx.source_route, ictx.source_is_index, ictx.base_path)
                     } else {
                       href
                     }
@@ -1375,7 +1462,7 @@ fn render_blocks(
             if !card_href.is_empty() && is_safe_url(card_href) {
               links = links.push(LinkRef { href: card_href, text: card_title, line: line_no })
               let resolved_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
-                rewrite_internal_href(card_href, ictx.source_route, ictx.base_path)
+                rewrite_internal_href(card_href, ictx.source_route, ictx.source_is_index, ictx.base_path)
               } else {
                 card_href
               }
@@ -1420,7 +1507,7 @@ fn render_blocks(
         if !card_href.is_empty() && is_safe_url(card_href) {
           links = links.push(LinkRef { href: card_href, text: card_title, line: line_no })
           let resolved_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
-            rewrite_internal_href(card_href, ictx.source_route, ictx.base_path)
+            rewrite_internal_href(card_href, ictx.source_route, ictx.source_is_index, ictx.base_path)
           } else {
             card_href
           }
@@ -1596,7 +1683,7 @@ fn render_blocks(
 
     // Safe raw HTML block tags (<details>, <summary>, <figure>, <img>, <div>, <!-- ... -->)
     if is_raw_html_block_line(trimmed) {
-      let clean = sanitize_html(raw)
+      let clean = rewrite_raw_html_base(sanitize_html(raw), ictx.base_path)
       if !clean.trim().is_empty() {
         html_blocks = html_blocks.push(clean)
       }
@@ -1963,12 +2050,17 @@ fn render_blocks(
   (html_blocks.join("\n"), used_slugs, headings, links, fn_used, plain_parts.join(" "), tab_counter, sections)
 }
 
-/// Parse YAML frontmatter and render extended Markdown, rewriting internal `.md` and root-relative links against `source_route` and `base_path`.
-pub fn render_markdown_for_route(source: String, source_route: String, base_path: String) -> Result[ParsedPage, String] {
+/// Parse YAML frontmatter and render extended Markdown, rewriting internal links against `source_route`, `source_is_index` (whether the source file is an `index.md`), and `base_path`.
+pub fn render_markdown_for_source(
+  source: String,
+  source_route: String,
+  source_is_index: Bool,
+  base_path: String,
+) -> Result[ParsedPage, String] {
   let (fm_raw, body) = parse_frontmatter(source)?
   let raw_lines = body.split("\n")
   let (lines, ref_defs, fn_defs) = extract_definitions(raw_lines)
-  let ictx = InlineCtx { source_route, base_path, ref_defs, footnote_defs: fn_defs }
+  let ictx = InlineCtx { source_route, source_is_index, base_path, ref_defs, footnote_defs: fn_defs }
   let (rendered0, _, headings, links0, fn_used, plain0, _, sections) = render_blocks(lines, 0, Map.new(), [], [], [], 0, ictx)
 
   let mut rendered = rendered0
@@ -2003,10 +2095,16 @@ pub fn render_markdown_for_route(source: String, source_route: String, base_path
     found
   }
   let fm = Frontmatter { title, ..fm_raw }
-  Ok(ParsedPage { frontmatter: fm, html: rendered, headings, sections, links, plain_text })
+  Ok(ParsedPage { frontmatter: fm, html: rendered, headings, sections, links, plain_text, source_is_index })
+}
+
+/// Parse YAML frontmatter and render extended Markdown, rewriting internal `.md`, `.html`, and root-relative links against `source_route` and `base_path`.
+pub fn render_markdown_for_route(source: String, source_route: String, base_path: String) -> Result[ParsedPage, String] {
+  let is_idx = source_route.trim().is_empty() || source_route.trim() == "/"
+  render_markdown_for_source(source, source_route, is_idx, base_path)
 }
 
 /// Parse YAML frontmatter and render extended Markdown (Starlight frontmatter, GFM tables, nested lists, footnotes, callouts, cards/steps/filetree, tabs, safe HTML, syntax highlighting, TOC & sections) into a `ParsedPage`.
 pub fn render_markdown(source: String) -> Result[ParsedPage, String] {
-  render_markdown_for_route(source, "", "")
+  render_markdown_for_source(source, "", true, "")
 }

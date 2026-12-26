@@ -181,6 +181,7 @@ pub struct ParsedPage {
   pub sections: Array[PageSection],
   pub links: Array[LinkRef],
   pub plain_text: String,
+  pub source_is_index: Bool,
 }
 ```
 
@@ -192,6 +193,7 @@ pub struct ParsedPage {
 | `sections` | `Array[PageSection]` | array of `PageSection` value |
 | `links` | `Array[LinkRef]` | array of `LinkRef` value |
 | `plain_text` | `String` | string |
+| `source_is_index` | `Bool` | boolean (`true` / `false`) |
 
 ### `parse_frontmatter`
 
@@ -238,9 +240,79 @@ pub fn sanitize_html(raw: String) -> String
 | --- | --- | --- |
 | `raw` | `String` | string |
 
+### `is_static_asset_href`
+
+Return true if `href` points to a non-page static asset file (such as `.svg`, `.png`, `.pdf`, `.css`, `.js`) rather than a Markdown/HTML documentation route.
+
+```shiki
+pub fn is_static_asset_href(href: String) -> Bool
+```
+
+- **Call (function):** `markdown.is_static_asset_href(href)`
+- **Returns:** `Bool` — boolean (`true` / `false`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `href` | `String` | string |
+
+### `normalize_doc_route`
+
+Normalize a documentation route into canonical form (leading `/`, no trailing `/` except `"/"`, stripping `.md`/`.html` and `/index`).
+
+```shiki
+pub fn normalize_doc_route(raw: String) -> String
+```
+
+- **Call (function):** `markdown.normalize_doc_route(raw)`
+- **Returns:** `String` — string
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `raw` | `String` | string |
+
+### `resolve_doc_target`
+
+Resolve an internal documentation path `raw_path` from `source_route` (respecting whether the source file is an `index.md` directory index) into a canonical route shared by HTML generation and static link checking.
+
+```shiki
+pub fn resolve_doc_target(source_route: String, source_is_index: Bool, raw_path: String) -> String
+```
+
+- **Call (function):** `markdown.resolve_doc_target(source_route, source_is_index, raw_path)`
+- **Returns:** `String` — string
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `source_route` | `String` | string |
+| `source_is_index` | `Bool` | boolean (`true` / `false`) |
+| `raw_path` | `String` | string |
+
+### `render_markdown_for_source`
+
+Parse YAML frontmatter and render extended Markdown, rewriting internal links against `source_route`, `source_is_index` (whether the source file is an `index.md`), and `base_path`.
+
+```shiki
+pub fn render_markdown_for_source(
+  source: String,
+  source_route: String,
+  source_is_index: Bool,
+  base_path: String,
+) -> Result[ParsedPage, String]
+```
+
+- **Call (function):** `markdown.render_markdown_for_source(source, source_route, source_is_index, base_path)`
+- **Returns:** `Result[ParsedPage, String]` — `Ok` with `ParsedPage` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `source` | `String` | string |
+| `source_route` | `String` | string |
+| `source_is_index` | `Bool` | boolean (`true` / `false`) |
+| `base_path` | `String` | string |
+
 ### `render_markdown_for_route`
 
-Parse YAML frontmatter and render extended Markdown, rewriting internal `.md` and root-relative links against `source_route` and `base_path`.
+Parse YAML frontmatter and render extended Markdown, rewriting internal `.md`, `.html`, and root-relative links against `source_route` and `base_path`.
 
 ```shiki
 pub fn render_markdown_for_route(source: String, source_route: String, base_path: String) -> Result[ParsedPage, String]

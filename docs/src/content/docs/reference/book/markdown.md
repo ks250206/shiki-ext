@@ -181,6 +181,7 @@ pub struct ParsedPage {
   pub sections: Array[PageSection],
   pub links: Array[LinkRef],
   pub plain_text: String,
+  pub source_is_index: Bool,
 }
 ```
 
@@ -192,6 +193,7 @@ pub struct ParsedPage {
 | `sections` | `Array[PageSection]` | `PageSection` 型の配列 |
 | `links` | `Array[LinkRef]` | `LinkRef` 型の配列 |
 | `plain_text` | `String` | 文字列 |
+| `source_is_index` | `Bool` | 真偽値（`true` / `false`） |
 
 ### `parse_frontmatter`
 
@@ -238,9 +240,79 @@ pub fn sanitize_html(raw: String) -> String
 | --- | --- | --- |
 | `raw` | `String` | 文字列 |
 
+### `is_static_asset_href`
+
+`href` が Markdown/HTML ページではなく静的アセットファイル（`.svg`・`.png`・`.pdf`・`.css`・`.js` 等）を指す場合に `true` を返します。
+
+```shiki
+pub fn is_static_asset_href(href: String) -> Bool
+```
+
+- **呼び出し方（関数）:** `markdown.is_static_asset_href(href)`
+- **戻り値:** `Bool` — 真偽値（`true` / `false`）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `href` | `String` | 文字列 |
+
+### `normalize_doc_route`
+
+ドキュメントルートを正規形へ変換します（先頭 `/`、`"/"` 以外の末尾 `/` 除去、`.md`/`.html` および `/index` の除去）。
+
+```shiki
+pub fn normalize_doc_route(raw: String) -> String
+```
+
+- **呼び出し方（関数）:** `markdown.normalize_doc_route(raw)`
+- **戻り値:** `String` — 文字列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `raw` | `String` | 文字列 |
+
+### `resolve_doc_target`
+
+`source_route`（元ファイルが `index.md` かどうかを含む）を基準に内部パス `raw_path` を解決し、HTML 生成と静的リンク検査で共有される正規ルートを返します。
+
+```shiki
+pub fn resolve_doc_target(source_route: String, source_is_index: Bool, raw_path: String) -> String
+```
+
+- **呼び出し方（関数）:** `markdown.resolve_doc_target(source_route, source_is_index, raw_path)`
+- **戻り値:** `String` — 文字列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `source_route` | `String` | 文字列 |
+| `source_is_index` | `Bool` | 真偽値（`true` / `false`） |
+| `raw_path` | `String` | 文字列 |
+
+### `render_markdown_for_source`
+
+YAML Frontmatter をパースし、`source_route`・`source_is_index`（元ファイルが `index.md` かどうか）・`base_path` に基づいて内部リンクを書き換えつつ拡張 Markdown をレンダリングします。
+
+```shiki
+pub fn render_markdown_for_source(
+  source: String,
+  source_route: String,
+  source_is_index: Bool,
+  base_path: String,
+) -> Result[ParsedPage, String]
+```
+
+- **呼び出し方（関数）:** `markdown.render_markdown_for_source(source, source_route, source_is_index, base_path)`
+- **戻り値:** `Result[ParsedPage, String]` — 成功時は `ParsedPage` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `source` | `String` | 文字列 |
+| `source_route` | `String` | 文字列 |
+| `source_is_index` | `Bool` | 真偽値（`true` / `false`） |
+| `base_path` | `String` | 文字列 |
+
 ### `render_markdown_for_route`
 
-YAML Frontmatter と拡張 Markdown を変換し、内部の `.md` リンクおよびルート相対リンクを `source_route` と `base_path` に合わせて書き換えます。
+YAML Frontmatter をパースし、`source_route` と `base_path` に基づいて内部 `.md`/`.html` リンクおよびルート相対リンクを書き換えつつ拡張 Markdown をレンダリングします。
 
 ```shiki
 pub fn render_markdown_for_route(source: String, source_route: String, base_path: String) -> Result[ParsedPage, String]
