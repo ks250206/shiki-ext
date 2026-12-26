@@ -1,0 +1,628 @@
+import std.control
+import std.serde
+import state
+import observe
+import device.{AsyncDevice, Reading, VirtualBench}
+import safety.{InterlockRule, TripEvent, check_interlocks, safety_chart}
+import plan.{PidSpec, PlanStep}
+
+/// Bluesky-style structured experiment document emitted during a `RunEngine` execution.
+pub enum Document {
+  StartDoc(String, String, Array[(String, String)]),
+  DescriptorDoc(String, Array[String]),
+  EventDoc(Int, Array[Reading]),
+  StopDoc(String, String, Int),
+}
+
+/// Complete record of an orchestrated experiment run including safety state, documents, and trace spans.
+pub struct RunReport {
+  pub run_uid: String,
+  pub status: String,
+  pub events: Int,
+  pub tripped: Option[TripEvent],
+  pub safety_state: String,
+  pub bench: VirtualBench,
+  pub documents: Array[Document],
+  pub tracer: observe.Tracer,
+}
+
+/// Suspended experiment state captured cleanly at a `PlanStep.Checkpoint` for later resumption via `resume_plan`.
+pub struct PausedRun {
+  pub run_uid: String,
+  pub plan_name: String,
+  pub next_step_idx: Int,
+  pub paused_at: String,
+  pub events: Int,
+  pub described: Bool,
+  pub bench: VirtualBench,
+  pub prev_vals: Map[String, F64],
+  pub documents: Array[Document],
+  pub safety: state.Chart[Int, String],
+  pub tracer: observe.Tracer,
+  pub root_span: observe.Span,
+}
+
+/// Outcome of a resumable plan execution: either finished (`Completed`) or cleanly suspended at a checkpoint (`Paused`).
+pub enum PlanOutcome {
+  Completed(RunReport),
+  Paused(PausedRun),
+}
+
+/// Complete record of an async `RunEngine` execution over any `AsyncDevice`.
+pub struct AsyncRunReport {
+  pub run_uid: String,
+  pub status: String,
+  pub events: Int,
+  pub tripped: Option[TripEvent],
+  pub safety_state: String,
+  pub documents: Array[Document],
+  pub tracer: observe.Tracer,
+}
+
+fn run_pid_loop(
+  ch: String,
+  target: F64,
+  tol: F64,
+  max_iters: Int,
+  spec: PidSpec,
+  initial_bench: VirtualBench,
+  plant_step: fn(VirtualBench) -> VirtualBench,
+) -> Result[(VirtualBench, Option[TripEvent]), String] {
+  if tol.is_nan() || tol < 0.0 || max_iters < 0 {
+    return Err("invalid PID tolerance or max_iters")
+  }
+  let cfg = control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max)?
+  let mut pid = control.pid(cfg)
+  let mut bench = initial_bench
+  let dt = if spec.dt > 0.0 { spec.dt } else { 1.0 }
+  let mut converged = false
+  for _ in 0..<max_iters {
+    let cur = match bench.readings.get(ch) {
+      Some(v) => v,
+      None => {
+        return Err("unknown channel: " + ch)
+      },
+    }
+    if (target - cur).abs() <= tol {
+      converged = true
+      break
+    }
+    let (u, next_pid) = pid.step(target, cur, dt)?
+    pid = next_pid
+    let next_val = cur + u
+    match bench.set(ch, next_val) {
+      Ok(b) => { bench = plant_step(b) },
+      Err(msg) => {
+        return Ok((bench.safe_shutdown(), Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg })))
+      },
+    }
+  }
+  if !converged {
+    let final_cur = match bench.readings.get(ch) {
+      Some(v) => v,
+      None => {
+        return Err("unknown channel: " + ch)
+      },
+    }
+    if (target - final_cur).abs() > tol {
+      let msg = "PID did not converge to " + target.to_string() + " within " + max_iters.to_string() + " iterations (last=" + final_cur.to_string() + ")"
+      return Ok((bench.safe_shutdown(), Some(TripEvent { rule_name: "pid_timeout", channel: ch, observed: final_cur, message: msg })))
+    }
+  }
+  Ok((bench, None))
+}
+
+fn execute_steps_from(
+  run_uid: String,
+  plan_name: String,
+  steps: Array[PlanStep],
+  start_idx: Int,
+  initial_bench: VirtualBench,
+  initial_prev: Map[String, F64],
+  initial_seq: Int,
+  initial_described: Bool,
+  initial_docs: Array[Document],
+  initial_sc: state.Chart[Int, String],
+  initial_tracer: observe.Tracer,
+  root_span: observe.Span,
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String] {
+  let mut sc = initial_sc
+  let mut tracer = initial_tracer
+  let mut bench = initial_bench
+  let mut docs = initial_docs
+  let mut prev_vals = initial_prev
+  let mut seq = initial_seq
+  let mut described = initial_described
+  let mut tripped: Option[TripEvent] = None
+
+  for idx in start_idx..<steps.len() {
+    let st = steps[idx]
+    match st {
+      PlanStep.Stage(chs) => {
+        if !described {
+          docs = docs.push(DescriptorDoc(run_uid, chs))
+          described = true
+        }
+      },
+      PlanStep.MoveTo(ch, val) => {
+        let next_bench = match bench.set(ch, val) {
+          Ok(b) => plant_step(b),
+          Err(msg) => {
+            let (sc_stop, _) = sc.send("ESTOP", msg)?
+            sc = sc_stop
+            bench = bench.safe_shutdown()
+            tripped = Some(TripEvent { rule_name: "soft_limit", channel: ch, observed: val, message: msg })
+            break
+          },
+        }
+        bench = next_bench
+      },
+      PlanStep.SettlePid(ch, target, tol, max_iters) => {
+        let (b2, trip) = run_pid_loop(ch, target, tol, max_iters, PidSpec.default_pid(), bench, plant_step)?
+        bench = b2
+        match trip {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+      },
+      PlanStep.SettlePidWith(ch, target, tol, max_iters, pid_spec) => {
+        let (b2, trip) = run_pid_loop(ch, target, tol, max_iters, pid_spec, bench, plant_step)?
+        bench = b2
+        match trip {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+      },
+      PlanStep.TriggerRead(chs) => {
+        let mut batch: Array[Reading] = []
+        for ch in chs {
+          let (b2, r) = bench.read(ch)?
+          bench = b2
+          batch = batch.push(r)
+        }
+        match check_interlocks(interlocks, batch, prev_vals) {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            bench = bench.safe_shutdown()
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+        for r in batch {
+          prev_vals = prev_vals.insert(r.channel, r.value)
+        }
+        seq += 1
+        docs = docs.push(EventDoc(seq, batch))
+        let (t2, sp) = tracer.start_child(root_span.context, "event:" + seq.to_string(), bench.clock_ms * 1000000)
+        tracer = t2.record(sp.with_int("seq", seq).set_ok().finish(bench.clock_ms * 1000000 + 1000))
+      },
+      PlanStep.Checkpoint(label) => {
+        match pause_at {
+          Some(target_label) => {
+            if label == target_label {
+              let (sc_pause, _) = sc.send("PAUSE", label)?
+              let parked = if park_on_pause { bench.safe_shutdown() } else { bench }
+              return Ok(PlanOutcome.Paused(PausedRun {
+                run_uid,
+                plan_name,
+                next_step_idx: idx + 1,
+                paused_at: label,
+                events: seq,
+                described,
+                bench: parked,
+                prev_vals,
+                documents: docs,
+                safety: sc_pause,
+                tracer,
+                root_span,
+              }))
+            }
+          },
+          None => (),
+        }
+      },
+      PlanStep.Unstage(_) => (),
+    }
+  }
+
+  let status = match tripped {
+    Some(ev) => {
+      docs = docs.push(StopDoc(run_uid, "aborted:" + ev.rule_name, seq))
+      tracer = tracer.record(root_span.set_error(ev.message).finish(bench.clock_ms * 1000000))
+      "aborted"
+    },
+    None => {
+      let (sc_done, _) = sc.send("COMPLETE", run_uid)?
+      sc = sc_done
+      docs = docs.push(StopDoc(run_uid, "success", seq))
+      tracer = tracer.record(root_span.set_ok().finish(bench.clock_ms * 1000000))
+      "success"
+    },
+  }
+
+  Ok(PlanOutcome.Completed(RunReport {
+    run_uid,
+    status,
+    events: seq,
+    tripped,
+    safety_state: sc.current,
+    bench,
+    documents: docs,
+    tracer,
+  }))
+}
+
+/// Execute a declarative `PlanStep` sequence on `bench` with optional suspension at a matching `PlanStep.Checkpoint(label)` (parking actuators if `park_on_pause` is `true`).
+pub fn run_plan_resumable(
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  initial_bench: VirtualBench,
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String] {
+  let (sc0, _) = safety_chart()?
+  let (sc1, _) = sc0.send("ARM", run_uid)?
+  let (sc2, _) = sc1.send("START", plan_name)?
+  let t0 = observe.Tracer.new("lab.run_engine", 1)
+  let (tracer, root_span) = t0.start_root("plan:" + plan_name, 0)
+  execute_steps_from(
+    run_uid,
+    plan_name,
+    steps,
+    0,
+    initial_bench,
+    initial_bench.readings,
+    0,
+    false,
+    [StartDoc(run_uid, plan_name, metadata)],
+    sc2,
+    tracer,
+    root_span,
+    interlocks,
+    plant_step,
+    pause_at,
+    park_on_pause,
+  )
+}
+
+/// Resume a `PausedRun` suspended at a checkpoint, transitioning the safety chart via Shallow History (`RESUME`) and continuing from `paused.next_step_idx`.
+pub fn resume_plan(
+  paused: PausedRun,
+  steps: Array[PlanStep],
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+  next_pause_at: Option[String],
+  park_on_pause: Bool,
+) -> Result[PlanOutcome, String] {
+  let (sc_resumed, _) = paused.safety.send("RESUME", paused.paused_at)?
+  execute_steps_from(
+    paused.run_uid,
+    paused.plan_name,
+    steps,
+    paused.next_step_idx,
+    paused.bench,
+    paused.prev_vals,
+    paused.events,
+    paused.described,
+    paused.documents,
+    sc_resumed,
+    paused.tracer,
+    paused.root_span,
+    interlocks,
+    plant_step,
+    next_pause_at,
+    park_on_pause,
+  )
+}
+
+/// Execute a declarative `PlanStep` sequence on `bench` to completion with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
+pub fn run_plan(
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  initial_bench: VirtualBench,
+  interlocks: Array[InterlockRule],
+  plant_step: fn(VirtualBench) -> VirtualBench,
+) -> Result[RunReport, String] {
+  match run_plan_resumable(run_uid, plan_name, metadata, steps, initial_bench, interlocks, plant_step, None, false)? {
+    PlanOutcome.Completed(rep) => Ok(rep),
+    PlanOutcome.Paused(_) => Err("unexpected pause when pause_at is None"),
+  }
+}
+
+async fn safe_stop_or_combine[D: AsyncDevice](device: D, cause: String) -> String effects { Async, Clock } {
+  match await device.safe_stop() {
+    Ok(_) => cause,
+    Err(stop_err) => cause + "; safe_stop failed: " + stop_err,
+  }
+}
+
+async fn require_safe_stop[D: AsyncDevice](device: D, cause: String) -> Result[Unit, String] effects { Async, Clock } {
+  match await device.safe_stop() {
+    Ok(_) => Ok(()),
+    Err(stop_err) => Err(cause + "; safe_stop failed: " + stop_err),
+  }
+}
+
+async fn run_pid_loop_async[D: AsyncDevice](
+  device: D,
+  ch: String,
+  target: F64,
+  tol: F64,
+  max_iters: Int,
+  spec: PidSpec,
+) -> Result[Option[TripEvent], String] effects { Async, Clock } {
+  if tol.is_nan() || tol < 0.0 || max_iters < 0 {
+    return Err(await safe_stop_or_combine(device, "invalid PID tolerance or max_iters"))
+  }
+  let cfg = match control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max) {
+    Ok(c) => c,
+    Err(msg) => {
+      return Err(await safe_stop_or_combine(device, msg))
+    },
+  }
+  let mut pid = control.pid(cfg)
+  let dt = if spec.dt > 0.0 { spec.dt } else { 1.0 }
+  let mut converged = false
+  for _ in 0..<max_iters {
+    let cur = match await device.read_channel(ch) {
+      Ok(r) => r.value,
+      Err(msg) => {
+        return Err(await safe_stop_or_combine(device, msg))
+      },
+    }
+    if (target - cur).abs() <= tol {
+      converged = true
+      break
+    }
+    let (u, next_pid) = match pid.step(target, cur, dt) {
+      Ok(pair) => pair,
+      Err(msg) => {
+        return Err(await safe_stop_or_combine(device, msg))
+      },
+    }
+    pid = next_pid
+    let next_val = cur + u
+    match await device.set_channel(ch, next_val) {
+      Ok(_) => (),
+      Err(msg) => {
+        await require_safe_stop(device, msg)?
+        return Ok(Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg }))
+      },
+    }
+  }
+  if !converged {
+    let final_cur = match await device.read_channel(ch) {
+      Ok(r) => r.value,
+      Err(msg) => {
+        return Err(await safe_stop_or_combine(device, msg))
+      },
+    }
+    if (target - final_cur).abs() > tol {
+      let msg = "PID did not converge to " + target.to_string() + " within " + max_iters.to_string() + " iterations (last=" + final_cur.to_string() + ")"
+      await require_safe_stop(device, msg)?
+      return Ok(Some(TripEvent { rule_name: "pid_timeout", channel: ch, observed: final_cur, message: msg }))
+    }
+  }
+  Ok(None)
+}
+
+/// Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
+pub async fn run_plan_async[D: AsyncDevice](
+  run_uid: String,
+  plan_name: String,
+  metadata: Array[(String, String)],
+  steps: Array[PlanStep],
+  device: D,
+  interlocks: Array[InterlockRule],
+) -> Result[AsyncRunReport, String] effects { Async, Clock } {
+  let (sc0, _) = safety_chart()?
+  let (sc1, _) = sc0.send("ARM", run_uid)?
+  let (mut sc, _) = sc1.send("START", plan_name)?
+
+  let root_start = (await Clock.monotonic_nanos()).unwrap_or(0)
+  let t0 = observe.Tracer.new("lab.run_engine.async", 1)
+  let (mut tracer, root_span) = t0.start_root("plan:" + plan_name, root_start)
+  let mut docs: Array[Document] = [StartDoc(run_uid, plan_name, metadata)]
+  let mut prev_vals: Map[String, F64] = Map.new()
+  let mut seq = 0
+  let mut described = false
+  let mut tripped: Option[TripEvent] = None
+
+  for st in steps {
+    match st {
+      PlanStep.Stage(chs) => {
+        if !described {
+          docs = docs.push(DescriptorDoc(run_uid, chs))
+          described = true
+        }
+      },
+      PlanStep.MoveTo(ch, val) => {
+        match await device.set_channel(ch, val) {
+          Ok(_) => (),
+          Err(msg) => {
+            await require_safe_stop(device, msg)?
+            let (sc_stop, _) = sc.send("ESTOP", msg)?
+            sc = sc_stop
+            tripped = Some(TripEvent { rule_name: "soft_limit", channel: ch, observed: val, message: msg })
+            break
+          },
+        }
+      },
+      PlanStep.SettlePid(ch, target, tol, max_iters) => {
+        match await run_pid_loop_async(device, ch, target, tol, max_iters, PidSpec.default_pid())? {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+      },
+      PlanStep.SettlePidWith(ch, target, tol, max_iters, spec) => {
+        match await run_pid_loop_async(device, ch, target, tol, max_iters, spec)? {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+      },
+      PlanStep.TriggerRead(chs) => {
+        let ev_start = (await Clock.monotonic_nanos()).unwrap_or(root_start)
+        let mut batch: Array[Reading] = []
+        for ch in chs {
+          let r = match await device.read_channel(ch) {
+            Ok(rec) => rec,
+            Err(msg) => {
+              return Err(await safe_stop_or_combine(device, msg))
+            },
+          }
+          batch = batch.push(r)
+        }
+        match check_interlocks(interlocks, batch, prev_vals) {
+          Some(ev) => {
+            await require_safe_stop(device, ev.message)?
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
+            break
+          },
+          None => (),
+        }
+        for r in batch {
+          prev_vals = prev_vals.insert(r.channel, r.value)
+        }
+        seq += 1
+        docs = docs.push(EventDoc(seq, batch))
+        let ev_end = (await Clock.monotonic_nanos()).unwrap_or(ev_start)
+        let (t2, sp) = tracer.start_child(root_span.context, "event:" + seq.to_string(), ev_start)
+        tracer = t2.record(sp.with_int("seq", seq).set_ok().finish(ev_end))
+      },
+      PlanStep.Checkpoint(_) => (),
+      PlanStep.Unstage(_) => (),
+    }
+  }
+
+  let root_end = (await Clock.monotonic_nanos()).unwrap_or(root_start)
+  let status = match tripped {
+    Some(ev) => {
+      docs = docs.push(StopDoc(run_uid, "aborted:" + ev.rule_name, seq))
+      tracer = tracer.record(root_span.set_error(ev.message).finish(root_end))
+      "aborted"
+    },
+    None => {
+      let (sc_done, _) = sc.send("COMPLETE", run_uid)?
+      sc = sc_done
+      docs = docs.push(StopDoc(run_uid, "success", seq))
+      tracer = tracer.record(root_span.set_ok().finish(root_end))
+      "success"
+    },
+  }
+
+  Ok(AsyncRunReport {
+    run_uid,
+    status,
+    events: seq,
+    tripped,
+    safety_state: sc.current,
+    documents: docs,
+    tracer,
+  })
+}
+
+/// Export all `EventDoc` measurements from a run document stream as CSV (`seq,timestamp_ms,channel,value,unit`).
+pub fn documents_to_csv(docs: Array[Document]) -> String {
+  let mut lines = ["seq,timestamp_ms,channel,value,unit"]
+  for d in docs {
+    match d {
+      EventDoc(seq, readings) => {
+        for r in readings {
+          lines = lines.push(
+            seq.to_string() + "," + r.timestamp_ms.to_string() + "," + r.channel + "," + r.value.to_string() + "," + r.unit
+          )
+        }
+      },
+      _ => (),
+    }
+  }
+  lines.join("\n") + "\n"
+}
+
+/// Export the full Bluesky-style document stream (`start`, `descriptor`, `event`, `stop`) as JSONL.
+pub fn documents_to_jsonl(docs: Array[Document]) -> String {
+  let mut lines: Array[String] = []
+  for d in docs {
+    let val = match d {
+      StartDoc(uid, plan_name, meta) => {
+        let mut m_fields: Array[(String, serde.Value)] = []
+        for (k, v) in meta { m_fields = m_fields.push((k, serde.Text(v))) }
+        serde.Object([
+          ("doc", serde.Text("start")),
+          ("uid", serde.Text(uid)),
+          ("plan", serde.Text(plan_name)),
+          ("metadata", serde.Object(m_fields)),
+        ])
+      },
+      DescriptorDoc(uid, chs) => {
+        let mut names: Array[serde.Value] = []
+        for ch in chs { names = names.push(serde.Text(ch)) }
+        serde.Object([
+          ("doc", serde.Text("descriptor")),
+          ("uid", serde.Text(uid)),
+          ("channels", serde.List(names)),
+        ])
+      },
+      EventDoc(seq, readings) => {
+        let mut rs: Array[serde.Value] = []
+        for r in readings {
+          rs = rs.push(serde.Object([
+            ("channel", serde.Text(r.channel)),
+            ("value", serde.Float(r.value)),
+            ("unit", serde.Text(r.unit)),
+            ("timestamp_ms", serde.Int(r.timestamp_ms)),
+          ]))
+        }
+        serde.Object([
+          ("doc", serde.Text("event")),
+          ("seq", serde.Int(seq)),
+          ("readings", serde.List(rs)),
+        ])
+      },
+      StopDoc(uid, exit_status, count) => {
+        serde.Object([
+          ("doc", serde.Text("stop")),
+          ("uid", serde.Text(uid)),
+          ("exit_status", serde.Text(exit_status)),
+          ("num_events", serde.Int(count)),
+        ])
+      },
+    }
+    lines = lines.push(serde.stringify_json(val))
+  }
+  lines.join("\n") + "\n"
+}

@@ -1,0 +1,84 @@
+import state
+import device.{Reading}
+
+/// Hardware or physical safety trip condition evaluated against incoming readings.
+pub enum TripCondition {
+  AboveMax(String, F64),
+  BelowMin(String, F64),
+  RateExceeded(String, F64),
+}
+
+/// Named safety interlock rule monitored continuously by the `RunEngine`.
+pub struct InterlockRule {
+  pub name: String,
+  pub condition: TripCondition,
+  pub message: String,
+}
+
+/// Recorded safety trip detailing which rule fired and the offending measurement.
+pub struct TripEvent {
+  pub rule_name: String,
+  pub channel: String,
+  pub observed: F64,
+  pub message: String,
+}
+
+/// Evaluate all `rules` against `readings` (and previous values for rate checks), returning the first triggered trip.
+pub fn check_interlocks(rules: Array[InterlockRule], readings: Array[Reading], prev: Map[String, F64]) -> Option[TripEvent] {
+  for r in readings {
+    for rule in rules {
+      match rule.condition {
+        AboveMax(ch, lim) => {
+          if r.channel == ch && r.value > lim {
+            return Some(TripEvent { rule_name: rule.name, channel: ch, observed: r.value, message: rule.message })
+          }
+        },
+        BelowMin(ch, lim) => {
+          if r.channel == ch && r.value < lim {
+            return Some(TripEvent { rule_name: rule.name, channel: ch, observed: r.value, message: rule.message })
+          }
+        },
+        RateExceeded(ch, max_delta) => {
+          if r.channel == ch {
+            match prev.get(ch) {
+              Some(old) => {
+                let delta = (r.value - old).abs()
+                if delta > max_delta {
+                  return Some(TripEvent { rule_name: rule.name, channel: ch, observed: delta, message: rule.message })
+                }
+              },
+              None => (),
+            }
+          }
+        },
+      }
+    }
+  }
+  None
+}
+
+/// Build the verified Statechart governing instrument safety (`idle` -> `active(armed/running)` -> `safe_stop` / `fault`).
+pub fn safety_chart() -> Result[(state.Chart[Int, String], Array[String]), String] {
+  let states: Array[state.StateSpec[Int, String]] = [
+    state.atomic("idle"),
+    state.compound("active", "armed"),
+    state.atomic("armed").under("active"),
+    state.atomic("running").under("active"),
+    state.atomic("paused"),
+    state.atomic("safe_stop"),
+    state.atomic("fault"),
+  ]
+  let rules: Array[state.Rule[Int, String]] = [
+    state.on("idle", "ARM", "active"),
+    state.on("armed", "START", "running"),
+    state.on("running", "PAUSE", "paused"),
+    state.on("paused", "RESUME", "active").with_history(),
+    state.on("running", "COMPLETE", "idle"),
+    state.on("active", "ESTOP", "safe_stop").with_action(fn(trips: Int, _reason: String) { (trips + 1, ["safe_shutdown"]) }),
+    state.on("paused", "ESTOP", "safe_stop").with_action(fn(trips: Int, _reason: String) { (trips + 1, ["safe_shutdown"]) }),
+    state.on("safe_stop", "FAULT", "fault"),
+    state.on("safe_stop", "RESET", "idle"),
+    state.on("fault", "RESET", "idle"),
+  ]
+  state.Chart.new("idle", 0, states, rules)
+}

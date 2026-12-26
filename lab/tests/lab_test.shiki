@@ -1,0 +1,327 @@
+import std.scpi
+import std.serde
+import tune
+import state
+import lab
+
+fn build_iv_bench() -> lab.VirtualBench {
+  let v_lim = lab.RangeLimit.new(0.0, 5.0, 0.0).unwrap()
+  lab.VirtualBench.new()
+    .register(lab.actuator("bias_v", "V", v_lim), 0.0).unwrap()
+    .register(lab.sensor("current_ma", "mA"), 0.0).unwrap()
+    .register(lab.sensor("temp_c", "C"), 25.0).unwrap()
+}
+
+@test fn test_scpi_adapter_and_soft_limits() {
+  let mock = scpi.mock_device(Map.new().insert("MEAS:VOLT?", "3.715"))
+  let r = lab.scpi_read(mock, "cell_v", "MEAS:VOLT?", "V", 1000).unwrap()
+  assert r.channel == "cell_v" && r.unit == "V"
+  assert (r.value - 3.715).abs() < 1.0e-12
+
+  let b = build_iv_bench()
+  assert b.set("bias_v", 6.0).is_err()
+  assert b.set("current_ma", 1.0).is_err()
+}
+
+@test fn test_scan_1d_documents_csv_and_jsonl() {
+  let bench = build_iv_bench()
+  let steps = lab.scan_1d("bias_v", 0.0, 4.0, 5, ["current_ma"]).unwrap()
+  let plant = fn(b: lab.VirtualBench) -> lab.VirtualBench {
+    let v = b.setpoints.get("bias_v").unwrap_or(0.0)
+    // Ohm's law: R = 100 ohm => I(mA) = 10 * V
+    b.update_sensor("current_ma", 10.0 * v)
+  }
+  let rules = [
+    lab.InterlockRule {
+      name: "over_current",
+      condition: lab.TripCondition.AboveMax("current_ma", 100.0),
+      message: "current exceeded 100 mA",
+    },
+  ]
+  let rep = lab.run_plan("run-iv-01", "iv_sweep", [("sample", "NMC811")], steps, bench, rules, plant).unwrap()
+  assert rep.status == "success"
+  assert rep.safety_state == "idle"
+  assert rep.events == 5
+  assert rep.tripped.is_none()
+  assert rep.tracer.span_count() == 6
+
+  let csv = lab.documents_to_csv(rep.documents)
+  assert csv.contains("seq,timestamp_ms,channel,value,unit")
+  assert csv.contains("current_ma,40,mA")
+
+  let jsonl = lab.documents_to_jsonl(rep.documents)
+  let lines = jsonl.trim().split("\n")
+  assert lines.len() == 8 // start + descriptor + 5 events + stop
+  assert serde.parse_json(lines[0]).is_ok()
+}
+
+@test fn test_interlock_trip_triggers_safe_shutdown() {
+  let bench = build_iv_bench()
+  let steps = lab.scan_1d("bias_v", 0.0, 4.0, 5, ["current_ma"]).unwrap()
+  let plant = fn(b: lab.VirtualBench) -> lab.VirtualBench {
+    let v = b.setpoints.get("bias_v").unwrap_or(0.0)
+    // Faulty low-resistance short: I(mA) = 50 * V (trips 100 mA limit at 3V!)
+    b.update_sensor("current_ma", 50.0 * v)
+  }
+  let rules = [
+    lab.InterlockRule {
+      name: "over_current",
+      condition: lab.TripCondition.AboveMax("current_ma", 100.0),
+      message: "short-circuit over-current detected",
+    },
+  ]
+  let rep = lab.run_plan("run-iv-trip", "iv_sweep", [], steps, bench, rules, plant).unwrap()
+  assert rep.status == "aborted"
+  assert rep.safety_state == "safe_stop"
+  assert rep.tripped.is_some()
+  assert rep.tripped.unwrap().rule_name == "over_current"
+  // Actuator must be driven back to safe_val = 0.0 automatically!
+  assert rep.bench.setpoints.get("bias_v") == Some(0.0)
+
+  // Verify safety_chart itself has zero deadlocks via state.analyze
+  let (sc, _) = lab.safety_chart().unwrap()
+  let analysis = state.analyze(sc).unwrap()
+  assert analysis.deadlocks.is_empty() && analysis.unreachable.is_empty()
+}
+
+@test fn test_pid_settling_and_grid_2d() {
+  let t_lim = lab.RangeLimit.new(20.0, 500.0, 25.0).unwrap()
+  let b0 = lab.VirtualBench.new().register(lab.actuator("heater_c", "C", t_lim), 25.0).unwrap()
+  let steps = [
+    lab.PlanStep.Stage(["heater_c"]),
+    lab.PlanStep.SettlePid("heater_c", 100.0, 0.5, 40),
+    lab.PlanStep.TriggerRead(["heater_c"]),
+    lab.PlanStep.Unstage(["heater_c"]),
+  ]
+  let rep = lab.run_plan("run-pid", "pid_ramp", [], steps, b0, [], fn(b: lab.VirtualBench) { b }).unwrap()
+  assert rep.status == "success"
+  let final_t = rep.bench.readings.get("heater_c").unwrap_or(0.0)
+  assert (final_t - 100.0).abs() <= 1.0
+
+  let g = lab.grid_2d("x", 0.0, 1.0, 2, "y", 0.0, 2.0, 3, ["det"]).unwrap()
+  assert g.len() > 8
+}
+
+@test fn test_adaptive_tpe_autonomous_experiment() {
+  // Autonomous alignment maximizing a Gaussian detector signal centered at x = 2.75 mm
+  let study = lab.adaptive_tpe_scan(
+    "beam_align",
+    "stage_mm",
+    0.0,
+    5.0,
+    35,
+    42,
+    tune.Direction.Maximize,
+    fn(pos: F64) {
+      let d = pos - 2.75
+      Ok(100.0 * (-(d * d) / 0.5).exp())
+    }
+  ).unwrap()
+  assert study.best_value().unwrap() > 90.0
+}
+
+@test fn test_configurable_pid_and_adaptive_gp_scan() {
+  let t_lim = lab.RangeLimit.new(20.0, 500.0, 25.0).unwrap()
+  let b0 = lab.VirtualBench.new().register(lab.actuator("heater_c", "C", t_lim), 25.0).unwrap()
+  let fast_pid = lab.PidSpec { kp: 0.7, ki: 0.0, kd: 0.05, dt: 0.5, out_min: -50.0, out_max: 50.0 }
+  let steps = [
+    lab.PlanStep.Stage(["heater_c"]),
+    lab.PlanStep.SettlePidWith("heater_c", 120.0, 0.25, 40, fast_pid),
+    lab.PlanStep.TriggerRead(["heater_c"]),
+    lab.PlanStep.Unstage(["heater_c"]),
+  ]
+  let rep = lab.run_plan("run-pid-custom", "pid_custom", [], steps, b0, [], fn(b: lab.VirtualBench) { b }).unwrap()
+  assert rep.status == "success"
+  assert (rep.bench.readings.get("heater_c").unwrap_or(0.0) - 120.0).abs() <= 0.25
+
+  // Multi-dimensional safety-constrained GP optimization: maximize -(x-1.5)^2 - (y-1.0)^2 subject to x + y <= 3.0
+  let axes = [
+    lab.AxisRange { name: "x", lo: 0.0, hi: 3.0 },
+    lab.AxisRange { name: "y", lo: 0.0, hi: 3.0 },
+  ]
+  let study = lab.adaptive_gp_scan(
+    "2d_safe_opt",
+    axes,
+    18,
+    7,
+    tune.Direction.Maximize,
+    fn(coords: Array[F64]) {
+      let x = coords[0]
+      let y = coords[1]
+      let score = 10.0 - (x - 1.5) * (x - 1.5) - (y - 1.0) * (y - 1.0)
+      let safety_violation = x + y - 3.0
+      Ok((score, [safety_violation]))
+    },
+  ).unwrap()
+  assert study.best_value().unwrap() > 8.5
+}
+
+@test fn test_checkpoint_pause_park_and_resume() {
+  let bench = build_iv_bench()
+  let steps = lab.scan_1d("bias_v", 0.0, 4.0, 5, ["current_ma"]).unwrap()
+  let plant = fn(b: lab.VirtualBench) -> lab.VirtualBench {
+    let v = b.setpoints.get("bias_v").unwrap_or(0.0)
+    b.update_sensor("current_ma", 10.0 * v)
+  }
+
+  // Pause at checkpoint "scan_1" (after 2nd event) and park bias_v to safe_val = 0.0
+  let out1 = lab.run_plan_resumable("run-pause", "iv_sweep", [], steps, bench, [], plant, Some("scan_1"), true).unwrap()
+  let paused = match out1 {
+    lab.PlanOutcome.Paused(p) => p,
+    lab.PlanOutcome.Completed(_) => {
+      assert false
+      return ()
+    },
+  }
+  assert paused.paused_at == "scan_1"
+  assert paused.events == 2
+  assert paused.safety.current == "paused"
+  assert paused.bench.setpoints.get("bias_v") == Some(0.0)
+
+  // Resume from checkpoint: safety chart returns via Shallow History to "running", finishes remaining 3 points -> "idle"
+  let out2 = lab.resume_plan(paused, steps, [], plant, None, false).unwrap()
+  let rep = match out2 {
+    lab.PlanOutcome.Completed(r) => r,
+    lab.PlanOutcome.Paused(_) => {
+      assert false
+      return ()
+    },
+  }
+  assert rep.status == "success"
+  assert rep.safety_state == "idle"
+  assert rep.events == 5
+}
+
+@test async fn test_run_plan_async_and_safe_stop() -> Result[Unit, String] effects { Async, Clock } {
+  let bench = build_iv_bench()
+  let dev = await lab.AsyncVirtualBench.new(bench)?
+  let steps = lab.scan_1d("bias_v", 0.0, 2.0, 3, ["temp_c"]).unwrap()
+  let rep = await lab.run_plan_async("async-01", "bias_sweep", [("mode", "async")], steps, dev, [])?
+  assert rep.status == "success"
+  assert rep.events == 3
+  assert rep.safety_state == "idle"
+  assert rep.tracer.span_count() == 4
+
+  // Trigger an interlock trip asynchronously -> safe_stop parks bias_v back to 0.0
+  let dev2 = await lab.AsyncVirtualBench.new(bench)?
+  await dev2.update_sensor("temp_c", 95.0)?
+  let rules = [
+    lab.InterlockRule {
+      name: "over_temp",
+      condition: lab.TripCondition.AboveMax("temp_c", 80.0),
+      message: "heater over-temperature",
+    },
+  ]
+  let rep2 = await lab.run_plan_async("async-trip", "bias_sweep", [], steps, dev2, rules)?
+  assert rep2.status == "aborted"
+  assert rep2.safety_state == "safe_stop"
+  assert rep2.tripped.is_some()
+  let snap = await dev2.snapshot()?
+  assert snap.setpoints.get("bias_v") == Some(0.0)
+  Ok(())
+}
+
+struct FailingStopDevice {
+  fail_set: Bool,
+}
+
+impl lab.AsyncDevice for FailingStopDevice {
+  async fn set_channel(self: Self, _channel: String, _value: F64) -> Result[Unit, String] effects { Async, Clock } {
+    if self.fail_set {
+      Err("overvoltage limit")
+    } else {
+      Ok(())
+    }
+  }
+
+  async fn read_channel(self: Self, _channel: String) -> Result[lab.Reading, String] effects { Async, Clock } {
+    Err("sensor disconnect")
+  }
+
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock } {
+    Err("relay stuck")
+  }
+}
+
+@test async fn test_async_read_error_triggers_safe_stop_and_surfaces_stop_failure() -> Result[Unit, String] effects { Async, Clock } {
+  // 1. MoveTo 2V then TriggerRead(["missing"]) must return Err AND drive bias_v back to safe_val 0V
+  let dev = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let steps_read_err = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.MoveTo("bias_v", 2.0),
+    lab.PlanStep.TriggerRead(["missing"]),
+  ]
+  let res1 = await lab.run_plan_async("err-read", "sweep", [], steps_read_err, dev, [])
+  assert res1.is_err()
+  let snap1 = await dev.snapshot()?
+  assert snap1.setpoints.get("bias_v") == Some(0.0)
+
+  // 2. MoveTo 2V then SettlePid on missing channel must also safe_stop bias_v back to 0V
+  let dev_pid = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let steps_pid_err = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.MoveTo("bias_v", 2.0),
+    lab.PlanStep.SettlePid("missing", 1.0, 0.01, 3),
+  ]
+  let res2 = await lab.run_plan_async("err-pid-read", "sweep", [], steps_pid_err, dev_pid, [])
+  assert res2.is_err()
+  let snap2 = await dev_pid.snapshot()?
+  assert snap2.setpoints.get("bias_v") == Some(0.0)
+
+  // 3. When safe_stop itself fails after a read error, BOTH errors must be reported
+  let bad_dev = FailingStopDevice { fail_set: false }
+  let res3 = await lab.run_plan_async("err-both", "sweep", [], steps_read_err, bad_dev, [])
+  assert res3.is_err()
+  let msg3 = res3.unwrap_err()
+  assert msg3.contains("sensor disconnect") && msg3.contains("relay stuck")
+
+  // 4. When safe_stop fails during a MoveTo soft-limit trip, BOTH errors must be reported
+  let bad_set_dev = FailingStopDevice { fail_set: true }
+  let res4 = await lab.run_plan_async("err-trip-stop", "sweep", [], [lab.PlanStep.MoveTo("bias_v", 9.0)], bad_set_dev, [])
+  assert res4.is_err()
+  let msg4 = res4.unwrap_err()
+  assert msg4.contains("overvoltage limit") && msg4.contains("relay stuck")
+  Ok(())
+}
+
+@test async fn test_pid_non_convergence_aborts_and_final_iter_convergence_succeeds() -> Result[Unit, String] effects { Async, Clock } {
+  let identity = fn(b: lab.VirtualBench) { b }
+  let non_conv_steps = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.SettlePid("bias_v", 2.0, 0.001, 1),
+    lab.PlanStep.TriggerRead(["bias_v"]),
+  ]
+
+  // Sync non-convergence must abort before TriggerRead and drive bias_v back to safe_val = 0.0
+  let rep_sync = lab.run_plan("pid-nc-sync", "pid", [], non_conv_steps, build_iv_bench(), [], identity)?
+  assert rep_sync.status == "aborted"
+  assert rep_sync.safety_state == "safe_stop"
+  assert rep_sync.events == 0
+  assert rep_sync.tripped.unwrap().rule_name == "pid_timeout"
+  assert rep_sync.bench.setpoints.get("bias_v") == Some(0.0)
+
+  // Async non-convergence must also abort before TriggerRead and safe_stop bias_v to 0.0
+  let dev_nc = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let rep_async = await lab.run_plan_async("pid-nc-async", "pid", [], non_conv_steps, dev_nc, [])?
+  assert rep_async.status == "aborted"
+  assert rep_async.safety_state == "safe_stop"
+  assert rep_async.events == 0
+  assert rep_async.tripped.unwrap().rule_name == "pid_timeout"
+  let snap_nc = await dev_nc.snapshot()?
+  assert snap_nc.setpoints.get("bias_v") == Some(0.0)
+
+  // Exact convergence on the VERY LAST iteration (max_iters = 1, kp = 1.0 moves 0.0 -> 2.0 in 1 step) must succeed!
+  let exact_pid = lab.PidSpec { kp: 1.0, ki: 0.0, kd: 0.0, dt: 1.0, out_min: -10.0, out_max: 10.0 }
+  let exact_steps = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.SettlePidWith("bias_v", 2.0, 0.001, 1, exact_pid),
+    lab.PlanStep.TriggerRead(["bias_v"]),
+  ]
+  let rep_ok_sync = lab.run_plan("pid-exact-sync", "pid", [], exact_steps, build_iv_bench(), [], identity)?
+  assert rep_ok_sync.status == "success" && rep_ok_sync.safety_state == "idle" && rep_ok_sync.events == 1
+
+  let dev_ok = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let rep_ok_async = await lab.run_plan_async("pid-exact-async", "pid", [], exact_steps, dev_ok, [])?
+  assert rep_ok_async.status == "success" && rep_ok_async.safety_state == "idle" && rep_ok_async.events == 1
+  Ok(())
+}

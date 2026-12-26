@@ -1,0 +1,10 @@
+[package]
+name = "lab"
+version = "0.1.0"
+edition = "2026"
+license = "MIT"
+
+[dependencies]
+observe = { path = "../observe" }
+state = { path = "../state" }
+tune = { path = "../tune" }
