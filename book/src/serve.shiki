@@ -1,0 +1,132 @@
+import std.bytes
+import std.http
+import std.mime
+import std.web
+import site.{SiteBundle}
+
+fn content_type_for(rel_path: String) -> String {
+  if rel_path.ends_with(".html") {
+    "text/html; charset=utf-8"
+  } else if rel_path.ends_with(".css") {
+    "text/css; charset=utf-8"
+  } else if rel_path.ends_with(".js") {
+    "application/javascript; charset=utf-8"
+  } else if rel_path.ends_with(".json") {
+    "application/json; charset=utf-8"
+  } else if rel_path.ends_with(".svg") {
+    "image/svg+xml"
+  } else if rel_path.ends_with(".xml") {
+    "application/xml; charset=utf-8"
+  } else if rel_path.ends_with(".txt") {
+    "text/plain; charset=utf-8"
+  } else {
+    mime.from_path(rel_path).unwrap_or("application/octet-stream")
+  }
+}
+
+fn strip_base_path(path: String, base_path: String) -> Option[String] {
+  let mut b = base_path.trim()
+  while b.ends_with("/") && b.len() > 0 {
+    b = b.substring(0, b.len() - 1).unwrap_or("")
+  }
+  if b.is_empty() {
+    return Some(path)
+  }
+  if path == b {
+    Some("/")
+  } else if path.starts_with(b + "/") {
+    Some(path.substring(b.len(), path.len()).unwrap_or("/"))
+  } else {
+    None
+  }
+}
+
+fn has_traversal(path: String) -> Bool {
+  for seg in path.split("/") {
+    if seg == ".." {
+      return true
+    }
+  }
+  path.contains("\\")
+}
+
+fn text_response(status: Int, ctype: String, body: String, head_only: Bool) -> Result[http.Response, String] {
+  let payload = if head_only { [] } else { bytes.utf8(body)? }
+  Ok(http.Response { status, headers: [("content-type", ctype)], body: payload })
+}
+
+fn binary_response(status: Int, ctype: String, data: Array[Int], head_only: Bool) -> Result[http.Response, String] {
+  let payload = if head_only { [] } else { data }
+  Ok(http.Response { status, headers: [("content-type", ctype)], body: payload })
+}
+
+/// Resolve an incoming HTTP `Request` against an in-memory `SiteBundle` (text and binary assets) with clean-URL directory resolution, MIME detection, path traversal protection, and `404.html` fallback.
+pub fn resolve_request(bundle: SiteBundle, base_path: String, req: http.Request) -> Result[http.Response, String] {
+  let method = req.method.to_upper()
+  if method != "GET" && method != "HEAD" {
+    return text_response(405, "text/plain; charset=utf-8", "Method Not Allowed", false)
+  }
+  let head_only = method == "HEAD"
+  let raw_path = http.path_only(req)
+  if has_traversal(raw_path) {
+    return text_response(400, "text/plain; charset=utf-8", "Invalid path", head_only)
+  }
+  let rel_url = match strip_base_path(raw_path, base_path) {
+    Some(p) => p,
+    None => {
+      let not_found = bundle.files.get("404.html").unwrap_or("Not Found")
+      return text_response(404, "text/html; charset=utf-8", not_found, head_only)
+    },
+  }
+
+  let mut trimmed = rel_url
+  while trimmed.starts_with("/") {
+    trimmed = trimmed.substring(1, trimmed.len()).unwrap_or("")
+  }
+  while trimmed.ends_with("/") && trimmed.len() > 0 {
+    trimmed = trimmed.substring(0, trimmed.len() - 1).unwrap_or("")
+  }
+
+  let candidates = if trimmed.is_empty() {
+    ["index.html"]
+  } else {
+    [trimmed, trimmed + "/index.html"]
+  }
+
+  for key in candidates {
+    match bundle.files.get(key) {
+      Some(body) => {
+        return text_response(200, content_type_for(key), body, head_only)
+      },
+      None => (),
+    }
+    match bundle.binary_files.get(key) {
+      Some(data) => {
+        return binary_response(200, content_type_for(key), data, head_only)
+      },
+      None => (),
+    }
+  }
+
+  let not_found = bundle.files.get("404.html").unwrap_or("Not Found")
+  text_response(404, "text/html; charset=utf-8", not_found, head_only)
+}
+
+/// Serve a compiled `SiteBundle` over an `HttpServer` via `std.web.serve` (`max_requests == 0` serves until stopped).
+pub async fn serve_bundle(
+  server: HttpServer,
+  bundle: SiteBundle,
+  base_path: String,
+  max_requests: Int,
+) -> Result[Unit, String] effects { Async, Network } {
+  await web.serve(
+    server,
+    fn(req: http.Request) -> http.Response {
+      match resolve_request(bundle, base_path, req) {
+        Ok(res) => res,
+        Err(_) => http.empty(500),
+      }
+    },
+    max_requests,
+  )
+}

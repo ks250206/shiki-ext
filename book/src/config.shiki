@@ -1,0 +1,445 @@
+import std.fs
+import nav.{SidebarSpec}
+import site.{LocaleConfig, SiteConfig, TopNavLink}
+import theme.{ThemeOptions}
+
+fn strip_toml_comment(line: String) -> String {
+  let cs = line.chars().collect()
+  let mut in_dq = false
+  let mut in_sq = false
+  let mut esc = false
+  let mut out: Array[String] = []
+  for c in cs {
+    if esc {
+      out = out.push(c.to_string())
+      esc = false
+      continue
+    }
+    if in_dq {
+      if c == '\\' {
+        esc = true
+      } else if c == '"' {
+        in_dq = false
+      }
+      out = out.push(c.to_string())
+      continue
+    }
+    if in_sq {
+      if c == '\'' {
+        in_sq = false
+      }
+      out = out.push(c.to_string())
+      continue
+    }
+    if c == '#' {
+      break
+    }
+    if c == '"' {
+      in_dq = true
+    } else if c == '\'' {
+      in_sq = true
+    }
+    out = out.push(c.to_string())
+  }
+  out.join("").trim()
+}
+
+fn unquote_toml_string(raw: String) -> String {
+  let t = raw.trim()
+  if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+    let inner = t.substring(1, t.len() - 1).unwrap_or("")
+    let cs = inner.chars().collect()
+    let mut out: Array[String] = []
+    let mut i = 0
+    while i < cs.len() {
+      if cs[i] == '\\' && i + 1 < cs.len() {
+        let nxt = cs[i + 1]
+        if nxt == 'n' {
+          out = out.push("\n")
+        } else if nxt == 't' {
+          out = out.push("\t")
+        } else if nxt == '"' {
+          out = out.push("\"")
+        } else if nxt == '\\' {
+          out = out.push("\\")
+        } else {
+          out = out.push(nxt.to_string())
+        }
+        i += 2
+      } else {
+        out = out.push(cs[i].to_string())
+        i += 1
+      }
+    }
+    out.join("")
+  } else if t.len() >= 2 && t.starts_with("'") && t.ends_with("'") {
+    t.substring(1, t.len() - 1).unwrap_or("")
+  } else {
+    t
+  }
+}
+
+fn parse_toml_bool(raw: String) -> Bool {
+  let l = raw.trim().to_lower()
+  l == "true" || l == "yes" || l == "1"
+}
+
+fn parse_toml_string_array(raw: String) -> Array[String] {
+  let t = raw.trim()
+  let inner = if t.starts_with("[") && t.ends_with("]") && t.len() >= 2 {
+    t.substring(1, t.len() - 1).unwrap_or("")
+  } else {
+    t
+  }
+  let cs = inner.chars().collect()
+  let mut items: Array[String] = []
+  let mut cur: Array[String] = []
+  let mut in_dq = false
+  let mut in_sq = false
+  let mut esc = false
+  for c in cs {
+    if esc {
+      cur = cur.push(c.to_string())
+      esc = false
+      continue
+    }
+    if in_dq {
+      if c == '\\' { esc = true } else if c == '"' { in_dq = false }
+      cur = cur.push(c.to_string())
+      continue
+    }
+    if in_sq {
+      if c == '\'' { in_sq = false }
+      cur = cur.push(c.to_string())
+      continue
+    }
+    if c == '"' {
+      in_dq = true
+      cur = cur.push(c.to_string())
+    } else if c == '\'' {
+      in_sq = true
+      cur = cur.push(c.to_string())
+    } else if c == ',' {
+      let item = unquote_toml_string(cur.join("").trim())
+      if !item.is_empty() {
+        items = items.push(item)
+      }
+      cur = []
+    } else {
+      cur = cur.push(c.to_string())
+    }
+  }
+  let tail = unquote_toml_string(cur.join("").trim())
+  if !tail.is_empty() {
+    items = items.push(tail)
+  }
+  items
+}
+
+fn parse_toml_inline_table(raw: String) -> Array[(String, String)] {
+  let t = raw.trim()
+  if !(t.starts_with("{") && t.ends_with("}") && t.len() >= 2) {
+    return []
+  }
+  let inner = t.substring(1, t.len() - 1).unwrap_or("")
+  let mut pairs: Array[(String, String)] = []
+  for part in inner.split(",") {
+    match part.split_once("=") {
+      Some((k, v)) => {
+        let key = unquote_toml_string(k.trim())
+        let val = unquote_toml_string(v.trim())
+        if !key.is_empty() {
+          pairs = pairs.push((key, val))
+        }
+      },
+      None => (),
+    }
+  }
+  pairs
+}
+
+struct PendingSidebar {
+  label: String,
+  link: String,
+  translations: Array[(String, String)],
+  collapsed: Bool,
+  items: Array[String],
+  autogenerate: String,
+  autogenerate_collapsed: Bool,
+}
+
+fn flush_sidebar(p: PendingSidebar, out: Array[SidebarSpec]) -> Array[SidebarSpec] {
+  if p.label.is_empty() && p.link.is_empty() && p.autogenerate.is_empty() && p.items.is_empty() {
+    return out
+  }
+  if !p.link.is_empty() {
+    let lbl = if p.label.is_empty() { p.link } else { p.label }
+    return out.push(SidebarSpec.Link(lbl, p.link, p.translations))
+  }
+  let mut children: Array[SidebarSpec] = []
+  for it in p.items {
+    children = children.push(SidebarSpec.Page(it))
+  }
+  if !p.autogenerate.is_empty() {
+    children = children.push(SidebarSpec.Autogenerate(p.autogenerate, p.autogenerate_collapsed))
+  }
+  if p.label.is_empty() {
+    let mut res = out
+    for ch in children { res = res.push(ch) }
+    res
+  } else {
+    out.push(SidebarSpec.Group(p.label, p.translations, p.collapsed, children))
+  }
+}
+
+/// Parse a `book.toml` declarative configuration string into a `SiteConfig` (supporting `[site]`, `[theme]`, `[[locales]]`, `[[top_nav]]`, and `[[sidebar]]` with translations and `autogenerate`).
+pub fn parse_book_toml(raw: String) -> Result[SiteConfig, String] {
+  let lines = raw.replace("\r\n", "\n").split("\n")
+  let mut title = ""
+  let mut description = ""
+  let mut site_url = ""
+  let mut base_path = ""
+  let mut strict_links = false
+  let mut include_drafts = false
+  let mut theme = ThemeOptions.default_theme()
+  let mut locales: Array[LocaleConfig] = []
+  let mut top_nav: Array[TopNavLink] = []
+  let mut sidebar_specs: Array[SidebarSpec] = []
+
+  let mut section = "site"
+  let mut cur_loc_code = ""
+  let mut cur_loc_label = ""
+  let mut cur_loc_lang = ""
+  let mut cur_loc_default = false
+  let mut has_loc = false
+
+  let mut cur_nav_label = ""
+  let mut cur_nav_href = ""
+  let mut has_nav = false
+
+  let mut cur_sb = PendingSidebar {
+    label: "",
+    link: "",
+    translations: [],
+    collapsed: false,
+    items: [],
+    autogenerate: "",
+    autogenerate_collapsed: false,
+  }
+  let mut has_sb = false
+
+  let mut i = 0
+  while i < lines.len() {
+    let clean = strip_toml_comment(lines[i])
+    i += 1
+    if clean.is_empty() {
+      continue
+    }
+
+    if clean.starts_with("[[") && clean.ends_with("]]") {
+      // Flush any open array-table item
+      if has_loc && !cur_loc_code.is_empty() {
+        let lbl = if cur_loc_label.is_empty() { cur_loc_code } else { cur_loc_label }
+        let lng = if cur_loc_lang.is_empty() { cur_loc_code } else { cur_loc_lang }
+        locales = locales.push(LocaleConfig { code: cur_loc_code, label: lbl, lang: lng, is_default: cur_loc_default })
+      }
+      has_loc = false
+      cur_loc_code = ""
+      cur_loc_label = ""
+      cur_loc_lang = ""
+      cur_loc_default = false
+
+      if has_nav && !cur_nav_label.is_empty() && !cur_nav_href.is_empty() {
+        top_nav = top_nav.push(TopNavLink { label: cur_nav_label, href: cur_nav_href })
+      }
+      has_nav = false
+      cur_nav_label = ""
+      cur_nav_href = ""
+
+      if has_sb {
+        sidebar_specs = flush_sidebar(cur_sb, sidebar_specs)
+      }
+      has_sb = false
+      cur_sb = PendingSidebar {
+        label: "",
+        link: "",
+        translations: [],
+        collapsed: false,
+        items: [],
+        autogenerate: "",
+        autogenerate_collapsed: false,
+      }
+
+      let name = clean.substring(2, clean.len() - 2).unwrap_or("").trim().to_lower()
+      section = name
+      if name == "locales" {
+        has_loc = true
+      } else if name == "top_nav" {
+        has_nav = true
+      } else if name == "sidebar" {
+        has_sb = true
+      }
+      continue
+    }
+
+    if clean.starts_with("[") && clean.ends_with("]") {
+      if has_loc && !cur_loc_code.is_empty() {
+        let lbl = if cur_loc_label.is_empty() { cur_loc_code } else { cur_loc_label }
+        let lng = if cur_loc_lang.is_empty() { cur_loc_code } else { cur_loc_lang }
+        locales = locales.push(LocaleConfig { code: cur_loc_code, label: lbl, lang: lng, is_default: cur_loc_default })
+        has_loc = false
+      }
+      if has_nav && !cur_nav_label.is_empty() && !cur_nav_href.is_empty() {
+        top_nav = top_nav.push(TopNavLink { label: cur_nav_label, href: cur_nav_href })
+        has_nav = false
+      }
+      if has_sb {
+        sidebar_specs = flush_sidebar(cur_sb, sidebar_specs)
+        has_sb = false
+      }
+      section = clean.substring(1, clean.len() - 1).unwrap_or("").trim().to_lower()
+      continue
+    }
+
+    match clean.split_once("=") {
+      Some((raw_k, raw_v)) => {
+        let k = raw_k.trim()
+        let mut v = raw_v.trim()
+        // Support multi-line arrays `[ ... \n ... ]`
+        if v.starts_with("[") && !v.ends_with("]") {
+          let mut buf = v
+          while i < lines.len() && !buf.ends_with("]") {
+            let nxt = strip_toml_comment(lines[i])
+            i += 1
+            if !nxt.is_empty() {
+              buf = buf + " " + nxt
+            }
+          }
+          v = buf
+        }
+        let kl = k.to_lower()
+        if section == "site" {
+          if kl == "title" {
+            title = unquote_toml_string(v)
+          } else if kl == "description" {
+            description = unquote_toml_string(v)
+          } else if kl == "site_url" {
+            site_url = unquote_toml_string(v)
+          } else if kl == "base_path" {
+            base_path = unquote_toml_string(v)
+          } else if kl == "strict_links" {
+            strict_links = parse_toml_bool(v)
+          } else if kl == "include_drafts" {
+            include_drafts = parse_toml_bool(v)
+          }
+        } else if section == "theme" {
+          if kl == "accent" {
+            theme = ThemeOptions { accent: unquote_toml_string(v), ..theme }
+          } else if kl == "accent_dark" {
+            theme = ThemeOptions { accent_dark: unquote_toml_string(v), ..theme }
+          } else if kl == "custom_css" {
+            theme = ThemeOptions { custom_css: unquote_toml_string(v), ..theme }
+          } else if kl == "enable_mermaid" {
+            theme = ThemeOptions { enable_mermaid: parse_toml_bool(v), ..theme }
+          } else if kl == "enable_math" {
+            theme = ThemeOptions { enable_math: parse_toml_bool(v), ..theme }
+          } else if kl == "footer_text" {
+            theme = ThemeOptions { footer_text: unquote_toml_string(v), ..theme }
+          } else if kl == "github_url" {
+            theme = ThemeOptions { github_url: unquote_toml_string(v), ..theme }
+          } else if kl == "edit_url_base" {
+            theme = ThemeOptions { edit_url_base: unquote_toml_string(v), ..theme }
+          } else if kl == "favicon" {
+            theme = ThemeOptions { favicon: unquote_toml_string(v), ..theme }
+          } else if kl == "og_image" {
+            theme = ThemeOptions { og_image: unquote_toml_string(v), ..theme }
+          }
+        } else if section == "locales" {
+          if kl == "code" {
+            cur_loc_code = unquote_toml_string(v)
+          } else if kl == "label" {
+            cur_loc_label = unquote_toml_string(v)
+          } else if kl == "lang" {
+            cur_loc_lang = unquote_toml_string(v)
+          } else if kl == "default" || kl == "is_default" {
+            cur_loc_default = parse_toml_bool(v)
+          }
+        } else if section == "top_nav" {
+          if kl == "label" {
+            cur_nav_label = unquote_toml_string(v)
+          } else if kl == "href" || kl == "link" {
+            cur_nav_href = unquote_toml_string(v)
+          }
+        } else if section == "sidebar" {
+          if kl == "label" {
+            cur_sb = PendingSidebar { label: unquote_toml_string(v), ..cur_sb }
+          } else if kl == "link" {
+            cur_sb = PendingSidebar { link: unquote_toml_string(v), ..cur_sb }
+          } else if kl == "collapsed" {
+            cur_sb = PendingSidebar { collapsed: parse_toml_bool(v), ..cur_sb }
+          } else if kl == "autogenerate" {
+            cur_sb = PendingSidebar { autogenerate: unquote_toml_string(v), ..cur_sb }
+          } else if kl == "autogenerate_collapsed" {
+            cur_sb = PendingSidebar { autogenerate_collapsed: parse_toml_bool(v), ..cur_sb }
+          } else if kl == "items" {
+            cur_sb = PendingSidebar { items: parse_toml_string_array(v), ..cur_sb }
+          } else if kl == "translations" {
+            let pairs = parse_toml_inline_table(v)
+            let mut tr = cur_sb.translations
+            for pair in pairs { tr = tr.push(pair) }
+            cur_sb = PendingSidebar { translations: tr, ..cur_sb }
+          } else if kl.starts_with("translations.") {
+            let lang_code = k.substring(13, k.len()).unwrap_or("").trim()
+            if !lang_code.is_empty() {
+              cur_sb = PendingSidebar {
+                translations: cur_sb.translations.push((lang_code, unquote_toml_string(v))),
+                ..cur_sb
+              }
+            }
+          }
+        }
+      },
+      None => (),
+    }
+  }
+
+  // Final flush
+  if has_loc && !cur_loc_code.is_empty() {
+    let lbl = if cur_loc_label.is_empty() { cur_loc_code } else { cur_loc_label }
+    let lng = if cur_loc_lang.is_empty() { cur_loc_code } else { cur_loc_lang }
+    locales = locales.push(LocaleConfig { code: cur_loc_code, label: lbl, lang: lng, is_default: cur_loc_default })
+  }
+  if has_nav && !cur_nav_label.is_empty() && !cur_nav_href.is_empty() {
+    top_nav = top_nav.push(TopNavLink { label: cur_nav_label, href: cur_nav_href })
+  }
+  if has_sb {
+    sidebar_specs = flush_sidebar(cur_sb, sidebar_specs)
+  }
+
+  if title.trim().is_empty() {
+    return Err("book.toml: missing required [site] title")
+  }
+  let mut cfg = SiteConfig.new(title)
+    .with_description(description)
+    .with_site_url(site_url)
+    .with_base_path(base_path)
+    .with_top_nav(top_nav)
+    .with_theme(theme)
+    .with_drafts(include_drafts)
+  if strict_links {
+    cfg = cfg.strict()
+  }
+  if !locales.is_empty() {
+    cfg = cfg.with_locales(locales)
+  }
+  if !sidebar_specs.is_empty() {
+    cfg = cfg.with_sidebar_specs(sidebar_specs)
+  }
+  Ok(cfg)
+}
+
+/// Read and parse a `book.toml` configuration file from disk into a `SiteConfig`.
+pub async fn load_book_toml(path: String) -> Result[SiteConfig, String] effects { Async, FileSystem } {
+  let content = await fs.read_text(path)?
+  parse_book_toml(content)
+}
