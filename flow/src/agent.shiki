@@ -1,0 +1,160 @@
+/// Execution budget bounding AI agent steps and total token consumption.
+pub struct Budget {
+  pub max_steps: Int,
+  pub max_tokens: Int,
+}
+
+/// Structured tool invocation emitted by an AI model turn.
+pub struct ToolCall {
+  pub name: String,
+  pub args_json: String,
+}
+
+/// Single model decision: either invoke a tool or emit a final answer, each carrying token cost.
+pub enum ModelTurn {
+  CallTool(ToolCall, Int),
+  FinalAnswer(String, Int),
+}
+
+/// Trace record of one turn inside an AI agent execution loop.
+pub struct AgentStep {
+  pub step_index: Int,
+  pub tool_name: Option[String],
+  pub tool_args: Option[String],
+  pub tool_output: Option[String],
+  pub tokens_used: Int,
+}
+
+/// Completed AI agent run including final validated answer, step trace, and budget accounting.
+pub struct AgentResult {
+  pub answer: String,
+  pub steps: Array[AgentStep],
+  pub total_tokens: Int,
+  pub validation_retries: Int,
+}
+
+/// Single benchmark case for evaluating an AI workflow or prompt pipeline.
+pub struct EvalCase {
+  pub id: String,
+  pub prompt: String,
+  pub expected: String,
+}
+
+/// Per-case evaluation result with continuous score and pass/fail flag.
+pub struct EvalOutcome {
+  pub id: String,
+  pub passed: Bool,
+  pub score: F64,
+  pub tokens: Int,
+  pub error: Option[String],
+}
+
+/// Aggregate evaluation report across a suite of `EvalCase`s.
+pub struct EvalReport {
+  pub total: Int,
+  pub passed: Int,
+  pub pass_rate: F64,
+  pub mean_score: F64,
+  pub total_tokens: Int,
+  pub outcomes: Array[EvalOutcome],
+}
+
+/// Run a bounded AI agent loop with tool execution, token/step budget enforcement, and structured-output validation retry.
+pub fn run_agent(
+  prompt: String,
+  budget: Budget,
+  model: fn(Array[String], Int) -> Result[ModelTurn, String],
+  tool: fn(ToolCall) -> Result[String, String],
+  validate_final: fn(String) -> Result[Unit, String],
+) -> Result[AgentResult, String] {
+  if budget.max_steps < 1 || budget.max_tokens < 1 {
+    return Err("agent budget limits must be positive")
+  }
+  let mut transcript = ["user:" + prompt]
+  let mut steps: Array[AgentStep] = []
+  let mut total_tokens = 0
+  let mut retries = 0
+
+  for idx in 0..<budget.max_steps {
+    let turn = model(transcript, idx)?
+    match turn {
+      CallTool(call, toks) => {
+        let used = toks.max(0)
+        total_tokens += used
+        if total_tokens > budget.max_tokens {
+          return Err("agent token budget exceeded (" + total_tokens.to_string() + " > " + budget.max_tokens.to_string() + ")")
+        }
+        let tool_res = match tool(call) {
+          Ok(out) => out,
+          Err(msg) => "tool_error:" + msg,
+        }
+        transcript = transcript
+          .push("tool_call:" + call.name + "(" + call.args_json + ")")
+          .push("tool_result:" + tool_res)
+        steps = steps.push(AgentStep {
+          step_index: idx,
+          tool_name: Some(call.name),
+          tool_args: Some(call.args_json),
+          tool_output: Some(tool_res),
+          tokens_used: used,
+        })
+      },
+      FinalAnswer(ans, toks) => {
+        let used = toks.max(0)
+        total_tokens += used
+        if total_tokens > budget.max_tokens {
+          return Err("agent token budget exceeded (" + total_tokens.to_string() + " > " + budget.max_tokens.to_string() + ")")
+        }
+        steps = steps.push(AgentStep {
+          step_index: idx,
+          tool_name: None,
+          tool_args: None,
+          tool_output: None,
+          tokens_used: used,
+        })
+        match validate_final(ans) {
+          Ok(_) => {
+            return Ok(AgentResult { answer: ans, steps, total_tokens, validation_retries: retries })
+          },
+          Err(reason) => {
+            retries += 1
+            transcript = transcript.push("assistant:" + ans).push("validation_error:" + reason)
+          },
+        }
+      },
+    }
+  }
+  Err("agent step budget exhausted without valid final answer")
+}
+
+/// Evaluate a suite of `EvalCase`s and compute pass rate, mean score, and total token usage.
+pub fn run_evals(
+  cases: Array[EvalCase],
+  runner: fn(EvalCase) -> Result[(String, Int), String],
+  scorer: fn(String, String) -> F64,
+  pass_threshold: F64,
+) -> EvalReport {
+  let mut outcomes: Array[EvalOutcome] = []
+  let mut passed = 0
+  let mut sum_score = 0.0
+  let mut total_tokens = 0
+  for c in cases {
+    match runner(c) {
+      Ok((actual, toks)) => {
+        let score = scorer(actual, c.expected).max(0.0).min(1.0)
+        let ok = score >= pass_threshold
+        if ok { passed += 1 }
+        sum_score += score
+        total_tokens += toks.max(0)
+        outcomes = outcomes.push(EvalOutcome { id: c.id, passed: ok, score, tokens: toks.max(0), error: None })
+      },
+      Err(msg) => {
+        outcomes = outcomes.push(EvalOutcome { id: c.id, passed: false, score: 0.0, tokens: 0, error: Some(msg) })
+      },
+    }
+  }
+  let n = cases.len()
+  let pass_rate = if n == 0 { 0.0 } else { passed.to_f64() / n.to_f64() }
+  let mean_score = if n == 0 { 0.0 } else { sum_score / n.to_f64() }
+  EvalReport { total: n, passed, pass_rate, mean_score, total_tokens, outcomes }
+}

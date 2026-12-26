@@ -1,0 +1,160 @@
+/// Declarative specification of one step inside a workflow DAG.
+pub struct StepSpec {
+  pub id: String,
+  pub kind: String,
+  pub deps: Array[String],
+  pub version: String,
+  pub max_retries: Int,
+  pub retry_base_ms: Int,
+  pub retry_max_ms: Int,
+  pub require_approval: Bool,
+  pub when: Option[fn(Map[String, String]) -> Bool],
+}
+
+/// Directed acyclic workflow graph of named computational or AI steps.
+pub struct Workflow {
+  pub name: String,
+  pub steps: Array[StepSpec],
+}
+
+/// Create a step specification with default version `"1"`, zero retries, and no approval gate.
+pub fn step(id: String, kind: String, deps: Array[String]) -> StepSpec {
+  StepSpec {
+    id,
+    kind,
+    deps,
+    version: "1",
+    max_retries: 0,
+    retry_base_ms: 0,
+    retry_max_ms: 0,
+    require_approval: false,
+    when: None,
+  }
+}
+
+impl StepSpec {
+  /// Pin a semantic/code version string included in the deterministic cache key.
+  pub fn with_version(self: Self, version: String) -> StepSpec {
+    StepSpec { version, ..self }
+  }
+
+  /// Configure maximum retry attempts on transient step failure.
+  pub fn with_retries(self: Self, max_retries: Int) -> StepSpec {
+    StepSpec { max_retries: max_retries.max(0), ..self }
+  }
+
+  /// Configure retries with exponential backoff bounds `(base_ms, max_ms)` used by `std.retry`.
+  pub fn with_backoff(self: Self, max_retries: Int, base_ms: Int, max_ms: Int) -> StepSpec {
+    let base = base_ms.max(0)
+    let cap = max_ms.max(base)
+    StepSpec { max_retries: max_retries.max(0), retry_base_ms: base, retry_max_ms: cap, ..self }
+  }
+
+  /// Require explicit human approval before executing this step.
+  pub fn gated(self: Self) -> StepSpec {
+    StepSpec { require_approval: true, ..self }
+  }
+
+  /// Attach a conditional execution predicate evaluated on upstream dependency outputs; if `false`, the step is marked `Skipped`.
+  pub fn when_cond(self: Self, pred: fn(Map[String, String]) -> Bool) -> StepSpec {
+    StepSpec { when: Some(pred), ..self }
+  }
+}
+
+impl Workflow {
+  /// Create an empty workflow named `name`.
+  pub fn new(name: String) -> Workflow {
+    Workflow { name, steps: [] }
+  }
+
+  /// Append a step specification to this workflow.
+  pub fn add_step(self: Self, spec: StepSpec) -> Workflow {
+    Workflow { steps: self.steps.push(spec), ..self }
+  }
+
+  /// Look up a step specification by ID.
+  pub fn get_step(self: Self, id: String) -> Option[StepSpec] {
+    for s in self.steps {
+      if s.id == id {
+        return Some(s)
+      }
+    }
+    None
+  }
+
+  /// Validate uniqueness, dependency existence, and acyclicity, returning a deterministic topological order.
+  pub fn validate(self: Self) -> Result[Array[String], String] {
+    let waves = self.levels()?
+    let mut order: Array[String] = []
+    for w in waves {
+      for id in w {
+        order = order.push(id)
+      }
+    }
+    Ok(order)
+  }
+
+  /// Validate the workflow DAG and partition step IDs into topological execution waves (steps within each wave are independent and can run concurrently).
+  pub fn levels(self: Self) -> Result[Array[Array[String]], String] {
+    let mut ids: Array[String] = []
+    for s in self.steps {
+      if s.id.is_empty() {
+        return Err("step id cannot be empty")
+      }
+      if ids.contains(s.id) {
+        return Err("duplicate step id: " + s.id)
+      }
+      ids = ids.push(s.id)
+    }
+    let mut indeg: Map[String, Int] = Map.new()
+    for s in self.steps {
+      for d in s.deps {
+        if !ids.contains(d) {
+          return Err("step '" + s.id + "' depends on unknown step '" + d + "'")
+        }
+      }
+      indeg = indeg.insert(s.id, s.deps.len())
+    }
+    let mut current_wave: Array[String] = []
+    for s in self.steps {
+      if indeg.get(s.id).unwrap_or(0) == 0 {
+        current_wave = current_wave.push(s.id)
+      }
+    }
+    let mut waves: Array[Array[String]] = []
+    let mut visited = 0
+    while !current_wave.is_empty() {
+      waves = waves.push(current_wave)
+      visited += current_wave.len()
+      let mut next_wave: Array[String] = []
+      for cur in current_wave {
+        for s in self.steps {
+          if s.deps.contains(cur) {
+            let rem = indeg.get(s.id).unwrap_or(0) - 1
+            indeg = indeg.insert(s.id, rem)
+            if rem == 0 {
+              next_wave = next_wave.push(s.id)
+            }
+          }
+        }
+      }
+      current_wave = next_wave
+    }
+    if visited != self.steps.len() {
+      return Err("workflow '" + self.name + "' contains a dependency cycle")
+    }
+    Ok(waves)
+  }
+
+  /// Render the workflow DAG as a Mermaid `flowchart TD` diagram.
+  pub fn to_mermaid(self: Self) -> String {
+    let mut lines = ["flowchart TD"]
+    for s in self.steps {
+      lines = lines.push("  " + s.id + "[\"" + s.id + " (" + s.kind + ")\"]")
+      for d in s.deps {
+        lines = lines.push("  " + d + " --> " + s.id)
+      }
+    }
+    lines.join("\n")
+  }
+}

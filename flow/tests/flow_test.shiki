@@ -1,0 +1,318 @@
+import std.serde
+import flow
+
+@test fn test_dag_validation_cycles_and_mermaid() {
+  let wf = flow.Workflow.new("dft_pipeline")
+    .add_step(flow.step("relax", "qe", []))
+    .add_step(flow.step("scf", "qe", ["relax"]))
+    .add_step(flow.step("dos", "qe", ["scf"]))
+    .add_step(flow.step("bands", "qe", ["scf"]))
+    .add_step(flow.step("report", "plot", ["dos", "bands"]))
+
+  let order = wf.validate().unwrap()
+  assert order.len() == 5
+  assert order[0] == "relax" && order[1] == "scf" && order[4] == "report"
+  let mmd = wf.to_mermaid()
+  assert mmd.contains("flowchart TD") && mmd.contains("scf --> dos")
+
+  // Cycle detection
+  let bad = flow.Workflow.new("cyclic")
+    .add_step(flow.step("a", "x", ["b"]))
+    .add_step(flow.step("b", "x", ["a"]))
+  assert bad.validate().is_err()
+
+  // Missing dependency
+  let missing = flow.Workflow.new("missing")
+    .add_step(flow.step("a", "x", ["ghost"]))
+  assert missing.validate().is_err()
+}
+
+@test fn test_durable_execution_approval_gate_and_provenance_cache() {
+  let wf = flow.Workflow.new("materials_calc")
+    .add_step(flow.step("prep", "build", []).with_version("1.0"))
+    .add_step(flow.step("dft", "qe", ["prep"]).with_version("1.0").gated())
+    .add_step(flow.step("analyze", "matlib", ["dft"]).with_version("1.0"))
+
+  let params: Map[String, String] = Map.new().insert("prep", "Si").insert("dft", "ecut=60")
+  let runner = fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] {
+    if id == "prep" {
+      Ok("poscar:" + param)
+    } else if id == "dft" {
+      Ok("energy=-22.8|" + deps.get("prep").unwrap_or("") + "|" + param)
+    } else {
+      Ok("summary(" + deps.get("dft").unwrap_or("") + ")")
+    }
+  }
+
+  // Run 1 pauses at the gated "dft" step
+  let st0 = flow.RunState.new("run-1", wf.name, 42)
+  let st1 = flow.execute_dag(wf, st0, params, runner).unwrap()
+  assert !st1.is_complete(wf)
+  assert st1.step_output("prep") == Some("poscar:Si")
+  let dft_status = st1.outcomes.get("dft").unwrap().status
+  assert match dft_status { flow.StepStatus.WaitingApproval => true, _ => false }
+
+  // Approve "dft" and resume: "prep" is skipped, "dft" and "analyze" finish
+  let st2 = flow.execute_dag(wf, st1.approve("dft"), params, runner).unwrap()
+  assert st2.is_complete(wf)
+  assert st2.step_output("analyze") == Some("summary(energy=-22.8|poscar:Si|ecut=60)")
+  assert st2.provenance.artifacts.len() == 3
+  assert st2.provenance.edges.len() == 2
+  assert serde.parse_json(st2.provenance.to_json()).is_ok()
+  assert serde.parse_json(st2.export_checkpoint_json()).is_ok()
+  assert st2.tracer.span_count() >= 4
+
+  // Run 2 reusing provenance graph hits cache for every step (0 runner calls!)
+  let fail_if_called = fn(_id: String, _deps: Map[String, String], _p: String) -> Result[String, String] {
+    Err("should have hit cache")
+  }
+  let cached_init = flow.RunState.new("run-2", wf.name, 99).with_provenance(st2.provenance)
+  let cached_done = flow.execute_dag(wf, cached_init, params, fail_if_called).unwrap()
+  assert cached_done.is_complete(wf)
+  let c_status = cached_done.outcomes.get("analyze").unwrap().status
+  assert match c_status { flow.StepStatus.Cached => true, _ => false }
+}
+
+@test fn test_slurm_script_generation() {
+  let script = flow.render_slurm(flow.SlurmSpec {
+    job_name: "llzo_neb",
+    partition: "compute",
+    nodes: 2,
+    tasks_per_node: 32,
+    cpus_per_task: 1,
+    mem_mb: 65536,
+    walltime: "12:00:00",
+    workdir: "/scratch/llzo",
+    modules: ["quantum-espresso/7.3"],
+    commands: ["srun pw.x -in neb.in > neb.out"],
+  }).unwrap()
+  assert script.contains("#SBATCH --job-name=llzo_neb")
+  assert script.contains("#SBATCH --mem=65536M")
+  assert script.contains("module load quantum-espresso/7.3")
+
+  // Reject shell metacharacters in metadata
+  let bad = flow.render_slurm(flow.SlurmSpec {
+    job_name: "bad;rm -rf /",
+    partition: "compute",
+    nodes: 1,
+    tasks_per_node: 1,
+    cpus_per_task: 1,
+    mem_mb: 1024,
+    walltime: "01:00:00",
+    workdir: "",
+    modules: [],
+    commands: ["echo hi"],
+  })
+  assert bad.is_err()
+}
+
+@test fn test_ai_agent_tool_loop_validation_retry_and_evals() {
+  let model = fn(_transcript: Array[String], step_idx: Int) -> Result[flow.ModelTurn, String] {
+    if step_idx == 0 {
+      Ok(flow.ModelTurn.CallTool(flow.ToolCall { name: "lookup_bandgap", args_json: "{\"formula\":\"Si\"}" }, 40))
+    } else if step_idx == 1 {
+      // First answer fails JSON validation -> triggers retry!
+      Ok(flow.ModelTurn.FinalAnswer("1.12 eV (not json)", 30))
+    } else {
+      Ok(flow.ModelTurn.FinalAnswer("{\"formula\":\"Si\",\"bandgap_ev\":1.12}", 35))
+    }
+  }
+  let tool = fn(call: flow.ToolCall) -> Result[String, String] {
+    if call.name == "lookup_bandgap" { Ok("1.12") } else { Err("unknown tool") }
+  }
+  let validate = fn(ans: String) -> Result[Unit, String] {
+    let _ = serde.parse_json(ans)?
+    Ok(())
+  }
+  let res = flow.run_agent("Find Si bandgap as JSON", flow.Budget { max_steps: 5, max_tokens: 500 }, model, tool, validate).unwrap()
+  assert res.validation_retries == 1
+  assert res.total_tokens == 105
+  assert res.steps.len() == 3
+  assert res.answer.contains("1.12")
+
+  // Token budget enforcement
+  assert flow.run_agent("tight", flow.Budget { max_steps: 5, max_tokens: 50 }, model, tool, validate).is_err()
+
+  // Evals suite
+  let cases = [
+    flow.EvalCase { id: "c1", prompt: "Si", expected: "1.12" },
+    flow.EvalCase { id: "c2", prompt: "GaAs", expected: "1.42" },
+  ]
+  let report = flow.run_evals(
+    cases,
+    fn(c: flow.EvalCase) { if c.id == "c1" { Ok(("1.12", 20)) } else { Ok(("1.40", 25)) } },
+    fn(actual: String, expected: String) { if actual == expected { 1.0 } else { 0.5 } },
+    0.8
+  )
+  assert report.total == 2 && report.passed == 1
+  assert (report.pass_rate - 0.5).abs() < 1.0e-12
+  assert (report.mean_score - 0.75).abs() < 1.0e-12
+  assert report.total_tokens == 45
+}
+
+@test fn test_checkpoint_json_roundtrip_and_conditional_skip() {
+  let wf = flow.Workflow.new("conditional_pipe")
+    .add_step(flow.step("check", "inspect", []))
+    .add_step(flow.step("heavy_dft", "qe", ["check"]).when_cond(fn(deps: Map[String, String]) {
+      deps.get("check").unwrap_or("") == "needs_dft"
+    }))
+    .add_step(flow.step("publish", "report", ["check", "heavy_dft"]).gated())
+
+  let runner = fn(id: String, deps: Map[String, String], _p: String) -> Result[String, String] {
+    if id == "check" {
+      Ok("already_converged")
+    } else if id == "heavy_dft" {
+      Err("heavy_dft must be skipped")
+    } else {
+      let dft_out = deps.get("heavy_dft").unwrap_or("skipped")
+      Ok("published:" + deps.get("check").unwrap_or("") + ":" + dft_out)
+    }
+  }
+
+  let st1 = flow.execute_dag(wf, flow.RunState.new("ckpt-1", wf.name, 7), Map.new(), runner).unwrap()
+  assert !st1.is_complete(wf)
+  assert match st1.outcomes.get("heavy_dft").unwrap().status { flow.StepStatus.Skipped => true, _ => false }
+  assert match st1.outcomes.get("publish").unwrap().status { flow.StepStatus.WaitingApproval => true, _ => false }
+
+  // Serialize checkpoint to JSON, reload into a brand-new RunState, approve "publish", and resume!
+  let raw = st1.export_checkpoint_json()
+  let reloaded = flow.import_checkpoint_json(raw, 77).unwrap()
+  assert reloaded.step_output("check") == Some("already_converged")
+
+  let resume_runner = fn(id: String, deps: Map[String, String], _p: String) -> Result[String, String] {
+    if id == "check" {
+      return Err("check should not re-run after checkpoint import")
+    }
+    Ok("published:" + deps.get("check").unwrap_or("") + ":" + deps.get("heavy_dft").unwrap_or("skipped"))
+  }
+  let st2 = flow.execute_dag(wf, reloaded.approve("publish"), Map.new(), resume_runner).unwrap()
+  assert st2.is_complete(wf)
+  assert st2.step_output("publish") == Some("published:already_converged:skipped")
+}
+
+@test fn test_retry_backoff_schedule_and_levels() {
+  let s = flow.step("api", "llm", []).with_backoff(3, 10, 50)
+  let delays = flow.retry_schedule_ms(s, 123).unwrap()
+  assert delays.len() == 3
+  assert delays[0] >= 5 && delays[0] <= 10
+  assert delays[1] >= 10 && delays[1] <= 20
+  assert delays[2] >= 20 && delays[2] <= 40
+
+  let wf = flow.Workflow.new("diamond")
+    .add_step(flow.step("a", "k", []))
+    .add_step(flow.step("b", "k", ["a"]))
+    .add_step(flow.step("c", "k", ["a"]))
+    .add_step(flow.step("d", "k", ["b", "c"]))
+  let waves = wf.levels().unwrap()
+  assert waves.len() == 3
+  assert waves[0] == ["a"]
+  assert waves[1].len() == 2 && waves[1].contains("b") && waves[1].contains("c")
+  assert waves[2] == ["d"]
+}
+
+@test async fn test_execute_dag_async_wave_parallel_and_retry() -> Result[Unit, String] effects { Async, Clock } {
+  let wf = flow.Workflow.new("async_diamond")
+    .add_step(flow.step("root", "init", []))
+    .add_step(flow.step("left", "calc", ["root"]).with_backoff(2, 1, 5))
+    .add_step(flow.step("right", "calc", ["root"]))
+    .add_step(flow.step("merge", "join", ["left", "right"]))
+
+  let left_tries = await Atomic.new(0)?
+  let st0 = flow.RunState.new("async-1", wf.name, 9)
+  let done = await flow.execute_dag_async(
+    wf,
+    st0,
+    Map.new(),
+    2,
+    42,
+    async fn(id: String, deps: Map[String, String], _p: String) -> Result[String, String] effects { Async, Clock } {
+      if id == "root" {
+        Ok("seed")
+      } else if id == "left" {
+        let prev = await Atomic.fetch_add(left_tries, 1)?
+        if prev == 0 {
+          Err("transient failure")
+        } else {
+          Ok("L(" + deps.get("root").unwrap_or("") + ")")
+        }
+      } else if id == "right" {
+        let _ = await Task.sleep(1)
+        Ok("R(" + deps.get("root").unwrap_or("") + ")")
+      } else {
+        Ok(deps.get("left").unwrap_or("") + "+" + deps.get("right").unwrap_or(""))
+      }
+    },
+  )?
+  assert done.is_complete(wf)
+  assert done.step_output("merge") == Some("L(seed)+R(seed)")
+  assert done.outcomes.get("left").unwrap().attempts == 2
+  assert done.tracer.span_count() == 5
+  Ok(())
+}
+
+@test async fn test_resume_invalidates_stale_params_sync_and_async() -> Result[Unit, String] effects { Async, Clock } {
+  let wf = flow.Workflow.new("param_change_resume")
+    .add_step(flow.step("prep", "build", []).with_version("1.0"))
+    .add_step(flow.step("dft", "qe", ["prep"]).with_version("1.0").gated())
+    .add_step(flow.step("analyze", "matlib", ["dft"]).with_version("1.0"))
+
+  let sync_runner = fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] {
+    if id == "prep" {
+      Ok("poscar:" + param)
+    } else if id == "dft" {
+      Ok("energy(" + deps.get("prep").unwrap_or("") + ")")
+    } else {
+      Ok("summary:" + deps.get("dft").unwrap_or(""))
+    }
+  }
+
+  let params_si: Map[String, String] = Map.new().insert("prep", "Si")
+  let params_ge: Map[String, String] = Map.new().insert("prep", "Ge")
+
+  // Sync: pause at gated "dft" with prep="Si", then change prep="Ge" on resume -> must recompute prep & pass poscar:Ge!
+  let st1 = flow.execute_dag(wf, flow.RunState.new("r-sync", wf.name, 1), params_si, sync_runner)?
+  assert st1.step_output("prep") == Some("poscar:Si")
+  let st2 = flow.execute_dag(wf, st1.approve("dft"), params_ge, sync_runner)?
+  assert st2.is_complete(wf)
+  assert st2.step_output("prep") == Some("poscar:Ge")
+  assert st2.step_output("analyze") == Some("summary:energy(poscar:Ge)")
+
+  // Async: same invalidation behavior when resuming with modified params!
+  let ast1 = await flow.execute_dag_async(
+    wf,
+    flow.RunState.new("r-async", wf.name, 2),
+    params_si,
+    2,
+    11,
+    async fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] effects { Async, Clock } {
+      if id == "prep" {
+        Ok("poscar:" + param)
+      } else if id == "dft" {
+        Ok("energy(" + deps.get("prep").unwrap_or("") + ")")
+      } else {
+        Ok("summary:" + deps.get("dft").unwrap_or(""))
+      }
+    },
+  )?
+  assert ast1.step_output("prep") == Some("poscar:Si")
+  let ast2 = await flow.execute_dag_async(
+    wf,
+    ast1.approve("dft"),
+    params_ge,
+    2,
+    11,
+    async fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] effects { Async, Clock } {
+      if id == "prep" {
+        Ok("poscar:" + param)
+      } else if id == "dft" {
+        Ok("energy(" + deps.get("prep").unwrap_or("") + ")")
+      } else {
+        Ok("summary:" + deps.get("dft").unwrap_or(""))
+      }
+    },
+  )?
+  assert ast2.is_complete(wf)
+  assert ast2.step_output("prep") == Some("poscar:Ge")
+  assert ast2.step_output("analyze") == Some("summary:energy(poscar:Ge)")
+  Ok(())
+}

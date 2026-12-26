@@ -211,6 +211,33 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "flow": {
+        "ja": {
+            "summary": "科学計算ワークフロー（AiiDA / Prefect 相当の DAG 検証・コンテンツハッシュキャッシュ・Provenance 来歴グラフ・Slurm 生成・承認ゲート付き再開）と AI エージェントワークフロー（ツール実行ループ・出力検証リトライ・トークン上限・Evals 集計）を統合した Durable ワークフローパッケージです。",
+            "guide": "[Durable ワークフローガイド（実験計算・AI エージェント）](../../guide/flow/)",
+            "install": "shiki add flow --path ../shiki-ext/flow",
+            "quickstart_note": "最小限の例：2 ステップの計算 DAG を実行し、同一入力でのキャッシュヒットを確認します。",
+        },
+        "en": {
+            "summary": "Durable workflow package uniting scientific pipelines (DAG validation, SHA-256 content-addressed caching, provenance graphs, approval gates, Slurm generation) and AI agent loops (tool calling, structured-output validation retry, token budgets, and evals).",
+            "guide": "[Durable workflow guide (science & AI agents)](../../guide/flow/)",
+            "install": "shiki add flow --path ../shiki-ext/flow",
+            "quickstart_note": "Minimal example: execute a two-step DAG and verify provenance recording.",
+        },
+        "quickstart": """\
+import flow
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let wf = flow.Workflow.new("demo")
+    .add_step(flow.step("build", "prep", []))
+    .add_step(flow.step("calc", "run", ["build"]))
+  let st = flow.execute_dag(wf, flow.RunState.new("r1", "demo", 1), Map.new(), fn(id: String, deps: Map[String, String], _p: String) {
+    if id == "build" { Ok("input-v1") } else { Ok("out(" + deps.get("build").unwrap_or("") + ")") }
+  })?
+  println("complete=" + st.is_complete(wf).to_string() + " out=" + st.step_output("calc").unwrap_or(""))
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules across plot and matlib (bilingual ja/en + optional runnable example).
@@ -1232,5 +1259,37 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "階層 Statechart を `std.fsm.Machine` へ射影し、到達可能・到達不能・終了・デッドロック状態の静的検証および Mermaid 状態遷移図を生成します。",
         "en": "Projects hierarchical Statecharts to `std.fsm.Machine` for static reachability, unreachable/deadlock detection, and Mermaid diagram generation.",
         "import": "import state.verify",
+    },
+
+    # ---------------- flow (6) ----------------
+    "flow": {
+        "ja": "`flow` パッケージのトップレベルハブ。DAG 定義、Provenance 来歴グラフ・キャッシュ、Durable 実行エンジン、Slurm スクリプト生成、AI エージェント＆Evals を再公開します。",
+        "en": "Top-level hub for `flow` re-exporting DAG definitions, provenance caching, the durable execution engine, Slurm rendering, and AI agent/evals helpers.",
+        "import": "import flow",
+    },
+    "flow.dag": {
+        "ja": "ワークフローステップ（`StepSpec`）と DAG（`Workflow`）の構築、循環・欠損依存の検出、トポロジカル順序決定、Mermaid フローチャート出力を提供します。",
+        "en": "Workflow step (`StepSpec`) and DAG (`Workflow`) builders, cycle/dependency validation, topological ordering, and Mermaid flowchart export.",
+        "import": "import flow.dag",
+    },
+    "flow.provenance": {
+        "ja": "SHA-256 コンテンツハッシュ（`content_hash`）による決定論的キャッシュと、アーティファクト・依存エッジを記録する `ProvenanceGraph` を実装します。",
+        "en": "SHA-256 content-addressed caching (`content_hash`) and `ProvenanceGraph` recording artifacts and lineage edges.",
+        "import": "import flow.provenance",
+    },
+    "flow.engine": {
+        "ja": "キャッシュ再利用・失敗ステップからの再開・リトライ・承認ゲート（Human-in-the-loop）・`observe` スパン計測を統合した Durable DAG 実行エンジン（`execute_dag` / `RunState`）です。",
+        "en": "Durable DAG execution engine (`execute_dag`, `RunState`) with caching, checkpoint resume, retries, human-in-the-loop approval gates, and `observe` tracing.",
+        "import": "import flow.engine",
+    },
+    "flow.hpc": {
+        "ja": "科学計算クラスター向けの再現可能な Slurm バッチジョブスクリプト（`#SBATCH`）を検証・生成します。",
+        "en": "Validated Slurm HPC batch script (`#SBATCH`) generator for scientific computing clusters.",
+        "import": "import flow.hpc",
+    },
+    "flow.agent": {
+        "ja": "ステップ／トークン上限管理・ツール呼び出し・構造化出力バリデーション再試行を備えた AI エージェントループ（`run_agent`）と評価スイート（`run_evals`）を提供します。",
+        "en": "Bounded AI agent loop (`run_agent`) with tool calling, token/step budgets, and structured-output validation retries, plus an evaluation runner (`run_evals`).",
+        "import": "import flow.agent",
     },
 }
