@@ -306,3 +306,28 @@ fn parse_cif_line(inp: parse.Input) -> Result[(Option[CifEntry], parse.Input), p
   bad[4] = bad[4] ^ 1
   assert parse.crc32_framed(1024, parse.ByteInput.new(bad).unwrap()).is_err()
 }
+
+@test fn test_sep_by_progress_guard() {
+  let empty = parse.Input.new("")
+  let e1 = parse.sep_by(parse.ws, parse.ws, empty)
+  assert e1.is_err() && e1.unwrap_err().committed
+  let e2 = parse.sep_by1(parse.ws, parse.ws, empty)
+  assert e2.is_err() && e2.unwrap_err().committed
+  let e3 = parse.sep_by_trailing(parse.ws, parse.ws, empty)
+  assert e3.is_err() && e3.unwrap_err().committed
+
+  // Empty separator is still allowed when item consumes input!
+  let empty_sep = fn(inp: parse.Input) {
+    if inp.is_eof() {
+      Err(parse.ParseError.at(inp.offset, "more input"))
+    } else {
+      Ok(((), inp))
+    }
+  }
+  let (xs, rest) = parse.sep_by(fn(i: parse.Input) { parse.char_eq('a', i) }, empty_sep, parse.Input.new("aaa")).unwrap()
+  assert xs == ['a', 'a', 'a'] && rest.is_eof()
+  let (ys, rest2) = parse.sep_by_trailing(parse.ident, parse.ws, parse.Input.new("a b c")).unwrap()
+  assert ys == ["a", "b", "c"] && rest2.is_eof()
+  let (zs, rest3) = parse.sep_by_trailing(parse.ident, parse.ws, parse.Input.new("x y ")).unwrap()
+  assert zs == ["x", "y"] && rest3.is_eof()
+}

@@ -235,6 +235,13 @@ pub fn sep_by[T, S](item: fn(Input) -> Result[(T, Input), ParseError], sep: fn(I
           },
           Ok((_, after_sep)) => {
             let (next_val, next_cur) = item(after_sep)?
+            if next_cur.offset <= cur.offset {
+              return Err(
+                ParseError.at(cur.offset, "progress inside sep_by")
+                  .with_help("separator and item both succeeded without consuming any input")
+                  .cut()
+              )
+            }
             items = items.push(next_val)
             cur = next_cur
           },
@@ -260,6 +267,13 @@ pub fn sep_by1[T, S](item: fn(Input) -> Result[(T, Input), ParseError], sep: fn(
       },
       Ok((_, after_sep)) => {
         let (next_val, next_cur) = item(after_sep)?
+        if next_cur.offset <= cur.offset {
+          return Err(
+            ParseError.at(cur.offset, "progress inside sep_by1")
+              .with_help("separator and item both succeeded without consuming any input")
+              .cut()
+          )
+        }
         items = items.push(next_val)
         cur = next_cur
       },
@@ -292,6 +306,13 @@ pub fn sep_by_trailing[T, S](item: fn(Input) -> Result[(T, Input), ParseError], 
           Ok((_, after_sep)) => {
             match item(after_sep) {
               Ok((next_val, next_cur)) => {
+                if next_cur.offset <= cur.offset {
+                  return Err(
+                    ParseError.at(cur.offset, "progress inside sep_by_trailing")
+                      .with_help("separator and item both succeeded without consuming any input")
+                      .cut()
+                  )
+                }
                 items = items.push(next_val)
                 cur = next_cur
               },
