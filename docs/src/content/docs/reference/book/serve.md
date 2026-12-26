@@ -1,6 +1,6 @@
 ---
 title: "book.serve"
-description: "book.serve · 生成済み `SiteBundle` をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。"
+description: "book.serve · 生成済み `SiteBundle`（テキストおよびバイナリアセット）をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。"
 sidebar:
   label: "serve"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `serve`
 
-生成済み `SiteBundle` をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。
+生成済み `SiteBundle`（テキストおよびバイナリアセット）をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。
 
 - **読み込み方:** `import book.serve`
 
@@ -17,7 +17,7 @@ sidebar:
 
 ### `resolve_request`
 
-インメモリ `SiteBundle` に対して HTTP `Request` をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで応答します。
+受信した HTTP `Request` をインメモリ `SiteBundle`（テキストおよびバイナリアセット）に対して解決し、クリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバックを行います。
 
 ```shiki
 pub fn resolve_request(bundle: SiteBundle, base_path: String, req: std.http.Request) -> Result[std.http.Response, String]

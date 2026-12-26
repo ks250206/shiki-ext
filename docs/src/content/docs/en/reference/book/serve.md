@@ -1,6 +1,6 @@
 ---
 title: "book.serve"
-description: "book.serve · `std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback."
+description: "book.serve · `std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) serving text and binary assets with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback."
 sidebar:
   label: "serve"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`book`](../) / `serve`
 
-`std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback.
+`std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) serving text and binary assets with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback.
 
 - **Import:** `import book.serve`
 
@@ -17,7 +17,7 @@ sidebar:
 
 ### `resolve_request`
 
-Resolve an incoming HTTP `Request` against an in-memory `SiteBundle` with clean-URL directory resolution, MIME detection, path traversal protection, and `404.html` fallback.
+Resolve an incoming HTTP `Request` against an in-memory `SiteBundle` (text and binary assets) with clean-URL directory resolution, MIME detection, path traversal protection, and `404.html` fallback.
 
 ```shiki
 pub fn resolve_request(bundle: SiteBundle, base_path: String, req: std.http.Request) -> Result[std.http.Response, String]

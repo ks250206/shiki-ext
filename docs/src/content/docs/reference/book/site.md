@@ -1,6 +1,6 @@
 ---
 title: "book.site"
-description: "book.site · 多言語ロケール（`LocaleConfig`）・`base_path`・下書き除外・`sitemap.xml`・`robots.txt`・`404.html` に対応したインメモリおよびファイルシステム静的サイトビルダー（`SiteBuilder` / `build_dir`）です。"
+description: "book.site · 多言語ロケール（`LocaleConfig`）・`SidebarSpec`・`public/` テキスト／バイナリ静的アセット（`load_public_dir` / `build_dir_with_public`）・差分出力（`write_bundle_incremental`）・`sitemap.xml`・`robots.txt`・`404.html` を統合した静的サイトビルダーです。"
 sidebar:
   label: "site"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `site`
 
-多言語ロケール（`LocaleConfig`）・`base_path`・下書き除外・`sitemap.xml`・`robots.txt`・`404.html` に対応したインメモリおよびファイルシステム静的サイトビルダー（`SiteBuilder` / `build_dir`）です。
+多言語ロケール（`LocaleConfig`）・`SidebarSpec`・`public/` テキスト／バイナリ静的アセット（`load_public_dir` / `build_dir_with_public`）・差分出力（`write_bundle_incremental`）・`sitemap.xml`・`robots.txt`・`404.html` を統合した静的サイトビルダーです。
 
 - **読み込み方:** `import book.site`
 
@@ -64,6 +64,7 @@ pub struct SiteConfig {
   pub locales: Array[LocaleConfig],
   pub top_nav: Array[TopNavLink],
   pub sidebar: Option[Array[NavItem]],
+  pub sidebar_specs: Option[Array[SidebarSpec]],
   pub theme: ThemeOptions,
   pub strict_links: Bool,
   pub include_drafts: Bool,
@@ -79,6 +80,7 @@ pub struct SiteConfig {
 | `locales` | `Array[LocaleConfig]` | `LocaleConfig` 型の配列 |
 | `top_nav` | `Array[TopNavLink]` | `TopNavLink` 型の配列 |
 | `sidebar` | `Option[Array[NavItem]]` | 省略可能（`Some(...)` または `None`、中身: `NavItem` 型の配列） |
+| `sidebar_specs` | `Option[Array[SidebarSpec]]` | 省略可能（`Some(...)` または `None`、中身: `SidebarSpec` 型の配列） |
 | `theme` | `ThemeOptions` | `ThemeOptions` 型 |
 | `strict_links` | `Bool` | 真偽値（`true` / `false`） |
 | `include_drafts` | `Bool` | 真偽値（`true` / `false`） |
@@ -103,11 +105,12 @@ pub struct SourcePage {
 
 ### `SiteBundle`
 
-ビルド済みの静的ドキュメントサイト一式（出力ファイルマップ・ルート一覧・検索インデックス・リンク検査結果）。
+ビルド済みの静的ドキュメントサイト一式（テキスト出力ファイル・バイナリアセット・ルート一覧・検索インデックス・リンク検査レポート）です。
 
 ```shiki
 pub struct SiteBundle {
   pub files: Map[String, String],
+  pub binary_files: Map[String, Array[Int]],
   pub routes: Array[String],
   pub search_index: SearchIndex,
   pub link_issues: Array[LinkIssue],
@@ -117,6 +120,7 @@ pub struct SiteBundle {
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `files` | `Map[String, String]` | `Map[String, String]` 型 |
+| `binary_files` | `Map[String, Array[Int]]` | `Map[String, Array[Int]]` 型 |
 | `routes` | `Array[String]` | 文字列の配列 |
 | `search_index` | `SearchIndex` | `SearchIndex` 型 |
 | `link_issues` | `Array[LinkIssue]` | `LinkIssue` 型の配列 |
@@ -130,6 +134,9 @@ pub struct SiteBuilder {
   pub config: SiteConfig,
   pub pages: Array[SourcePage],
   pub summary_md: Option[String],
+  pub locale_summaries: Map[String, String],
+  pub text_assets: Map[String, String],
+  pub binary_assets: Map[String, Array[Int]],
 }
 ```
 
@@ -138,10 +145,13 @@ pub struct SiteBuilder {
 | `config` | `SiteConfig` | `SiteConfig` 型 |
 | `pages` | `Array[SourcePage]` | `SourcePage` 型の配列 |
 | `summary_md` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+| `locale_summaries` | `Map[String, String]` | `Map[String, String]` 型 |
+| `text_assets` | `Map[String, String]` | `Map[String, String]` 型 |
+| `binary_assets` | `Map[String, Array[Int]]` | `Map[String, Array[Int]]` 型 |
 
 ### `load_from_dir`
 
-`src_dir` 配下の Markdown ファイル（および任意の `SUMMARY.md`）を再帰読み込みして `SiteBuilder` を構築します。
+`src_dir` 配下の Markdown ファイル（およびルート／ロケール別 `SUMMARY.md`）を再帰的に読み込み `SiteBuilder` を構築します。
 
 ```shiki
 pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuilder, String] effects { Async, FileSystem }
@@ -155,9 +165,25 @@ pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuild
 | `cfg` | `SiteConfig` | `SiteConfig` 型 |
 | `src_dir` | `String` | 文字列 |
 
+### `load_public_dir`
+
+`public_dir` 配下の静的アセット（SVG・画像・favicon・フォント等）を再帰的に読み込み `builder` に追加します。
+
+```shiki
+pub async fn load_public_dir(builder: SiteBuilder, public_dir: String) -> Result[SiteBuilder, String] effects { Async, FileSystem }
+```
+
+- **呼び出し方（関数）:** `site.load_public_dir(builder, public_dir)` · 必要なエフェクト: `effects { Async, FileSystem }`
+- **戻り値:** `Result[SiteBuilder, String]` — 成功時は `SiteBuilder` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `builder` | `SiteBuilder` | `SiteBuilder` 型 |
+| `public_dir` | `String` | 文字列 |
+
 ### `write_bundle`
 
-`bundle` 内の全生成ファイルを必要なサブディレクトリごと `out_dir` へ書き出し、出力ファイル数を返します。
+`bundle` 内のすべての生成テキストおよびバイナリファイルを必要ディレクトリを作成しながら `out_dir` に書き出し、書き出しファイル数を返します。
 
 ```shiki
 pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem }
@@ -171,9 +197,25 @@ pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, St
 | `bundle` | `SiteBundle` | `SiteBundle` 型 |
 | `out_dir` | `String` | 文字列 |
 
+### `write_bundle_incremental`
+
+`bundle` を `out_dir` へ差分出力し、ディスク上と内容が一致するファイルの上書きをスキップして新規・更新ファイル数のみを返します。
+
+```shiki
+pub async fn write_bundle_incremental(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem }
+```
+
+- **呼び出し方（関数）:** `site.write_bundle_incremental(bundle, out_dir)` · 必要なエフェクト: `effects { Async, FileSystem }`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `bundle` | `SiteBundle` | `SiteBundle` 型 |
+| `out_dir` | `String` | 文字列 |
+
 ### `build_dir`
 
-`src_dir` の Markdown 読み込みから `SiteBundle` 生成、`out_dir` への HTML/CSS/JS/検索インデックス/サイトマップ一括書き出しまでを実行します。
+ファイルシステム完結の静的サイトビルド：`src_dir` から Markdown を読み込み、`SiteBundle` を生成して全出力ファイルを `out_dir` に書き出します。
 
 ```shiki
 pub async fn build_dir(cfg: SiteConfig, src_dir: String, out_dir: String) -> Result[SiteBundle, String] effects { Async, FileSystem }
@@ -186,6 +228,29 @@ pub async fn build_dir(cfg: SiteConfig, src_dir: String, out_dir: String) -> Res
 | --- | --- | --- |
 | `cfg` | `SiteConfig` | `SiteConfig` 型 |
 | `src_dir` | `String` | 文字列 |
+| `out_dir` | `String` | 文字列 |
+
+### `build_dir_with_public`
+
+`public_dir` の静的アセット（SVG・画像・favicon 等）も含めて読み込み、`out_dir` へ差分出力するエンドツーエンド静的サイトビルドです。
+
+```shiki
+pub async fn build_dir_with_public(
+  cfg: SiteConfig,
+  src_dir: String,
+  public_dir: String,
+  out_dir: String,
+) -> Result[SiteBundle, String] effects { Async, FileSystem }
+```
+
+- **呼び出し方（関数）:** `site.build_dir_with_public(cfg, src_dir, public_dir, out_dir)` · 必要なエフェクト: `effects { Async, FileSystem }`
+- **戻り値:** `Result[SiteBundle, String]` — 成功時は `SiteBundle` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `cfg` | `SiteConfig` | `SiteConfig` 型 |
+| `src_dir` | `String` | 文字列 |
+| `public_dir` | `String` | 文字列 |
 | `out_dir` | `String` | 文字列 |
 
 ## `LocaleConfig`
@@ -280,7 +345,7 @@ pub fn add_locale_page(self: Self, locale: String, rel_path: String, markdown: S
 
 ### `with_summary`
 
-サイドバー階層を定義する mdBook 形式の `SUMMARY.md` 文字列を設定します。
+デフォルトロケールのサイドバーツリーを構築するための mdBook 形式 `SUMMARY.md` 文字列を指定します。
 
 ```shiki
 pub fn with_summary(self: Self, summary_md: String) -> SiteBuilder
@@ -293,9 +358,57 @@ pub fn with_summary(self: Self, summary_md: String) -> SiteBuilder
 | --- | --- | --- |
 | `summary_md` | `String` | 文字列 |
 
+### `with_locale_summary`
+
+指定 `locale` 専用の `SUMMARY.md` 文字列（例: `"en/SUMMARY.md"`）を指定します。
+
+```shiki
+pub fn with_locale_summary(self: Self, locale: String, summary_md: String) -> SiteBuilder
+```
+
+- **呼び出し方（メソッド）:** `value.with_locale_summary(locale, summary_md)`
+- **戻り値:** `SiteBuilder` — `SiteBuilder` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `locale` | `String` | 文字列 |
+| `summary_md` | `String` | 文字列 |
+
+### `add_asset_text`
+
+サイト出力へそのまま書き出す UTF-8 静的アセット（`"favicon.svg"`・`"wh.svg"`・`"CNAME"` 等）を追加します。
+
+```shiki
+pub fn add_asset_text(self: Self, rel_path: String, content: String) -> SiteBuilder
+```
+
+- **呼び出し方（メソッド）:** `value.add_asset_text(rel_path, content)`
+- **戻り値:** `SiteBuilder` — `SiteBuilder` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `rel_path` | `String` | 文字列 |
+| `content` | `String` | 文字列 |
+
+### `add_asset_bytes`
+
+`SiteBundle.binary_files` へ書き出すバイナリ静的アセット（PNG/WebP 画像・フォント・PDF 等）をバイト配列として追加します。
+
+```shiki
+pub fn add_asset_bytes(self: Self, rel_path: String, data: Array[Int]) -> SiteBuilder
+```
+
+- **呼び出し方（メソッド）:** `value.add_asset_bytes(rel_path, data)`
+- **戻り値:** `SiteBuilder` — `SiteBuilder` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `rel_path` | `String` | 文字列 |
+| `data` | `Array[Int]` | 整数の配列（例: `[0, 1, 2]`） |
+
 ### `build`
 
-登録済み全ページを変換し、リンク検証・検索インデックス構築を行って完全な `SiteBundle` を生成します。
+登録済みの全ページをコンパイルし、リンク検査・見出し単位＆ロケール別検索インデックス構築・静的アセット配置を行って完全な `SiteBundle` を生成します。
 
 ```shiki
 pub fn build(self: Self) -> Result[SiteBundle, String]
@@ -340,7 +453,7 @@ pub fn with_description(self: Self, description: String) -> SiteConfig
 
 ### `with_site_url`
 
-`sitemap.xml` / `robots.txt` に使用する公開オリジン URL（例: `"https://example.github.io"`）を設定します。
+`sitemap.xml`・`canonical`・`hreflang` の生成に使う公開オリジン URL（例: `"https://example.github.io"`）を設定します。
 
 ```shiki
 pub fn with_site_url(self: Self, site_url: String) -> SiteConfig
@@ -400,7 +513,7 @@ pub fn with_top_nav(self: Self, top_nav: Array[TopNavLink]) -> SiteConfig
 
 ### `with_sidebar`
 
-ページパスからの自動生成の代わりに、明示的なサイドバー階層を指定します。
+ページパスからの自動生成の代わりに、静的なサイドバー階層を明示指定します。
 
 ```shiki
 pub fn with_sidebar(self: Self, sidebar: Array[NavItem]) -> SiteConfig
@@ -413,9 +526,24 @@ pub fn with_sidebar(self: Self, sidebar: Array[NavItem]) -> SiteConfig
 | --- | --- | --- |
 | `sidebar` | `Array[NavItem]` | `NavItem` 型の配列 |
 
+### `with_sidebar_specs`
+
+明示ページ・翻訳グループ・再帰 `Autogenerate` ディレクトリを混在できる Starlight 互換の `SidebarSpec` 定義を設定します。
+
+```shiki
+pub fn with_sidebar_specs(self: Self, specs: Array[SidebarSpec]) -> SiteConfig
+```
+
+- **呼び出し方（メソッド）:** `value.with_sidebar_specs(specs)`
+- **戻り値:** `SiteConfig` — `SiteConfig` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `specs` | `Array[SidebarSpec]` | `SidebarSpec` 型の配列 |
+
 ### `with_theme`
 
-テーマ外観設定（アクセント色・カスタム CSS・Mermaid・KaTeX・GitHub/編集リンク）を上書きします。
+テーマの見た目設定（アクセント色・カスタム CSS・Mermaid・KaTeX・favicon・OGP・GitHub／編集リンク）を上書きします。
 
 ```shiki
 pub fn with_theme(self: Self, theme: ThemeOptions) -> SiteConfig

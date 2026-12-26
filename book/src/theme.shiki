@@ -1,6 +1,6 @@
 import std.html
 import std.serde
-import markdown.{HeadingEntry}
+import markdown.{HeadingEntry, HeroSpec, sanitize_html}
 import nav.{Breadcrumb, NavItem, PageLink}
 
 /// Visual theme and layout configuration for generated HTML documentation sites.
@@ -13,6 +13,8 @@ pub struct ThemeOptions {
   pub footer_text: String,
   pub github_url: String,
   pub edit_url_base: String,
+  pub favicon: String,
+  pub og_image: String,
 }
 
 impl ThemeOptions {
@@ -27,6 +29,8 @@ impl ThemeOptions {
       footer_text: "Built with Shiki book",
       github_url: "",
       edit_url_base: "",
+      favicon: "",
+      og_image: "",
     }
   }
 }
@@ -39,14 +43,21 @@ pub struct LocaleLink {
   pub active: Bool,
 }
 
-/// Full input context required to render one documentation HTML page.
+/// Full input context required to render one documentation HTML page (standard `"doc"` or landing `"splash"` template).
 pub struct PageRenderContext {
   pub site_title: String,
+  pub site_url: String,
   pub lang: String,
   pub locale_code: String,
   pub base_path: String,
   pub page_title: String,
   pub description: String,
+  pub template: String,
+  pub hero: Option[HeroSpec],
+  pub last_updated: String,
+  pub og_image: String,
+  pub canonical_url: String,
+  pub alternates: Array[(String, String)],
   pub current_route: String,
   pub rel_source_path: String,
   pub body_html: String,
@@ -61,23 +72,57 @@ pub struct PageRenderContext {
   pub theme: ThemeOptions,
 }
 
+fn trim_trailing_slash(s: String) -> String {
+  let mut out = s.trim()
+  while out.ends_with("/") && out.len() > 0 {
+    out = out.substring(0, out.len() - 1).unwrap_or("")
+  }
+  out
+}
+
 fn join_base(base_path: String, route: String) -> String {
-  let mut b = base_path.trim()
-  while b.ends_with("/") && b.len() > 0 {
-    b = b.substring(0, b.len() - 1).unwrap_or("")
+  let b = trim_trailing_slash(base_path)
+  if route.starts_with("http://") ||
+    route.starts_with("https://") ||
+    route.starts_with("mailto:") ||
+    route.starts_with("#") {
+      return route
+    }
+  let (path_part, frag_part) = match route.split_once("#") {
+    Some((p, f)) => (p, "#" + f),
+    None => (route, ""),
   }
-  if route.starts_with("http://") || route.starts_with("https://") {
-    return route
-  }
-  let r = if route.starts_with("/") { route } else { "/" + route }
-  let combined = if b.is_empty() { r } else { b + r }
-  if combined == "/" {
+  let r = if path_part.starts_with("/") { path_part } else { "/" + path_part }
+  let combined = if b.is_empty() { r } else if r == "/" { b + "/" } else { b + r }
+  let norm = if combined == "/" {
     "/"
   } else if combined.ends_with("/") || combined.contains(".") {
     combined
   } else {
     combined + "/"
   }
+  norm + frag_part
+}
+
+fn resolve_origin_url(site_url: String, base_path: String, target: String) -> String {
+  let t = target.trim()
+  if t.is_empty() {
+    return ""
+  }
+  if t.starts_with("http://") || t.starts_with("https://") {
+    return t
+  }
+  let origin = trim_trailing_slash(site_url)
+  let rel = join_base(base_path, t)
+  if origin.is_empty() { rel } else { origin + rel }
+}
+
+fn rewrite_root_src(raw_html: String, base_path: String) -> String {
+  let b = trim_trailing_slash(base_path)
+  if b.is_empty() {
+    return raw_html
+  }
+  raw_html.replace("src=\"/", "src=\"" + b + "/").replace("src='/", "src='" + b + "/")
 }
 
 fn nav_contains_route(items: Array[NavItem], target: String) -> Bool {
@@ -196,6 +241,67 @@ fn render_prev_next(prev: Option[PageLink], next: Option[PageLink], base_path: S
   "<nav class=\"doc-pager\" aria-label=\"Pagination\">" + prev_html + next_html + "</nav>"
 }
 
+fn render_hero_section(hero: HeroSpec, fallback_title: String, base_path: String) -> String {
+  let title_html = if !hero.title.trim().is_empty() {
+    sanitize_html(hero.title)
+  } else {
+    html.escape(fallback_title)
+  }
+  let tagline_html = if hero.tagline.trim().is_empty() {
+    ""
+  } else {
+    "<p class=\"hero-tagline\">" + html.escape(hero.tagline) + "</p>"
+  }
+  let mut action_parts: Array[String] = []
+  for act in hero.actions {
+    let cls = if act.variant == "primary" {
+      "hero-btn hero-btn-primary"
+    } else if act.variant == "minimal" {
+      "hero-btn hero-btn-minimal"
+    } else {
+      "hero-btn hero-btn-secondary"
+    }
+    let href = join_base(base_path, act.link)
+    let ext_attrs = if act.link.starts_with("http://") || act.link.starts_with("https://") {
+      " target=\"_blank\" rel=\"noopener noreferrer\""
+    } else {
+      ""
+    }
+    let icon_glyph = if act.icon == "right-arrow" {
+      " <span aria-hidden=\"true\">&rarr;</span>"
+    } else if act.icon == "external" {
+      " <span aria-hidden=\"true\">&#8599;</span>"
+    } else {
+      ""
+    }
+    action_parts = action_parts.push(
+      "<a class=\"" + cls + "\" href=\"" + html.escape(href) + "\"" + ext_attrs + ">" +
+        html.escape(act.text) + icon_glyph + "</a>"
+    )
+  }
+  let actions_html = if action_parts.is_empty() {
+    ""
+  } else {
+    "<div class=\"hero-actions\">" + action_parts.join("") + "</div>"
+  }
+
+  let media_html = if !hero.image_html.trim().is_empty() {
+    let cleaned = rewrite_root_src(sanitize_html(hero.image_html), base_path)
+    "<div class=\"hero-media\">" + cleaned + "</div>"
+  } else if !hero.image_file.trim().is_empty() {
+    let src = join_base(base_path, hero.image_file)
+    "<div class=\"hero-media\"><img src=\"" + html.escape(src) + "\" alt=\"" + html.escape(hero.image_alt) + "\" /></div>"
+  } else {
+    ""
+  }
+
+  let grid_cls = if media_html.is_empty() { "hero-banner hero-no-media" } else { "hero-banner" }
+  "<section class=\"" + grid_cls + "\">" +
+    "<div class=\"hero-copy\"><h1 class=\"hero-title\">" + title_html + "</h1>" + tagline_html + actions_html + "</div>" +
+    media_html +
+    "</section>"
+}
+
 /// Generate the shared responsive Fumadocs/Starlight-inspired CSS stylesheet (`assets/style.css`).
 pub fn render_stylesheet(opts: ThemeOptions) -> String {
   let base_css = ":root {\n" +
@@ -215,6 +321,8 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     "html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header-h) + 20px); }\n" +
     "body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-sans); line-height: 1.72; -webkit-font-smoothing: antialiased; }\n" +
     "a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }\n" +
+    ".skip-link { position: absolute; left: -9999px; top: 8px; z-index: 200; background: var(--accent); color: #fff; padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 0.88rem; }\n" +
+    ".skip-link:focus { left: 12px; }\n" +
     ".site-header { position: sticky; top: 0; z-index: 40; height: var(--header-h); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: space-between; padding: 0 20px; gap: 16px; }\n" +
     ".header-left, .header-right { display: flex; align-items: center; gap: 14px; }\n" +
     ".brand { font-weight: 700; font-size: 1.05rem; color: var(--fg); letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }\n" +
@@ -229,6 +337,22 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     ".locale-switch { display: inline-flex; align-items: center; gap: 4px; font-size: 0.82rem; }\n" +
     ".locale-switch a { padding: 4px 8px; border-radius: 6px; color: var(--fg-muted); } .locale-switch a.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }\n" +
     ".doc-shell { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--toc-w); gap: 0; }\n" +
+    ".doc-shell-splash { display: block; max-width: 1120px; }\n" +
+    ".doc-shell-splash .doc-main { max-width: 1040px; padding-top: 28px; }\n" +
+    ".hero-banner { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 36px; align-items: center; padding: 28px 0 44px; margin-bottom: 32px; border-bottom: 1px solid var(--border); }\n" +
+    ".hero-banner.hero-no-media { grid-template-columns: 1fr; max-width: 780px; }\n" +
+    ".hero-title { margin: 0 0 14px; font-size: clamp(2rem, 4vw, 3.1rem); line-height: 1.15; letter-spacing: -0.03em; font-weight: 800; }\n" +
+    ".hero-title span { color: var(--accent); }\n" +
+    ".hero-tagline { margin: 0 0 24px; font-size: 1.12rem; color: var(--fg-muted); line-height: 1.6; }\n" +
+    ".hero-actions { display: flex; flex-wrap: wrap; gap: 12px; }\n" +
+    ".hero-btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; border-radius: 999px; font-weight: 600; font-size: 0.94rem; transition: transform 0.12s ease, border-color 0.15s ease; }\n" +
+    ".hero-btn:hover { text-decoration: none; transform: translateY(-1px); }\n" +
+    ".hero-btn-primary { background: var(--accent); color: #ffffff; border: 1px solid transparent; }\n" +
+    ".hero-btn-secondary { background: var(--bg-soft); color: var(--fg); border: 1px solid var(--border); }\n" +
+    ".hero-btn-secondary:hover { border-color: var(--accent); }\n" +
+    ".hero-btn-minimal { background: transparent; color: var(--accent); padding-left: 8px; padding-right: 8px; }\n" +
+    ".hero-media { display: flex; justify-content: center; align-items: center; }\n" +
+    ".hero-media img, .hero-media svg { max-width: 100%; height: auto; border-radius: 12px; }\n" +
     ".doc-sidebar { position: sticky; top: var(--header-h); height: calc(100vh - var(--header-h)); overflow-y: auto; border-right: 1px solid var(--border); padding: 20px 14px 40px; background: var(--bg); }\n" +
     ".nav-root, .nav-sublist { list-style: none; margin: 0; padding: 0; }\n" +
     ".nav-sublist { padding-left: 12px; margin-top: 4px; border-left: 1px solid var(--border); margin-left: 8px; }\n" +
@@ -247,6 +371,10 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     ".prose h1, .prose h2, .prose h3, .prose h4 { letter-spacing: -0.02em; margin-top: 2rem; margin-bottom: 0.75rem; line-height: 1.3; }\n" +
     ".prose h2 { font-size: 1.45rem; padding-bottom: 6px; border-bottom: 1px solid var(--border); }\n" +
     ".prose h3 { font-size: 1.18rem; }\n" +
+    ".prose img, .prose svg { max-width: 100%; height: auto; }\n" +
+    ".prose figure { margin: 1.5rem 0; text-align: center; } .prose figcaption { font-size: 0.85rem; color: var(--fg-subtle); margin-top: 8px; }\n" +
+    ".prose details { margin: 1.1rem 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); }\n" +
+    ".prose summary { cursor: pointer; font-weight: 600; color: var(--fg); }\n" +
     ".heading-anchor { margin-left: 8px; opacity: 0; color: var(--fg-subtle); font-weight: 400; text-decoration: none; transition: opacity 0.15s; }\n" +
     ".doc-heading:hover .heading-anchor, .heading-anchor:focus { opacity: 1; }\n" +
     ".prose code { font-family: var(--font-mono); font-size: 0.86em; padding: 2px 6px; border-radius: 5px; background: var(--bg-soft); border: 1px solid var(--border); }\n" +
@@ -258,8 +386,10 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     ".code-block pre { margin: 0; padding: 14px 0; overflow-x: auto; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.6; }\n" +
     ".code-block pre code { background: none; border: none; padding: 0; font-size: inherit; display: block; }\n" +
     ".code-line { display: flex; padding: 0 16px; } .code-line.is-hl { background: rgba(129, 140, 248, 0.20); border-left: 3px solid #818cf8; padding-left: 13px; }\n" +
+    ".code-line.is-ins { background: rgba(34, 197, 94, 0.16); border-left: 3px solid #22c55e; padding-left: 13px; }\n" +
+    ".code-line.is-del { background: rgba(239, 68, 68, 0.18); border-left: 3px solid #ef4444; padding-left: 13px; }\n" +
     ".line-no { user-select: none; min-width: 2.2rem; padding-right: 12px; text-align: right; color: #64748b; }\n" +
-    ".tok-kw { color: #c084fc; font-weight: 500; } .tok-type { color: #38bdf8; } .tok-fn { color: #60a5fa; } .tok-str { color: #4ade80; } .tok-num { color: #fb923c; } .tok-lit { color: #f472b6; } .tok-attr { color: #facc15; } .tok-comment { color: #64748b; font-style: italic; }\n" +
+    ".tok-kw { color: #c084fc; font-weight: 500; } .tok-type { color: #38bdf8; } .tok-fn { color: #60a5fa; } .tok-str { color: #4ade80; } .tok-num { color: #fb923c; } .tok-lit { color: #f472b6; } .tok-attr { color: #facc15; } .tok-comment { color: #64748b; font-style: italic; } .tok-ins { color: #4ade80; } .tok-del { color: #f87171; } .tok-hunk { color: #38bdf8; font-weight: 600; }\n" +
     ".callout { margin: 1.25rem 0; padding: 14px 16px; border-radius: var(--radius); border: 1px solid var(--border); border-left-width: 4px; background: var(--bg-soft); }\n" +
     ".callout-title { font-weight: 700; font-size: 0.88rem; margin-bottom: 6px; } .callout-body > :first-child { margin-top: 0; } .callout-body > :last-child { margin-bottom: 0; }\n" +
     ".callout-note, .callout-info { border-left-color: #3b82f6; } .callout-tip { border-left-color: #10b981; } .callout-important { border-left-color: #8b5cf6; } .callout-warning { border-left-color: #f59e0b; } .callout-caution, .callout-danger { border-left-color: #ef4444; }\n" +
@@ -268,6 +398,19 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     ".tab-btn { border: none; background: transparent; color: var(--fg-muted); padding: 8px 14px; font-size: 0.86rem; font-weight: 500; cursor: pointer; border-bottom: 2px solid transparent; font-family: inherit; }\n" +
     ".tab-btn.is-active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }\n" +
     ".tab-panel { padding: 14px 16px; }\n" +
+    ".doc-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin: 1.4rem 0; }\n" +
+    ".doc-card { display: block; padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); color: var(--fg); transition: border-color 0.15s, transform 0.12s; }\n" +
+    "a.doc-card:hover { border-color: var(--accent); text-decoration: none; transform: translateY(-1px); }\n" +
+    ".doc-card-title { font-weight: 700; font-size: 0.98rem; margin-bottom: 6px; color: var(--fg); }\n" +
+    ".doc-card-body { font-size: 0.88rem; color: var(--fg-muted); } .doc-card-body > :first-child { margin-top: 0; } .doc-card-body > :last-child { margin-bottom: 0; }\n" +
+    ".doc-steps > ol { list-style: none; counter-reset: doc-step; padding-left: 0; margin: 1.3rem 0; }\n" +
+    ".doc-steps > ol > li { counter-increment: doc-step; position: relative; padding-left: 40px; padding-bottom: 18px; border-left: 1px solid var(--border); margin-left: 13px; }\n" +
+    ".doc-steps > ol > li:last-child { border-left-color: transparent; padding-bottom: 0; }\n" +
+    ".doc-steps > ol > li::before { content: counter(doc-step); position: absolute; left: -14px; top: 0; width: 26px; height: 26px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); font-size: 0.78rem; font-weight: 700; display: grid; place-items: center; }\n" +
+    ".doc-filetree { margin: 1.25rem 0; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-soft); font-family: var(--font-mono); font-size: 0.85rem; }\n" +
+    ".doc-filetree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1px dashed var(--border); } .doc-filetree > ul { padding-left: 0; border-left: none; }\n" +
+    ".doc-filetree li { padding: 2px 0; }\n" +
+    ".footnotes { margin-top: 2.5rem; font-size: 0.86rem; color: var(--fg-muted); } .footnotes hr { border: none; border-top: 1px solid var(--border); margin-bottom: 14px; } .footnotes ol { padding-left: 20px; }\n" +
     ".table-wrap { overflow-x: auto; margin: 1.25rem 0; } table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }\n" +
     "th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; } th { background: var(--bg-soft); font-weight: 600; }\n" +
     "blockquote { margin: 1.25rem 0; padding: 6px 16px; border-left: 3px solid var(--border); color: var(--fg-muted); }\n" +
@@ -282,7 +425,8 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     ".pager-card { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); transition: border-color 0.15s; }\n" +
     ".pager-card:hover { border-color: var(--accent); text-decoration: none; } .pager-next { text-align: right; }\n" +
     ".pager-dir { font-size: 0.78rem; color: var(--fg-subtle); } .pager-title { font-weight: 600; color: var(--fg); }\n" +
-    ".doc-footer { margin-top: 32px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: 0.82rem; color: var(--fg-subtle); }\n" +
+    ".doc-footer { margin-top: 32px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 0.82rem; color: var(--fg-subtle); }\n" +
+    ".footer-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }\n" +
     ".search-modal { position: fixed; inset: 0; z-index: 100; background: rgba(2, 6, 23, 0.56); backdrop-filter: blur(4px); display: none; align-items: flex-start; justify-content: center; padding-top: 10vh; }\n" +
     ".search-modal.is-open { display: flex; }\n" +
     ".search-dialog { width: min(620px, 92vw); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 48px rgba(0,0,0,0.3); overflow: hidden; }\n" +
@@ -293,7 +437,8 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
     ".search-hit-title { font-weight: 600; font-size: 0.94rem; } .search-hit-meta { font-size: 0.75rem; color: var(--fg-subtle); } .search-hit-excerpt { font-size: 0.82rem; color: var(--fg-muted); margin-top: 2px; }\n" +
     ".search-empty { padding: 24px; text-align: center; color: var(--fg-subtle); font-size: 0.9rem; }\n" +
     "@media (max-width: 1120px) { .doc-shell { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); } .doc-toc { display: none; } }\n" +
-    "@media (max-width: 820px) { .doc-shell { grid-template-columns: minmax(0, 1fr); } .mobile-menu-btn { display: inline-flex; } .doc-sidebar { position: fixed; left: 0; top: var(--header-h); bottom: 0; width: 280px; z-index: 50; transform: translateX(-100%); transition: transform 0.2s ease; box-shadow: 0 12px 32px rgba(0,0,0,0.25); } .doc-sidebar.is-open { transform: translateX(0); } .doc-main { padding: 22px 18px 56px; } .top-nav { display: none; } }\n"
+    "@media (max-width: 820px) { .doc-shell { grid-template-columns: minmax(0, 1fr); } .mobile-menu-btn { display: inline-flex; } .doc-sidebar { position: fixed; left: 0; top: var(--header-h); bottom: 0; width: 280px; z-index: 50; transform: translateX(-100%); transition: transform 0.2s ease; box-shadow: 0 12px 32px rgba(0,0,0,0.25); } .doc-sidebar.is-open { transform: translateX(0); } .doc-main { padding: 22px 18px 56px; } .top-nav { display: none; } .hero-banner { grid-template-columns: 1fr; } }\n" +
+    "@media print { .site-header, .doc-sidebar, .doc-toc, .doc-pager, .search-modal, .code-copy, .skip-link { display: none !important; } .doc-shell { display: block; } .doc-main { max-width: 100%; padding: 0; } body { background: #fff; color: #000; } }\n"
   if opts.custom_css.trim().is_empty() {
     base_css
   } else {
@@ -301,13 +446,10 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String {
   }
 }
 
-/// Generate the zero-dependency client-side JavaScript bundle (`assets/app.js`) powering light/dark toggle, `Cmd+K` search, code copy, tabs, mobile drawer, and TOC scroll-spy.
+/// Generate the zero-dependency client-side JavaScript bundle (`assets/app.js`) powering light/dark toggle, `Cmd+K`/`/` per-locale search with `#anchor` deep linking, code copy, tabs, mobile drawer, and TOC scroll-spy.
 pub fn render_client_js(base_path: String) -> String {
   let index_url = join_base(base_path, "/search-index.json")
-  let mut norm_base = base_path.trim()
-  while norm_base.ends_with("/") && norm_base.len() > 0 {
-    norm_base = norm_base.substring(0, norm_base.len() - 1).unwrap_or("")
-  }
+  let norm_base = trim_trailing_slash(base_path)
   let base_js = serde.stringify_json(serde.Text(norm_base))
   let index_js = serde.stringify_json(serde.Text(index_url))
   "(function(){\n" +
@@ -344,7 +486,15 @@ pub fn render_client_js(base_path: String) -> String {
     "  var input = document.getElementById('search-input');\n" +
     "  var resultsEl = document.getElementById('search-results');\n" +
     "  var docsCache = null; var selIdx = 0;\n" +
-    "  function loadIndex(){ if (docsCache) return Promise.resolve(docsCache); return fetch(INDEX_URL).then(function(r){ return r.json(); }).then(function(d){ docsCache = d.docs || []; return docsCache; }).catch(function(){ return []; }); }\n" +
+    "  function loadIndex(){\n" +
+    "    if (docsCache) return Promise.resolve(docsCache);\n" +
+    "    var locale = root.getAttribute('data-locale') || '';\n" +
+    "    var locUrl = locale ? ((BASE || '') + '/search-index-' + locale + '.json') : INDEX_URL;\n" +
+    "    return fetch(locUrl).then(function(r){ if (!r.ok) throw new Error('fallback'); return r.json(); })\n" +
+    "      .catch(function(){ return fetch(INDEX_URL).then(function(r){ return r.json(); }); })\n" +
+    "      .then(function(d){ docsCache = d.docs || []; return docsCache; })\n" +
+    "      .catch(function(){ return []; });\n" +
+    "  }\n" +
     "  function openSearch(){ if (!modal) return; modal.classList.add('is-open'); loadIndex().then(function(){ renderResults(input.value); }); setTimeout(function(){ input && input.focus(); }, 10); }\n" +
     "  function closeSearch(){ if (!modal) return; modal.classList.remove('is-open'); }\n" +
     "  var trigger = document.getElementById('search-trigger');\n" +
@@ -352,6 +502,10 @@ pub fn render_client_js(base_path: String) -> String {
     "  if (modal) modal.addEventListener('click', function(e){ if (e.target === modal) closeSearch(); });\n" +
     "  document.addEventListener('keydown', function(e){\n" +
     "    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }\n" +
+    "    else if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {\n" +
+    "      var tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();\n" +
+    "      if (tag !== 'input' && tag !== 'textarea' && !(document.activeElement && document.activeElement.isContentEditable)) { e.preventDefault(); openSearch(); }\n" +
+    "    }\n" +
     "    else if (e.key === 'Escape') { closeSearch(); }\n" +
     "  });\n" +
     "  function esc(s){ return (s || '').replace(/[&<>\"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]; }); }\n" +
@@ -363,7 +517,7 @@ pub fn render_client_js(base_path: String) -> String {
     "    var scored = [];\n" +
     "    docsCache.forEach(function(d){\n" +
     "      if (locale && d.locale && d.locale !== locale) return;\n" +
-    "      if (!terms.length) { scored.push({ doc: d, score: 1 }); return; }\n" +
+    "      if (!terms.length) { if (!d.anchor) scored.push({ doc: d, score: 1 }); return; }\n" +
     "      var tl = (d.title || '').toLowerCase(); var hl = (d.headings || []).join(' ').toLowerCase(); var bl = (d.body || '').toLowerCase();\n" +
     "      var sc = 0;\n" +
     "      terms.forEach(function(t){ if (tl.indexOf(t) >= 0) sc += 6; if (hl.indexOf(t) >= 0) sc += 3; if (bl.indexOf(t) >= 0) sc += 1; });\n" +
@@ -373,7 +527,7 @@ pub fn render_client_js(base_path: String) -> String {
     "    var top = scored.slice(0, 12); selIdx = 0;\n" +
     "    if (!top.length) { resultsEl.innerHTML = '<div class=\"search-empty\">No matching pages</div>'; return; }\n" +
     "    resultsEl.innerHTML = top.map(function(item, idx){\n" +
-    "      var href = (BASE || '') + (item.doc.route === '/' ? '/' : item.doc.route + '/');\n" +
+    "      var href = (BASE || '') + (item.doc.route === '/' ? '/' : item.doc.route + '/') + (item.doc.anchor ? '#' + item.doc.anchor : '');\n" +
     "      return '<a class=\"search-hit' + (idx === 0 ? ' is-selected' : '') + '\" href=\"' + esc(href) + '\">' +\n" +
     "        '<div class=\"search-hit-title\">' + esc(item.doc.title) + '</div>' +\n" +
     "        '<div class=\"search-hit-meta\">' + esc(item.doc.section || item.doc.route) + '</div>' +\n" +
@@ -403,9 +557,11 @@ pub fn render_client_js(base_path: String) -> String {
     "})();\n"
 }
 
-/// Render a complete, self-contained HTML5 documentation page from `ctx`.
+/// Render a complete, self-contained HTML5 documentation page (either `"doc"` or `"splash"` hero layout) with SEO/OGP/hreflang metadata.
 pub fn render_page_html(ctx: PageRenderContext) -> String {
   let is_ja = ctx.lang == "ja"
+  let is_splash = ctx.template == "splash" || ctx.hero.is_some()
+  let template_name = if is_splash { "splash" } else { "doc" }
   let css_href = join_base(ctx.base_path, "/assets/style.css")
   let js_href = join_base(ctx.base_path, "/assets/app.js")
   let home_href = join_base(ctx.base_path, "/")
@@ -414,6 +570,44 @@ pub fn render_page_html(ctx: PageRenderContext) -> String {
   } else {
     ctx.page_title + " | " + ctx.site_title
   }
+
+  let mut seo_head: Array[String] = []
+  if !ctx.description.is_empty() {
+    seo_head = seo_head.push("<meta name=\"description\" content=\"" + html.escape(ctx.description) + "\" />")
+  }
+  if !ctx.theme.favicon.is_empty() {
+    let fav_href = join_base(ctx.base_path, ctx.theme.favicon)
+    seo_head = seo_head.push("<link rel=\"icon\" href=\"" + html.escape(fav_href) + "\" />")
+  }
+  if !ctx.canonical_url.is_empty() {
+    seo_head = seo_head.push("<link rel=\"canonical\" href=\"" + html.escape(ctx.canonical_url) + "\" />")
+  }
+  for (hl, alt_url) in ctx.alternates {
+    seo_head = seo_head.push(
+      "<link rel=\"alternate\" hreflang=\"" + html.escape(hl) + "\" href=\"" + html.escape(alt_url) + "\" />"
+    )
+  }
+  seo_head = seo_head.push("<meta property=\"og:title\" content=\"" + html.escape(full_title) + "\" />")
+  seo_head = seo_head.push("<meta property=\"og:type\" content=\"website\" />")
+  if !ctx.description.is_empty() {
+    seo_head = seo_head.push("<meta property=\"og:description\" content=\"" + html.escape(ctx.description) + "\" />")
+  }
+  if !ctx.canonical_url.is_empty() {
+    seo_head = seo_head.push("<meta property=\"og:url\" content=\"" + html.escape(ctx.canonical_url) + "\" />")
+  }
+  let raw_og_img = if !ctx.og_image.is_empty() { ctx.og_image } else { ctx.theme.og_image }
+  let resolved_og_img = resolve_origin_url(ctx.site_url, ctx.base_path, raw_og_img)
+  if !resolved_og_img.is_empty() {
+    seo_head = seo_head.push("<meta property=\"og:image\" content=\"" + html.escape(resolved_og_img) + "\" />")
+    seo_head = seo_head.push("<meta name=\"twitter:card\" content=\"summary_large_image\" />")
+  } else {
+    seo_head = seo_head.push("<meta name=\"twitter:card\" content=\"summary\" />")
+  }
+  seo_head = seo_head.push("<meta name=\"twitter:title\" content=\"" + html.escape(full_title) + "\" />")
+  if !ctx.description.is_empty() {
+    seo_head = seo_head.push("<meta name=\"twitter:description\" content=\"" + html.escape(ctx.description) + "\" />")
+  }
+  let seo_meta_html = seo_head.join("\n") + "\n"
 
   let mut top_nav_html: Array[String] = []
   for (label, href) in ctx.top_nav {
@@ -447,11 +641,23 @@ pub fn render_page_html(ctx: PageRenderContext) -> String {
     "<div class=\"tag-row\">" + ts.join("") + "</div>"
   }
 
-  let edit_html = if !ctx.theme.edit_url_base.is_empty() && !ctx.rel_source_path.is_empty() {
+  let mut footer_right_parts: Array[String] = []
+  if !ctx.last_updated.is_empty() {
+    let upd_label = if is_ja { "最終更新: " } else { "Last updated: " }
+    footer_right_parts = footer_right_parts.push(
+      "<span class=\"last-updated\">" + upd_label + html.escape(ctx.last_updated) + "</span>"
+    )
+  }
+  if !ctx.theme.edit_url_base.is_empty() && !ctx.rel_source_path.is_empty() {
     let edit_label = if is_ja { "このページを編集" } else { "Edit this page" }
-    "<a href=\"" + html.escape(ctx.theme.edit_url_base + ctx.rel_source_path) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" + edit_label + "</a>"
-  } else {
+    footer_right_parts = footer_right_parts.push(
+      "<a href=\"" + html.escape(ctx.theme.edit_url_base + ctx.rel_source_path) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" + edit_label + "</a>"
+    )
+  }
+  let footer_right_html = if footer_right_parts.is_empty() {
     ""
+  } else {
+    "<div class=\"footer-meta\">" + footer_right_parts.join("") + "</div>"
   }
 
   let extra_head = if ctx.theme.enable_math {
@@ -468,38 +674,70 @@ pub fn render_page_html(ctx: PageRenderContext) -> String {
     ""
   }
 
+  let skip_label = if is_ja { "本文へスキップ" } else { "Skip to content" }
   let search_placeholder = if is_ja { "ドキュメントを検索..." } else { "Search docs..." }
-  let sidebar_html = render_sidebar_items(ctx.sidebar, ctx.current_route, ctx.base_path)
-  let toc_html = render_toc(ctx.headings, is_ja)
-  let crumbs_html = render_breadcrumbs(ctx.crumbs, ctx.base_path)
-  let pager_html = render_prev_next(ctx.prev, ctx.next, ctx.base_path, is_ja)
-
-  let desc_meta = if ctx.description.is_empty() {
-    ""
-  } else {
-    "<meta name=\"description\" content=\"" + html.escape(ctx.description) + "\" />\n"
-  }
   let desc_p = if ctx.description.is_empty() {
     ""
   } else {
     "<p class=\"page-desc\">" + html.escape(ctx.description) + "</p>"
   }
 
+  let shell_html = if is_splash {
+    let hero_html = match ctx.hero {
+      Some(h) => render_hero_section(h, ctx.page_title, ctx.base_path),
+      None => {
+        "<header class=\"page-header\"><h1 class=\"page-title\">" + html.escape(ctx.page_title) + "</h1>" + desc_p + tag_html + "</header>"
+      },
+    }
+    "<div class=\"doc-shell doc-shell-splash\">\n" +
+      "  <main id=\"main-content\" class=\"doc-main\">\n" +
+      "    " + hero_html + "\n" +
+      "    <article class=\"prose\">\n" + ctx.body_html + "\n    </article>\n" +
+      "    <footer class=\"doc-footer\"><span>" + html.escape(ctx.theme.footer_text) + "</span>" + footer_right_html + "</footer>\n" +
+      "  </main>\n" +
+      "</div>\n"
+  } else {
+    let sidebar_html = render_sidebar_items(ctx.sidebar, ctx.current_route, ctx.base_path)
+    let toc_html = render_toc(ctx.headings, is_ja)
+    let crumbs_html = render_breadcrumbs(ctx.crumbs, ctx.base_path)
+    let pager_html = render_prev_next(ctx.prev, ctx.next, ctx.base_path, is_ja)
+    "<div class=\"doc-shell\">\n" +
+      "  <aside id=\"doc-sidebar\" class=\"doc-sidebar\" aria-label=\"Sidebar\">\n" +
+      "    <ul class=\"nav-root\">\n" + sidebar_html + "\n    </ul>\n" +
+      "  </aside>\n" +
+      "  <main id=\"main-content\" class=\"doc-main\">\n" +
+      "    " + crumbs_html + "\n" +
+      "    <header class=\"page-header\"><h1 class=\"page-title\">" + html.escape(ctx.page_title) + "</h1>" + desc_p + tag_html + "</header>\n" +
+      "    <article class=\"prose\">\n" + ctx.body_html + "\n    </article>\n" +
+      "    " + pager_html + "\n" +
+      "    <footer class=\"doc-footer\"><span>" + html.escape(ctx.theme.footer_text) + "</span>" + footer_right_html + "</footer>\n" +
+      "  </main>\n" +
+      "  " + toc_html + "\n" +
+      "</div>\n"
+  }
+
+  let menu_btn_html = if is_splash {
+    ""
+  } else {
+    "<button type=\"button\" id=\"mobile-menu-toggle\" class=\"icon-btn mobile-menu-btn\" aria-label=\"Menu\">&#9776;</button>\n    "
+  }
+
   "<!DOCTYPE html>\n" +
-    "<html lang=\"" + html.escape(ctx.lang) + "\" data-locale=\"" + html.escape(ctx.locale_code) + "\">\n" +
+    "<html lang=\"" + html.escape(ctx.lang) + "\" data-locale=\"" + html.escape(ctx.locale_code) + "\" data-template=\"" + template_name + "\">\n" +
     "<head>\n" +
     "<meta charset=\"utf-8\" />\n" +
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n" +
     "<title>" + html.escape(full_title) + "</title>\n" +
-    desc_meta +
+    seo_meta_html +
     "<link rel=\"stylesheet\" href=\"" + html.escape(css_href) + "\" />\n" +
     extra_head +
     "</head>\n" +
     "<body>\n" +
+    "<a class=\"skip-link\" href=\"#main-content\">" + skip_label + "</a>\n" +
     "<header class=\"site-header\">\n" +
     "  <div class=\"header-left\">\n" +
-    "    <button type=\"button\" id=\"mobile-menu-toggle\" class=\"icon-btn mobile-menu-btn\" aria-label=\"Menu\">&#9776;</button>\n" +
-    "    <a class=\"brand\" href=\"" + html.escape(home_href) + "\">" + html.escape(ctx.site_title) + "</a>\n" +
+    "    " + menu_btn_html +
+    "<a class=\"brand\" href=\"" + html.escape(home_href) + "\">" + html.escape(ctx.site_title) + "</a>\n" +
     "    <nav class=\"top-nav\">" + top_nav_html.join("") + "</nav>\n" +
     "  </div>\n" +
     "  <div class=\"header-right\">\n" +
@@ -509,19 +747,7 @@ pub fn render_page_html(ctx: PageRenderContext) -> String {
     "    <button type=\"button\" id=\"theme-toggle\" class=\"icon-btn\" aria-label=\"Toggle theme\">&#9681;</button>\n" +
     "  </div>\n" +
     "</header>\n" +
-    "<div class=\"doc-shell\">\n" +
-    "  <aside id=\"doc-sidebar\" class=\"doc-sidebar\" aria-label=\"Sidebar\">\n" +
-    "    <ul class=\"nav-root\">\n" + sidebar_html + "\n    </ul>\n" +
-    "  </aside>\n" +
-    "  <main class=\"doc-main\">\n" +
-    "    " + crumbs_html + "\n" +
-    "    <header class=\"page-header\"><h1 class=\"page-title\">" + html.escape(ctx.page_title) + "</h1>" + desc_p + tag_html + "</header>\n" +
-    "    <article class=\"prose\">\n" + ctx.body_html + "\n    </article>\n" +
-    "    " + pager_html + "\n" +
-    "    <footer class=\"doc-footer\"><span>" + html.escape(ctx.theme.footer_text) + "</span>" + edit_html + "</footer>\n" +
-    "  </main>\n" +
-    "  " + toc_html + "\n" +
-    "</div>\n" +
+    shell_html +
     "<div id=\"search-modal\" class=\"search-modal\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Search\">\n" +
     "  <div class=\"search-dialog\">\n" +
     "    <div class=\"search-input-row\"><input id=\"search-input\" class=\"search-input\" type=\"search\" placeholder=\"" + search_placeholder + "\" autocomplete=\"off\" /></div>\n" +
@@ -534,7 +760,7 @@ pub fn render_page_html(ctx: PageRenderContext) -> String {
     "</html>\n"
 }
 
-/// Render a clean styled 404 Not Found HTML page linking back to the site home.
+/// Render a clean styled 404 Not Found HTML page linking back to the site home (deliberately omitting `canonical`, `hreflang`, and `og:url` metadata).
 pub fn render_not_found_html(site_title: String, base_path: String) -> String {
   let css_href = join_base(base_path, "/assets/style.css")
   let home_href = join_base(base_path, "/")

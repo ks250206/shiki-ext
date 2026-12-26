@@ -1,6 +1,6 @@
 ---
 title: "book.nav"
-description: "book.nav · Nested collapsible sidebar trees (`NavItem`), mdBook-compatible `SUMMARY.md` parser (`parse_summary`), directory auto-grouping, `prev_next` pagination, and `breadcrumbs`."
+description: "book.nav · Arbitrary-depth recursive sidebar trees (`build_sidebar_tree`), Starlight-compatible hybrid specs (`SidebarSpec`, `resolve_sidebar_specs`), mdBook `SUMMARY.md` parsing (`parse_summary`), `prev_next` pagination, and `breadcrumbs`."
 sidebar:
   label: "nav"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`book`](../) / `nav`
 
-Nested collapsible sidebar trees (`NavItem`), mdBook-compatible `SUMMARY.md` parser (`parse_summary`), directory auto-grouping, `prev_next` pagination, and `breadcrumbs`.
+Arbitrary-depth recursive sidebar trees (`build_sidebar_tree`), Starlight-compatible hybrid specs (`SidebarSpec`, `resolve_sidebar_specs`), mdBook `SUMMARY.md` parsing (`parse_summary`), `prev_next` pagination, and `breadcrumbs`.
 
 - **Import:** `import book.nav`
 
@@ -36,6 +36,48 @@ pub struct NavItem {
 | `badge` | `String` | string |
 | `collapsed` | `Bool` | boolean (`true` / `false`) |
 | `children` | `Array[NavItem]` | array of `NavItem` value |
+
+### `PageMeta`
+
+Page metadata summary used to build recursive and hybrid sidebars.
+
+```shiki
+pub struct PageMeta {
+  pub route: String,
+  pub title: String,
+  pub order: Option[Int],
+  pub badge: String,
+  pub hidden: Bool,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `route` | `String` | string |
+| `title` | `String` | Figure or panel title |
+| `order` | `Option[Int]` | optional (`Some(...)` or `None`; inner: integer) |
+| `badge` | `String` | string |
+| `hidden` | `Bool` | boolean (`true` / `false`) |
+
+### `SidebarSpec`
+
+Starlight-compatible declarative sidebar specification supporting explicit links, translated groups, and recursive directory autogeneration.
+
+```shiki
+pub enum SidebarSpec {
+  Page(String),
+  Link(String, String, Array[(String, String)]),
+  Group(String, Array[(String, String)], Bool, Array[SidebarSpec]),
+  Autogenerate(String, Bool),
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `Page` | `(String)` | `SidebarSpec.Page(...)` (string) |
+| `Link` | `(String, String, Array[(String, String)])` | `SidebarSpec.Link(...)` (3-element tuple) |
+| `Group` | `(String, Array[(String, String)], Bool, Array[SidebarSpec])` | `SidebarSpec.Group(...)` (4-element tuple) |
+| `Autogenerate` | `(String, Bool)` | `SidebarSpec.Autogenerate(...)` (2-element tuple) |
 
 ### `PageLink`
 
@@ -84,6 +126,23 @@ pub fn parse_summary(summary_md: String) -> Array[NavItem]
 | --- | --- | --- |
 | `summary_md` | `String` | string |
 
+### `build_sidebar_tree`
+
+Recursively build an arbitrary-depth collapsible sidebar tree from `pages` under `base_dir` (e.g. `"reference/matlib"` or `""`), folding `index.md` pages into their directory group and sorting by `(order, route)`.
+
+```shiki
+pub fn build_sidebar_tree(pages: Array[PageMeta], base_dir: String, collapsed_dirs: Bool) -> Array[NavItem]
+```
+
+- **Call (function):** `nav.build_sidebar_tree(pages, base_dir, collapsed_dirs)`
+- **Returns:** `Array[NavItem]` — array of `NavItem` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `pages` | `Array[PageMeta]` | array of `PageMeta` value |
+| `base_dir` | `String` | string |
+| `collapsed_dirs` | `Bool` | boolean (`true` / `false`) |
+
 ### `build_sidebar_from_pages`
 
 Automatically build a grouped sidebar from `(route, title, order, badge)` page tuples sorted by `(order, route)`.
@@ -98,6 +157,29 @@ pub fn build_sidebar_from_pages(pages: Array[(String, String, Option[Int], Strin
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `pages` | `Array[(String, String, Option[Int], String)]` | array of 4-element tuple |
+
+### `resolve_sidebar_specs`
+
+Resolve Starlight-compatible hybrid `SidebarSpec` definitions (explicit pages, translated groups, and recursive `Autogenerate` directories) for a given locale.
+
+```shiki
+pub fn resolve_sidebar_specs(
+  specs: Array[SidebarSpec],
+  pages: Array[PageMeta],
+  locale_code: String,
+  is_default_locale: Bool,
+) -> Array[NavItem]
+```
+
+- **Call (function):** `nav.resolve_sidebar_specs(specs, pages, locale_code, is_default_locale)`
+- **Returns:** `Array[NavItem]` — array of `NavItem` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `specs` | `Array[SidebarSpec]` | array of `SidebarSpec` value |
+| `pages` | `Array[PageMeta]` | array of `PageMeta` value |
+| `locale_code` | `String` | string |
+| `is_default_locale` | `Bool` | boolean (`true` / `false`) |
 
 ### `flatten_nav`
 

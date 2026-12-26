@@ -1,6 +1,6 @@
 ---
 title: "book.nav"
-description: "book.nav · 入れ子折りたたみサイドバー（`NavItem`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、自動グルーピング、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。"
+description: "book.nav · 任意深度の自動再帰サイドバー（`build_sidebar_tree`）、Starlight 互換ハイブリッド仕様（`SidebarSpec` / `resolve_sidebar_specs`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。"
 sidebar:
   label: "nav"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `nav`
 
-入れ子折りたたみサイドバー（`NavItem`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、自動グルーピング、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。
+任意深度の自動再帰サイドバー（`build_sidebar_tree`）、Starlight 互換ハイブリッド仕様（`SidebarSpec` / `resolve_sidebar_specs`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。
 
 - **読み込み方:** `import book.nav`
 
@@ -36,6 +36,48 @@ pub struct NavItem {
 | `badge` | `String` | 文字列 |
 | `collapsed` | `Bool` | 真偽値（`true` / `false`） |
 | `children` | `Array[NavItem]` | `NavItem` 型の配列 |
+
+### `PageMeta`
+
+再帰サイドバーおよびハイブリッドサイドバー構築に用いるページメタデータの要約です。
+
+```shiki
+pub struct PageMeta {
+  pub route: String,
+  pub title: String,
+  pub order: Option[Int],
+  pub badge: String,
+  pub hidden: Bool,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `route` | `String` | 文字列 |
+| `title` | `String` | 図またはパネルのタイトル |
+| `order` | `Option[Int]` | 省略可能（`Some(...)` または `None`、中身: 整数） |
+| `badge` | `String` | 文字列 |
+| `hidden` | `Bool` | 真偽値（`true` / `false`） |
+
+### `SidebarSpec`
+
+明示リンク・多言語翻訳グループ・再帰ディレクトリ自動生成を組み合わせられる Starlight 互換の宣言的サイドバー仕様です。
+
+```shiki
+pub enum SidebarSpec {
+  Page(String),
+  Link(String, String, Array[(String, String)]),
+  Group(String, Array[(String, String)], Bool, Array[SidebarSpec]),
+  Autogenerate(String, Bool),
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `Page` | `(String)` | `SidebarSpec.Page(...)`（文字列） |
+| `Link` | `(String, String, Array[(String, String)])` | `SidebarSpec.Link(...)`（3 要素のタプル） |
+| `Group` | `(String, Array[(String, String)], Bool, Array[SidebarSpec])` | `SidebarSpec.Group(...)`（4 要素のタプル） |
+| `Autogenerate` | `(String, Bool)` | `SidebarSpec.Autogenerate(...)`（2 要素のタプル） |
 
 ### `PageLink`
 
@@ -84,6 +126,23 @@ pub fn parse_summary(summary_md: String) -> Array[NavItem]
 | --- | --- | --- |
 | `summary_md` | `String` | 文字列 |
 
+### `build_sidebar_tree`
+
+`base_dir`（例: `"reference/matlib"` や `""`）配下の `pages` から任意深度の折りたたみサイドバーツリーを再帰構築し、`index.md` をディレクトリグループへ折り畳みつつ `(order, route)` 順で整列します。
+
+```shiki
+pub fn build_sidebar_tree(pages: Array[PageMeta], base_dir: String, collapsed_dirs: Bool) -> Array[NavItem]
+```
+
+- **呼び出し方（関数）:** `nav.build_sidebar_tree(pages, base_dir, collapsed_dirs)`
+- **戻り値:** `Array[NavItem]` — `NavItem` 型の配列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `pages` | `Array[PageMeta]` | `PageMeta` 型の配列 |
+| `base_dir` | `String` | 文字列 |
+| `collapsed_dirs` | `Bool` | 真偽値（`true` / `false`） |
+
 ### `build_sidebar_from_pages`
 
 `(route, title, order, badge)` のページ一覧から `(order, route)` 順に整列したグループ化サイドバーを自動生成します。
@@ -98,6 +157,29 @@ pub fn build_sidebar_from_pages(pages: Array[(String, String, Option[Int], Strin
 | 引数 | 型 | 説明 |
 | --- | --- | --- |
 | `pages` | `Array[(String, String, Option[Int], String)]` | 4 要素のタプルの配列 |
+
+### `resolve_sidebar_specs`
+
+Starlight 互換のハイブリッド `SidebarSpec` 定義（明示ページ・翻訳グループ・再帰 `Autogenerate` ディレクトリ）を指定ロケール向けに解決します。
+
+```shiki
+pub fn resolve_sidebar_specs(
+  specs: Array[SidebarSpec],
+  pages: Array[PageMeta],
+  locale_code: String,
+  is_default_locale: Bool,
+) -> Array[NavItem]
+```
+
+- **呼び出し方（関数）:** `nav.resolve_sidebar_specs(specs, pages, locale_code, is_default_locale)`
+- **戻り値:** `Array[NavItem]` — `NavItem` 型の配列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `specs` | `Array[SidebarSpec]` | `SidebarSpec` 型の配列 |
+| `pages` | `Array[PageMeta]` | `PageMeta` 型の配列 |
+| `locale_code` | `String` | 文字列 |
+| `is_default_locale` | `Bool` | 真偽値（`true` / `false`） |
 
 ### `flatten_nav`
 

@@ -1,6 +1,6 @@
 ---
 title: "book.search"
-description: "book.search · 英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、関連度順検索（`query`）とクライアント側 `Cmd+K` モーダル向け `search-index.json` を生成します。"
+description: "book.search · 英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、見出し `#anchor` 深層リンク対応の関連度順検索（`query`）とロケール別 `search-index-<locale>.json` を生成します。"
 sidebar:
   label: "search"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `search`
 
-英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、関連度順検索（`query`）とクライアント側 `Cmd+K` モーダル向け `search-index.json` を生成します。
+英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、見出し `#anchor` 深層リンク対応の関連度順検索（`query`）とロケール別 `search-index-<locale>.json` を生成します。
 
 - **読み込み方:** `import book.search`
 
@@ -17,11 +17,12 @@ sidebar:
 
 ### `SearchDoc`
 
-`SearchIndex` に格納され、`search-index.json` として出力される検索対象ページデータ。
+`SearchIndex` に格納され、ロケール別 JSON として出力されるドキュメントページまたは見出しセクションのエントリです。
 
 ```shiki
 pub struct SearchDoc {
   pub route: String,
+  pub anchor: String,
   pub title: String,
   pub section: String,
   pub excerpt: String,
@@ -34,6 +35,7 @@ pub struct SearchDoc {
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `route` | `String` | 文字列 |
+| `anchor` | `String` | 文字列 |
 | `title` | `String` | 図またはパネルのタイトル |
 | `section` | `String` | 文字列 |
 | `excerpt` | `String` | 文字列 |
@@ -43,11 +45,12 @@ pub struct SearchDoc {
 
 ### `SearchHit`
 
-`SearchIndex.query` が返す関連度スコア付き検索結果。
+`SearchIndex.query` が返す関連度順の全文検索ヒット結果（見出しへ直接ジャンプできる任意 `#anchor` 付き）です。
 
 ```shiki
 pub struct SearchHit {
   pub route: String,
+  pub anchor: String,
   pub title: String,
   pub section: String,
   pub excerpt: String,
@@ -58,6 +61,7 @@ pub struct SearchHit {
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `route` | `String` | 文字列 |
+| `anchor` | `String` | 文字列 |
 | `title` | `String` | 図またはパネルのタイトル |
 | `section` | `String` | 文字列 |
 | `excerpt` | `String` | 文字列 |
@@ -65,7 +69,7 @@ pub struct SearchHit {
 
 ### `SearchIndex`
 
-英単語および日本語・CJK 2-gram に対応した純 Shiki 製全文検索インデックス。
+英単語トークン・日本語／CJK 2-gram・見出しアンカー深層リンク・ロケール別 JSON 出力に対応した純 Shiki 全文検索インデックスです。
 
 ```shiki
 pub struct SearchIndex {
@@ -148,11 +152,37 @@ pub fn query(self: Self, q: String, locale: String, limit: Int) -> Array[SearchH
 
 ### `to_json`
 
-クライアント側 `Cmd+K` 検索モーダル向けに検索インデックスをコンパクトな JSON（`search-index.json`）へシリアライズします。
+全ロケール分の全文検索インデックスをコンパクトな JSON（`search-index.json`）へシリアライズします。
 
 ```shiki
 pub fn to_json(self: Self) -> String
 ```
 
 - **呼び出し方（メソッド）:** `value.to_json()`
+- **戻り値:** `String` — 文字列
+
+### `to_json_for_locale`
+
+指定した `locale` に一致するエントリのみを軽量なロケール別 JSON（`search-index-<locale>.json`）へシリアライズします。
+
+```shiki
+pub fn to_json_for_locale(self: Self, locale: String) -> String
+```
+
+- **呼び出し方（メソッド）:** `value.to_json_for_locale(locale)`
+- **戻り値:** `String` — 文字列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `locale` | `String` | 文字列 |
+
+### `to_pages_json`
+
+全ロケールのページ単位エントリ（`anchor == ""`）のみをコンパクトなフォールバック用 JSON インデックスへシリアライズします。
+
+```shiki
+pub fn to_pages_json(self: Self) -> String
+```
+
+- **呼び出し方（メソッド）:** `value.to_pages_json()`
 - **戻り値:** `String` — 文字列

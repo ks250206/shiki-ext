@@ -56,27 +56,29 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 | Module | Summary |
 | --- | --- |
-| [`check`](./check/) | Static build-time link checker validating internal page routes, `#anchor` fragments, and duplicate routes across all documentation pages. |
-| [`highlight`](./highlight/) | Zero-dependency syntax highlighter supporting Shiki, Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, and HTML/CSS with filename headers, line numbers, line highlights (`{2,4-5}`), and copy buttons. |
-| [`markdown`](./markdown/) | Extended Markdown parser with YAML frontmatter, GFM tables, task lists, callouts (`:::note` & `> [!NOTE]`), interactive tabs (`:::tabs`), math/Mermaid passthrough, Unicode/Japanese heading slugs & TOC extraction, and internal link rewriting. |
-| [`nav`](./nav/) | Nested collapsible sidebar trees (`NavItem`), mdBook-compatible `SUMMARY.md` parser (`parse_summary`), directory auto-grouping, `prev_next` pagination, and `breadcrumbs`. |
-| [`search`](./search/) | Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with ranked `query` and compact `search-index.json` export for the client `Cmd+K` modal. |
-| [`serve`](./serve/) | `std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback. |
-| [`site`](./site/) | Multi-locale static documentation site builder (`SiteBuilder`, `build_dir`) generating clean-URL HTML pages, assets, `search-index.json`, `sitemap.xml`, `robots.txt`, and `404.html`. |
-| [`theme`](./theme/) | Fumadocs/Starlight-inspired 3-column responsive HTML layout, light/dark CSS stylesheet, and zero-dependency client JS (`Cmd+K` search, tabs, code copy, mobile drawer, TOC scroll-spy). |
+| [`check`](./check/) | Static build-time link checker validating internal page routes (clean-URL relative and `.md` links), `#anchor` fragments, and duplicate routes across all documentation pages. |
+| [`config`](./config/) | Pure-Shiki declarative `book.toml` configuration parser and loader (`parse_book_toml`, `load_book_toml`) supporting `[site]`, `[theme]`, `[[locales]]`, `[[top_nav]]`, and `[[sidebar]]`. |
+| [`highlight`](./highlight/) | Zero-dependency syntax highlighter supporting Shiki (full proof/contract keywords), Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, HTML/CSS, and diff with multi-line comments, filename headers, line numbers, `{...}` / `ins={...}` / `del={...}` markers, and copy buttons. |
+| [`markdown`](./markdown/) | Extended Markdown parser with Starlight nested YAML frontmatter (`hero:` / `sidebar:`), safe raw HTML passthrough & XSS sanitization (`sanitize_html`), GFM tables, nested lists, footnotes, reference links, callouts, tabs, `:::cards`/`:::steps`/`:::filetree`, math/Mermaid, and per-heading searchable section extraction. |
+| [`nav`](./nav/) | Arbitrary-depth recursive sidebar trees (`build_sidebar_tree`), Starlight-compatible hybrid specs (`SidebarSpec`, `resolve_sidebar_specs`), mdBook `SUMMARY.md` parsing (`parse_summary`), `prev_next` pagination, and `breadcrumbs`. |
+| [`search`](./search/) | Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with heading `#anchor` deep-link ranked `query` and per-locale `search-index-<locale>.json` export. |
+| [`serve`](./serve/) | `std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) serving text and binary assets with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback. |
+| [`site`](./site/) | Multi-locale static documentation site builder (`SiteBuilder`, `build_dir_with_public`, `write_bundle_incremental`) with `SidebarSpec`, `public/` text & binary assets, per-locale search indexes, `sitemap.xml`, `robots.txt`, and `404.html`. |
+| [`theme`](./theme/) | Starlight/Fumadocs-inspired 3-column doc and splash-hero HTML layouts, SEO/OGP/`hreflang`/favicon metadata, light/dark & print CSS, and zero-dependency client JS (`Cmd+K`/`/` per-locale anchor search, tabs, code copy, mobile drawer, TOC scroll-spy). |
 
 ## Re-exported symbols
 
 These symbols can be imported directly from this module without importing their defining module.
 
-- [`book.check`](./check/) · `LinkIssueKind`, `LinkIssue`, `normalize_route`, `check_links`
-- [`book.highlight`](./highlight/) · `parse_highlight_lines`, `highlight_line`, `highlight_code`
-- [`book.markdown`](./markdown/) · `Frontmatter`, `HeadingEntry`, `LinkRef`, `ParsedPage`, `parse_frontmatter`, `slugify`, `render_markdown`, `render_markdown_for_route`
-- [`book.nav`](./nav/) · `NavItem`, `PageLink`, `Breadcrumb`, `parse_summary`, `build_sidebar_from_pages`, `flatten_nav`, `prev_next`, `breadcrumbs`
-- [`book.search`](./search/) · `SearchDoc`, `SearchHit`, `SearchIndex`, `tokenize_search`, `make_excerpt`
+- [`book.check`](./check/) · `LinkIssue`, `LinkIssueKind`, `check_links`, `normalize_route`
+- [`book.config`](./config/) · `load_book_toml`, `parse_book_toml`
+- [`book.highlight`](./highlight/) · `CodeMeta`, `highlight_code`, `highlight_code_with_meta`, `highlight_line`, `parse_code_meta`, `parse_highlight_lines`
+- [`book.markdown`](./markdown/) · `Frontmatter`, `HeadingEntry`, `HeroAction`, `HeroSpec`, `LinkRef`, `PageSection`, `ParsedPage`, `SidebarMeta`, `parse_frontmatter`, `render_markdown`, `render_markdown_for_route`, `sanitize_html`, `slugify`
+- [`book.nav`](./nav/) · `Breadcrumb`, `NavItem`, `PageLink`, `PageMeta`, `SidebarSpec`, `breadcrumbs`, `build_sidebar_from_pages`, `build_sidebar_tree`, `flatten_nav`, `parse_summary`, `prev_next`, `resolve_sidebar_specs`
+- [`book.search`](./search/) · `SearchDoc`, `SearchHit`, `SearchIndex`, `make_excerpt`, `tokenize_search`
 - [`book.serve`](./serve/) · `resolve_request`, `serve_bundle`
-- [`book.site`](./site/) · `LocaleConfig`, `TopNavLink`, `SiteConfig`, `SourcePage`, `SiteBundle`, `SiteBuilder`, `load_from_dir`, `write_bundle`, `build_dir`
-- [`book.theme`](./theme/) · `ThemeOptions`, `LocaleLink`, `PageRenderContext`, `render_stylesheet`, `render_client_js`, `render_page_html`, `render_not_found_html`
+- [`book.site`](./site/) · `LocaleConfig`, `SiteBuilder`, `SiteBundle`, `SiteConfig`, `SourcePage`, `TopNavLink`, `build_dir`, `build_dir_with_public`, `load_from_dir`, `load_public_dir`, `write_bundle`, `write_bundle_incremental`
+- [`book.theme`](./theme/) · `LocaleLink`, `PageRenderContext`, `ThemeOptions`, `render_client_js`, `render_not_found_html`, `render_page_html`, `render_stylesheet`
 
 ## Public API
 

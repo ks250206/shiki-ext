@@ -1,14 +1,45 @@
 import std.html
-import highlight.{highlight_code, parse_highlight_lines}
+import highlight.{highlight_code_with_meta, parse_code_meta}
 
-/// Parsed YAML frontmatter metadata extracted from the top of a Markdown document.
+/// Call-to-action button rendered inside a Starlight-style splash `HeroSpec`.
+pub struct HeroAction {
+  pub text: String,
+  pub link: String,
+  pub variant: String,
+  pub icon: String,
+}
+
+/// Starlight-compatible landing-page hero banner specification parsed from YAML frontmatter.
+pub struct HeroSpec {
+  pub title: String,
+  pub tagline: String,
+  pub image_html: String,
+  pub image_file: String,
+  pub image_alt: String,
+  pub actions: Array[HeroAction],
+}
+
+/// Starlight-compatible per-page sidebar override parsed from nested `sidebar:` YAML frontmatter.
+pub struct SidebarMeta {
+  pub label: String,
+  pub order: Option[Int],
+  pub badge: String,
+  pub hidden: Bool,
+}
+
+/// Parsed YAML frontmatter metadata extracted from the top of a Markdown document (Starlight + mdBook compatible).
 pub struct Frontmatter {
   pub title: String,
   pub description: String,
+  pub template: String,
   pub order: Option[Int],
   pub draft: Bool,
   pub badge: String,
+  pub last_updated: String,
+  pub og_image: String,
   pub tags: Array[String],
+  pub sidebar: SidebarMeta,
+  pub hero: Option[HeroSpec],
   pub extra: Map[String, String],
 }
 
@@ -19,6 +50,13 @@ pub struct HeadingEntry {
   pub id: String,
 }
 
+/// Searchable page section anchored to a heading `#id` (or empty `""` for the lead intro section).
+pub struct PageSection {
+  pub heading_id: String,
+  pub heading_text: String,
+  pub body: String,
+}
+
 /// Reference to a Markdown link extracted during parsing for static link checking.
 pub struct LinkRef {
   pub href: String,
@@ -26,13 +64,21 @@ pub struct LinkRef {
   pub line: Int,
 }
 
-/// Result of rendering a Markdown document into HTML, TOC headings, extracted links, and plain search text.
+/// Result of rendering a Markdown document into HTML, TOC headings, searchable sections, extracted links, and plain text.
 pub struct ParsedPage {
   pub frontmatter: Frontmatter,
   pub html: String,
   pub headings: Array[HeadingEntry],
+  pub sections: Array[PageSection],
   pub links: Array[LinkRef],
   pub plain_text: String,
+}
+
+impl SidebarMeta {
+  /// Construct an empty default `SidebarMeta`.
+  pub fn empty() -> SidebarMeta {
+    SidebarMeta { label: "", order: None, badge: "", hidden: false }
+  }
 }
 
 impl Frontmatter {
@@ -41,10 +87,15 @@ impl Frontmatter {
     Frontmatter {
       title: "",
       description: "",
+      template: "doc",
       order: None,
       draft: false,
       badge: "",
+      last_updated: "",
+      og_image: "",
       tags: [],
+      sidebar: SidebarMeta.empty(),
+      hero: None,
       extra: Map.new(),
     }
   }
@@ -53,13 +104,32 @@ impl Frontmatter {
 fn unquote_yaml(raw: String) -> String {
   let s = raw.trim()
   if s.len() >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))) {
-    s.substring(1, s.len() - 1).unwrap_or(s)
+    let inner = s.substring(1, s.len() - 1).unwrap_or(s)
+    if s.starts_with("\"") {
+      inner.replace("\\\"", "\"").replace("\\n", "\n").replace("\\\\", "\\")
+    } else {
+      inner.replace("''", "'")
+    }
   } else {
     s
   }
 }
 
-/// Parse an optional leading YAML frontmatter block delimited by `---`, returning `(frontmatter, body_markdown)`.
+fn leading_indent(line: String) -> Int {
+  let mut n = 0
+  for c in line.chars() {
+    if c == ' ' {
+      n += 1
+    } else if c == '\t' {
+      n += 2
+    } else {
+      break
+    }
+  }
+  n
+}
+
+/// Parse an optional leading YAML frontmatter block delimited by `---` (supporting Starlight `template`, `hero`, and nested `sidebar:` keys), returning `(frontmatter, body_markdown)`.
 pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String] {
   let normalized = source.replace("\r\n", "\n")
   let lines = normalized.split("\n")
@@ -77,14 +147,33 @@ pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String
   if close_idx < 0 {
     return Err("unterminated YAML frontmatter block")
   }
+
   let mut title = ""
   let mut description = ""
+  let mut template = "doc"
   let mut order: Option[Int] = None
   let mut draft = false
   let mut badge = ""
+  let mut last_updated = ""
+  let mut og_image = ""
   let mut tags: Array[String] = []
   let mut extra: Map[String, String] = Map.new()
-  let mut in_tags_list = false
+
+  let mut sb_label = ""
+  let mut sb_order: Option[Int] = None
+  let mut sb_badge = ""
+  let mut sb_hidden = false
+
+  let mut has_hero = false
+  let mut hero_title = ""
+  let mut hero_tagline = ""
+  let mut hero_img_html = ""
+  let mut hero_img_file = ""
+  let mut hero_img_alt = ""
+  let mut hero_actions: Array[HeroAction] = []
+
+  // Top-level nested section state: "", "tags", "sidebar", "hero", "hero.image", "hero.actions"
+  let mut section = ""
 
   for i in 1..<close_idx {
     let raw = lines[i]
@@ -92,14 +181,125 @@ pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String
     if trimmed.is_empty() || trimmed.starts_with("#") {
       continue
     }
-    if in_tags_list && trimmed.starts_with("- ") {
-      let item = unquote_yaml(trimmed.substring(2, trimmed.len()).unwrap_or(""))
-      if !item.is_empty() {
-        tags = tags.push(item)
+    let indent = leading_indent(raw)
+
+    // Nested lines under current section
+    if indent > 0 {
+      if section == "tags" && trimmed.starts_with("- ") {
+        let item = unquote_yaml(trimmed.substring(2, trimmed.len()).unwrap_or(""))
+        if !item.is_empty() {
+          tags = tags.push(item)
+        }
+        continue
+      }
+      if section == "sidebar" {
+        match trimmed.split_once(":") {
+          Some((k_raw, v_raw)) => {
+            let k = k_raw.trim()
+            let v = unquote_yaml(v_raw)
+            if k == "label" {
+              sb_label = v
+            } else if k == "order" {
+              sb_order = v.to_int()
+            } else if k == "badge" {
+              sb_badge = v
+            } else if k == "hidden" {
+              sb_hidden = v.to_lower() == "true"
+            }
+          },
+          None => (),
+        }
+        continue
+      }
+      if section == "hero" || section == "hero.image" || section == "hero.actions" {
+        if indent <= 2 && !trimmed.starts_with("- ") {
+          section = "hero"
+        }
+        if section == "hero.image" && indent >= 4 {
+          match trimmed.split_once(":") {
+            Some((k_raw, v_raw)) => {
+              let k = k_raw.trim()
+              let v = unquote_yaml(v_raw)
+              if k == "html" {
+                hero_img_html = v
+              } else if k == "file" || k == "dark" || k == "light" {
+                if hero_img_file.is_empty() { hero_img_file = v }
+              } else if k == "alt" {
+                hero_img_alt = v
+              }
+            },
+            None => (),
+          }
+          continue
+        }
+        if section == "hero.actions" {
+          if trimmed.starts_with("- ") {
+            let rest = trimmed.substring(2, trimmed.len()).unwrap_or("").trim()
+            let mut act = HeroAction { text: "", link: "", variant: "primary", icon: "" }
+            match rest.split_once(":") {
+              Some((k_raw, v_raw)) => {
+                let k = k_raw.trim()
+                let v = unquote_yaml(v_raw)
+                if k == "text" { act = HeroAction { text: v, ..act } }
+                else if k == "link" { act = HeroAction { link: v, ..act } }
+                else if k == "variant" { act = HeroAction { variant: v, ..act } }
+                else if k == "icon" { act = HeroAction { icon: v, ..act } }
+              },
+              None => (),
+            }
+            hero_actions = hero_actions.push(act)
+            continue
+          } else if !hero_actions.is_empty() {
+            match trimmed.split_once(":") {
+              Some((k_raw, v_raw)) => {
+                let k = k_raw.trim()
+                let v = unquote_yaml(v_raw)
+                let last_idx = hero_actions.len() - 1
+                let cur = hero_actions[last_idx]
+                let updated = if k == "text" {
+                  HeroAction { text: v, ..cur }
+                } else if k == "link" {
+                  HeroAction { link: v, ..cur }
+                } else if k == "variant" {
+                  HeroAction { variant: v, ..cur }
+                } else if k == "icon" {
+                  HeroAction { icon: v, ..cur }
+                } else {
+                  cur
+                }
+                let mut next_acts: Array[HeroAction] = []
+                for ai in 0..<last_idx { next_acts = next_acts.push(hero_actions[ai]) }
+                hero_actions = next_acts.push(updated)
+              },
+              None => (),
+            }
+            continue
+          }
+        }
+        // Direct keys under `hero:`
+        match trimmed.split_once(":") {
+          Some((k_raw, v_raw)) => {
+            let k = k_raw.trim()
+            let v = unquote_yaml(v_raw)
+            if k == "title" {
+              hero_title = v
+            } else if k == "tagline" {
+              hero_tagline = v
+            } else if k == "image" {
+              section = "hero.image"
+            } else if k == "actions" {
+              section = "hero.actions"
+            }
+          },
+          None => (),
+        }
+        continue
       }
       continue
     }
-    in_tags_list = false
+
+    // Top-level YAML key
+    section = ""
     match trimmed.split_once(":") {
       Some((k_raw, v_raw)) => {
         let key = k_raw.trim()
@@ -108,16 +308,27 @@ pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String
           title = val
         } else if key == "description" {
           description = val
+        } else if key == "template" {
+          template = val.to_lower()
         } else if key == "order" || key == "sidebar_position" {
           order = val.to_int()
         } else if key == "draft" {
           draft = val.to_lower() == "true"
         } else if key == "badge" {
           badge = val
+        } else if key == "lastUpdated" || key == "last_updated" {
+          last_updated = val
+        } else if key == "og_image" || key == "image" {
+          og_image = val
+        } else if key == "sidebar" {
+          section = "sidebar"
+        } else if key == "hero" {
+          has_hero = true
+          section = "hero"
         } else if key == "tags" {
           let vt = v_raw.trim()
           if vt.is_empty() {
-            in_tags_list = true
+            section = "tags"
           } else if vt.starts_with("[") && vt.ends_with("]") && vt.len() >= 2 {
             let inner = vt.substring(1, vt.len() - 1).unwrap_or("")
             for part in inner.split(",") {
@@ -137,11 +348,43 @@ pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String
     }
   }
 
+  let effective_order = match order {
+    Some(o) => Some(o),
+    None => sb_order,
+  }
+  let effective_badge = if !badge.is_empty() { badge } else { sb_badge }
+  let sb = SidebarMeta { label: sb_label, order: effective_order, badge: effective_badge, hidden: sb_hidden }
+  let hero_opt = if has_hero {
+    Some(HeroSpec {
+      title: if hero_title.is_empty() { title } else { hero_title },
+      tagline: if hero_tagline.is_empty() { description } else { hero_tagline },
+      image_html: hero_img_html,
+      image_file: hero_img_file,
+      image_alt: hero_img_alt,
+      actions: hero_actions,
+    })
+  } else {
+    None
+  }
+
   let mut body_lines: Array[String] = []
   for j in (close_idx + 1)..<lines.len() {
     body_lines = body_lines.push(lines[j])
   }
-  let fm = Frontmatter { title, description, order, draft, badge, tags, extra }
+  let fm = Frontmatter {
+    title,
+    description,
+    template,
+    order: effective_order,
+    draft,
+    badge: effective_badge,
+    last_updated,
+    og_image,
+    tags,
+    sidebar: sb,
+    hero: hero_opt,
+    extra,
+  }
   Ok((fm, body_lines.join("\n")))
 }
 
@@ -153,7 +396,7 @@ fn is_slug_char(c: Char) -> Bool {
     c.to_int() >= 128
 }
 
-/// Convert a heading string (ASCII or Unicode/Japanese) into a URL-safe anchor slug.
+/// Convert a heading string (ASCII or Unicode/Japanese) into a Starlight/`github-slugger`-compatible URL anchor slug.
 pub fn slugify(text: String) -> String {
   let mut parts: Array[String] = []
   let mut prev_dash = true
@@ -166,9 +409,11 @@ pub fn slugify(text: String) -> String {
       }
       parts = parts.push(lower)
       prev_dash = false
-    } else if !prev_dash {
-      parts = parts.push("-")
-      prev_dash = true
+    } else if c == ' ' || c == '-' || c == '\t' || c == '/' {
+      if !prev_dash {
+        parts = parts.push("-")
+        prev_dash = true
+      }
     }
   }
   let mut s = parts.join("")
@@ -201,6 +446,154 @@ fn is_safe_url(href: String) -> Bool {
   } else {
     true
   }
+}
+
+fn is_allowed_html_tag(tag_lower: String) -> Bool {
+  let allowed = [
+    "details", "summary", "figure", "figcaption", "img", "picture", "source",
+    "sub", "sup", "kbd", "br", "hr", "abbr", "span", "div", "p", "a",
+    "strong", "b", "em", "i", "code", "pre", "del", "mark", "small",
+    "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td",
+    "svg", "path", "circle", "rect", "line", "polyline", "polygon", "g", "text",
+    "defs", "lineargradient", "stop", "clippath", "pattern",
+  ]
+  allowed.contains(tag_lower)
+}
+
+fn is_dangerous_attr(attr_lower: String, val_lower: String) -> Bool {
+  if attr_lower.starts_with("on") {
+    return true
+  }
+  if attr_lower == "href" || attr_lower == "src" || attr_lower == "xlink:href" {
+    if !is_safe_url(val_lower) {
+      return true
+    }
+  }
+  false
+}
+
+fn sanitize_tag_inner(inner: String) -> Option[String] {
+  let t = inner.trim()
+  if t.is_empty() {
+    return None
+  }
+  if t.starts_with("!--") {
+    return Some("")
+  }
+  let closing = t.starts_with("/")
+  let body = if closing { t.substring(1, t.len()).unwrap_or("").trim() } else { t }
+  let self_closing = !closing && body.ends_with("/")
+  let clean_body = if self_closing && body.len() > 0 {
+    body.substring(0, body.len() - 1).unwrap_or("").trim()
+  } else {
+    body
+  }
+  // Extract tag name
+  let cs = clean_body.chars().collect()
+  let mut ti = 0
+  while ti < cs.len() && cs[ti] != ' ' && cs[ti] != '\t' && cs[ti] != '\n' {
+    ti += 1
+  }
+  let tag_name = slice_chars(cs, 0, ti)
+  let tag_lower = tag_name.to_lower()
+  if !is_allowed_html_tag(tag_lower) {
+    return None
+  }
+  if closing {
+    return Some("</" + tag_name + ">")
+  }
+  // Parse & filter attributes
+  let mut attrs_out: Array[String] = []
+  let mut i = ti
+  let n = cs.len()
+  while i < n {
+    while i < n && (cs[i] == ' ' || cs[i] == '\t' || cs[i] == '\n') { i += 1 }
+    if i >= n { break }
+    let a_start = i
+    while i < n && cs[i] != '=' && cs[i] != ' ' && cs[i] != '\t' && cs[i] != '\n' { i += 1 }
+    let attr_name = slice_chars(cs, a_start, i)
+    let attr_lower = attr_name.to_lower()
+    while i < n && (cs[i] == ' ' || cs[i] == '\t') { i += 1 }
+    if i < n && cs[i] == '=' {
+      i += 1
+      while i < n && (cs[i] == ' ' || cs[i] == '\t') { i += 1 }
+      let mut attr_val = ""
+      if i < n && (cs[i] == '"' || cs[i] == '\'') {
+        let q = cs[i]
+        i += 1
+        let v_start = i
+        while i < n && cs[i] != q { i += 1 }
+        attr_val = slice_chars(cs, v_start, i)
+        if i < n { i += 1 }
+      } else {
+        let v_start = i
+        while i < n && cs[i] != ' ' && cs[i] != '\t' && cs[i] != '\n' { i += 1 }
+        attr_val = slice_chars(cs, v_start, i)
+      }
+      if !is_dangerous_attr(attr_lower, attr_val.to_lower()) {
+        attrs_out = attrs_out.push(attr_name + "=\"" + html.escape(attr_val) + "\"")
+      }
+    } else if !attr_name.is_empty() && !attr_lower.starts_with("on") {
+      attrs_out = attrs_out.push(attr_name)
+    }
+  }
+  let attr_str = if attrs_out.is_empty() { "" } else { " " + attrs_out.join(" ") }
+  let suffix = if self_closing { " />" } else { ">" }
+  Some("<" + tag_name + attr_str + suffix)
+}
+
+/// Sanitize raw HTML fragments, preserving safe documentation elements (`details`, `summary`, `figure`, `img`, `sub`, `sup`, `kbd`, `span`, `svg`, etc.) while stripping `<script>`, `<iframe>`, `on*=` handlers, and unsafe URLs.
+pub fn sanitize_html(raw: String) -> String {
+  let cs = raw.chars().collect()
+  let n = cs.len()
+  let mut i = 0
+  let mut out: Array[String] = []
+  let mut skip_until_tag = ""
+
+  while i < n {
+    if cs[i] == '<' {
+      match find_char(cs, '>', i + 1) {
+        Some(end) => {
+          let inner = slice_chars(cs, i + 1, end)
+          let inner_l = inner.trim().to_lower()
+          if !skip_until_tag.is_empty() {
+            if inner_l == "/" + skip_until_tag {
+              skip_until_tag = ""
+            }
+            i = end + 1
+            continue
+          }
+          if inner_l.starts_with("script") {
+            skip_until_tag = "script"
+            i = end + 1
+            continue
+          }
+          if inner_l.starts_with("style") {
+            skip_until_tag = "style"
+            i = end + 1
+            continue
+          }
+          if inner_l.starts_with("iframe") {
+            skip_until_tag = "iframe"
+            i = end + 1
+            continue
+          }
+          match sanitize_tag_inner(inner) {
+            Some(clean) => { out = out.push(clean) },
+            None => (),
+          }
+          i = end + 1
+          continue
+        },
+        None => (),
+      }
+    }
+    if skip_until_tag.is_empty() {
+      out = out.push(html.escape(cs[i].to_string()))
+    }
+    i += 1
+  }
+  out.join("")
 }
 
 fn slice_chars(cs: Array[Char], start: Int, end: Int) -> String {
@@ -244,7 +637,13 @@ fn is_external_or_asset(href: String) -> Bool {
     Some((p, _)) => p,
     None => path_only,
   }
-  if no_q.ends_with(".md") || no_q.ends_with(".html") || !no_q.contains(".") {
+  let mut last = ""
+  for seg in no_q.split("/") {
+    if !seg.is_empty() {
+      last = seg
+    }
+  }
+  if last.is_empty() || last == "." || last == ".." || last.ends_with(".md") || last.ends_with(".html") || !last.contains(".") {
     false
   } else {
     true
@@ -264,7 +663,6 @@ fn rewrite_internal_href(href: String, source_route: String, base_path: String) 
     Some((p, q)) => (p, "?" + q),
     None => (path_and_q, ""),
   }
-  // Resolve relative path against source_route's parent directory
   let mut resolved = ""
   if raw_path.starts_with("/") {
     resolved = raw_path
@@ -273,11 +671,16 @@ fn rewrite_internal_href(href: String, source_route: String, base_path: String) 
   } else {
     let mut base_segs: Array[String] = []
     let sr_parts = source_route.split("/")
-    if sr_parts.len() > 2 {
-      for si in 1..<(sr_parts.len() - 1) {
-        if !sr_parts[si].is_empty() {
-          base_segs = base_segs.push(sr_parts[si])
-        }
+    let rl = raw_path.to_lower()
+    let is_source_file_link = rl.ends_with(".md") || rl.ends_with(".html")
+    let end_idx = if is_source_file_link && sr_parts.len() > 1 {
+      sr_parts.len() - 1
+    } else {
+      sr_parts.len()
+    }
+    for si in 0..<end_idx {
+      if !sr_parts[si].is_empty() {
+        base_segs = base_segs.push(sr_parts[si])
       }
     }
     for seg in raw_path.split("/") {
@@ -316,13 +719,27 @@ fn rewrite_internal_href(href: String, source_route: String, base_path: String) 
   full + query + frag
 }
 
-fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_route: String, base_path: String) -> (String, Array[LinkRef], String) {
+struct InlineCtx {
+  source_route: String,
+  base_path: String,
+  ref_defs: Map[String, String],
+  footnote_defs: Map[String, String],
+}
+
+fn render_inline(
+  text: String,
+  line_no: Int,
+  links_in: Array[LinkRef],
+  fn_used_in: Array[String],
+  ictx: InlineCtx,
+) -> (String, Array[LinkRef], Array[String], String) {
   let cs = text.chars().collect()
   let n = cs.len()
   let mut i = 0
   let mut html_out: Array[String] = []
   let mut plain_out: Array[String] = []
   let mut links = links_in
+  let mut fn_used = fn_used_in
 
   while i < n {
     let c = cs[i]
@@ -334,20 +751,94 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
       i += 2
       continue
     }
-    // Inline code `...`
+    // Inline code (`...` or ``...``)
     if c == '`' {
-      match find_char(cs, '`', i + 1) {
+      let mut ticks = 0
+      while i + ticks < n && cs[i + ticks] == '`' { ticks += 1 }
+      let mut j = i + ticks
+      let mut found_end = -1
+      while j + ticks <= n {
+        let mut all_tick = true
+        for k in 0..<ticks {
+          if cs[j + k] != '`' {
+            all_tick = false
+            break
+          }
+        }
+        if all_tick && (j + ticks == n || cs[j + ticks] != '`') {
+          found_end = j
+          break
+        }
+        j += 1
+      }
+      if found_end >= 0 {
+        let code = slice_chars(cs, i + ticks, found_end).trim()
+        html_out = html_out.push("<code>" + html.escape(code) + "</code>")
+        plain_out = plain_out.push(code)
+        i = found_end + ticks
+        continue
+      }
+    }
+    // Autolink <https://...> or safe inline HTML tag (<sub>, <sup>, <kbd>, <br/>, <img ...>, <span>, etc.)
+    if c == '<' {
+      match find_char(cs, '>', i + 1) {
         Some(end) => {
-          let code = slice_chars(cs, i + 1, end)
-          html_out = html_out.push("<code>" + html.escape(code) + "</code>")
-          plain_out = plain_out.push(code)
-          i = end + 1
-          continue
+          let inner = slice_chars(cs, i + 1, end)
+          let trimmed_in = inner.trim()
+          if trimmed_in.starts_with("https://") || trimmed_in.starts_with("http://") {
+            links = links.push(LinkRef { href: trimmed_in, text: trimmed_in, line: line_no })
+            html_out = html_out.push(
+              "<a href=\"" + html.escape(trimmed_in) + "\" target=\"_blank\" rel=\"noopener noreferrer\">" +
+                html.escape(trimmed_in) + "</a>"
+            )
+            plain_out = plain_out.push(trimmed_in)
+            i = end + 1
+            continue
+          }
+          let lower_in = trimmed_in.to_lower()
+          let drop_tag = if lower_in.starts_with("script") {
+            "script"
+          } else if lower_in.starts_with("style") {
+            "style"
+          } else if lower_in.starts_with("iframe") {
+            "iframe"
+          } else {
+            ""
+          }
+          if !drop_tag.is_empty() {
+            let mut j = end + 1
+            while j < n {
+              if cs[j] == '<' {
+                match find_char(cs, '>', j + 1) {
+                  Some(close_end) => {
+                    let close_in = slice_chars(cs, j + 1, close_end).trim().to_lower()
+                    j = close_end + 1
+                    if close_in == "/" + drop_tag {
+                      break
+                    }
+                    continue
+                  },
+                  None => (),
+                }
+              }
+              j += 1
+            }
+            i = j
+            continue
+          }
+          match sanitize_tag_inner(inner) {
+            Some(clean_tag) => {
+              html_out = html_out.push(clean_tag)
+              i = end + 1
+              continue
+            },
+            None => (),
+          }
         },
         None => (),
       }
     }
-    // Inline math $...$ (single dollar, non-empty, not starting with space)
+    // Inline math $...$
     if c == '$' && i + 1 < n && cs[i + 1] != '$' && cs[i + 1] != ' ' {
       match find_char(cs, '$', i + 1) {
         Some(end) if end > i + 1 && cs[end - 1] != ' ' => {
@@ -383,7 +874,34 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
         _ => (),
       }
     }
-    // Link [text](href)
+    // Footnote reference [^id]
+    if c == '[' && i + 1 < n && cs[i + 1] == '^' {
+      match find_char(cs, ']', i + 2) {
+        Some(rb) if rb > i + 2 => {
+          let fn_id = slice_chars(cs, i + 2, rb).trim()
+          if ictx.footnote_defs.get(fn_id).is_some() {
+            if !fn_used.contains(fn_id) {
+              fn_used = fn_used.push(fn_id)
+            }
+            let mut num = 1
+            for fi in 0..<fn_used.len() {
+              if fn_used[fi] == fn_id {
+                num = fi + 1
+                break
+              }
+            }
+            let slug_id = slugify(fn_id)
+            html_out = html_out.push(
+              "<sup id=\"fnref-" + html.escape(slug_id) + "\" class=\"fn-ref\"><a href=\"#fn-" + html.escape(slug_id) + "\">[" + num.to_string() + "]</a></sup>"
+            )
+            i = rb + 1
+            continue
+          }
+        },
+        _ => (),
+      }
+    }
+    // Inline link [text](href) or reference link [text][ref_id]
     if c == '[' {
       match find_char(cs, ']', i + 1) {
         Some(rb) if rb + 1 < n && cs[rb + 1] == '(' => {
@@ -391,11 +909,12 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
             Some(rp) => {
               let label_raw = slice_chars(cs, i + 1, rb)
               let href = slice_chars(cs, rb + 2, rp).trim()
-              let (label_html, links2, label_plain) = render_inline(label_raw, line_no, links, source_route, base_path)
+              let (label_html, links2, fn2, label_plain) = render_inline(label_raw, line_no, links, fn_used, ictx)
               links = links2.push(LinkRef { href, text: label_plain, line: line_no })
+              fn_used = fn2
               if is_safe_url(href) {
-                let final_href = if !source_route.is_empty() || !base_path.is_empty() {
-                  rewrite_internal_href(href, source_route, base_path)
+                let final_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
+                  rewrite_internal_href(href, ictx.source_route, ictx.base_path)
                 } else {
                   href
                 }
@@ -415,6 +934,42 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
             None => (),
           }
         },
+        Some(rb) if rb + 1 < n && cs[rb + 1] == '[' => {
+          match find_char(cs, ']', rb + 2) {
+            Some(rb2) => {
+              let label_raw = slice_chars(cs, i + 1, rb)
+              let ref_key_raw = slice_chars(cs, rb + 2, rb2).trim()
+              let ref_key = if ref_key_raw.is_empty() { label_raw.trim().to_lower() } else { ref_key_raw.to_lower() }
+              match ictx.ref_defs.get(ref_key) {
+                Some(href) => {
+                  let (label_html, links2, fn2, label_plain) = render_inline(label_raw, line_no, links, fn_used, ictx)
+                  links = links2.push(LinkRef { href, text: label_plain, line: line_no })
+                  fn_used = fn2
+                  if is_safe_url(href) {
+                    let final_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
+                      rewrite_internal_href(href, ictx.source_route, ictx.base_path)
+                    } else {
+                      href
+                    }
+                    let ext = if final_href.starts_with("http://") || final_href.starts_with("https://") {
+                      " target=\"_blank\" rel=\"noopener noreferrer\""
+                    } else {
+                      ""
+                    }
+                    html_out = html_out.push("<a href=\"" + html.escape(final_href) + "\"" + ext + ">" + label_html + "</a>")
+                  } else {
+                    html_out = html_out.push(label_html)
+                  }
+                  plain_out = plain_out.push(label_plain)
+                  i = rb2 + 1
+                  continue
+                },
+                None => (),
+              }
+            },
+            None => (),
+          }
+        },
         _ => (),
       }
     }
@@ -423,8 +978,9 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
       match find_double_char(cs, '*', i + 2) {
         Some(end) if end > i + 2 => {
           let inner = slice_chars(cs, i + 2, end)
-          let (h, links2, p) = render_inline(inner, line_no, links, source_route, base_path)
+          let (h, links2, fn2, p) = render_inline(inner, line_no, links, fn_used, ictx)
           links = links2
+          fn_used = fn2
           html_out = html_out.push("<strong>" + h + "</strong>")
           plain_out = plain_out.push(p)
           i = end + 2
@@ -438,8 +994,9 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
       match find_double_char(cs, '~', i + 2) {
         Some(end) if end > i + 2 => {
           let inner = slice_chars(cs, i + 2, end)
-          let (h, links2, p) = render_inline(inner, line_no, links, source_route, base_path)
+          let (h, links2, fn2, p) = render_inline(inner, line_no, links, fn_used, ictx)
           links = links2
+          fn_used = fn2
           html_out = html_out.push("<del>" + h + "</del>")
           plain_out = plain_out.push(p)
           i = end + 2
@@ -453,8 +1010,9 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
       match find_char(cs, '*', i + 1) {
         Some(end) if end > i + 1 && cs[end - 1] != ' ' => {
           let inner = slice_chars(cs, i + 1, end)
-          let (h, links2, p) = render_inline(inner, line_no, links, source_route, base_path)
+          let (h, links2, fn2, p) = render_inline(inner, line_no, links, fn_used, ictx)
           links = links2
+          fn_used = fn2
           html_out = html_out.push("<em>" + h + "</em>")
           plain_out = plain_out.push(p)
           i = end + 1
@@ -469,47 +1027,7 @@ fn render_inline(text: String, line_no: Int, links_in: Array[LinkRef], source_ro
     plain_out = plain_out.push(s)
     i += 1
   }
-  (html_out.join(""), links, plain_out.join(""))
-}
-
-fn parse_fence_meta(info: String) -> (String, String, Array[Int]) {
-  let trimmed = info.trim()
-  if trimmed.is_empty() {
-    return ("", "", [])
-  }
-  let mut lang = ""
-  let mut title = ""
-  let mut hl: Array[Int] = []
-  match trimmed.split_once(" ") {
-    Some((first, rest)) => {
-      lang = first.trim()
-      let r = rest.trim()
-      // Extract title="..."
-      match r.split_once("title=\"") {
-        Some((_, after_t)) => {
-          match after_t.split_once("\"") {
-            Some((t_val, _)) => { title = t_val },
-            None => (),
-          }
-        },
-        None => (),
-      }
-      // Extract {lines}
-      match r.split_once("{") {
-        Some((_, after_b)) => {
-          match after_b.split_once("}") {
-            Some((spec, _)) => { hl = parse_highlight_lines(spec) },
-            None => (),
-          }
-        },
-        None => (),
-      }
-    },
-    None => {
-      lang = trimmed
-    },
-  }
-  (lang, title, hl)
+  (html_out.join(""), links, fn_used, plain_out.join(""))
 }
 
 fn split_table_row(line: String) -> Array[String] {
@@ -604,7 +1122,7 @@ fn parse_callout_open(trimmed: String) -> Option[(String, String)] {
     return None
   }
   let rest = trimmed.substring(3, trimmed.len()).unwrap_or("").trim()
-  if rest == "tabs" {
+  if rest == "tabs" || rest == "cards" || rest == "steps" || rest == "filetree" {
     return None
   }
   let mut kind = ""
@@ -650,22 +1168,131 @@ fn parse_github_alert(first_quote_line: String) -> Option[(String, String)] {
   Some((kind, default_callout_title(kind)))
 }
 
+fn is_raw_html_block_line(trimmed: String) -> Bool {
+  if !trimmed.starts_with("<") {
+    return false
+  }
+  let l = trimmed.to_lower()
+  l.starts_with("<details") ||
+    l.starts_with("</details") ||
+    l.starts_with("<summary") ||
+    l.starts_with("</summary") ||
+    l.starts_with("<figure") ||
+    l.starts_with("</figure") ||
+    l.starts_with("<figcaption") ||
+    l.starts_with("</figcaption") ||
+    l.starts_with("<div") ||
+    l.starts_with("</div") ||
+    l.starts_with("<img ") ||
+    l.starts_with("<picture") ||
+    l.starts_with("</picture") ||
+    l.starts_with("<svg") ||
+    l.starts_with("</svg") ||
+    l.starts_with("<script") ||
+    l.starts_with("</script") ||
+    l.starts_with("<style") ||
+    l.starts_with("</style") ||
+    l.starts_with("<iframe") ||
+    l.starts_with("</iframe") ||
+    l.starts_with("<!--")
+}
+
+// Pre-pass: extract footnote definitions `[^id]: body` and reference link definitions `[id]: url` outside code fences.
+fn extract_definitions(lines: Array[String]) -> (Array[String], Map[String, String], Map[String, String]) {
+  let mut filtered: Array[String] = []
+  let mut ref_defs: Map[String, String] = Map.new()
+  let mut fn_defs: Map[String, String] = Map.new()
+  let mut in_fence = false
+  let mut fence_marker = ""
+
+  for line in lines {
+    let t = line.trim()
+    if !in_fence && (t.starts_with("```") || t.starts_with("~~~")) {
+      in_fence = true
+      fence_marker = if t.starts_with("```") { "```" } else { "~~~" }
+      filtered = filtered.push(line)
+      continue
+    }
+    if in_fence {
+      if t.starts_with(fence_marker) {
+        in_fence = false
+      }
+      filtered = filtered.push(line)
+      continue
+    }
+    // Footnote definition `[^id]: text`
+    if t.starts_with("[^") {
+      match t.split_once("]:") {
+        Some((lhs, rhs)) => {
+          let id = lhs.substring(2, lhs.len()).unwrap_or("").trim()
+          if !id.is_empty() {
+            fn_defs = fn_defs.insert(id, rhs.trim())
+            filtered = filtered.push("")
+            continue
+          }
+        },
+        None => (),
+      }
+    }
+    // Reference link definition `[id]: url`
+    if t.starts_with("[") && !t.starts_with("[^") {
+      match t.split_once("]:") {
+        Some((lhs, rhs)) => {
+          let key = lhs.substring(1, lhs.len()).unwrap_or("").trim().to_lower()
+          let url = rhs.trim()
+          if !key.is_empty() && !url.is_empty() && !url.contains(" ") {
+            ref_defs = ref_defs.insert(key, url)
+            filtered = filtered.push("")
+            continue
+          }
+        },
+        None => (),
+      }
+    }
+    filtered = filtered.push(line)
+  }
+  (filtered, ref_defs, fn_defs)
+}
+
+fn strip_indent(line: String, min_indent: Int) -> String {
+  let cs = line.chars().collect()
+  let mut i = 0
+  let mut removed = 0
+  while i < cs.len() && removed < min_indent {
+    if cs[i] == ' ' {
+      removed += 1
+      i += 1
+    } else if cs[i] == '\t' {
+      removed += 2
+      i += 1
+    } else {
+      break
+    }
+  }
+  slice_chars(cs, i, cs.len())
+}
+
 fn render_blocks(
   lines: Array[String],
   base_line: Int,
   used_slugs_in: Map[String, Int],
   headings_in: Array[HeadingEntry],
   links_in: Array[LinkRef],
+  fn_used_in: Array[String],
   tab_counter_in: Int,
-  source_route: String,
-  base_path: String,
-) -> (String, Map[String, Int], Array[HeadingEntry], Array[LinkRef], String, Int) {
+  ictx: InlineCtx,
+) -> (String, Map[String, Int], Array[HeadingEntry], Array[LinkRef], Array[String], String, Int, Array[PageSection]) {
   let mut used_slugs = used_slugs_in
   let mut headings = headings_in
   let mut links = links_in
+  let mut fn_used = fn_used_in
   let mut tab_counter = tab_counter_in
   let mut html_blocks: Array[String] = []
   let mut plain_parts: Array[String] = []
+  let mut sections: Array[PageSection] = []
+  let mut cur_sec_id = ""
+  let mut cur_sec_title = ""
+  let mut cur_sec_parts: Array[String] = []
   let mut i = 0
 
   while i < lines.len() {
@@ -682,7 +1309,7 @@ fn render_blocks(
     if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
       let fence = if trimmed.starts_with("```") { "```" } else { "~~~" }
       let info = trimmed.substring(3, trimmed.len()).unwrap_or("")
-      let (lang, title, hl_lines) = parse_fence_meta(info)
+      let meta = parse_code_meta(info)
       i += 1
       let mut code_lines: Array[String] = []
       while i < lines.len() && !lines[i].trim().starts_with(fence) {
@@ -691,12 +1318,13 @@ fn render_blocks(
       }
       if i < lines.len() { i += 1 }
       let code_body = code_lines.join("\n")
-      if lang.to_lower() == "mermaid" {
+      if meta.lang.to_lower() == "mermaid" {
         html_blocks = html_blocks.push("<pre class=\"mermaid\">" + html.escape(code_body) + "</pre>")
       } else {
-        html_blocks = html_blocks.push(highlight_code(lang, code_body, title, hl_lines))
+        html_blocks = html_blocks.push(highlight_code_with_meta(meta, code_body))
       }
       plain_parts = plain_parts.push(code_body)
+      cur_sec_parts = cur_sec_parts.push(code_body)
       continue
     }
 
@@ -706,6 +1334,7 @@ fn render_blocks(
         let expr = trimmed.substring(2, trimmed.len() - 2).unwrap_or("").trim()
         html_blocks = html_blocks.push("<div class=\"math-block\">$$\n" + html.escape(expr) + "\n$$</div>")
         plain_parts = plain_parts.push(expr)
+        cur_sec_parts = cur_sec_parts.push(expr)
         i += 1
       } else {
         i += 1
@@ -718,7 +1347,140 @@ fn render_blocks(
         let expr = m_lines.join("\n")
         html_blocks = html_blocks.push("<div class=\"math-block\">$$\n" + html.escape(expr) + "\n$$</div>")
         plain_parts = plain_parts.push(expr)
+        cur_sec_parts = cur_sec_parts.push(expr)
       }
+      continue
+    }
+
+    // Card grid component `:::cards` ... `=== Title | /optional/href` ... `:::`
+    if trimmed == ":::cards" {
+      i += 1
+      let mut cards_html: Array[String] = []
+      let mut card_title = ""
+      let mut card_href = ""
+      let mut card_lines: Array[String] = []
+      let mut has_card = false
+      while i < lines.len() && lines[i].trim() != ":::" {
+        let t = lines[i].trim()
+        if t.starts_with("=== ") {
+          if has_card {
+            let (bh, sl2, hd2, lk2, fn2, bp, tc2, _) = render_blocks(card_lines, line_no, used_slugs, headings, links, fn_used, tab_counter, ictx)
+            used_slugs = sl2
+            headings = hd2
+            links = lk2
+            fn_used = fn2
+            tab_counter = tc2
+            plain_parts = plain_parts.push(card_title + " " + bp)
+            cur_sec_parts = cur_sec_parts.push(card_title + " " + bp)
+            if !card_href.is_empty() && is_safe_url(card_href) {
+              links = links.push(LinkRef { href: card_href, text: card_title, line: line_no })
+              let resolved_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
+                rewrite_internal_href(card_href, ictx.source_route, ictx.base_path)
+              } else {
+                card_href
+              }
+              cards_html = cards_html.push(
+                "<a class=\"doc-card\" href=\"" + html.escape(resolved_href) + "\"><div class=\"doc-card-title\">" +
+                  html.escape(card_title) + "</div><div class=\"doc-card-body\">" + bh + "</div></a>"
+              )
+            } else {
+              cards_html = cards_html.push(
+                "<div class=\"doc-card\"><div class=\"doc-card-title\">" +
+                  html.escape(card_title) + "</div><div class=\"doc-card-body\">" + bh + "</div></div>"
+              )
+            }
+          }
+          let header = t.substring(4, t.len()).unwrap_or("").trim()
+          match header.split_once("|") {
+            Some((ct, ch)) => {
+              card_title = ct.trim()
+              card_href = ch.trim()
+            },
+            None => {
+              card_title = header
+              card_href = ""
+            },
+          }
+          card_lines = []
+          has_card = true
+        } else if has_card {
+          card_lines = card_lines.push(lines[i])
+        }
+        i += 1
+      }
+      if has_card {
+        let (bh, sl2, hd2, lk2, fn2, bp, tc2, _) = render_blocks(card_lines, line_no, used_slugs, headings, links, fn_used, tab_counter, ictx)
+        used_slugs = sl2
+        headings = hd2
+        links = lk2
+        fn_used = fn2
+        tab_counter = tc2
+        plain_parts = plain_parts.push(card_title + " " + bp)
+        cur_sec_parts = cur_sec_parts.push(card_title + " " + bp)
+        if !card_href.is_empty() && is_safe_url(card_href) {
+          links = links.push(LinkRef { href: card_href, text: card_title, line: line_no })
+          let resolved_href = if !ictx.source_route.is_empty() || !ictx.base_path.is_empty() {
+            rewrite_internal_href(card_href, ictx.source_route, ictx.base_path)
+          } else {
+            card_href
+          }
+          cards_html = cards_html.push(
+            "<a class=\"doc-card\" href=\"" + html.escape(resolved_href) + "\"><div class=\"doc-card-title\">" +
+              html.escape(card_title) + "</div><div class=\"doc-card-body\">" + bh + "</div></a>"
+          )
+        } else {
+          cards_html = cards_html.push(
+            "<div class=\"doc-card\"><div class=\"doc-card-title\">" +
+              html.escape(card_title) + "</div><div class=\"doc-card-body\">" + bh + "</div></div>"
+          )
+        }
+      }
+      if i < lines.len() { i += 1 }
+      html_blocks = html_blocks.push("<div class=\"doc-cards\">" + cards_html.join("\n") + "</div>")
+      continue
+    }
+
+    // Numbered steps component `:::steps` ... `:::`
+    if trimmed == ":::steps" {
+      let body_start = line_no
+      i += 1
+      let mut inner_lines: Array[String] = []
+      while i < lines.len() && lines[i].trim() != ":::" {
+        inner_lines = inner_lines.push(lines[i])
+        i += 1
+      }
+      if i < lines.len() { i += 1 }
+      let (sub_html, sl2, hd2, lk2, fn2, sub_plain, tc2, _) = render_blocks(inner_lines, body_start, used_slugs, headings, links, fn_used, tab_counter, ictx)
+      used_slugs = sl2
+      headings = hd2
+      links = lk2
+      fn_used = fn2
+      tab_counter = tc2
+      plain_parts = plain_parts.push(sub_plain)
+      cur_sec_parts = cur_sec_parts.push(sub_plain)
+      html_blocks = html_blocks.push("<div class=\"doc-steps\">" + sub_html + "</div>")
+      continue
+    }
+
+    // File tree component `:::filetree` ... `:::`
+    if trimmed == ":::filetree" {
+      let body_start = line_no
+      i += 1
+      let mut inner_lines: Array[String] = []
+      while i < lines.len() && lines[i].trim() != ":::" {
+        inner_lines = inner_lines.push(lines[i])
+        i += 1
+      }
+      if i < lines.len() { i += 1 }
+      let (sub_html, sl2, hd2, lk2, fn2, sub_plain, tc2, _) = render_blocks(inner_lines, body_start, used_slugs, headings, links, fn_used, tab_counter, ictx)
+      used_slugs = sl2
+      headings = hd2
+      links = lk2
+      fn_used = fn2
+      tab_counter = tc2
+      plain_parts = plain_parts.push(sub_plain)
+      cur_sec_parts = cur_sec_parts.push(sub_plain)
+      html_blocks = html_blocks.push("<div class=\"doc-filetree\">" + sub_html + "</div>")
       continue
     }
 
@@ -764,21 +1526,23 @@ fn render_blocks(
             "\" aria-selected=\"" + sel + "\" aria-controls=\"" + panel_id + "\">" +
             html.escape(tab_titles[ti]) + "</button>"
         )
-        let (sub_html, sl2, hd2, lk2, sub_plain, tc2) = render_blocks(
+        let (sub_html, sl2, hd2, lk2, fn2, sub_plain, tc2, _) = render_blocks(
           tab_bodies[ti],
           line_no,
           used_slugs,
           headings,
           links,
+          fn_used,
           tab_counter,
-          source_route,
-          base_path,
+          ictx,
         )
         used_slugs = sl2
         headings = hd2
         links = lk2
+        fn_used = fn2
         tab_counter = tc2
         plain_parts = plain_parts.push(tab_titles[ti] + " " + sub_plain)
+        cur_sec_parts = cur_sec_parts.push(tab_titles[ti] + " " + sub_plain)
         panels = panels.push(
           "<div role=\"tabpanel\" id=\"" + panel_id + "\" class=\"" + pan_cls +
             "\" aria-labelledby=\"" + tab_id + "\"" + hidden_attr + ">" + sub_html + "</div>"
@@ -804,21 +1568,23 @@ fn render_blocks(
           i += 1
         }
         if i < lines.len() { i += 1 }
-        let (sub_html, sl2, hd2, lk2, sub_plain, tc2) = render_blocks(
+        let (sub_html, sl2, hd2, lk2, fn2, sub_plain, tc2, _) = render_blocks(
           inner_lines,
           body_start,
           used_slugs,
           headings,
           links,
+          fn_used,
           tab_counter,
-          source_route,
-          base_path,
+          ictx,
         )
         used_slugs = sl2
         headings = hd2
         links = lk2
+        fn_used = fn2
         tab_counter = tc2
         plain_parts = plain_parts.push(title + " " + sub_plain)
+        cur_sec_parts = cur_sec_parts.push(title + " " + sub_plain)
         html_blocks = html_blocks.push(
           "<aside class=\"callout callout-" + kind + "\"><div class=\"callout-title\">" +
             html.escape(title) + "</div><div class=\"callout-body\">" + sub_html + "</div></aside>"
@@ -826,6 +1592,16 @@ fn render_blocks(
         continue
       },
       None => (),
+    }
+
+    // Safe raw HTML block tags (<details>, <summary>, <figure>, <img>, <div>, <!-- ... -->)
+    if is_raw_html_block_line(trimmed) {
+      let clean = sanitize_html(raw)
+      if !clean.trim().is_empty() {
+        html_blocks = html_blocks.push(clean)
+      }
+      i += 1
+      continue
     }
 
     // Thematic break
@@ -843,12 +1619,24 @@ fn render_blocks(
         level += 1
       }
       if level < cs.len() && cs[level] == ' ' {
+        // Flush previous searchable section before starting a new heading section
+        if !cur_sec_parts.is_empty() || !cur_sec_id.is_empty() {
+          sections = sections.push(PageSection {
+            heading_id: cur_sec_id,
+            heading_text: cur_sec_title,
+            body: cur_sec_parts.join(" "),
+          })
+          cur_sec_parts = []
+        }
         let raw_text = slice_chars(cs, level + 1, cs.len()).trim()
-        let (h_html, links2, h_plain) = render_inline(raw_text, line_no, links, source_route, base_path)
+        let (h_html, links2, fn2, h_plain) = render_inline(raw_text, line_no, links, fn_used, ictx)
         links = links2
+        fn_used = fn2
         let (slug, next_slugs) = unique_slug(slugify(h_plain), used_slugs)
         used_slugs = next_slugs
         headings = headings.push(HeadingEntry { level, text: h_plain, id: slug })
+        cur_sec_id = slug
+        cur_sec_title = h_plain
         plain_parts = plain_parts.push(h_plain)
         let tag = "h" + level.to_string()
         html_blocks = html_blocks.push(
@@ -869,9 +1657,11 @@ fn render_blocks(
           let headers = split_table_row(trimmed)
           let mut ths: Array[String] = []
           for ci in 0..<headers.len() {
-            let (ch, lk2, cp) = render_inline(headers[ci], line_no, links, source_route, base_path)
+            let (ch, lk2, fn2, cp) = render_inline(headers[ci], line_no, links, fn_used, ictx)
             links = lk2
+            fn_used = fn2
             plain_parts = plain_parts.push(cp)
+            cur_sec_parts = cur_sec_parts.push(cp)
             let al = if ci < aligns.len() && !aligns[ci].is_empty() {
               " style=\"text-align:" + aligns[ci] + "\""
             } else {
@@ -890,9 +1680,11 @@ fn render_blocks(
             let mut tds: Array[String] = []
             for ci in 0..<headers.len() {
               let raw_c = if ci < cells.len() { cells[ci] } else { "" }
-              let (ch, lk2, cp) = render_inline(raw_c, base_line + i + 1, links, source_route, base_path)
+              let (ch, lk2, fn2, cp) = render_inline(raw_c, base_line + i + 1, links, fn_used, ictx)
               links = lk2
+              fn_used = fn2
               plain_parts = plain_parts.push(cp)
+              cur_sec_parts = cur_sec_parts.push(cp)
               let al = if ci < aligns.len() && !aligns[ci].is_empty() {
                 " style=\"text-align:" + aligns[ci] + "\""
               } else {
@@ -932,21 +1724,23 @@ fn render_blocks(
           Some((kind, title)) => {
             let mut rest_q: Array[String] = []
             for qi in 1..<q_lines.len() { rest_q = rest_q.push(q_lines[qi]) }
-            let (sub_html, sl2, hd2, lk2, sub_plain, tc2) = render_blocks(
+            let (sub_html, sl2, hd2, lk2, fn2, sub_plain, tc2, _) = render_blocks(
               rest_q,
               q_start,
               used_slugs,
               headings,
               links,
+              fn_used,
               tab_counter,
-              source_route,
-              base_path,
+              ictx,
             )
             used_slugs = sl2
             headings = hd2
             links = lk2
+            fn_used = fn2
             tab_counter = tc2
             plain_parts = plain_parts.push(title + " " + sub_plain)
+            cur_sec_parts = cur_sec_parts.push(title + " " + sub_plain)
             html_blocks = html_blocks.push(
               "<aside class=\"callout callout-" + kind + "\"><div class=\"callout-title\">" +
                 html.escape(title) + "</div><div class=\"callout-body\">" + sub_html + "</div></aside>"
@@ -956,72 +1750,152 @@ fn render_blocks(
           None => (),
         }
       }
-      let (sub_html, sl2, hd2, lk2, sub_plain, tc2) = render_blocks(
+      let (sub_html, sl2, hd2, lk2, fn2, sub_plain, tc2, _) = render_blocks(
         q_lines,
         q_start - 1,
         used_slugs,
         headings,
         links,
+        fn_used,
         tab_counter,
-        source_route,
-        base_path,
+        ictx,
       )
       used_slugs = sl2
       headings = hd2
       links = lk2
+      fn_used = fn2
       tab_counter = tc2
       plain_parts = plain_parts.push(sub_plain)
+      cur_sec_parts = cur_sec_parts.push(sub_plain)
       html_blocks = html_blocks.push("<blockquote>" + sub_html + "</blockquote>")
       continue
     }
 
-    // Unordered list & GFM Task List (- [x] / - [ ])
+    // Unordered list (supports nested indented sublists/blocks and GFM Task Lists)
     if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+      let base_ind = leading_indent(raw)
       let mut lis: Array[String] = []
       let mut is_task_list = false
       while i < lines.len() {
+        let ind = leading_indent(lines[i])
         let t = lines[i].trim()
-        if !t.starts_with("- ") && !t.starts_with("* ") { break }
+        if ind != base_ind || (!t.starts_with("- ") && !t.starts_with("* ")) {
+          break
+        }
         let item_raw = t.substring(2, t.len()).unwrap_or("").trim()
         let cur_line = base_line + i + 1
+        i += 1
+        // Gather indented child lines belonging to this list item
+        let mut child_lines: Array[String] = []
+        while i < lines.len() {
+          let nt = lines[i].trim()
+          if nt.is_empty() {
+            if i + 1 < lines.len() && leading_indent(lines[i + 1]) >= base_ind + 2 {
+              child_lines = child_lines.push("")
+              i += 1
+              continue
+            }
+            break
+          }
+          if leading_indent(lines[i]) >= base_ind + 2 {
+            child_lines = child_lines.push(strip_indent(lines[i], base_ind + 2))
+            i += 1
+          } else {
+            break
+          }
+        }
+        let mut sub_html = ""
+        if !child_lines.is_empty() {
+          let (sh, sl2, hd2, lk2, fn2, sp, tc2, _) = render_blocks(child_lines, cur_line, used_slugs, headings, links, fn_used, tab_counter, ictx)
+          used_slugs = sl2
+          headings = hd2
+          links = lk2
+          fn_used = fn2
+          tab_counter = tc2
+          plain_parts = plain_parts.push(sp)
+          cur_sec_parts = cur_sec_parts.push(sp)
+          sub_html = "\n" + sh
+        }
         if item_raw.starts_with("[x] ") || item_raw.starts_with("[X] ") {
           is_task_list = true
           let body = item_raw.substring(4, item_raw.len()).unwrap_or("")
-          let (ih, lk2, ip) = render_inline(body, cur_line, links, source_route, base_path)
+          let (ih, lk2, fn2, ip) = render_inline(body, cur_line, links, fn_used, ictx)
           links = lk2
+          fn_used = fn2
           plain_parts = plain_parts.push(ip)
-          lis = lis.push("<li class=\"task-item\"><input type=\"checkbox\" checked disabled /> " + ih + "</li>")
+          cur_sec_parts = cur_sec_parts.push(ip)
+          lis = lis.push("<li class=\"task-item\"><input type=\"checkbox\" checked disabled /> " + ih + sub_html + "</li>")
         } else if item_raw.starts_with("[ ] ") {
           is_task_list = true
           let body = item_raw.substring(4, item_raw.len()).unwrap_or("")
-          let (ih, lk2, ip) = render_inline(body, cur_line, links, source_route, base_path)
+          let (ih, lk2, fn2, ip) = render_inline(body, cur_line, links, fn_used, ictx)
           links = lk2
+          fn_used = fn2
           plain_parts = plain_parts.push(ip)
-          lis = lis.push("<li class=\"task-item\"><input type=\"checkbox\" disabled /> " + ih + "</li>")
+          cur_sec_parts = cur_sec_parts.push(ip)
+          lis = lis.push("<li class=\"task-item\"><input type=\"checkbox\" disabled /> " + ih + sub_html + "</li>")
         } else {
-          let (ih, lk2, ip) = render_inline(item_raw, cur_line, links, source_route, base_path)
+          let (ih, lk2, fn2, ip) = render_inline(item_raw, cur_line, links, fn_used, ictx)
           links = lk2
+          fn_used = fn2
           plain_parts = plain_parts.push(ip)
-          lis = lis.push("<li>" + ih + "</li>")
+          cur_sec_parts = cur_sec_parts.push(ip)
+          lis = lis.push("<li>" + ih + sub_html + "</li>")
         }
-        i += 1
       }
       let cls = if is_task_list { " class=\"task-list\"" } else { "" }
       html_blocks = html_blocks.push("<ul" + cls + ">" + lis.join("") + "</ul>")
       continue
     }
 
-    // Ordered list
+    // Ordered list (supports nested indented sublists/blocks)
     if is_ordered_item(trimmed).is_some() {
+      let base_ind = leading_indent(raw)
       let mut lis: Array[String] = []
       while i < lines.len() {
+        if leading_indent(lines[i]) != base_ind {
+          break
+        }
         match is_ordered_item(lines[i].trim()) {
           Some(item_raw) => {
-            let (ih, lk2, ip) = render_inline(item_raw, base_line + i + 1, links, source_route, base_path)
-            links = lk2
-            plain_parts = plain_parts.push(ip)
-            lis = lis.push("<li>" + ih + "</li>")
+            let cur_line = base_line + i + 1
             i += 1
+            let mut child_lines: Array[String] = []
+            while i < lines.len() {
+              let nt = lines[i].trim()
+              if nt.is_empty() {
+                if i + 1 < lines.len() && leading_indent(lines[i + 1]) >= base_ind + 2 {
+                  child_lines = child_lines.push("")
+                  i += 1
+                  continue
+                }
+                break
+              }
+              if leading_indent(lines[i]) >= base_ind + 2 {
+                child_lines = child_lines.push(strip_indent(lines[i], base_ind + 2))
+                i += 1
+              } else {
+                break
+              }
+            }
+            let mut sub_html = ""
+            if !child_lines.is_empty() {
+              let (sh, sl2, hd2, lk2, fn2, sp, tc2, _) = render_blocks(child_lines, cur_line, used_slugs, headings, links, fn_used, tab_counter, ictx)
+              used_slugs = sl2
+              headings = hd2
+              links = lk2
+              fn_used = fn2
+              tab_counter = tc2
+              plain_parts = plain_parts.push(sp)
+              cur_sec_parts = cur_sec_parts.push(sp)
+              sub_html = "\n" + sh
+            }
+            let (ih, lk2, fn2, ip) = render_inline(item_raw, cur_line, links, fn_used, ictx)
+            links = lk2
+            fn_used = fn2
+            plain_parts = plain_parts.push(ip)
+            cur_sec_parts = cur_sec_parts.push(ip)
+            lis = lis.push("<li>" + ih + sub_html + "</li>")
           },
           None => break,
         }
@@ -1030,47 +1904,92 @@ fn render_blocks(
       continue
     }
 
-    // Paragraph
+    // Paragraph (always consumes at least one line to guarantee termination on unmatched block prefixes such as `#RRGGBB`)
     let p_line = line_no
     let mut p_lines: Array[String] = []
     while i < lines.len() {
       let t = lines[i].trim()
-      if t.is_empty() ||
-        t.starts_with("```") ||
-        t.starts_with("~~~") ||
-        t.starts_with("$$") ||
-        t.starts_with(":::") ||
-        t.starts_with("#") ||
-        t.starts_with(">") ||
-        t.starts_with("- ") ||
-        t.starts_with("* ") ||
-        t == "---" ||
-        t == "***" ||
-        t == "___" ||
-        is_ordered_item(t).is_some() {
+      if t.is_empty() {
+        break
+      }
+      if !p_lines.is_empty() {
+        let mut is_heading = false
+        if t.starts_with("#") {
+          let hcs = t.chars().collect()
+          let mut hl = 0
+          while hl < 6 && hl < hcs.len() && hcs[hl] == '#' {
+            hl += 1
+          }
+          is_heading = hl < hcs.len() && hcs[hl] == ' '
+        }
+        if t.starts_with("```") ||
+          t.starts_with("~~~") ||
+          t.starts_with("$$") ||
+          t.starts_with(":::") ||
+          is_heading ||
+          t.starts_with(">") ||
+          t.starts_with("- ") ||
+          t.starts_with("* ") ||
+          t == "---" ||
+          t == "***" ||
+          t == "___" ||
+          is_raw_html_block_line(t) ||
+          is_ordered_item(t).is_some() {
+            break
+          }
+        if t.contains("|") && i + 1 < lines.len() && parse_table_alignments(lines[i + 1]).is_some() {
           break
         }
-      if t.contains("|") && i + 1 < lines.len() && parse_table_alignments(lines[i + 1]).is_some() {
-        break
       }
       p_lines = p_lines.push(t)
       i += 1
     }
-    let (ph, lk2, pp) = render_inline(p_lines.join(" "), p_line, links, source_route, base_path)
+    let (ph, lk2, fn2, pp) = render_inline(p_lines.join(" "), p_line, links, fn_used, ictx)
     links = lk2
+    fn_used = fn2
     plain_parts = plain_parts.push(pp)
+    cur_sec_parts = cur_sec_parts.push(pp)
     html_blocks = html_blocks.push("<p>" + ph + "</p>")
   }
 
-  (html_blocks.join("\n"), used_slugs, headings, links, plain_parts.join(" "), tab_counter)
+  if !cur_sec_parts.is_empty() || !cur_sec_id.is_empty() {
+    sections = sections.push(PageSection {
+      heading_id: cur_sec_id,
+      heading_text: cur_sec_title,
+      body: cur_sec_parts.join(" "),
+    })
+  }
+
+  (html_blocks.join("\n"), used_slugs, headings, links, fn_used, plain_parts.join(" "), tab_counter, sections)
 }
 
 /// Parse YAML frontmatter and render extended Markdown, rewriting internal `.md` and root-relative links against `source_route` and `base_path`.
 pub fn render_markdown_for_route(source: String, source_route: String, base_path: String) -> Result[ParsedPage, String] {
   let (fm_raw, body) = parse_frontmatter(source)?
-  let lines = body.split("\n")
-  let (rendered, _, headings, links, plain_text, _) = render_blocks(lines, 0, Map.new(), [], [], 0, source_route, base_path)
-  // Fallback page title to first H1 heading if frontmatter title is omitted.
+  let raw_lines = body.split("\n")
+  let (lines, ref_defs, fn_defs) = extract_definitions(raw_lines)
+  let ictx = InlineCtx { source_route, base_path, ref_defs, footnote_defs: fn_defs }
+  let (rendered0, _, headings, links0, fn_used, plain0, _, sections) = render_blocks(lines, 0, Map.new(), [], [], [], 0, ictx)
+
+  let mut rendered = rendered0
+  let mut links = links0
+  let mut plain_text = plain0
+  if !fn_used.is_empty() {
+    let mut fn_items: Array[String] = []
+    for fn_id in fn_used {
+      let def_raw = fn_defs.get(fn_id).unwrap_or("")
+      let (def_html, lk2, _, def_plain) = render_inline(def_raw, 1, links, fn_used, ictx)
+      links = lk2
+      plain_text = plain_text + " " + def_plain
+      let slug_id = slugify(fn_id)
+      fn_items = fn_items.push(
+        "<li id=\"fn-" + html.escape(slug_id) + "\">" + def_html +
+          " <a class=\"fn-back\" href=\"#fnref-" + html.escape(slug_id) + "\" aria-label=\"Back to reference\">&#8617;</a></li>"
+      )
+    }
+    rendered = rendered + "\n<section class=\"footnotes\" aria-label=\"Footnotes\"><hr /><ol>" + fn_items.join("\n") + "</ol></section>"
+  }
+
   let title = if !fm_raw.title.is_empty() {
     fm_raw.title
   } else {
@@ -1084,10 +2003,10 @@ pub fn render_markdown_for_route(source: String, source_route: String, base_path
     found
   }
   let fm = Frontmatter { title, ..fm_raw }
-  Ok(ParsedPage { frontmatter: fm, html: rendered, headings, links, plain_text })
+  Ok(ParsedPage { frontmatter: fm, html: rendered, headings, sections, links, plain_text })
 }
 
-/// Parse YAML frontmatter and render extended Markdown (GFM tables, task lists, callouts, tabs, syntax highlighting, TOC headings, links) into a `ParsedPage`.
+/// Parse YAML frontmatter and render extended Markdown (Starlight frontmatter, GFM tables, nested lists, footnotes, callouts, cards/steps/filetree, tabs, safe HTML, syntax highlighting, TOC & sections) into a `ParsedPage`.
 pub fn render_markdown(source: String) -> Result[ParsedPage, String] {
   render_markdown_for_route(source, "", "")
 }

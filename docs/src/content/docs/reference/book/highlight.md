@@ -1,6 +1,6 @@
 ---
 title: "book.highlight"
-description: "book.highlight · Shiki・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS に対応したゼロ依存シンタックスハイライター。ファイル名ヘッダ・行番号・行ハイライト（`{2,4-5}`）・コピーボタンを生成します。"
+description: "book.highlight · Shiki（定理証明・契約キーワード完全対応）・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS・diff に対応したゼロ依存シンタックスハイライター。複数行コメント、ファイル名ヘッダ、行番号、`{...}` / `ins={...}` / `del={...}` マーカー、コピーボタンを生成します。"
 sidebar:
   label: "highlight"
 ---
@@ -9,11 +9,33 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `highlight`
 
-Shiki・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS に対応したゼロ依存シンタックスハイライター。ファイル名ヘッダ・行番号・行ハイライト（`{2,4-5}`）・コピーボタンを生成します。
+Shiki（定理証明・契約キーワード完全対応）・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS・diff に対応したゼロ依存シンタックスハイライター。複数行コメント、ファイル名ヘッダ、行番号、`{...}` / `ins={...}` / `del={...}` マーカー、コピーボタンを生成します。
 
 - **読み込み方:** `import book.highlight`
 
 ## 公開 API
+
+### `CodeMeta`
+
+フェンスコードブロックに対する行単位のマーカー注釈（1 始まりの `hl`・`ins`・`del` 行番号）です。
+
+```shiki
+pub struct CodeMeta {
+  pub lang: String,
+  pub title: String,
+  pub hl_lines: Array[Int],
+  pub ins_lines: Array[Int],
+  pub del_lines: Array[Int],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `lang` | `String` | 文字列 |
+| `title` | `String` | 図またはパネルのタイトル |
+| `hl_lines` | `Array[Int]` | 整数の配列（例: `[0, 1, 2]`） |
+| `ins_lines` | `Array[Int]` | 整数の配列（例: `[0, 1, 2]`） |
+| `del_lines` | `Array[Int]` | 整数の配列（例: `[0, 1, 2]`） |
 
 ### `parse_highlight_lines`
 
@@ -30,6 +52,21 @@ pub fn parse_highlight_lines(spec: String) -> Array[Int]
 | --- | --- | --- |
 | `spec` | `String` | 文字列 |
 
+### `parse_code_meta`
+
+`shiki title="main.shiki" {2,4-5} ins={3} del={6}` のようなフェンスコードブロックの info 文字列を `CodeMeta` へパースします。
+
+```shiki
+pub fn parse_code_meta(info: String) -> CodeMeta
+```
+
+- **呼び出し方（関数）:** `highlight.parse_code_meta(info)`
+- **戻り値:** `CodeMeta` — `CodeMeta` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `info` | `String` | 文字列 |
+
 ### `highlight_line`
 
 指定言語 `lang` の 1 行分のソースコードを `tok-*` クラス付き HTML スパンへトークン化します。
@@ -45,6 +82,22 @@ pub fn highlight_line(lang: String, line: String) -> String
 | --- | --- | --- |
 | `lang` | `String` | 文字列 |
 | `line` | `String` | 文字列 |
+
+### `highlight_code_with_meta`
+
+Expressive Code 互換のメタデータ（`title`・通常ハイライト `{...}`・追加行 `ins={...}`・削除行 `del={...}`・複数行ブロックコメント・コピーボタン）付きでコードブロックを HTML レンダリングします。
+
+```shiki
+pub fn highlight_code_with_meta(meta: CodeMeta, code: String) -> String
+```
+
+- **呼び出し方（関数）:** `highlight.highlight_code_with_meta(meta, code)`
+- **戻り値:** `String` — 文字列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `meta` | `CodeMeta` | `CodeMeta` 型 |
+| `code` | `String` | 文字列 |
 
 ### `highlight_code`
 

@@ -1,6 +1,6 @@
 ---
 title: "book.check"
-description: "book.check · Static build-time link checker validating internal page routes, `#anchor` fragments, and duplicate routes across all documentation pages."
+description: "book.check · Static build-time link checker validating internal page routes (clean-URL relative and `.md` links), `#anchor` fragments, and duplicate routes across all documentation pages."
 sidebar:
   label: "check"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`book`](../) / `check`
 
-Static build-time link checker validating internal page routes, `#anchor` fragments, and duplicate routes across all documentation pages.
+Static build-time link checker validating internal page routes (clean-URL relative and `.md` links), `#anchor` fragments, and duplicate routes across all documentation pages.
 
 - **Import:** `import book.check`
 

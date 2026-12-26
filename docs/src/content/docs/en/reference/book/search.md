@@ -1,6 +1,6 @@
 ---
 title: "book.search"
-description: "book.search · Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with ranked `query` and compact `search-index.json` export for the client `Cmd+K` modal."
+description: "book.search · Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with heading `#anchor` deep-link ranked `query` and per-locale `search-index-<locale>.json` export."
 sidebar:
   label: "search"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`book`](../) / `search`
 
-Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with ranked `query` and compact `search-index.json` export for the client `Cmd+K` modal.
+Bilingual full-text search index (`SearchIndex`) combining English word tokens and Japanese/CJK bigrams, with heading `#anchor` deep-link ranked `query` and per-locale `search-index-<locale>.json` export.
 
 - **Import:** `import book.search`
 
@@ -17,11 +17,12 @@ Bilingual full-text search index (`SearchIndex`) combining English word tokens a
 
 ### `SearchDoc`
 
-Indexed documentation page stored inside `SearchIndex` and serialized to `search-index.json`.
+Indexed documentation page or heading section stored inside `SearchIndex` and serialized to per-locale JSON.
 
 ```shiki
 pub struct SearchDoc {
   pub route: String,
+  pub anchor: String,
   pub title: String,
   pub section: String,
   pub excerpt: String,
@@ -34,6 +35,7 @@ pub struct SearchDoc {
 | Field | Type | Description |
 | --- | --- | --- |
 | `route` | `String` | string |
+| `anchor` | `String` | string |
 | `title` | `String` | Figure or panel title |
 | `section` | `String` | string |
 | `excerpt` | `String` | string |
@@ -43,11 +45,12 @@ pub struct SearchDoc {
 
 ### `SearchHit`
 
-Ranked full-text search hit returned by `SearchIndex.query`.
+Ranked full-text search hit returned by `SearchIndex.query` (with optional heading `#anchor` for deep linking).
 
 ```shiki
 pub struct SearchHit {
   pub route: String,
+  pub anchor: String,
   pub title: String,
   pub section: String,
   pub excerpt: String,
@@ -58,6 +61,7 @@ pub struct SearchHit {
 | Field | Type | Description |
 | --- | --- | --- |
 | `route` | `String` | string |
+| `anchor` | `String` | string |
 | `title` | `String` | Figure or panel title |
 | `section` | `String` | string |
 | `excerpt` | `String` | string |
@@ -65,7 +69,7 @@ pub struct SearchHit {
 
 ### `SearchIndex`
 
-Pure-Shiki full-text search index supporting English words and Japanese/CJK character bigrams.
+Pure-Shiki full-text search index supporting English words, Japanese/CJK bigrams, section deep-linking, and per-locale JSON export.
 
 ```shiki
 pub struct SearchIndex {
@@ -148,11 +152,37 @@ pub fn query(self: Self, q: String, locale: String, limit: Int) -> Array[SearchH
 
 ### `to_json`
 
-Serialize the search index as compact JSON (`search-index.json`) for the client-side `Cmd+K` search modal.
+Serialize the full search index across all locales as compact JSON (`search-index.json`).
 
 ```shiki
 pub fn to_json(self: Self) -> String
 ```
 
 - **Call (method):** `value.to_json()`
+- **Returns:** `String` — string
+
+### `to_json_for_locale`
+
+Serialize only entries matching `locale` into a lightweight per-locale JSON payload (`search-index-<locale>.json`).
+
+```shiki
+pub fn to_json_for_locale(self: Self, locale: String) -> String
+```
+
+- **Call (method):** `value.to_json_for_locale(locale)`
+- **Returns:** `String` — string
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `locale` | `String` | string |
+
+### `to_pages_json`
+
+Serialize page-level entries (`anchor == ""`) across all locales into a compact fallback JSON index.
+
+```shiki
+pub fn to_pages_json(self: Self) -> String
+```
+
+- **Call (method):** `value.to_pages_json()`
 - **Returns:** `String` — string

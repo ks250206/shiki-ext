@@ -1,5 +1,14 @@
 import std.html
 
+/// Line-level marker annotations for a fenced code block (`hl`, `ins`, `del` 1-based line numbers).
+pub struct CodeMeta {
+  pub lang: String,
+  pub title: String,
+  pub hl_lines: Array[Int],
+  pub ins_lines: Array[Int],
+  pub del_lines: Array[Int],
+}
+
 /// Parse a fenced code block line-highlight specification such as `"{2,4-6}"` or `"1,3-4"` into 1-based line numbers.
 pub fn parse_highlight_lines(spec: String) -> Array[Int] {
   let trimmed = spec.trim()
@@ -47,6 +56,68 @@ pub fn parse_highlight_lines(spec: String) -> Array[Int] {
   out
 }
 
+fn extract_braced_spec(rest: String, key: String) -> Array[Int] {
+  let needle = key + "={"
+  match rest.split_once(needle) {
+    Some((_, after)) => {
+      match after.split_once("}") {
+        Some((spec, _)) => parse_highlight_lines(spec),
+        None => [],
+      }
+    },
+    None => [],
+  }
+}
+
+/// Parse a fenced code block info string such as `shiki title="main.shiki" {2,4-5} ins={3} del={6}` into `CodeMeta`.
+pub fn parse_code_meta(info: String) -> CodeMeta {
+  let trimmed = info.trim()
+  if trimmed.is_empty() {
+    return CodeMeta { lang: "", title: "", hl_lines: [], ins_lines: [], del_lines: [] }
+  }
+  let mut lang = ""
+  let mut title = ""
+  let mut hl_lines: Array[Int] = []
+  let mut ins_lines: Array[Int] = []
+  let mut del_lines: Array[Int] = []
+
+  match trimmed.split_once(" ") {
+    Some((first, rest_raw)) => {
+      lang = first.trim()
+      let r = rest_raw.trim()
+      match r.split_once("title=\"") {
+        Some((_, after_t)) => {
+          match after_t.split_once("\"") {
+            Some((t_val, _)) => { title = t_val },
+            None => (),
+          }
+        },
+        None => (),
+      }
+      ins_lines = extract_braced_spec(r, "ins")
+      del_lines = extract_braced_spec(r, "del")
+      // Standalone `{2,4-5}` (not preceded by `=`) marks neutral highlighted lines
+      let cs = r.chars().collect()
+      let mut i = 0
+      while i < cs.len() {
+        if cs[i] == '{' && (i == 0 || cs[i - 1] != '=') {
+          let mut j = i + 1
+          while j < cs.len() && cs[j] != '}' { j += 1 }
+          if j < cs.len() {
+            hl_lines = parse_highlight_lines(slice_chars(cs, i + 1, j))
+            break
+          }
+        }
+        i += 1
+      }
+    },
+    None => {
+      lang = trimmed
+    },
+  }
+  CodeMeta { lang, title, hl_lines, ins_lines, del_lines }
+}
+
 fn normalize_lang(raw: String) -> String {
   let l = raw.trim().to_lower()
   if l == "rs" {
@@ -85,9 +156,12 @@ fn is_hex_digit(c: Char) -> Bool {
 fn is_keyword(lang: String, word: String) -> Bool {
   if lang == "shiki" {
     let kws = [
-      "fn", "async", "await", "effects", "invariant", "struct", "enum", "trait", "impl",
-      "pub", "import", "module", "let", "mut", "match", "if", "else", "for", "in",
-      "while", "loop", "return", "break", "continue", "assert", "where", "type", "as",
+      "fn", "async", "await", "effects", "effect", "invariant", "requires", "ensures", "decreases",
+      "theorem", "axiom", "ghost", "lemma", "by", "exact", "apply", "trans", "rfl", "symm", "simp",
+      "generator", "yield", "defer", "comptime", "macro", "local", "affine", "dyn", "newtype",
+      "forall", "exists", "struct", "enum", "trait", "impl", "pub", "import", "module", "let", "mut",
+      "match", "if", "else", "for", "in", "while", "loop", "return", "break", "continue", "assert",
+      "where", "type", "as",
     ]
     kws.contains(word)
   } else if lang == "rust" {
@@ -135,7 +209,7 @@ fn is_literal_word(lang: String, word: String) -> Bool {
   if lang == "python" {
     word == "True" || word == "False" || word == "None"
   } else {
-    word == "true" || word == "false" || word == "null" || word == "None" || word == "Some" || word == "Ok" || word == "Err"
+    word == "true" || word == "false" || word == "null" || word == "result" || word == "None" || word == "Some" || word == "Ok" || word == "Err"
   }
 }
 
@@ -180,19 +254,108 @@ fn span_tok(cls: String, raw: String) -> String {
   "<span class=\"" + cls + "\">" + html.escape(raw) + "</span>"
 }
 
-/// Tokenize a single line of source code for `lang` into HTML spans with `tok-*` CSS classes.
-pub fn highlight_line(lang: String, line: String) -> String {
-  let norm = normalize_lang(lang)
+fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool) -> (String, Bool) {
+  if norm == "diff" {
+    if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+      return (span_tok("tok-hunk", line), false)
+    } else if line.starts_with("+") {
+      return (span_tok("tok-ins", line), false)
+    } else if line.starts_with("-") {
+      return (span_tok("tok-del", line), false)
+    }
+    return (html.escape(line), false)
+  }
   if norm.is_empty() || norm == "text" || norm == "txt" || norm == "plain" {
-    return html.escape(line)
+    return (html.escape(line), false)
   }
   let cs = line.chars().collect()
   let n = cs.len()
   let mut i = 0
   let mut out: Array[String] = []
+  let mut in_block = in_block_comment_in
 
   while i < n {
+    // Continue open C-style /* ... */ or HTML <!-- ... --> block comment across lines
+    if in_block {
+      let start = i
+      if norm == "html" || norm == "xml" {
+        let mut closed = false
+        while i + 2 < n {
+          if cs[i] == '-' && cs[i + 1] == '-' && cs[i + 2] == '>' {
+            i += 3
+            closed = true
+            break
+          }
+          i += 1
+        }
+        if !closed {
+          i = n
+        } else {
+          in_block = false
+        }
+        out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
+        continue
+      } else {
+        let mut closed = false
+        while i + 1 < n {
+          if cs[i] == '*' && cs[i + 1] == '/' {
+            i += 2
+            closed = true
+            break
+          }
+          i += 1
+        }
+        if !closed {
+          i = n
+        } else {
+          in_block = false
+        }
+        out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
+        continue
+      }
+    }
+
     let c = cs[i]
+    // Block comment start: /* ... */
+    if uses_slash_comment(norm) && c == '/' && i + 1 < n && cs[i + 1] == '*' {
+      let start = i
+      i += 2
+      let mut closed = false
+      while i + 1 < n {
+        if cs[i] == '*' && cs[i + 1] == '/' {
+          i += 2
+          closed = true
+          break
+        }
+        i += 1
+      }
+      if !closed {
+        i = n
+        in_block = true
+      }
+      out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
+      continue
+    }
+    // HTML comment start: <!-- ... -->
+    if (norm == "html" || norm == "xml") && c == '<' && i + 3 < n && cs[i + 1] == '!' && cs[i + 2] == '-' && cs[i + 3] == '-' {
+      let start = i
+      i += 4
+      let mut closed = false
+      while i + 2 < n {
+        if cs[i] == '-' && cs[i + 1] == '-' && cs[i + 2] == '>' {
+          i += 3
+          closed = true
+          break
+        }
+        i += 1
+      }
+      if !closed {
+        i = n
+        in_block = true
+      }
+      out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
+      continue
+    }
     // Line comments: //, #, --
     if uses_slash_comment(norm) && c == '/' && i + 1 < n && cs[i + 1] == '/' {
       out = out.push(span_tok("tok-comment", slice_chars(cs, i, n)))
@@ -247,7 +410,7 @@ pub fn highlight_line(lang: String, line: String) -> String {
       out = out.push(span_tok("tok-str", raw))
       continue
     }
-    // Annotations / decorators (@test, @override)
+    // Annotations / decorators (@test, @describe, @before_each, @after_each)
     if c == '@' && i + 1 < n && is_ident_start(cs[i + 1]) {
       let start = i
       i += 1
@@ -255,11 +418,11 @@ pub fn highlight_line(lang: String, line: String) -> String {
       out = out.push(span_tok("tok-attr", slice_chars(cs, start, i)))
       continue
     }
-    // Numbers (decimal, hex, binary, float)
+    // Numbers (decimal, hex, octal, binary, float)
     if is_digit(c) {
       let start = i
       i += 1
-      if c == '0' && i < n && (cs[i] == 'x' || cs[i] == 'X' || cs[i] == 'b' || cs[i] == 'B') {
+      if c == '0' && i < n && (cs[i] == 'x' || cs[i] == 'X' || cs[i] == 'b' || cs[i] == 'B' || cs[i] == 'o' || cs[i] == 'O') {
         i += 1
         while i < n && is_hex_digit(cs[i]) { i += 1 }
       } else {
@@ -303,29 +466,48 @@ pub fn highlight_line(lang: String, line: String) -> String {
     out = out.push(html.escape(c.to_string()))
     i += 1
   }
-  out.join("")
+  (out.join(""), in_block)
 }
 
-/// Render a fenced code block as a styled HTML figure with optional filename `title`, language badge, line numbers, highlighted lines (`hl_lines`), and a Copy button.
-pub fn highlight_code(lang: String, code: String, title: String, hl_lines: Array[Int]) -> String {
-  let norm = normalize_lang(lang)
+/// Tokenize a single line of source code for `lang` into HTML spans with `tok-*` CSS classes.
+pub fn highlight_line(lang: String, line: String) -> String {
+  let (res, _) = highlight_line_stateful(normalize_lang(lang), line, false)
+  res
+}
+
+/// Render a fenced code block with full Expressive-Code-style metadata (`title`, neutral `{...}` highlights, `ins={...}` added lines, `del={...}` removed lines, multi-line block comments, and Copy button).
+pub fn highlight_code_with_meta(meta: CodeMeta, code: String) -> String {
+  let norm = normalize_lang(meta.lang)
   let badge = if norm.is_empty() { "text" } else { norm }
   let raw_lines = code.split("\n")
   let mut line_html: Array[String] = []
+  let mut in_block = false
   let mut idx = 0
   while idx < raw_lines.len() {
     let line_no = idx + 1
-    let cls = if hl_lines.contains(line_no) { "code-line is-hl" } else { "code-line" }
-    let body = highlight_line(norm, raw_lines[idx])
+    let raw_line = raw_lines[idx]
+    let (body, next_in_block) = highlight_line_stateful(norm, raw_line, in_block)
+    in_block = next_in_block
+    let is_ins = meta.ins_lines.contains(line_no) || (norm == "diff" && raw_line.starts_with("+") && !raw_line.starts_with("+++"))
+    let is_del = meta.del_lines.contains(line_no) || (norm == "diff" && raw_line.starts_with("-") && !raw_line.starts_with("---"))
+    let cls = if is_ins {
+      "code-line is-ins"
+    } else if is_del {
+      "code-line is-del"
+    } else if meta.hl_lines.contains(line_no) {
+      "code-line is-hl"
+    } else {
+      "code-line"
+    }
     line_html = line_html.push(
       "<span class=\"" + cls + "\"><span class=\"line-no\">" + line_no.to_string() + "</span><span class=\"line-code\">" + body + "</span></span>"
     )
     idx += 1
   }
-  let header_title = if title.is_empty() {
+  let header_title = if meta.title.is_empty() {
     "<span class=\"code-lang\">" + html.escape(badge) + "</span>"
   } else {
-    "<span class=\"code-title\">" + html.escape(title) + "</span><span class=\"code-lang\">" + html.escape(badge) + "</span>"
+    "<span class=\"code-title\">" + html.escape(meta.title) + "</span><span class=\"code-lang\">" + html.escape(badge) + "</span>"
   }
   "<figure class=\"code-block\" data-lang=\"" + html.escape(badge) + "\">" +
     "<div class=\"code-header\">" +
@@ -335,4 +517,9 @@ pub fn highlight_code(lang: String, code: String, title: String, hl_lines: Array
     "<pre><code class=\"language-" + html.escape(badge) + "\">" +
     line_html.join("\n") +
     "</code></pre></figure>"
+}
+
+/// Render a fenced code block as a styled HTML figure with optional filename `title`, language badge, line numbers, highlighted lines (`hl_lines`), and a Copy button.
+pub fn highlight_code(lang: String, code: String, title: String, hl_lines: Array[Int]) -> String {
+  highlight_code_with_meta(CodeMeta { lang, title, hl_lines, ins_lines: [], del_lines: [] }, code)
 }

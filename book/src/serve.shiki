@@ -13,6 +13,8 @@ fn content_type_for(rel_path: String) -> String {
     "application/javascript; charset=utf-8"
   } else if rel_path.ends_with(".json") {
     "application/json; charset=utf-8"
+  } else if rel_path.ends_with(".svg") {
+    "image/svg+xml"
   } else if rel_path.ends_with(".xml") {
     "application/xml; charset=utf-8"
   } else if rel_path.ends_with(".txt") {
@@ -53,7 +55,12 @@ fn text_response(status: Int, ctype: String, body: String, head_only: Bool) -> R
   Ok(http.Response { status, headers: [("content-type", ctype)], body: payload })
 }
 
-/// Resolve an incoming HTTP `Request` against an in-memory `SiteBundle` with clean-URL directory resolution, MIME detection, path traversal protection, and `404.html` fallback.
+fn binary_response(status: Int, ctype: String, data: Array[Int], head_only: Bool) -> Result[http.Response, String] {
+  let payload = if head_only { [] } else { data }
+  Ok(http.Response { status, headers: [("content-type", ctype)], body: payload })
+}
+
+/// Resolve an incoming HTTP `Request` against an in-memory `SiteBundle` (text and binary assets) with clean-URL directory resolution, MIME detection, path traversal protection, and `404.html` fallback.
 pub fn resolve_request(bundle: SiteBundle, base_path: String, req: http.Request) -> Result[http.Response, String] {
   let method = req.method.to_upper()
   if method != "GET" && method != "HEAD" {
@@ -90,6 +97,12 @@ pub fn resolve_request(bundle: SiteBundle, base_path: String, req: http.Request)
     match bundle.files.get(key) {
       Some(body) => {
         return text_response(200, content_type_for(key), body, head_only)
+      },
+      None => (),
+    }
+    match bundle.binary_files.get(key) {
+      Some(data) => {
+        return binary_response(200, content_type_for(key), data, head_only)
       },
       None => (),
     }

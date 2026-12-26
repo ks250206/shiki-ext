@@ -1,6 +1,6 @@
 ---
 title: "book.markdown"
-description: "book.markdown · Extended Markdown parser with YAML frontmatter, GFM tables, task lists, callouts (`:::note` & `> [!NOTE]`), interactive tabs (`:::tabs`), math/Mermaid passthrough, Unicode/Japanese heading slugs & TOC extraction, and internal link rewriting."
+description: "book.markdown · Extended Markdown parser with Starlight nested YAML frontmatter (`hero:` / `sidebar:`), safe raw HTML passthrough & XSS sanitization (`sanitize_html`), GFM tables, nested lists, footnotes, reference links, callouts, tabs, `:::cards`/`:::steps`/`:::filetree`, math/Mermaid, and per-heading searchable section extraction."
 sidebar:
   label: "markdown"
 ---
@@ -9,24 +9,93 @@ sidebar:
 
 **Module path:** [`book`](../) / `markdown`
 
-Extended Markdown parser with YAML frontmatter, GFM tables, task lists, callouts (`:::note` & `> [!NOTE]`), interactive tabs (`:::tabs`), math/Mermaid passthrough, Unicode/Japanese heading slugs & TOC extraction, and internal link rewriting.
+Extended Markdown parser with Starlight nested YAML frontmatter (`hero:` / `sidebar:`), safe raw HTML passthrough & XSS sanitization (`sanitize_html`), GFM tables, nested lists, footnotes, reference links, callouts, tabs, `:::cards`/`:::steps`/`:::filetree`, math/Mermaid, and per-heading searchable section extraction.
 
 - **Import:** `import book.markdown`
 
 ## Public API
 
+### `HeroAction`
+
+Call-to-action button rendered inside a Starlight-style splash `HeroSpec`.
+
+```shiki
+pub struct HeroAction {
+  pub text: String,
+  pub link: String,
+  pub variant: String,
+  pub icon: String,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+| `link` | `String` | string |
+| `variant` | `String` | string |
+| `icon` | `String` | string |
+
+### `HeroSpec`
+
+Starlight-compatible landing-page hero banner specification parsed from YAML frontmatter.
+
+```shiki
+pub struct HeroSpec {
+  pub title: String,
+  pub tagline: String,
+  pub image_html: String,
+  pub image_file: String,
+  pub image_alt: String,
+  pub actions: Array[HeroAction],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `title` | `String` | Figure or panel title |
+| `tagline` | `String` | string |
+| `image_html` | `String` | string |
+| `image_file` | `String` | string |
+| `image_alt` | `String` | string |
+| `actions` | `Array[HeroAction]` | array of `HeroAction` value |
+
+### `SidebarMeta`
+
+Starlight-compatible per-page sidebar override parsed from nested `sidebar:` YAML frontmatter.
+
+```shiki
+pub struct SidebarMeta {
+  pub label: String,
+  pub order: Option[Int],
+  pub badge: String,
+  pub hidden: Bool,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `label` | `String` | Label text |
+| `order` | `Option[Int]` | optional (`Some(...)` or `None`; inner: integer) |
+| `badge` | `String` | string |
+| `hidden` | `Bool` | boolean (`true` / `false`) |
+
 ### `Frontmatter`
 
-Parsed YAML frontmatter metadata extracted from the top of a Markdown document.
+Parsed YAML frontmatter metadata extracted from the top of a Markdown document (Starlight + mdBook compatible).
 
 ```shiki
 pub struct Frontmatter {
   pub title: String,
   pub description: String,
+  pub template: String,
   pub order: Option[Int],
   pub draft: Bool,
   pub badge: String,
+  pub last_updated: String,
+  pub og_image: String,
   pub tags: Array[String],
+  pub sidebar: SidebarMeta,
+  pub hero: Option[HeroSpec],
   pub extra: Map[String, String],
 }
 ```
@@ -35,10 +104,15 @@ pub struct Frontmatter {
 | --- | --- | --- |
 | `title` | `String` | Figure or panel title |
 | `description` | `String` | string |
+| `template` | `String` | string |
 | `order` | `Option[Int]` | optional (`Some(...)` or `None`; inner: integer) |
 | `draft` | `Bool` | boolean (`true` / `false`) |
 | `badge` | `String` | string |
+| `last_updated` | `String` | string |
+| `og_image` | `String` | string |
 | `tags` | `Array[String]` | array of strings |
+| `sidebar` | `SidebarMeta` | `SidebarMeta` value |
+| `hero` | `Option[HeroSpec]` | optional (`Some(...)` or `None`; inner: `HeroSpec` value) |
 | `extra` | `Map[String, String]` | `Map[String, String]` value |
 
 ### `HeadingEntry`
@@ -58,6 +132,24 @@ pub struct HeadingEntry {
 | `level` | `Int` | integer |
 | `text` | `String` | Input text string |
 | `id` | `String` | string |
+
+### `PageSection`
+
+Searchable page section anchored to a heading `#id` (or empty `""` for the lead intro section).
+
+```shiki
+pub struct PageSection {
+  pub heading_id: String,
+  pub heading_text: String,
+  pub body: String,
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `heading_id` | `String` | string |
+| `heading_text` | `String` | string |
+| `body` | `String` | string |
 
 ### `LinkRef`
 
@@ -79,13 +171,14 @@ pub struct LinkRef {
 
 ### `ParsedPage`
 
-Result of rendering a Markdown document into HTML, TOC headings, extracted links, and plain search text.
+Result of rendering a Markdown document into HTML, TOC headings, searchable sections, extracted links, and plain text.
 
 ```shiki
 pub struct ParsedPage {
   pub frontmatter: Frontmatter,
   pub html: String,
   pub headings: Array[HeadingEntry],
+  pub sections: Array[PageSection],
   pub links: Array[LinkRef],
   pub plain_text: String,
 }
@@ -96,12 +189,13 @@ pub struct ParsedPage {
 | `frontmatter` | `Frontmatter` | `Frontmatter` value |
 | `html` | `String` | string |
 | `headings` | `Array[HeadingEntry]` | array of `HeadingEntry` value |
+| `sections` | `Array[PageSection]` | array of `PageSection` value |
 | `links` | `Array[LinkRef]` | array of `LinkRef` value |
 | `plain_text` | `String` | string |
 
 ### `parse_frontmatter`
 
-Parse an optional leading YAML frontmatter block delimited by `---`, returning `(frontmatter, body_markdown)`.
+Parse an optional leading YAML frontmatter block delimited by `---` (supporting Starlight `template`, `hero`, and nested `sidebar:` keys), returning `(frontmatter, body_markdown)`.
 
 ```shiki
 pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String]
@@ -116,7 +210,7 @@ pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String
 
 ### `slugify`
 
-Convert a heading string (ASCII or Unicode/Japanese) into a URL-safe anchor slug.
+Convert a heading string (ASCII or Unicode/Japanese) into a Starlight/`github-slugger`-compatible URL anchor slug.
 
 ```shiki
 pub fn slugify(text: String) -> String
@@ -128,6 +222,21 @@ pub fn slugify(text: String) -> String
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `text` | `String` | Input text string |
+
+### `sanitize_html`
+
+Sanitize raw HTML fragments, preserving safe documentation elements (`details`, `summary`, `figure`, `img`, `sub`, `sup`, `kbd`, `span`, `svg`, etc.) while stripping `<script>`, `<iframe>`, `on*=` handlers, and unsafe URLs.
+
+```shiki
+pub fn sanitize_html(raw: String) -> String
+```
+
+- **Call (function):** `markdown.sanitize_html(raw)`
+- **Returns:** `String` — string
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `raw` | `String` | string |
 
 ### `render_markdown_for_route`
 
@@ -148,7 +257,7 @@ pub fn render_markdown_for_route(source: String, source_route: String, base_path
 
 ### `render_markdown`
 
-Parse YAML frontmatter and render extended Markdown (GFM tables, task lists, callouts, tabs, syntax highlighting, TOC headings, links) into a `ParsedPage`.
+Parse YAML frontmatter and render extended Markdown (Starlight frontmatter, GFM tables, nested lists, footnotes, callouts, cards/steps/filetree, tabs, safe HTML, syntax highlighting, TOC & sections) into a `ParsedPage`.
 
 ```shiki
 pub fn render_markdown(source: String) -> Result[ParsedPage, String]
@@ -175,3 +284,18 @@ pub fn empty() -> Frontmatter
 
 - **Call (associated function):** `Frontmatter.empty()`
 - **Returns:** `Frontmatter` — `Frontmatter` value
+
+## `SidebarMeta`
+
+Associated functions (`SidebarMeta.fn_name(...)`) and methods (`value.method(...)`) on `SidebarMeta`.
+
+### `empty`
+
+Construct an empty default `SidebarMeta`.
+
+```shiki
+pub fn empty() -> SidebarMeta
+```
+
+- **Call (associated function):** `SidebarMeta.empty()`
+- **Returns:** `SidebarMeta` — `SidebarMeta` value

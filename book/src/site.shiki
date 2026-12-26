@@ -1,10 +1,27 @@
 import std.fs
 import std.html
 import markdown.{ParsedPage, render_markdown_for_route}
-import nav.{NavItem, breadcrumbs, build_sidebar_from_pages, parse_summary, prev_next}
+import nav.{
+  NavItem,
+  PageMeta,
+  SidebarSpec,
+  breadcrumbs,
+  build_sidebar_tree,
+  parse_summary,
+  prev_next,
+  resolve_sidebar_specs,
+}
 import search.{SearchDoc, SearchIndex, make_excerpt}
 import check.{LinkIssue, check_links, normalize_route}
-import theme.{LocaleLink, PageRenderContext, ThemeOptions, render_client_js, render_not_found_html, render_page_html, render_stylesheet}
+import theme.{
+  LocaleLink,
+  PageRenderContext,
+  ThemeOptions,
+  render_client_js,
+  render_not_found_html,
+  render_page_html,
+  render_stylesheet,
+}
 
 /// Locale entry for single-language or multi-language (`ja`/`en`, etc.) documentation sites.
 pub struct LocaleConfig {
@@ -29,6 +46,7 @@ pub struct SiteConfig {
   pub locales: Array[LocaleConfig],
   pub top_nav: Array[TopNavLink],
   pub sidebar: Option[Array[NavItem]],
+  pub sidebar_specs: Option[Array[SidebarSpec]],
   pub theme: ThemeOptions,
   pub strict_links: Bool,
   pub include_drafts: Bool,
@@ -41,9 +59,10 @@ pub struct SourcePage {
   pub markdown: String,
 }
 
-/// Complete built static documentation site (output file map, routes, search index, and link check report).
+/// Complete built static documentation site (text output files, binary assets, routes, search index, and link check report).
 pub struct SiteBundle {
   pub files: Map[String, String],
+  pub binary_files: Map[String, Array[Int]],
   pub routes: Array[String],
   pub search_index: SearchIndex,
   pub link_issues: Array[LinkIssue],
@@ -54,6 +73,9 @@ pub struct SiteBuilder {
   pub config: SiteConfig,
   pub pages: Array[SourcePage],
   pub summary_md: Option[String],
+  pub locale_summaries: Map[String, String],
+  pub text_assets: Map[String, String],
+  pub binary_assets: Map[String, Array[Int]],
 }
 
 impl LocaleConfig {
@@ -79,6 +101,7 @@ impl SiteConfig {
       locales: [LocaleConfig.root("en", "English", "en")],
       top_nav: [],
       sidebar: None,
+      sidebar_specs: None,
       theme: ThemeOptions.default_theme(),
       strict_links: false,
       include_drafts: false,
@@ -90,7 +113,7 @@ impl SiteConfig {
     SiteConfig { description, ..self }
   }
 
-  /// Set the canonical public origin URL (for example `"https://example.github.io"`) used in `sitemap.xml`.
+  /// Set the canonical public origin URL (for example `"https://example.github.io"`) used in `sitemap.xml`, `canonical`, and `hreflang`.
   pub fn with_site_url(self: Self, site_url: String) -> SiteConfig {
     SiteConfig { site_url, ..self }
   }
@@ -110,12 +133,17 @@ impl SiteConfig {
     SiteConfig { top_nav, ..self }
   }
 
-  /// Provide an explicit sidebar hierarchy instead of auto-generating from page paths.
+  /// Provide an explicit static sidebar hierarchy instead of auto-generating from page paths.
   pub fn with_sidebar(self: Self, sidebar: Array[NavItem]) -> SiteConfig {
     SiteConfig { sidebar: Some(sidebar), ..self }
   }
 
-  /// Override theme visual options (accent colors, custom CSS, Mermaid, KaTeX, GitHub/edit links).
+  /// Provide Starlight-compatible declarative `SidebarSpec` definitions mixing explicit pages, translated groups, and recursive `Autogenerate` directories.
+  pub fn with_sidebar_specs(self: Self, specs: Array[SidebarSpec]) -> SiteConfig {
+    SiteConfig { sidebar_specs: Some(specs), ..self }
+  }
+
+  /// Override theme visual options (accent colors, custom CSS, Mermaid, KaTeX, favicon, OGP, GitHub/edit links).
   pub fn with_theme(self: Self, theme: ThemeOptions) -> SiteConfig {
     SiteConfig { theme, ..self }
   }
@@ -151,6 +179,14 @@ fn find_locale(cfg: SiteConfig, code: String) -> LocaleConfig {
     }
   }
   default_locale(cfg)
+}
+
+fn clean_rel_asset_path(rel_path: String) -> String {
+  let mut p = rel_path.trim().replace("\\", "/")
+  while p.starts_with("/") {
+    p = p.substring(1, p.len()).unwrap_or("")
+  }
+  p
 }
 
 fn route_to_output_path(route: String) -> String {
@@ -199,11 +235,16 @@ fn join_base_url(base_path: String, route: String) -> String {
   if full == "/" || full.ends_with("/") { full } else { full + "/" }
 }
 
-fn render_sitemap(site_url: String, base_path: String, routes: Array[String]) -> String {
+fn trim_origin(site_url: String) -> String {
   let mut origin = site_url.trim()
   while origin.ends_with("/") && origin.len() > 0 {
     origin = origin.substring(0, origin.len() - 1).unwrap_or("")
   }
+  origin
+}
+
+fn render_sitemap(site_url: String, base_path: String, routes: Array[String]) -> String {
+  let origin = trim_origin(site_url)
   let mut entries: Array[String] = []
   for r in routes.sorted() {
     let loc_url = origin + join_base_url(base_path, r)
@@ -216,10 +257,7 @@ fn render_sitemap(site_url: String, base_path: String, routes: Array[String]) ->
 }
 
 fn render_robots(site_url: String, base_path: String) -> String {
-  let mut origin = site_url.trim()
-  while origin.ends_with("/") && origin.len() > 0 {
-    origin = origin.substring(0, origin.len() - 1).unwrap_or("")
-  }
+  let origin = trim_origin(site_url)
   let mut b = base_path.trim()
   while b.ends_with("/") && b.len() > 0 {
     b = b.substring(0, b.len() - 1).unwrap_or("")
@@ -239,10 +277,34 @@ struct BuiltPage {
   parsed: ParsedPage,
 }
 
+fn build_page_meta(bp: BuiltPage) -> PageMeta {
+  let fm = bp.parsed.frontmatter
+  let display_title = if !fm.sidebar.label.is_empty() {
+    fm.sidebar.label
+  } else if !fm.title.is_empty() {
+    fm.title
+  } else {
+    bp.route
+  }
+  let order = match fm.sidebar.order {
+    Some(o) => Some(o),
+    None => fm.order,
+  }
+  let badge = if !fm.sidebar.badge.is_empty() { fm.sidebar.badge } else { fm.badge }
+  PageMeta { route: bp.route, title: display_title, order, badge, hidden: fm.sidebar.hidden }
+}
+
 impl SiteBuilder {
   /// Create a new `SiteBuilder` with `config`.
   pub fn new(config: SiteConfig) -> SiteBuilder {
-    SiteBuilder { config, pages: [], summary_md: None }
+    SiteBuilder {
+      config,
+      pages: [],
+      summary_md: None,
+      locale_summaries: Map.new(),
+      text_assets: Map.new(),
+      binary_assets: Map.new(),
+    }
   }
 
   /// Add a Markdown page for the site's default locale at relative path `rel_path` (for example `"index.md"` or `"guide/start.md"`).
@@ -262,12 +324,40 @@ impl SiteBuilder {
     }
   }
 
-  /// Supply an mdBook-style `SUMMARY.md` string to drive the sidebar tree.
+  /// Supply an mdBook-style `SUMMARY.md` string to drive the default locale's sidebar tree.
   pub fn with_summary(self: Self, summary_md: String) -> SiteBuilder {
     SiteBuilder { summary_md: Some(summary_md), ..self }
   }
 
-  /// Compile all queued pages, validate links, build the search index, and emit the complete `SiteBundle`.
+  /// Supply a locale-specific `SUMMARY.md` string (for example `"en/SUMMARY.md"`) for `locale`.
+  pub fn with_locale_summary(self: Self, locale: String, summary_md: String) -> SiteBuilder {
+    SiteBuilder {
+      locale_summaries: self.locale_summaries.insert(locale, summary_md),
+      ..self
+    }
+  }
+
+  /// Queue a UTF-8 static asset (such as `"favicon.svg"`, `"wh.svg"`, or `"CNAME"`) to emit into the site output.
+  pub fn add_asset_text(self: Self, rel_path: String, content: String) -> SiteBuilder {
+    let key = clean_rel_asset_path(rel_path)
+    if key.is_empty() {
+      self
+    } else {
+      SiteBuilder { text_assets: self.text_assets.insert(key, content), ..self }
+    }
+  }
+
+  /// Queue a binary static asset (such as PNG/WebP images, fonts, or PDFs) as raw bytes to emit into `SiteBundle.binary_files`.
+  pub fn add_asset_bytes(self: Self, rel_path: String, data: Array[Int]) -> SiteBuilder {
+    let key = clean_rel_asset_path(rel_path)
+    if key.is_empty() {
+      self
+    } else {
+      SiteBuilder { binary_assets: self.binary_assets.insert(key, data), ..self }
+    }
+  }
+
+  /// Compile all queued pages, validate links, build section-level & per-locale search indexes, copy static assets, and emit the complete `SiteBundle`.
   pub fn build(self: Self) -> Result[SiteBundle, String] {
     if self.config.title.trim().is_empty() {
       return Err("site title cannot be empty")
@@ -297,27 +387,30 @@ impl SiteBuilder {
       return Err("strict link check failed:\n" + msgs.join("\n"))
     }
 
-    // Build per-locale sidebars
+    // Build per-locale sidebars (respecting sidebar.label, sidebar.order, sidebar.badge, sidebar.hidden, and arbitrary-depth trees)
     let mut sidebars_by_locale: Map[String, Array[NavItem]] = Map.new()
     for loc in self.config.locales {
+      let mut loc_metas: Array[PageMeta] = []
+      for bp in built {
+        if bp.locale.code == loc.code {
+          loc_metas = loc_metas.push(build_page_meta(bp))
+        }
+      }
       let sb = match self.config.sidebar {
         Some(explicit) => explicit,
         None => {
-          match self.summary_md {
-            Some(sum_md) if loc.is_default => parse_summary(sum_md),
-            _ => {
-              let mut loc_pages: Array[(String, String, Option[Int], String)] = []
-              for bp in built {
-                if bp.locale.code == loc.code {
-                  let display_title = if bp.parsed.frontmatter.title.is_empty() {
-                    bp.route
-                  } else {
-                    bp.parsed.frontmatter.title
+          match self.config.sidebar_specs {
+            Some(specs) => resolve_sidebar_specs(specs, loc_metas, loc.code, loc.is_default),
+            None => {
+              match self.locale_summaries.get(loc.code) {
+                Some(loc_sum) => parse_summary(loc_sum),
+                None => {
+                  match self.summary_md {
+                    Some(sum_md) if loc.is_default => parse_summary(sum_md),
+                    _ => build_sidebar_tree(loc_metas, "", false),
                   }
-                  loc_pages = loc_pages.push((bp.route, display_title, bp.parsed.frontmatter.order, bp.parsed.frontmatter.badge))
-                }
+                },
               }
-              build_sidebar_from_pages(loc_pages)
             },
           }
         },
@@ -330,7 +423,10 @@ impl SiteBuilder {
       top_nav_pairs = top_nav_pairs.push((tn.label, tn.href))
     }
 
+    let origin = trim_origin(self.config.site_url)
+    let def_loc = default_locale(self.config)
     let mut files: Map[String, String] = Map.new()
+    let mut binary_files: Map[String, Array[Int]] = Map.new()
     let mut routes: Array[String] = []
     let mut search_docs: Array[SearchDoc] = []
 
@@ -339,47 +435,59 @@ impl SiteBuilder {
       let sidebar = sidebars_by_locale.get(bp.locale.code).unwrap_or([])
       let crumbs = breadcrumbs(sidebar, bp.route)
       let (prev_opt, next_opt) = prev_next(sidebar, bp.route)
-      let page_title = if bp.parsed.frontmatter.title.is_empty() {
-        self.config.title
-      } else {
-        bp.parsed.frontmatter.title
-      }
-      let page_desc = if bp.parsed.frontmatter.description.is_empty() {
-        self.config.description
-      } else {
-        bp.parsed.frontmatter.description
-      }
+      let fm = bp.parsed.frontmatter
+      let page_title = if fm.title.is_empty() { self.config.title } else { fm.title }
+      let page_desc = if fm.description.is_empty() { self.config.description } else { fm.description }
 
-      // Compute locale switcher links preserving page path when translated counterpart exists
+      // Compute locale switcher links & hreflang SEO alternates
       let unprefixed = strip_locale_prefix(bp.route, bp.locale)
       let mut loc_links: Array[LocaleLink] = []
+      let mut alternates: Array[(String, String)] = []
       for loc in self.config.locales {
         let candidate = route_with_locale(loc, unprefixed)
-        let target_route = if route_set.get(candidate).is_some() {
-          candidate
-        } else {
-          route_with_locale(loc, "/")
-        }
+        let has_counterpart = route_set.get(candidate).is_some()
+        let target_route = if has_counterpart { candidate } else { route_with_locale(loc, "/") }
         loc_links = loc_links.push(LocaleLink {
           code: loc.code,
           label: loc.label,
           href: join_base_url(self.config.base_path, target_route),
           active: loc.code == bp.locale.code,
         })
+        if !origin.is_empty() && self.config.locales.len() > 1 && has_counterpart {
+          alternates = alternates.push((loc.lang, origin + join_base_url(self.config.base_path, candidate)))
+        }
+      }
+      if !origin.is_empty() && self.config.locales.len() > 1 {
+        let def_cand = route_with_locale(def_loc, unprefixed)
+        if route_set.get(def_cand).is_some() {
+          alternates = alternates.push(("x-default", origin + join_base_url(self.config.base_path, def_cand)))
+        }
+      }
+      let canonical_url = if origin.is_empty() {
+        ""
+      } else {
+        origin + join_base_url(self.config.base_path, bp.route)
       }
 
       let ctx = PageRenderContext {
         site_title: self.config.title,
+        site_url: self.config.site_url,
         lang: bp.locale.lang,
         locale_code: bp.locale.code,
         base_path: self.config.base_path,
         page_title,
         description: page_desc,
+        template: fm.template,
+        hero: fm.hero,
+        last_updated: fm.last_updated,
+        og_image: fm.og_image,
+        canonical_url,
+        alternates,
         current_route: bp.route,
         rel_source_path: bp.rel_path,
         body_html: bp.parsed.html,
         headings: bp.parsed.headings,
-        tags: bp.parsed.frontmatter.tags,
+        tags: fm.tags,
         sidebar,
         top_nav: top_nav_pairs,
         locales: loc_links,
@@ -396,6 +504,7 @@ impl SiteBuilder {
       for h in bp.parsed.headings { h_texts = h_texts.push(h.text) }
       search_docs = search_docs.push(SearchDoc {
         route: bp.route,
+        anchor: "",
         title: page_title,
         section: section_name,
         excerpt: make_excerpt(if page_desc.is_empty() { bp.parsed.plain_text } else { page_desc }, 160),
@@ -403,17 +512,45 @@ impl SiteBuilder {
         headings: h_texts,
         body: bp.parsed.plain_text,
       })
+
+      // Also index heading-anchored sections for deep-link search results
+      for sec in bp.parsed.sections {
+        if !sec.heading_id.is_empty() && !sec.heading_text.is_empty() {
+          let sec_excerpt = make_excerpt(if sec.body.is_empty() { sec.heading_text } else { sec.body }, 110)
+          search_docs = search_docs.push(SearchDoc {
+            route: bp.route,
+            anchor: sec.heading_id,
+            title: page_title + " — " + sec.heading_text,
+            section: section_name,
+            excerpt: sec_excerpt,
+            locale: bp.locale.code,
+            headings: [],
+            body: sec.body,
+          })
+        }
+      }
     }
 
     let idx = SearchIndex.build(search_docs)
     files = files.insert("assets/style.css", render_stylesheet(self.config.theme))
     files = files.insert("assets/app.js", render_client_js(self.config.base_path))
-    files = files.insert("search-index.json", idx.to_json())
+    let root_index_json = if self.config.locales.len() > 1 { idx.to_pages_json() } else { idx.to_json() }
+    files = files.insert("search-index.json", root_index_json)
+    for loc in self.config.locales {
+      files = files.insert("search-index-" + loc.code + ".json", idx.to_json_for_locale(loc.code))
+    }
     files = files.insert("sitemap.xml", render_sitemap(self.config.site_url, self.config.base_path, routes))
     files = files.insert("robots.txt", render_robots(self.config.site_url, self.config.base_path))
     files = files.insert("404.html", render_not_found_html(self.config.title, self.config.base_path))
 
-    Ok(SiteBundle { files, routes, search_index: idx, link_issues: issues })
+    for ak in self.text_assets.keys().collect() {
+      files = files.insert(ak, self.text_assets.get(ak).unwrap_or(""))
+    }
+    for bk in self.binary_assets.keys().collect() {
+      binary_files = binary_files.insert(bk, self.binary_assets.get(bk).unwrap_or([]))
+    }
+
+    Ok(SiteBundle { files, binary_files, routes, search_index: idx, link_issues: issues })
   }
 }
 
@@ -430,13 +567,25 @@ fn parent_fs_dir(path: String) -> Option[String] {
   if joined.is_empty() { None } else { Some(joined) }
 }
 
-/// Load Markdown files (and optional `SUMMARY.md`) recursively from `src_dir` into a `SiteBuilder`.
+fn is_text_asset_path(rel: String) -> Bool {
+  let lower = rel.to_lower()
+  lower.ends_with(".svg") ||
+    lower.ends_with(".txt") ||
+    lower.ends_with(".xml") ||
+    lower.ends_with(".json") ||
+    lower.ends_with(".css") ||
+    lower.ends_with(".js") ||
+    lower.ends_with(".html") ||
+    lower.ends_with(".webmanifest")
+}
+
+/// Load Markdown files (and optional root or per-locale `SUMMARY.md`) recursively from `src_dir` into a `SiteBuilder`.
 pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuilder, String] effects { Async, FileSystem } {
   let mut root = src_dir.trim()
   while root.ends_with("/") && root.len() > 1 {
     root = root.substring(0, root.len() - 1).unwrap_or(root)
   }
-  let entries = await fs.walk(root, 4096)?
+  let entries = await fs.walk(root, 16384)?
   let mut builder = SiteBuilder.new(cfg)
   let prefix = root + "/"
   let def_loc = default_locale(cfg)
@@ -459,7 +608,7 @@ pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuild
       builder = builder.with_summary(content)
       continue
     }
-    // Check if top directory matches a non-default locale prefix (e.g. "en/guide/start.md")
+    // Check if top directory matches a non-default locale prefix (e.g. "en/guide/start.md" or "en/SUMMARY.md")
     let mut matched_loc: Option[(String, String)] = None
     for loc in cfg.locales {
       if !loc.is_default {
@@ -472,7 +621,11 @@ pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuild
     }
     match matched_loc {
       Some((code, sub_rel)) => {
-        builder = builder.add_locale_page(code, sub_rel, content)
+        if sub_rel == "SUMMARY.md" {
+          builder = builder.with_locale_summary(code, content)
+        } else {
+          builder = builder.add_locale_page(code, sub_rel, content)
+        }
       },
       None => {
         builder = builder.add_locale_page(def_loc.code, rel, content)
@@ -482,7 +635,44 @@ pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuild
   Ok(builder)
 }
 
-/// Write every generated file in `bundle` to `out_dir`, creating subdirectories as needed, and return the count of written files.
+/// Recursively load static assets (SVGs, images, favicons, fonts, etc.) from `public_dir` into `builder`.
+pub async fn load_public_dir(builder: SiteBuilder, public_dir: String) -> Result[SiteBuilder, String] effects { Async, FileSystem } {
+  let mut root = public_dir.trim()
+  while root.ends_with("/") && root.len() > 1 {
+    root = root.substring(0, root.len() - 1).unwrap_or(root)
+  }
+  if root.is_empty() {
+    return Ok(builder)
+  }
+  let dir_exists = await fs.exists(root)?
+  if !dir_exists {
+    return Ok(builder)
+  }
+  let entries = await fs.walk(root, 16384)?
+  let prefix = root + "/"
+  let mut out = builder
+  for entry in entries.sorted() {
+    let is_f = await fs.is_file(entry)?
+    if !is_f {
+      continue
+    }
+    let rel = if entry.starts_with(prefix) {
+      entry.substring(prefix.len(), entry.len()).unwrap_or(entry)
+    } else {
+      entry
+    }
+    if is_text_asset_path(rel) {
+      let text = await fs.read_text(entry)?
+      out = out.add_asset_text(rel, text)
+    } else {
+      let data = await fs.read_bytes(entry)?
+      out = out.add_asset_bytes(rel, data)
+    }
+  }
+  Ok(out)
+}
+
+/// Write every generated text and binary file in `bundle` to `out_dir`, creating subdirectories as needed, and return the count of written files.
 pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem } {
   let mut root = out_dir.trim()
   while root.ends_with("/") && root.len() > 1 {
@@ -500,13 +690,98 @@ pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, St
     await fs.write_text(full, content)?
     count += 1
   }
+  for rel in bundle.binary_files.keys().collect().sorted() {
+    let full = root + "/" + rel
+    match parent_fs_dir(full) {
+      Some(dir) => { await fs.create_dir_all(dir)? },
+      None => (),
+    }
+    let data = bundle.binary_files.get(rel).unwrap_or([])
+    await fs.write_bytes(full, data)?
+    count += 1
+  }
   Ok(count)
 }
 
-/// End-to-end filesystem static site build: load Markdown from `src_dir`, build the `SiteBundle`, and write all HTML/CSS/JS/search/sitemap files to `out_dir`.
+fn bytes_equal(a: Array[Int], b: Array[Int]) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..<a.len() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Incrementally write `bundle` to `out_dir`, skipping files whose content on disk already matches, and return the count of newly written or updated files.
+pub async fn write_bundle_incremental(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem } {
+  let mut root = out_dir.trim()
+  while root.ends_with("/") && root.len() > 1 {
+    root = root.substring(0, root.len() - 1).unwrap_or(root)
+  }
+  await fs.create_dir_all(root)?
+  let mut written = 0
+  for rel in bundle.files.keys().collect().sorted() {
+    let full = root + "/" + rel
+    let content = bundle.files.get(rel).unwrap_or("")
+    let mut same = false
+    if await fs.exists(full)? {
+      match await fs.read_text(full) {
+        Ok(existing) => { same = existing == content },
+        Err(_) => (),
+      }
+    }
+    if !same {
+      match parent_fs_dir(full) {
+        Some(dir) => { await fs.create_dir_all(dir)? },
+        None => (),
+      }
+      await fs.write_text(full, content)?
+      written += 1
+    }
+  }
+  for rel in bundle.binary_files.keys().collect().sorted() {
+    let full = root + "/" + rel
+    let data = bundle.binary_files.get(rel).unwrap_or([])
+    let mut same = false
+    if await fs.exists(full)? {
+      match await fs.read_bytes(full) {
+        Ok(existing) => { same = bytes_equal(existing, data) },
+        Err(_) => (),
+      }
+    }
+    if !same {
+      match parent_fs_dir(full) {
+        Some(dir) => { await fs.create_dir_all(dir)? },
+        None => (),
+      }
+      await fs.write_bytes(full, data)?
+      written += 1
+    }
+  }
+  Ok(written)
+}
+
+/// End-to-end filesystem static site build: load Markdown from `src_dir`, build the `SiteBundle`, and write all generated files to `out_dir`.
 pub async fn build_dir(cfg: SiteConfig, src_dir: String, out_dir: String) -> Result[SiteBundle, String] effects { Async, FileSystem } {
   let builder = await load_from_dir(cfg, src_dir)?
   let bundle = builder.build()?
   let _ = await write_bundle(bundle, out_dir)?
+  Ok(bundle)
+}
+
+/// End-to-end static site build including a `public_dir` of static assets (SVGs, images, favicons) with incremental output writing to `out_dir`.
+pub async fn build_dir_with_public(
+  cfg: SiteConfig,
+  src_dir: String,
+  public_dir: String,
+  out_dir: String,
+) -> Result[SiteBundle, String] effects { Async, FileSystem } {
+  let builder = await load_from_dir(cfg, src_dir)?
+  let with_assets = await load_public_dir(builder, public_dir)?
+  let bundle = with_assets.build()?
+  let _ = await write_bundle_incremental(bundle, out_dir)?
   Ok(bundle)
 }

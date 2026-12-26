@@ -1,6 +1,6 @@
 ---
 title: "book.highlight"
-description: "book.highlight · Zero-dependency syntax highlighter supporting Shiki, Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, and HTML/CSS with filename headers, line numbers, line highlights (`{2,4-5}`), and copy buttons."
+description: "book.highlight · Zero-dependency syntax highlighter supporting Shiki (full proof/contract keywords), Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, HTML/CSS, and diff with multi-line comments, filename headers, line numbers, `{...}` / `ins={...}` / `del={...}` markers, and copy buttons."
 sidebar:
   label: "highlight"
 ---
@@ -9,11 +9,33 @@ sidebar:
 
 **Module path:** [`book`](../) / `highlight`
 
-Zero-dependency syntax highlighter supporting Shiki, Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, and HTML/CSS with filename headers, line numbers, line highlights (`{2,4-5}`), and copy buttons.
+Zero-dependency syntax highlighter supporting Shiki (full proof/contract keywords), Rust, TypeScript/JS, Python, JSON, TOML/YAML, Bash, SQL, HTML/CSS, and diff with multi-line comments, filename headers, line numbers, `{...}` / `ins={...}` / `del={...}` markers, and copy buttons.
 
 - **Import:** `import book.highlight`
 
 ## Public API
+
+### `CodeMeta`
+
+Line-level marker annotations for a fenced code block (`hl`, `ins`, `del` 1-based line numbers).
+
+```shiki
+pub struct CodeMeta {
+  pub lang: String,
+  pub title: String,
+  pub hl_lines: Array[Int],
+  pub ins_lines: Array[Int],
+  pub del_lines: Array[Int],
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `lang` | `String` | string |
+| `title` | `String` | Figure or panel title |
+| `hl_lines` | `Array[Int]` | array of integers (e.g. `[0, 1, 2]`) |
+| `ins_lines` | `Array[Int]` | array of integers (e.g. `[0, 1, 2]`) |
+| `del_lines` | `Array[Int]` | array of integers (e.g. `[0, 1, 2]`) |
 
 ### `parse_highlight_lines`
 
@@ -30,6 +52,21 @@ pub fn parse_highlight_lines(spec: String) -> Array[Int]
 | --- | --- | --- |
 | `spec` | `String` | string |
 
+### `parse_code_meta`
+
+Parse a fenced code block info string such as `shiki title="main.shiki" {2,4-5} ins={3} del={6}` into `CodeMeta`.
+
+```shiki
+pub fn parse_code_meta(info: String) -> CodeMeta
+```
+
+- **Call (function):** `highlight.parse_code_meta(info)`
+- **Returns:** `CodeMeta` — `CodeMeta` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `info` | `String` | string |
+
 ### `highlight_line`
 
 Tokenize a single line of source code for `lang` into HTML spans with `tok-*` CSS classes.
@@ -45,6 +82,22 @@ pub fn highlight_line(lang: String, line: String) -> String
 | --- | --- | --- |
 | `lang` | `String` | string |
 | `line` | `String` | string |
+
+### `highlight_code_with_meta`
+
+Render a fenced code block with full Expressive-Code-style metadata (`title`, neutral `{...}` highlights, `ins={...}` added lines, `del={...}` removed lines, multi-line block comments, and Copy button).
+
+```shiki
+pub fn highlight_code_with_meta(meta: CodeMeta, code: String) -> String
+```
+
+- **Call (function):** `highlight.highlight_code_with_meta(meta, code)`
+- **Returns:** `String` — string
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `meta` | `CodeMeta` | `CodeMeta` value |
+| `code` | `String` | string |
 
 ### `highlight_code`
 

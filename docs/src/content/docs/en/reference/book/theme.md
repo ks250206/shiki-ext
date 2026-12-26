@@ -1,6 +1,6 @@
 ---
 title: "book.theme"
-description: "book.theme · Fumadocs/Starlight-inspired 3-column responsive HTML layout, light/dark CSS stylesheet, and zero-dependency client JS (`Cmd+K` search, tabs, code copy, mobile drawer, TOC scroll-spy)."
+description: "book.theme · Starlight/Fumadocs-inspired 3-column doc and splash-hero HTML layouts, SEO/OGP/`hreflang`/favicon metadata, light/dark & print CSS, and zero-dependency client JS (`Cmd+K`/`/` per-locale anchor search, tabs, code copy, mobile drawer, TOC scroll-spy)."
 sidebar:
   label: "theme"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`book`](../) / `theme`
 
-Fumadocs/Starlight-inspired 3-column responsive HTML layout, light/dark CSS stylesheet, and zero-dependency client JS (`Cmd+K` search, tabs, code copy, mobile drawer, TOC scroll-spy).
+Starlight/Fumadocs-inspired 3-column doc and splash-hero HTML layouts, SEO/OGP/`hreflang`/favicon metadata, light/dark & print CSS, and zero-dependency client JS (`Cmd+K`/`/` per-locale anchor search, tabs, code copy, mobile drawer, TOC scroll-spy).
 
 - **Import:** `import book.theme`
 
@@ -29,6 +29,8 @@ pub struct ThemeOptions {
   pub footer_text: String,
   pub github_url: String,
   pub edit_url_base: String,
+  pub favicon: String,
+  pub og_image: String,
 }
 ```
 
@@ -42,6 +44,8 @@ pub struct ThemeOptions {
 | `footer_text` | `String` | string |
 | `github_url` | `String` | string |
 | `edit_url_base` | `String` | string |
+| `favicon` | `String` | string |
+| `og_image` | `String` | string |
 
 ### `LocaleLink`
 
@@ -65,16 +69,23 @@ pub struct LocaleLink {
 
 ### `PageRenderContext`
 
-Full input context required to render one documentation HTML page.
+Full input context required to render one documentation HTML page (standard `"doc"` or landing `"splash"` template).
 
 ```shiki
 pub struct PageRenderContext {
   pub site_title: String,
+  pub site_url: String,
   pub lang: String,
   pub locale_code: String,
   pub base_path: String,
   pub page_title: String,
   pub description: String,
+  pub template: String,
+  pub hero: Option[HeroSpec],
+  pub last_updated: String,
+  pub og_image: String,
+  pub canonical_url: String,
+  pub alternates: Array[(String, String)],
   pub current_route: String,
   pub rel_source_path: String,
   pub body_html: String,
@@ -93,11 +104,18 @@ pub struct PageRenderContext {
 | Field | Type | Description |
 | --- | --- | --- |
 | `site_title` | `String` | string |
+| `site_url` | `String` | string |
 | `lang` | `String` | string |
 | `locale_code` | `String` | string |
 | `base_path` | `String` | string |
 | `page_title` | `String` | string |
 | `description` | `String` | string |
+| `template` | `String` | string |
+| `hero` | `Option[HeroSpec]` | optional (`Some(...)` or `None`; inner: `HeroSpec` value) |
+| `last_updated` | `String` | string |
+| `og_image` | `String` | string |
+| `canonical_url` | `String` | string |
+| `alternates` | `Array[(String, String)]` | array of 2-element tuple |
 | `current_route` | `String` | string |
 | `rel_source_path` | `String` | string |
 | `body_html` | `String` | string |
@@ -128,7 +146,7 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String
 
 ### `render_client_js`
 
-Generate the zero-dependency client-side JavaScript bundle (`assets/app.js`) powering light/dark toggle, `Cmd+K` search, code copy, tabs, mobile drawer, and TOC scroll-spy.
+Generate the zero-dependency client-side JavaScript bundle (`assets/app.js`) powering light/dark toggle, `Cmd+K`/`/` per-locale search with `#anchor` deep linking, code copy, tabs, mobile drawer, and TOC scroll-spy.
 
 ```shiki
 pub fn render_client_js(base_path: String) -> String
@@ -143,7 +161,7 @@ pub fn render_client_js(base_path: String) -> String
 
 ### `render_page_html`
 
-Render a complete, self-contained HTML5 documentation page from `ctx`.
+Render a complete, self-contained HTML5 documentation page (either `"doc"` or `"splash"` hero layout) with SEO/OGP/hreflang metadata.
 
 ```shiki
 pub fn render_page_html(ctx: PageRenderContext) -> String
@@ -158,7 +176,7 @@ pub fn render_page_html(ctx: PageRenderContext) -> String
 
 ### `render_not_found_html`
 
-Render a clean styled 404 Not Found HTML page linking back to the site home.
+Render a clean styled 404 Not Found HTML page linking back to the site home (deliberately omitting `canonical`, `hreflang`, and `og:url` metadata).
 
 ```shiki
 pub fn render_not_found_html(site_title: String, base_path: String) -> String

@@ -56,27 +56,29 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 | モジュール | 役割・概要 |
 | --- | --- |
-| [`check`](./check/) | ドキュメント内のすべての内部ページリンク・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。 |
-| [`highlight`](./highlight/) | Shiki・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS に対応したゼロ依存シンタックスハイライター。ファイル名ヘッダ・行番号・行ハイライト（`{2,4-5}`）・コピーボタンを生成します。 |
-| [`markdown`](./markdown/) | YAML Frontmatter・GFM テーブル（列揃え）・タスクリスト・コールアウト（`:::note` / `> [!NOTE]`）・対話タブ（`:::tabs`）・数式・Mermaid・日本語対応スラッグ＆TOC 抽出・内部リンク書き換えを備えた拡張 Markdown パーサーです。 |
-| [`nav`](./nav/) | 入れ子折りたたみサイドバー（`NavItem`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、自動グルーピング、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。 |
-| [`search`](./search/) | 英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、関連度順検索（`query`）とクライアント側 `Cmd+K` モーダル向け `search-index.json` を生成します。 |
-| [`serve`](./serve/) | 生成済み `SiteBundle` をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。 |
-| [`site`](./site/) | 多言語ロケール（`LocaleConfig`）・`base_path`・下書き除外・`sitemap.xml`・`robots.txt`・`404.html` に対応したインメモリおよびファイルシステム静的サイトビルダー（`SiteBuilder` / `build_dir`）です。 |
-| [`theme`](./theme/) | Fumadocs / Starlight 風 3 カラム レスポンシブ HTML テンプレート・ライト／ダーク CSS・ゼロ依存クライアント JS（`Cmd+K` 検索・タブ・コードコピー・TOC スクロール連動）を生成します。 |
+| [`check`](./check/) | ドキュメント内のすべての内部ページリンク（clean-URL 相対リンクおよび `.md` リンク）・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。 |
+| [`config`](./config/) | 宣言的な `book.toml` 設定ファイル（`[site]`・`[theme]`・`[[locales]]`・`[[top_nav]]`・`[[sidebar]]`）をパースして `SiteConfig` を構築する純 Shiki 設定ローダー（`parse_book_toml` / `load_book_toml`）です。 |
+| [`highlight`](./highlight/) | Shiki（定理証明・契約キーワード完全対応）・Rust・TypeScript/JS・Python・JSON・TOML/YAML・Bash・SQL・HTML/CSS・diff に対応したゼロ依存シンタックスハイライター。複数行コメント、ファイル名ヘッダ、行番号、`{...}` / `ins={...}` / `del={...}` マーカー、コピーボタンを生成します。 |
+| [`markdown`](./markdown/) | Starlight 互換の入れ子 YAML Frontmatter（`hero:` / `sidebar:`）・安全 HTML パススルー＆XSS サニタイズ（`sanitize_html`）・GFM テーブル・ネストリスト・脚注・参照リンク・コールアウト・タブ・`:::cards` / `:::steps` / `:::filetree`・数式・Mermaid・見出し別セクション抽出を備えた拡張 Markdown パーサーです。 |
+| [`nav`](./nav/) | 任意深度の自動再帰サイドバー（`build_sidebar_tree`）、Starlight 互換ハイブリッド仕様（`SidebarSpec` / `resolve_sidebar_specs`）、mdBook 互換 `SUMMARY.md` パーサー（`parse_summary`）、前後ページナビ（`prev_next`）、およびパンくず（`breadcrumbs`）を提供します。 |
+| [`search`](./search/) | 英単語トークンと日本語・CJK 2-gram を統合した転置インデックス（`SearchIndex`）を構築し、見出し `#anchor` 深層リンク対応の関連度順検索（`query`）とロケール別 `search-index-<locale>.json` を生成します。 |
+| [`serve`](./serve/) | 生成済み `SiteBundle`（テキストおよびバイナリアセット）をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。 |
+| [`site`](./site/) | 多言語ロケール（`LocaleConfig`）・`SidebarSpec`・`public/` テキスト／バイナリ静的アセット（`load_public_dir` / `build_dir_with_public`）・差分出力（`write_bundle_incremental`）・`sitemap.xml`・`robots.txt`・`404.html` を統合した静的サイトビルダーです。 |
+| [`theme`](./theme/) | Starlight / Fumadocs 風 3 カラム文書レイアウト・スプラッシュヒーローランディング・SEO/OGP/`hreflang`/favicon・ライト／ダーク CSS・印刷用 CSS・ゼロ依存クライアント JS（`Cmd+K`＆`/` ロケール別検索・タブ・コードコピー・TOC スクロール連動）を生成します。 |
 
 ## 再公開シンボル
 
 以下のシンボルは元のモジュールを直接 import せず、このモジュールからそのまま利用できます。
 
-- [`book.check`](./check/) · `LinkIssueKind`, `LinkIssue`, `normalize_route`, `check_links`
-- [`book.highlight`](./highlight/) · `parse_highlight_lines`, `highlight_line`, `highlight_code`
-- [`book.markdown`](./markdown/) · `Frontmatter`, `HeadingEntry`, `LinkRef`, `ParsedPage`, `parse_frontmatter`, `slugify`, `render_markdown`, `render_markdown_for_route`
-- [`book.nav`](./nav/) · `NavItem`, `PageLink`, `Breadcrumb`, `parse_summary`, `build_sidebar_from_pages`, `flatten_nav`, `prev_next`, `breadcrumbs`
-- [`book.search`](./search/) · `SearchDoc`, `SearchHit`, `SearchIndex`, `tokenize_search`, `make_excerpt`
+- [`book.check`](./check/) · `LinkIssue`, `LinkIssueKind`, `check_links`, `normalize_route`
+- [`book.config`](./config/) · `load_book_toml`, `parse_book_toml`
+- [`book.highlight`](./highlight/) · `CodeMeta`, `highlight_code`, `highlight_code_with_meta`, `highlight_line`, `parse_code_meta`, `parse_highlight_lines`
+- [`book.markdown`](./markdown/) · `Frontmatter`, `HeadingEntry`, `HeroAction`, `HeroSpec`, `LinkRef`, `PageSection`, `ParsedPage`, `SidebarMeta`, `parse_frontmatter`, `render_markdown`, `render_markdown_for_route`, `sanitize_html`, `slugify`
+- [`book.nav`](./nav/) · `Breadcrumb`, `NavItem`, `PageLink`, `PageMeta`, `SidebarSpec`, `breadcrumbs`, `build_sidebar_from_pages`, `build_sidebar_tree`, `flatten_nav`, `parse_summary`, `prev_next`, `resolve_sidebar_specs`
+- [`book.search`](./search/) · `SearchDoc`, `SearchHit`, `SearchIndex`, `make_excerpt`, `tokenize_search`
 - [`book.serve`](./serve/) · `resolve_request`, `serve_bundle`
-- [`book.site`](./site/) · `LocaleConfig`, `TopNavLink`, `SiteConfig`, `SourcePage`, `SiteBundle`, `SiteBuilder`, `load_from_dir`, `write_bundle`, `build_dir`
-- [`book.theme`](./theme/) · `ThemeOptions`, `LocaleLink`, `PageRenderContext`, `render_stylesheet`, `render_client_js`, `render_page_html`, `render_not_found_html`
+- [`book.site`](./site/) · `LocaleConfig`, `SiteBuilder`, `SiteBundle`, `SiteConfig`, `SourcePage`, `TopNavLink`, `build_dir`, `build_dir_with_public`, `load_from_dir`, `load_public_dir`, `write_bundle`, `write_bundle_incremental`
+- [`book.theme`](./theme/) · `LocaleLink`, `PageRenderContext`, `ThemeOptions`, `render_client_js`, `render_not_found_html`, `render_page_html`, `render_stylesheet`
 
 ## 公開 API
 

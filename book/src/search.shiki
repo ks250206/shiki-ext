@@ -1,8 +1,9 @@
 import std.serde
 
-/// Indexed documentation page stored inside `SearchIndex` and serialized to `search-index.json`.
+/// Indexed documentation page or heading section stored inside `SearchIndex` and serialized to per-locale JSON.
 pub struct SearchDoc {
   pub route: String,
+  pub anchor: String,
   pub title: String,
   pub section: String,
   pub excerpt: String,
@@ -11,16 +12,17 @@ pub struct SearchDoc {
   pub body: String,
 }
 
-/// Ranked full-text search hit returned by `SearchIndex.query`.
+/// Ranked full-text search hit returned by `SearchIndex.query` (with optional heading `#anchor` for deep linking).
 pub struct SearchHit {
   pub route: String,
+  pub anchor: String,
   pub title: String,
   pub section: String,
   pub excerpt: String,
   pub score: F64,
 }
 
-/// Pure-Shiki full-text search index supporting English words and Japanese/CJK character bigrams.
+/// Pure-Shiki full-text search index supporting English words, Japanese/CJK bigrams, section deep-linking, and per-locale JSON export.
 pub struct SearchIndex {
   pub docs: Array[SearchDoc],
   pub postings: Map[String, Array[Int]],
@@ -32,7 +34,6 @@ fn is_ascii_word(c: Char) -> Bool {
 
 fn is_cjk_or_kana(c: Char) -> Bool {
   let code = c.to_int()
-  // Hiragana, Katakana, CJK Unified Ideographs, CJK Extension A
   (code >= 0x3040 && code <= 0x30FF) ||
     (code >= 0x3400 && code <= 0x4DBF) ||
     (code >= 0x4E00 && code <= 0x9FFF) ||
@@ -104,6 +105,31 @@ pub fn make_excerpt(plain: String, max_chars: Int) -> String {
   parts.join("").trim() + "..."
 }
 
+fn serialize_docs(docs: Array[SearchDoc]) -> String {
+  let mut doc_vals: Array[serde.Value] = []
+  for d in docs {
+    let mut h_vals: Array[serde.Value] = []
+    for h in d.headings { h_vals = h_vals.push(serde.Text(h)) }
+    let body_limit = if d.anchor.is_empty() { 220 } else { 140 }
+    let body_snippet = make_excerpt(d.body, body_limit)
+    let excerpt_snippet = make_excerpt(d.excerpt, 120)
+    doc_vals = doc_vals.push(serde.Object([
+      ("route", serde.Text(d.route)),
+      ("anchor", serde.Text(d.anchor)),
+      ("title", serde.Text(d.title)),
+      ("section", serde.Text(d.section)),
+      ("excerpt", serde.Text(excerpt_snippet)),
+      ("locale", serde.Text(d.locale)),
+      ("headings", serde.List(h_vals)),
+      ("body", serde.Text(body_snippet)),
+    ]))
+  }
+  serde.stringify_json(serde.Object([
+    ("version", serde.Int(2)),
+    ("docs", serde.List(doc_vals)),
+  ]))
+}
+
 impl SearchIndex {
   /// Build an inverted search index from `docs`.
   pub fn build(docs: Array[SearchDoc]) -> SearchIndex {
@@ -131,7 +157,6 @@ impl SearchIndex {
     let mut scores: Map[Int, F64] = Map.new()
     let mut candidate_ids: Array[Int] = []
 
-    // 1. Inverted index lookup
     for tok in q_toks {
       match self.postings.get(tok) {
         Some(doc_ids) => {
@@ -147,7 +172,6 @@ impl SearchIndex {
       }
     }
 
-    // 2. Substring and title/heading boosts (catches prefix queries like "hig" -> "highlight")
     for id in 0..<self.docs.len() {
       let d = self.docs[id]
       if !locale.is_empty() && d.locale != locale {
@@ -187,6 +211,7 @@ impl SearchIndex {
       if sc > 0.0 {
         hits = hits.push(SearchHit {
           route: d.route,
+          anchor: d.anchor,
           title: d.title,
           section: d.section,
           excerpt: d.excerpt,
@@ -195,7 +220,6 @@ impl SearchIndex {
       }
     }
 
-    // Sort descending by score (tie-break by route)
     let n = hits.len()
     for i in 0..<n {
       for j in 0..<(n - 1 - i) {
@@ -204,7 +228,7 @@ impl SearchIndex {
         let swap = if (a.score - b.score).abs() > 1.0e-12 {
           a.score < b.score
         } else {
-          a.route > b.route
+          (a.route + "#" + a.anchor) > (b.route + "#" + b.anchor)
         }
         if swap {
           hits[j] = b
@@ -221,26 +245,30 @@ impl SearchIndex {
     out
   }
 
-  /// Serialize the search index as compact JSON (`search-index.json`) for the client-side `Cmd+K` search modal.
+  /// Serialize the full search index across all locales as compact JSON (`search-index.json`).
   pub fn to_json(self: Self) -> String {
-    let mut doc_vals: Array[serde.Value] = []
+    serialize_docs(self.docs)
+  }
+
+  /// Serialize only entries matching `locale` into a lightweight per-locale JSON payload (`search-index-<locale>.json`).
+  pub fn to_json_for_locale(self: Self, locale: String) -> String {
+    let mut filtered: Array[SearchDoc] = []
     for d in self.docs {
-      let mut h_vals: Array[serde.Value] = []
-      for h in d.headings { h_vals = h_vals.push(serde.Text(h)) }
-      let body_snippet = make_excerpt(d.body, 600)
-      doc_vals = doc_vals.push(serde.Object([
-        ("route", serde.Text(d.route)),
-        ("title", serde.Text(d.title)),
-        ("section", serde.Text(d.section)),
-        ("excerpt", serde.Text(d.excerpt)),
-        ("locale", serde.Text(d.locale)),
-        ("headings", serde.List(h_vals)),
-        ("body", serde.Text(body_snippet)),
-      ]))
+      if d.locale == locale {
+        filtered = filtered.push(d)
+      }
     }
-    serde.stringify_json(serde.Object([
-      ("version", serde.Int(1)),
-      ("docs", serde.List(doc_vals)),
-    ]))
+    serialize_docs(filtered)
+  }
+
+  /// Serialize page-level entries (`anchor == ""`) across all locales into a compact fallback JSON index.
+  pub fn to_pages_json(self: Self) -> String {
+    let mut pages: Array[SearchDoc] = []
+    for d in self.docs {
+      if d.anchor.is_empty() {
+        pages = pages.push(d)
+      }
+    }
+    serialize_docs(pages)
   }
 }

@@ -1,6 +1,6 @@
 ---
 title: "book.site"
-description: "book.site · Multi-locale static documentation site builder (`SiteBuilder`, `build_dir`) generating clean-URL HTML pages, assets, `search-index.json`, `sitemap.xml`, `robots.txt`, and `404.html`."
+description: "book.site · Multi-locale static documentation site builder (`SiteBuilder`, `build_dir_with_public`, `write_bundle_incremental`) with `SidebarSpec`, `public/` text & binary assets, per-locale search indexes, `sitemap.xml`, `robots.txt`, and `404.html`."
 sidebar:
   label: "site"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`book`](../) / `site`
 
-Multi-locale static documentation site builder (`SiteBuilder`, `build_dir`) generating clean-URL HTML pages, assets, `search-index.json`, `sitemap.xml`, `robots.txt`, and `404.html`.
+Multi-locale static documentation site builder (`SiteBuilder`, `build_dir_with_public`, `write_bundle_incremental`) with `SidebarSpec`, `public/` text & binary assets, per-locale search indexes, `sitemap.xml`, `robots.txt`, and `404.html`.
 
 - **Import:** `import book.site`
 
@@ -64,6 +64,7 @@ pub struct SiteConfig {
   pub locales: Array[LocaleConfig],
   pub top_nav: Array[TopNavLink],
   pub sidebar: Option[Array[NavItem]],
+  pub sidebar_specs: Option[Array[SidebarSpec]],
   pub theme: ThemeOptions,
   pub strict_links: Bool,
   pub include_drafts: Bool,
@@ -79,6 +80,7 @@ pub struct SiteConfig {
 | `locales` | `Array[LocaleConfig]` | array of `LocaleConfig` value |
 | `top_nav` | `Array[TopNavLink]` | array of `TopNavLink` value |
 | `sidebar` | `Option[Array[NavItem]]` | optional (`Some(...)` or `None`; inner: array of `NavItem` value) |
+| `sidebar_specs` | `Option[Array[SidebarSpec]]` | optional (`Some(...)` or `None`; inner: array of `SidebarSpec` value) |
 | `theme` | `ThemeOptions` | `ThemeOptions` value |
 | `strict_links` | `Bool` | boolean (`true` / `false`) |
 | `include_drafts` | `Bool` | boolean (`true` / `false`) |
@@ -103,11 +105,12 @@ pub struct SourcePage {
 
 ### `SiteBundle`
 
-Complete built static documentation site (output file map, routes, search index, and link check report).
+Complete built static documentation site (text output files, binary assets, routes, search index, and link check report).
 
 ```shiki
 pub struct SiteBundle {
   pub files: Map[String, String],
+  pub binary_files: Map[String, Array[Int]],
   pub routes: Array[String],
   pub search_index: SearchIndex,
   pub link_issues: Array[LinkIssue],
@@ -117,6 +120,7 @@ pub struct SiteBundle {
 | Field | Type | Description |
 | --- | --- | --- |
 | `files` | `Map[String, String]` | `Map[String, String]` value |
+| `binary_files` | `Map[String, Array[Int]]` | `Map[String, Array[Int]]` value |
 | `routes` | `Array[String]` | array of strings |
 | `search_index` | `SearchIndex` | `SearchIndex` value |
 | `link_issues` | `Array[LinkIssue]` | array of `LinkIssue` value |
@@ -130,6 +134,9 @@ pub struct SiteBuilder {
   pub config: SiteConfig,
   pub pages: Array[SourcePage],
   pub summary_md: Option[String],
+  pub locale_summaries: Map[String, String],
+  pub text_assets: Map[String, String],
+  pub binary_assets: Map[String, Array[Int]],
 }
 ```
 
@@ -138,10 +145,13 @@ pub struct SiteBuilder {
 | `config` | `SiteConfig` | `SiteConfig` value |
 | `pages` | `Array[SourcePage]` | array of `SourcePage` value |
 | `summary_md` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+| `locale_summaries` | `Map[String, String]` | `Map[String, String]` value |
+| `text_assets` | `Map[String, String]` | `Map[String, String]` value |
+| `binary_assets` | `Map[String, Array[Int]]` | `Map[String, Array[Int]]` value |
 
 ### `load_from_dir`
 
-Load Markdown files (and optional `SUMMARY.md`) recursively from `src_dir` into a `SiteBuilder`.
+Load Markdown files (and optional root or per-locale `SUMMARY.md`) recursively from `src_dir` into a `SiteBuilder`.
 
 ```shiki
 pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuilder, String] effects { Async, FileSystem }
@@ -155,9 +165,25 @@ pub async fn load_from_dir(cfg: SiteConfig, src_dir: String) -> Result[SiteBuild
 | `cfg` | `SiteConfig` | `SiteConfig` value |
 | `src_dir` | `String` | string |
 
+### `load_public_dir`
+
+Recursively load static assets (SVGs, images, favicons, fonts, etc.) from `public_dir` into `builder`.
+
+```shiki
+pub async fn load_public_dir(builder: SiteBuilder, public_dir: String) -> Result[SiteBuilder, String] effects { Async, FileSystem }
+```
+
+- **Call (function):** `site.load_public_dir(builder, public_dir)` · Required effects: `effects { Async, FileSystem }`
+- **Returns:** `Result[SiteBuilder, String]` — `Ok` with `SiteBuilder` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `builder` | `SiteBuilder` | `SiteBuilder` value |
+| `public_dir` | `String` | string |
+
 ### `write_bundle`
 
-Write every generated file in `bundle` to `out_dir`, creating subdirectories as needed, and return the count of written files.
+Write every generated text and binary file in `bundle` to `out_dir`, creating subdirectories as needed, and return the count of written files.
 
 ```shiki
 pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem }
@@ -171,9 +197,25 @@ pub async fn write_bundle(bundle: SiteBundle, out_dir: String) -> Result[Int, St
 | `bundle` | `SiteBundle` | `SiteBundle` value |
 | `out_dir` | `String` | string |
 
+### `write_bundle_incremental`
+
+Incrementally write `bundle` to `out_dir`, skipping files whose content on disk already matches, and return the count of newly written or updated files.
+
+```shiki
+pub async fn write_bundle_incremental(bundle: SiteBundle, out_dir: String) -> Result[Int, String] effects { Async, FileSystem }
+```
+
+- **Call (function):** `site.write_bundle_incremental(bundle, out_dir)` · Required effects: `effects { Async, FileSystem }`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `bundle` | `SiteBundle` | `SiteBundle` value |
+| `out_dir` | `String` | string |
+
 ### `build_dir`
 
-End-to-end filesystem static site build: load Markdown from `src_dir`, build the `SiteBundle`, and write all HTML/CSS/JS/search/sitemap files to `out_dir`.
+End-to-end filesystem static site build: load Markdown from `src_dir`, build the `SiteBundle`, and write all generated files to `out_dir`.
 
 ```shiki
 pub async fn build_dir(cfg: SiteConfig, src_dir: String, out_dir: String) -> Result[SiteBundle, String] effects { Async, FileSystem }
@@ -186,6 +228,29 @@ pub async fn build_dir(cfg: SiteConfig, src_dir: String, out_dir: String) -> Res
 | --- | --- | --- |
 | `cfg` | `SiteConfig` | `SiteConfig` value |
 | `src_dir` | `String` | string |
+| `out_dir` | `String` | string |
+
+### `build_dir_with_public`
+
+End-to-end static site build including a `public_dir` of static assets (SVGs, images, favicons) with incremental output writing to `out_dir`.
+
+```shiki
+pub async fn build_dir_with_public(
+  cfg: SiteConfig,
+  src_dir: String,
+  public_dir: String,
+  out_dir: String,
+) -> Result[SiteBundle, String] effects { Async, FileSystem }
+```
+
+- **Call (function):** `site.build_dir_with_public(cfg, src_dir, public_dir, out_dir)` · Required effects: `effects { Async, FileSystem }`
+- **Returns:** `Result[SiteBundle, String]` — `Ok` with `SiteBundle` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `cfg` | `SiteConfig` | `SiteConfig` value |
+| `src_dir` | `String` | string |
+| `public_dir` | `String` | string |
 | `out_dir` | `String` | string |
 
 ## `LocaleConfig`
@@ -280,7 +345,7 @@ pub fn add_locale_page(self: Self, locale: String, rel_path: String, markdown: S
 
 ### `with_summary`
 
-Supply an mdBook-style `SUMMARY.md` string to drive the sidebar tree.
+Supply an mdBook-style `SUMMARY.md` string to drive the default locale's sidebar tree.
 
 ```shiki
 pub fn with_summary(self: Self, summary_md: String) -> SiteBuilder
@@ -293,9 +358,57 @@ pub fn with_summary(self: Self, summary_md: String) -> SiteBuilder
 | --- | --- | --- |
 | `summary_md` | `String` | string |
 
+### `with_locale_summary`
+
+Supply a locale-specific `SUMMARY.md` string (for example `"en/SUMMARY.md"`) for `locale`.
+
+```shiki
+pub fn with_locale_summary(self: Self, locale: String, summary_md: String) -> SiteBuilder
+```
+
+- **Call (method):** `value.with_locale_summary(locale, summary_md)`
+- **Returns:** `SiteBuilder` — `SiteBuilder` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `locale` | `String` | string |
+| `summary_md` | `String` | string |
+
+### `add_asset_text`
+
+Queue a UTF-8 static asset (such as `"favicon.svg"`, `"wh.svg"`, or `"CNAME"`) to emit into the site output.
+
+```shiki
+pub fn add_asset_text(self: Self, rel_path: String, content: String) -> SiteBuilder
+```
+
+- **Call (method):** `value.add_asset_text(rel_path, content)`
+- **Returns:** `SiteBuilder` — `SiteBuilder` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `rel_path` | `String` | string |
+| `content` | `String` | string |
+
+### `add_asset_bytes`
+
+Queue a binary static asset (such as PNG/WebP images, fonts, or PDFs) as raw bytes to emit into `SiteBundle.binary_files`.
+
+```shiki
+pub fn add_asset_bytes(self: Self, rel_path: String, data: Array[Int]) -> SiteBuilder
+```
+
+- **Call (method):** `value.add_asset_bytes(rel_path, data)`
+- **Returns:** `SiteBuilder` — `SiteBuilder` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `rel_path` | `String` | string |
+| `data` | `Array[Int]` | array of integers (e.g. `[0, 1, 2]`) |
+
 ### `build`
 
-Compile all queued pages, validate links, build the search index, and emit the complete `SiteBundle`.
+Compile all queued pages, validate links, build section-level & per-locale search indexes, copy static assets, and emit the complete `SiteBundle`.
 
 ```shiki
 pub fn build(self: Self) -> Result[SiteBundle, String]
@@ -340,7 +453,7 @@ pub fn with_description(self: Self, description: String) -> SiteConfig
 
 ### `with_site_url`
 
-Set the canonical public origin URL (for example `"https://example.github.io"`) used in `sitemap.xml`.
+Set the canonical public origin URL (for example `"https://example.github.io"`) used in `sitemap.xml`, `canonical`, and `hreflang`.
 
 ```shiki
 pub fn with_site_url(self: Self, site_url: String) -> SiteConfig
@@ -400,7 +513,7 @@ pub fn with_top_nav(self: Self, top_nav: Array[TopNavLink]) -> SiteConfig
 
 ### `with_sidebar`
 
-Provide an explicit sidebar hierarchy instead of auto-generating from page paths.
+Provide an explicit static sidebar hierarchy instead of auto-generating from page paths.
 
 ```shiki
 pub fn with_sidebar(self: Self, sidebar: Array[NavItem]) -> SiteConfig
@@ -413,9 +526,24 @@ pub fn with_sidebar(self: Self, sidebar: Array[NavItem]) -> SiteConfig
 | --- | --- | --- |
 | `sidebar` | `Array[NavItem]` | array of `NavItem` value |
 
+### `with_sidebar_specs`
+
+Provide Starlight-compatible declarative `SidebarSpec` definitions mixing explicit pages, translated groups, and recursive `Autogenerate` directories.
+
+```shiki
+pub fn with_sidebar_specs(self: Self, specs: Array[SidebarSpec]) -> SiteConfig
+```
+
+- **Call (method):** `value.with_sidebar_specs(specs)`
+- **Returns:** `SiteConfig` — `SiteConfig` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `specs` | `Array[SidebarSpec]` | array of `SidebarSpec` value |
+
 ### `with_theme`
 
-Override theme visual options (accent colors, custom CSS, Mermaid, KaTeX, GitHub/edit links).
+Override theme visual options (accent colors, custom CSS, Mermaid, KaTeX, favicon, OGP, GitHub/edit links).
 
 ```shiki
 pub fn with_theme(self: Self, theme: ThemeOptions) -> SiteConfig

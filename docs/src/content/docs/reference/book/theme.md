@@ -1,6 +1,6 @@
 ---
 title: "book.theme"
-description: "book.theme · Fumadocs / Starlight 風 3 カラム レスポンシブ HTML テンプレート・ライト／ダーク CSS・ゼロ依存クライアント JS（`Cmd+K` 検索・タブ・コードコピー・TOC スクロール連動）を生成します。"
+description: "book.theme · Starlight / Fumadocs 風 3 カラム文書レイアウト・スプラッシュヒーローランディング・SEO/OGP/`hreflang`/favicon・ライト／ダーク CSS・印刷用 CSS・ゼロ依存クライアント JS（`Cmd+K`＆`/` ロケール別検索・タブ・コードコピー・TOC スクロール連動）を生成します。"
 sidebar:
   label: "theme"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `theme`
 
-Fumadocs / Starlight 風 3 カラム レスポンシブ HTML テンプレート・ライト／ダーク CSS・ゼロ依存クライアント JS（`Cmd+K` 検索・タブ・コードコピー・TOC スクロール連動）を生成します。
+Starlight / Fumadocs 風 3 カラム文書レイアウト・スプラッシュヒーローランディング・SEO/OGP/`hreflang`/favicon・ライト／ダーク CSS・印刷用 CSS・ゼロ依存クライアント JS（`Cmd+K`＆`/` ロケール別検索・タブ・コードコピー・TOC スクロール連動）を生成します。
 
 - **読み込み方:** `import book.theme`
 
@@ -29,6 +29,8 @@ pub struct ThemeOptions {
   pub footer_text: String,
   pub github_url: String,
   pub edit_url_base: String,
+  pub favicon: String,
+  pub og_image: String,
 }
 ```
 
@@ -42,6 +44,8 @@ pub struct ThemeOptions {
 | `footer_text` | `String` | 文字列 |
 | `github_url` | `String` | 文字列 |
 | `edit_url_base` | `String` | 文字列 |
+| `favicon` | `String` | 文字列 |
+| `og_image` | `String` | 文字列 |
 
 ### `LocaleLink`
 
@@ -65,16 +69,23 @@ pub struct LocaleLink {
 
 ### `PageRenderContext`
 
-1 ページ分の HTML ドキュメント描画に必要なコンテキスト一式。
+1 ページのドキュメント HTML（通常の `"doc"` またはランディング用 `"splash"` テンプレート）を描画するために必要な入力コンテキスト一式です。
 
 ```shiki
 pub struct PageRenderContext {
   pub site_title: String,
+  pub site_url: String,
   pub lang: String,
   pub locale_code: String,
   pub base_path: String,
   pub page_title: String,
   pub description: String,
+  pub template: String,
+  pub hero: Option[HeroSpec],
+  pub last_updated: String,
+  pub og_image: String,
+  pub canonical_url: String,
+  pub alternates: Array[(String, String)],
   pub current_route: String,
   pub rel_source_path: String,
   pub body_html: String,
@@ -93,11 +104,18 @@ pub struct PageRenderContext {
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `site_title` | `String` | 文字列 |
+| `site_url` | `String` | 文字列 |
 | `lang` | `String` | 文字列 |
 | `locale_code` | `String` | 文字列 |
 | `base_path` | `String` | 文字列 |
 | `page_title` | `String` | 文字列 |
 | `description` | `String` | 文字列 |
+| `template` | `String` | 文字列 |
+| `hero` | `Option[HeroSpec]` | 省略可能（`Some(...)` または `None`、中身: `HeroSpec` 型） |
+| `last_updated` | `String` | 文字列 |
+| `og_image` | `String` | 文字列 |
+| `canonical_url` | `String` | 文字列 |
+| `alternates` | `Array[(String, String)]` | 2 要素のタプルの配列 |
 | `current_route` | `String` | 文字列 |
 | `rel_source_path` | `String` | 文字列 |
 | `body_html` | `String` | 文字列 |
@@ -128,7 +146,7 @@ pub fn render_stylesheet(opts: ThemeOptions) -> String
 
 ### `render_client_js`
 
-ライト／ダーク切替・`Cmd+K` 検索・コードコピー・タブ・モバイルメニュー・TOC スクロール連動を担うゼロ依存 JS（`assets/app.js`）を生成します。
+ライト／ダーク切替、`Cmd+K`/`/` による `#anchor` 深層リンク付きロケール別検索、コードコピー、タブ、モバイルドロワー、TOC スクロール連動を提供するゼロ依存クライアント JS（`assets/app.js`）を生成します。
 
 ```shiki
 pub fn render_client_js(base_path: String) -> String
@@ -143,7 +161,7 @@ pub fn render_client_js(base_path: String) -> String
 
 ### `render_page_html`
 
-`ctx` から完全な HTML5 ドキュメントページを描画します。
+SEO・OGP・`hreflang` メタデータ付きの完全な自己完結 HTML5 ドキュメントページ（`"doc"` または `"splash"` ヒーローレイアウト）をレンダリングします。
 
 ```shiki
 pub fn render_page_html(ctx: PageRenderContext) -> String
@@ -158,7 +176,7 @@ pub fn render_page_html(ctx: PageRenderContext) -> String
 
 ### `render_not_found_html`
 
-サイトトップへの戻りリンク付き 404 Not Found HTML ページを描画します。
+サイトホームへの戻りリンクを備えた 404 Not Found HTML ページをレンダリングします（`canonical`・`hreflang`・`og:url` メタデータは意図的に省略します）。
 
 ```shiki
 pub fn render_not_found_html(site_title: String, base_path: String) -> String

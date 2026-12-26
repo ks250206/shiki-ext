@@ -1,6 +1,6 @@
 ---
 title: "book.check"
-description: "book.check · ドキュメント内のすべての内部ページリンク・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。"
+description: "book.check · ドキュメント内のすべての内部ページリンク（clean-URL 相対リンクおよび `.md` リンク）・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。"
 sidebar:
   label: "check"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `check`
 
-ドキュメント内のすべての内部ページリンク・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。
+ドキュメント内のすべての内部ページリンク（clean-URL 相対リンクおよび `.md` リンク）・`#anchor` フラグメント・重複ルートをビルド時に静的検査し、`LinkIssue` 診断一覧を返します。
 
 - **読み込み方:** `import book.check`
 

@@ -1,6 +1,6 @@
 ---
 title: "book.markdown"
-description: "book.markdown · YAML Frontmatter・GFM テーブル（列揃え）・タスクリスト・コールアウト（`:::note` / `> [!NOTE]`）・対話タブ（`:::tabs`）・数式・Mermaid・日本語対応スラッグ＆TOC 抽出・内部リンク書き換えを備えた拡張 Markdown パーサーです。"
+description: "book.markdown · Starlight 互換の入れ子 YAML Frontmatter（`hero:` / `sidebar:`）・安全 HTML パススルー＆XSS サニタイズ（`sanitize_html`）・GFM テーブル・ネストリスト・脚注・参照リンク・コールアウト・タブ・`:::cards` / `:::steps` / `:::filetree`・数式・Mermaid・見出し別セクション抽出を備えた拡張 Markdown パーサーです。"
 sidebar:
   label: "markdown"
 ---
@@ -9,24 +9,93 @@ sidebar:
 
 **モジュール階層:** [`book`](../) / `markdown`
 
-YAML Frontmatter・GFM テーブル（列揃え）・タスクリスト・コールアウト（`:::note` / `> [!NOTE]`）・対話タブ（`:::tabs`）・数式・Mermaid・日本語対応スラッグ＆TOC 抽出・内部リンク書き換えを備えた拡張 Markdown パーサーです。
+Starlight 互換の入れ子 YAML Frontmatter（`hero:` / `sidebar:`）・安全 HTML パススルー＆XSS サニタイズ（`sanitize_html`）・GFM テーブル・ネストリスト・脚注・参照リンク・コールアウト・タブ・`:::cards` / `:::steps` / `:::filetree`・数式・Mermaid・見出し別セクション抽出を備えた拡張 Markdown パーサーです。
 
 - **読み込み方:** `import book.markdown`
 
 ## 公開 API
 
+### `HeroAction`
+
+Starlight 風のスプラッシュ `HeroSpec` 内に描画されるコールトゥアクションボタンです。
+
+```shiki
+pub struct HeroAction {
+  pub text: String,
+  pub link: String,
+  pub variant: String,
+  pub icon: String,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+| `link` | `String` | 文字列 |
+| `variant` | `String` | 文字列 |
+| `icon` | `String` | 文字列 |
+
+### `HeroSpec`
+
+YAML Frontmatter からパースされる Starlight 互換ランディングページのヒーローバナー仕様です。
+
+```shiki
+pub struct HeroSpec {
+  pub title: String,
+  pub tagline: String,
+  pub image_html: String,
+  pub image_file: String,
+  pub image_alt: String,
+  pub actions: Array[HeroAction],
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `title` | `String` | 図またはパネルのタイトル |
+| `tagline` | `String` | 文字列 |
+| `image_html` | `String` | 文字列 |
+| `image_file` | `String` | 文字列 |
+| `image_alt` | `String` | 文字列 |
+| `actions` | `Array[HeroAction]` | `HeroAction` 型の配列 |
+
+### `SidebarMeta`
+
+入れ子 `sidebar:` YAML Frontmatter からパースされる Starlight 互換のページ別サイドバー上書き設定です。
+
+```shiki
+pub struct SidebarMeta {
+  pub label: String,
+  pub order: Option[Int],
+  pub badge: String,
+  pub hidden: Bool,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `label` | `String` | ラベル文字列 |
+| `order` | `Option[Int]` | 省略可能（`Some(...)` または `None`、中身: 整数） |
+| `badge` | `String` | 文字列 |
+| `hidden` | `Bool` | 真偽値（`true` / `false`） |
+
 ### `Frontmatter`
 
-Markdown 文書先頭から抽出された YAML Frontmatter メタデータ。
+Markdown 文書の先頭から抽出された YAML Frontmatter メタデータ（Starlight / mdBook 互換）です。
 
 ```shiki
 pub struct Frontmatter {
   pub title: String,
   pub description: String,
+  pub template: String,
   pub order: Option[Int],
   pub draft: Bool,
   pub badge: String,
+  pub last_updated: String,
+  pub og_image: String,
   pub tags: Array[String],
+  pub sidebar: SidebarMeta,
+  pub hero: Option[HeroSpec],
   pub extra: Map[String, String],
 }
 ```
@@ -35,10 +104,15 @@ pub struct Frontmatter {
 | --- | --- | --- |
 | `title` | `String` | 図またはパネルのタイトル |
 | `description` | `String` | 文字列 |
+| `template` | `String` | 文字列 |
 | `order` | `Option[Int]` | 省略可能（`Some(...)` または `None`、中身: 整数） |
 | `draft` | `Bool` | 真偽値（`true` / `false`） |
 | `badge` | `String` | 文字列 |
+| `last_updated` | `String` | 文字列 |
+| `og_image` | `String` | 文字列 |
 | `tags` | `Array[String]` | 文字列の配列 |
+| `sidebar` | `SidebarMeta` | `SidebarMeta` 型 |
+| `hero` | `Option[HeroSpec]` | 省略可能（`Some(...)` または `None`、中身: `HeroSpec` 型） |
 | `extra` | `Map[String, String]` | `Map[String, String]` 型 |
 
 ### `HeadingEntry`
@@ -58,6 +132,24 @@ pub struct HeadingEntry {
 | `level` | `Int` | 整数 |
 | `text` | `String` | 対象テキスト文字列 |
 | `id` | `String` | 文字列 |
+
+### `PageSection`
+
+見出し `#id` に紐づく検索対象ページセクション（冒頭導入部は空文字列 `""`）です。
+
+```shiki
+pub struct PageSection {
+  pub heading_id: String,
+  pub heading_text: String,
+  pub body: String,
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `heading_id` | `String` | 文字列 |
+| `heading_text` | `String` | 文字列 |
+| `body` | `String` | 文字列 |
 
 ### `LinkRef`
 
@@ -79,13 +171,14 @@ pub struct LinkRef {
 
 ### `ParsedPage`
 
-Markdown 文書を HTML・見出し目次・リンク一覧・検索用プレーンテキストへ変換した結果。
+Markdown 文書を HTML・目次見出し・検索用セクション・抽出リンク・プレーンテキストへレンダリングした結果です。
 
 ```shiki
 pub struct ParsedPage {
   pub frontmatter: Frontmatter,
   pub html: String,
   pub headings: Array[HeadingEntry],
+  pub sections: Array[PageSection],
   pub links: Array[LinkRef],
   pub plain_text: String,
 }
@@ -96,12 +189,13 @@ pub struct ParsedPage {
 | `frontmatter` | `Frontmatter` | `Frontmatter` 型 |
 | `html` | `String` | 文字列 |
 | `headings` | `Array[HeadingEntry]` | `HeadingEntry` 型の配列 |
+| `sections` | `Array[PageSection]` | `PageSection` 型の配列 |
 | `links` | `Array[LinkRef]` | `LinkRef` 型の配列 |
 | `plain_text` | `String` | 文字列 |
 
 ### `parse_frontmatter`
 
-先頭の任意 YAML Frontmatter（`---` 区切り）を解析し、`(frontmatter, body_markdown)` を返します。
+`---` で区切られた先頭の任意 YAML Frontmatter ブロック（Starlight の `template`・`hero`・入れ子 `sidebar:` に対応）をパースし、`(frontmatter, body_markdown)` を返します。
 
 ```shiki
 pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String]
@@ -116,7 +210,7 @@ pub fn parse_frontmatter(source: String) -> Result[(Frontmatter, String), String
 
 ### `slugify`
 
-見出し文字列（ASCII および日本語・Unicode 対応）を URL 安全なアンカースラッグへ変換します。
+見出し文字列（ASCII および日本語・Unicode）を Starlight / `github-slugger` 互換の URL アンカースラッグへ変換します。
 
 ```shiki
 pub fn slugify(text: String) -> String
@@ -128,6 +222,21 @@ pub fn slugify(text: String) -> String
 | 引数 | 型 | 説明 |
 | --- | --- | --- |
 | `text` | `String` | 対象テキスト文字列 |
+
+### `sanitize_html`
+
+生 HTML 断片をサニタイズし、安全なドキュメント要素（`details`・`summary`・`figure`・`img`・`sub`・`sup`・`kbd`・`span`・`svg` 等）を保持しつつ `<script>`・`<iframe>`・`on*=` ハンドラ・危険な URL を除去します。
+
+```shiki
+pub fn sanitize_html(raw: String) -> String
+```
+
+- **呼び出し方（関数）:** `markdown.sanitize_html(raw)`
+- **戻り値:** `String` — 文字列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `raw` | `String` | 文字列 |
 
 ### `render_markdown_for_route`
 
@@ -148,7 +257,7 @@ pub fn render_markdown_for_route(source: String, source_route: String, base_path
 
 ### `render_markdown`
 
-YAML Frontmatter と拡張 Markdown（GFM テーブル・タスクリスト・コールアウト・タブ・シンタックスハイライト・TOC 見出し・リンク）を `ParsedPage` へ変換します。
+YAML Frontmatter をパースし、拡張 Markdown（Starlight Frontmatter・GFM テーブル・ネストリスト・脚注・コールアウト・cards/steps/filetree・タブ・安全 HTML・シンタックスハイライト・目次およびセクション）を `ParsedPage` へレンダリングします。
 
 ```shiki
 pub fn render_markdown(source: String) -> Result[ParsedPage, String]
@@ -175,3 +284,18 @@ pub fn empty() -> Frontmatter
 
 - **呼び出し方（関連関数）:** `Frontmatter.empty()`
 - **戻り値:** `Frontmatter` — `Frontmatter` 型
+
+## `SidebarMeta`
+
+`SidebarMeta` 型の関連関数（`SidebarMeta.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
+
+### `empty`
+
+空のデフォルト `SidebarMeta` を構築します。
+
+```shiki
+pub fn empty() -> SidebarMeta
+```
+
+- **呼び出し方（関連関数）:** `SidebarMeta.empty()`
+- **戻り値:** `SidebarMeta` — `SidebarMeta` 型

@@ -67,12 +67,35 @@ fn parent_dir(route: String) -> String {
   "/" + out.join("/")
 }
 
+fn is_static_asset_href(path_part: String) -> Bool {
+  let parts = path_part.split("/")
+  let mut last = ""
+  for p in parts {
+    if !p.is_empty() {
+      last = p
+    }
+  }
+  if last.is_empty() || last == "." || last == ".." {
+    return false
+  }
+  let l = last.to_lower()
+  if l.ends_with(".md") || l.ends_with(".html") {
+    return false
+  }
+  l.contains(".")
+}
+
 fn resolve_relative_route(source_route: String, raw_target: String) -> String {
   let trimmed = raw_target.trim()
   if trimmed.starts_with("/") {
     return normalize_route(trimmed)
   }
-  let base = parent_dir(source_route)
+  let l = trimmed.to_lower()
+  let base = if l.ends_with(".md") || l.ends_with(".html") {
+    parent_dir(source_route)
+  } else {
+    normalize_route(source_route)
+  }
   let mut segs: Array[String] = []
   for p in base.split("/") {
     if !p.is_empty() {
@@ -140,6 +163,9 @@ pub fn check_links(pages: Array[(String, ParsedPage)]) -> Array[LinkIssue] {
       let (path_part, frag_opt) = match no_query.split_once("#") {
         Some((p, f)) => (p.trim(), Some(f.trim())),
         None => (no_query.trim(), None),
+      }
+      if !path_part.is_empty() && is_static_asset_href(path_part) {
+        continue
       }
       let target_route = if path_part.is_empty() {
         route
