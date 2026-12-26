@@ -1,0 +1,109 @@
+import std.log
+import std.serde
+import observe
+
+@test fn test_w3c_traceparent_and_tracestate() {
+  let hdr = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  let ctx = observe.parse_traceparent(hdr).unwrap()
+  assert ctx.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736"
+  assert ctx.span_id == "00f067aa0ba902b7"
+  assert ctx.is_sampled()
+  assert ctx.to_traceparent() == hdr
+
+  let ts = observe.parse_tracestate("rojo=00f067aa0ba902b7, congo=t61rcWkgMzE").unwrap()
+  let ctx2 = ctx.with_tracestate(ts)
+  assert ctx2.to_tracestate() == "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE"
+
+  // Invalid traceparents must fail
+  assert observe.parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_err()
+  assert observe.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01").is_err()
+  assert observe.parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").is_err()
+}
+
+@test fn test_hierarchical_spans_and_otlp_export() {
+  let t0 = observe.Tracer.new("shiki-worker", 7)
+  let (t1, root) = t0.start_root("http.request", 1000)
+  let root = root.with_str("http.method", "POST").with_int("http.status_code", 200)
+  let (t2, child) = t1.start_child(root.context, "db.query", 1200)
+  let child = child
+    .with_str("db.system", "sqlite")
+    .with_bool("db.cached", false)
+    .add_event("rows.fetched", 1450, [("count", observe.AttrValue.IntVal(12))])
+    .set_ok()
+    .finish(1500)
+  let root = root.set_ok().finish(1900)
+  let t3 = t2.record(child).record(root)
+
+  assert t3.span_count() == 2
+  assert child.context.trace_id == root.context.trace_id
+  assert child.parent_span_id == Some(root.context.span_id)
+  assert child.duration_ns() == Some(300)
+  assert root.duration_ns() == Some(900)
+
+  let otlp = observe.spans_to_otlp_json("shiki-worker", t3.finished).unwrap()
+  let parsed = serde.parse_json(otlp).unwrap()
+  assert parsed.as_object().is_some()
+  assert otlp.contains("shiki-worker")
+  assert otlp.contains("db.query")
+  assert otlp.contains(root.context.trace_id)
+}
+
+@test fn test_structured_logger_with_span_correlation() {
+  let t0 = observe.Tracer.new("xrd-pipeline", 1)
+  let (_, span) = t0.start_root("fit_peaks", 100)
+  let l0 = observe.Logger.new("matlib.xrd", log.Level.Info)
+    .with_field("sample", "Li7La3Zr2O12")
+    .with_span(span.context)
+  let l1 = l0
+    .debug("ignored below min_level", [])
+    .info("fit converged", [("r_wp", "0.042")])
+    .warn("high background", [("region", "low-angle")])
+
+  assert l1.count() == 2
+  let jsonl = l1.to_jsonl()
+  assert jsonl.contains("trace_id")
+  assert jsonl.contains(span.context.trace_id)
+  assert jsonl.contains("Li7La3Zr2O12")
+  assert jsonl.contains("0.042")
+  assert !jsonl.contains("ignored below min_level")
+}
+
+@test fn test_metrics_registry_prometheus_and_otlp() {
+  let r0 = observe.Registry.new()
+  let r1 = r0
+    .inc_counter("http_requests_total", "Total HTTP requests", [("method", "GET")]).unwrap()
+    .add_counter("http_requests_total", "Total HTTP requests", [("method", "GET")], 2.0).unwrap()
+    .set_gauge("active_workers", "Active worker tasks", [], 4.0).unwrap()
+    .observe_histogram("latency_ms", "Request latency in ms", [("route", "/fit")], [10.0, 50.0, 100.0], 5.0).unwrap()
+    .observe_histogram("latency_ms", "Request latency in ms", [("route", "/fit")], [10.0, 50.0, 100.0], 25.0).unwrap()
+    .observe_histogram("latency_ms", "Request latency in ms", [("route", "/fit")], [10.0, 50.0, 100.0], 80.0).unwrap()
+
+  assert r1.counter_value("http_requests_total", [("method", "GET")]) == Some(3.0)
+  assert r1.gauge_value("active_workers", []) == Some(4.0)
+  let h = r1.histogram("latency_ms", [("route", "/fit")]).unwrap()
+  assert h.count == 3
+  assert h.counts == [1, 2, 3]
+  assert (h.mean().unwrap() - (110.0 / 3.0)).abs() < 1.0e-12
+  let p50 = h.quantile(0.5).unwrap()
+  assert p50 >= 10.0 && p50 <= 50.0
+
+  let prom = observe.to_prometheus(r1)
+  assert prom.contains("# TYPE http_requests_total counter")
+  assert prom.contains("http_requests_total{method=\"GET\"} 3")
+  assert prom.contains("latency_ms_bucket{route=\"/fit\",le=\"50\"} 2")
+  assert prom.contains("latency_ms_bucket{route=\"/fit\",le=\"+Inf\"} 3")
+  assert prom.contains("latency_ms_count{route=\"/fit\"} 3")
+
+  let otlp = observe.metrics_to_otlp_json("api", r1).unwrap()
+  assert serde.parse_json(otlp).is_ok()
+  assert otlp.contains("resourceMetrics")
+  assert otlp.contains("latency_ms")
+}
+
+@test fn test_metric_validation_errors() {
+  assert observe.Counter.new("1bad", "bad", []).is_err()
+  let c = observe.Counter.new("ok_total", "ok", []).unwrap()
+  assert c.add(-1.0).is_err()
+  assert observe.Histogram.new("h", "h", [], [10.0, 5.0]).is_err()
+  assert observe.Histogram.new("h", "h", [], []).is_err()
+}

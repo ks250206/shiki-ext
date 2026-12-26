@@ -1,0 +1,295 @@
+import std.hash
+
+/// W3C Trace Context identifier propagated across process and service boundaries.
+pub struct SpanContext {
+  pub trace_id: String,
+  pub span_id: String,
+  pub trace_flags: Int,
+  pub trace_state: Array[(String, String)],
+}
+
+/// Completion status of a traced span.
+pub enum SpanStatus {
+  Unset,
+  OkStatus,
+  ErrorStatus(String),
+}
+
+/// Typed attribute value attached to spans and span events.
+pub enum AttrValue {
+  StrVal(String),
+  IntVal(Int),
+  FloatVal(F64),
+  BoolVal(Bool),
+}
+
+/// Timestamped point-in-time event recorded inside a span.
+pub struct SpanEvent {
+  pub name: String,
+  pub timestamp_ns: Int,
+  pub attributes: Array[(String, AttrValue)],
+}
+
+/// Hierarchical execution span with timing, typed attributes, events, and completion status.
+pub struct Span {
+  pub name: String,
+  pub context: SpanContext,
+  pub parent_span_id: Option[String],
+  pub start_ns: Int,
+  pub end_ns: Option[Int],
+  pub status: SpanStatus,
+  pub attributes: Array[(String, AttrValue)],
+  pub events: Array[SpanEvent],
+}
+
+/// Deterministic in-memory span tracer that mints W3C-valid IDs and collects finished spans.
+pub struct Tracer {
+  pub service_name: String,
+  seed: Int,
+  seq: Int,
+  pub finished: Array[Span],
+}
+
+fn is_lower_hex(s: String) -> Bool {
+  if s.is_empty() {
+    return false
+  }
+  for c in s.chars() {
+    let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn is_all_zero(s: String) -> Bool {
+  for c in s.chars() {
+    if c != '0' {
+      return false
+    }
+  }
+  true
+}
+
+fn hex_byte(v: Int) -> String {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+  let clamped = v.max(0).min(255)
+  digits[clamped / 16] + digits[clamped % 16]
+}
+
+fn parse_hex_byte(s: String) -> Result[Int, String] {
+  if s.len() != 2 || !is_lower_hex(s) {
+    return Err("invalid hex byte: " + s)
+  }
+  let cs = s.chars().collect()
+  let hi = hex_nibble(cs[0])?
+  let lo = hex_nibble(cs[1])?
+  Ok(hi * 16 + lo)
+}
+
+fn hex_nibble(c: Char) -> Result[Int, String] {
+  if c >= '0' && c <= '9' {
+    Ok(c.to_int() - '0'.to_int())
+  } else if c >= 'a' && c <= 'f' {
+    Ok(10 + c.to_int() - 'a'.to_int())
+  } else {
+    Err("invalid hex digit")
+  }
+}
+
+/// Parse a W3C `traceparent` header (`00-<32-hex>-<16-hex>-<2-hex>`).
+pub fn parse_traceparent(header: String) -> Result[SpanContext, String] {
+  let parts = header.trim().split("-")
+  if parts.len() != 4 {
+    return Err("traceparent must have 4 hyphen-separated fields")
+  }
+  if parts[0] != "00" {
+    return Err("unsupported traceparent version: " + parts[0])
+  }
+  let tid = parts[1]
+  let sid = parts[2]
+  if tid.len() != 32 || !is_lower_hex(tid) || is_all_zero(tid) {
+    return Err("invalid W3C trace_id")
+  }
+  if sid.len() != 16 || !is_lower_hex(sid) || is_all_zero(sid) {
+    return Err("invalid W3C span_id")
+  }
+  let flags = parse_hex_byte(parts[3])?
+  Ok(SpanContext { trace_id: tid, span_id: sid, trace_flags: flags, trace_state: [] })
+}
+
+/// Parse a W3C `tracestate` header (`k1=v1,k2=v2`) into ordered key-value pairs.
+pub fn parse_tracestate(header: String) -> Result[Array[(String, String)], String] {
+  let trimmed = header.trim()
+  if trimmed.is_empty() {
+    return Ok([])
+  }
+  let mut out: Array[(String, String)] = []
+  for raw in trimmed.split(",") {
+    let item = raw.trim()
+    if item.is_empty() {
+      continue
+    }
+    match item.split_once("=") {
+      Some((k, v)) => {
+        let key = k.trim()
+        let val = v.trim()
+        if key.is_empty() || val.is_empty() {
+          return Err("empty key or value in tracestate")
+        }
+        out = out.push((key, val))
+      },
+      None => {
+        return Err("invalid tracestate entry: " + item)
+      },
+    }
+  }
+  Ok(out)
+}
+
+impl SpanContext {
+  /// Return `true` when the W3C sampled flag (bit 0) is set.
+  pub fn is_sampled(self: Self) -> Bool { (self.trace_flags & 1) == 1 }
+
+  /// Format this context as a W3C `traceparent` header value.
+  pub fn to_traceparent(self: Self) -> String {
+    "00-" + self.trace_id + "-" + self.span_id + "-" + hex_byte(self.trace_flags)
+  }
+
+  /// Format `trace_state` entries as a W3C `tracestate` header value.
+  pub fn to_tracestate(self: Self) -> String {
+    let mut parts: Array[String] = []
+    for (k, v) in self.trace_state {
+      parts = parts.push(k + "=" + v)
+    }
+    parts.join(",")
+  }
+
+  /// Return a copy with updated `trace_state` pairs.
+  pub fn with_tracestate(self: Self, state: Array[(String, String)]) -> SpanContext {
+    SpanContext { trace_state: state, ..self }
+  }
+}
+
+impl Span {
+  /// Attach a typed attribute to this span (replaces existing key if present).
+  pub fn with_attr(self: Self, key: String, value: AttrValue) -> Span {
+    let mut next: Array[(String, AttrValue)] = []
+    let mut replaced = false
+    for (k, v) in self.attributes {
+      if k == key {
+        next = next.push((key, value))
+        replaced = true
+      } else {
+        next = next.push((k, v))
+      }
+    }
+    if !replaced {
+      next = next.push((key, value))
+    }
+    Span { attributes: next, ..self }
+  }
+
+  /// Attach a string attribute to this span.
+  pub fn with_str(self: Self, key: String, value: String) -> Span { self.with_attr(key, StrVal(value)) }
+
+  /// Attach an integer attribute to this span.
+  pub fn with_int(self: Self, key: String, value: Int) -> Span { self.with_attr(key, IntVal(value)) }
+
+  /// Attach a floating-point attribute to this span.
+  pub fn with_f64(self: Self, key: String, value: F64) -> Span { self.with_attr(key, FloatVal(value)) }
+
+  /// Attach a boolean attribute to this span.
+  pub fn with_bool(self: Self, key: String, value: Bool) -> Span { self.with_attr(key, BoolVal(value)) }
+
+  /// Record a timestamped event inside this span.
+  pub fn add_event(self: Self, name: String, timestamp_ns: Int, attributes: Array[(String, AttrValue)]) -> Span {
+    Span { events: self.events.push(SpanEvent { name, timestamp_ns, attributes }), ..self }
+  }
+
+  /// Mark this span as completed without error.
+  pub fn set_ok(self: Self) -> Span { Span { status: OkStatus, ..self } }
+
+  /// Mark this span as failed with an error message.
+  pub fn set_error(self: Self, message: String) -> Span {
+    Span { status: ErrorStatus(message), ..self }
+  }
+
+  /// Close this span at `end_ns` (clamped to be `>= start_ns`).
+  pub fn finish(self: Self, end_ns: Int) -> Span {
+    let end = if end_ns < self.start_ns { self.start_ns } else { end_ns }
+    Span { end_ns: Some(end), ..self }
+  }
+
+  /// Compute elapsed nanoseconds if the span has been finished.
+  pub fn duration_ns(self: Self) -> Option[Int] {
+    match self.end_ns {
+      Some(end) => Some(end - self.start_ns),
+      None => None,
+    }
+  }
+}
+
+fn mint_hex(service: String, seed: Int, seq: Int, salt: String, width: Int) -> String {
+  let digest = hash.sha256_text(service + ":" + seed.to_string() + ":" + seq.to_string() + ":" + salt).unwrap_or("1234567890abcdef1234567890abcdef")
+  let id = digest.substring(0, width).unwrap_or("1".repeat(width))
+  if is_all_zero(id) { "1".repeat(width) } else { id }
+}
+
+impl Tracer {
+  /// Create a new tracer for `service_name` with deterministic ID seed `seed`.
+  pub fn new(service_name: String, seed: Int) -> Tracer {
+    Tracer { service_name, seed, seq: 0, finished: [] }
+  }
+
+  /// Start a new root span at `start_ns`, returning `(updated_tracer, span)`.
+  pub fn start_root(self: Self, name: String, start_ns: Int) -> (Tracer, Span) {
+    let next_seq = self.seq + 1
+    let tid = mint_hex(self.service_name, self.seed, next_seq, "trace", 32)
+    let sid = mint_hex(self.service_name, self.seed, next_seq, "span", 16)
+    let ctx = SpanContext { trace_id: tid, span_id: sid, trace_flags: 1, trace_state: [] }
+    let span = Span {
+      name,
+      context: ctx,
+      parent_span_id: None,
+      start_ns,
+      end_ns: None,
+      status: Unset,
+      attributes: [],
+      events: [],
+    }
+    (Tracer { seq: next_seq, ..self }, span)
+  }
+
+  /// Start a child span linked to `parent`, preserving `trace_id`, `trace_flags`, and `trace_state`.
+  pub fn start_child(self: Self, parent: SpanContext, name: String, start_ns: Int) -> (Tracer, Span) {
+    let next_seq = self.seq + 1
+    let sid = mint_hex(self.service_name, self.seed, next_seq, "child", 16)
+    let ctx = SpanContext {
+      trace_id: parent.trace_id,
+      span_id: sid,
+      trace_flags: parent.trace_flags,
+      trace_state: parent.trace_state,
+    }
+    let span = Span {
+      name,
+      context: ctx,
+      parent_span_id: Some(parent.span_id),
+      start_ns,
+      end_ns: None,
+      status: Unset,
+      attributes: [],
+      events: [],
+    }
+    (Tracer { seq: next_seq, ..self }, span)
+  }
+
+  /// Store a completed span in the tracer's in-memory buffer.
+  pub fn record(self: Self, span: Span) -> Tracer {
+    Tracer { finished: self.finished.push(span), ..self }
+  }
+
+  /// Return the number of recorded spans.
+  pub fn span_count(self: Self) -> Int { self.finished.len() }
+}

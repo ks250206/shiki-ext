@@ -961,7 +961,7 @@ def generate_package(package: str) -> None:
 
 
 def main() -> None:
-    for package in ("matlib", "plot", "tune", "parse"):
+    for package in ("matlib", "plot", "tune", "parse", "observe"):
         generate_package(package)
 
 
