@@ -43,6 +43,7 @@ pub struct Snapshot {
   pub context_json: String,
   pub version: Int,
   pub shallow_history: Array[(String, String)],
+  pub deep_history: Array[(String, String)],
 }
 ```
 
@@ -52,6 +53,7 @@ pub struct Snapshot {
 | `context_json` | `String` | string |
 | `version` | `Int` | integer |
 | `shallow_history` | `Array[(String, String)]` | array of 2-element tuple |
+| `deep_history` | `Array[(String, String)]` | array of 2-element tuple |
 
 ### `export_log_json`
 
@@ -131,7 +133,7 @@ pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> S
 
 ### `restore_from_snapshot`
 
-Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, and shallow history) and replay only delta events with `seq > snap.version`.
+Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, shallow/deep history, and `event_version`) and replay only delta events with `seq > snap.version`.
 
 ```shiki
 pub fn restore_from_snapshot[C, E](

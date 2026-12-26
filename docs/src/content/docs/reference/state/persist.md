@@ -43,6 +43,7 @@ pub struct Snapshot {
   pub context_json: String,
   pub version: Int,
   pub shallow_history: Array[(String, String)],
+  pub deep_history: Array[(String, String)],
 }
 ```
 
@@ -52,6 +53,7 @@ pub struct Snapshot {
 | `context_json` | `String` | 文字列 |
 | `version` | `Int` | 整数 |
 | `shallow_history` | `Array[(String, String)]` | 2 要素のタプルの配列 |
+| `deep_history` | `Array[(String, String)]` | 2 要素のタプルの配列 |
 
 ### `export_log_json`
 
@@ -131,7 +133,7 @@ pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> S
 
 ### `restore_from_snapshot`
 
-`Snapshot` から現在状態・コンテキスト・Shallow History を直接復元し、`seq > snap.version` の差分イベントのみをリプレイします。
+Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, shallow/deep history, and `event_version`) and replay only delta events with `seq > snap.version`.
 
 ```shiki
 pub fn restore_from_snapshot[C, E](

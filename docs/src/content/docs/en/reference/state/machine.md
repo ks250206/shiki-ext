@@ -111,7 +111,7 @@ pub struct StepResult[C] {
 
 ### `Chart`
 
-Typed hierarchical Statechart holding active state, context, shallow/deep history, and transition log.
+Typed hierarchical Statechart holding active state, context, shallow/deep history, external event version, and transition log.
 
 ```shiki
 pub struct Chart[C, E] {
@@ -122,6 +122,7 @@ pub struct Chart[C, E] {
   pub context: C,
   pub shallow_history: Map[String, String],
   pub deep_history: Map[String, String],
+  pub event_version: Int,
   pub log: Array[HistoryEntry],
 }
 ```
@@ -135,6 +136,7 @@ pub struct Chart[C, E] {
 | `context` | `C` | `C` value |
 | `shallow_history` | `Map[String, String]` | `Map[String, String]` value |
 | `deep_history` | `Map[String, String]` | `Map[String, String]` value |
+| `event_version` | `Int` | integer |
 | `log` | `Array[HistoryEntry]` | array of `HistoryEntry` value |
 
 ### `atomic`

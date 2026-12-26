@@ -37,7 +37,7 @@ pub struct StepResult[C] {
   pub actions: Array[String],
 }
 
-/// Typed hierarchical Statechart holding active state, context, shallow/deep history, and transition log.
+/// Typed hierarchical Statechart holding active state, context, shallow/deep history, external event version, and transition log.
 pub struct Chart[C, E] {
   pub initial: String,
   pub states: Array[StateSpec[C, E]],
@@ -46,6 +46,7 @@ pub struct Chart[C, E] {
   pub context: C,
   pub shallow_history: Map[String, String],
   pub deep_history: Map[String, String],
+  pub event_version: Int,
   pub log: Array[HistoryEntry],
 }
 
@@ -396,6 +397,7 @@ impl[C, E] Chart[C, E] {
       context: ctx,
       shallow_history: empty_sh,
       deep_history: empty_dh,
+      event_version: 0,
       log: [],
     }
     settle_always(chart, actions)
@@ -555,6 +557,7 @@ impl[C, E] Chart[C, E] {
       context: ctx,
       shallow_history: sh,
       deep_history: dh,
+      event_version: self.event_version + 1,
       log: self.log.push(entry),
       ..self
     }

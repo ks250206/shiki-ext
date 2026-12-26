@@ -122,12 +122,14 @@ fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
   let snap = state.Snapshot {
     state: replayed.current,
     context_json: "{\"temp_c\":450.0}",
-    version: replayed.log.len(),
+    version: replayed.event_version,
     shallow_history: [("active", "holding")],
+    deep_history: [("active", "holding")],
   }
   let decoded = state.decode_snapshot(state.encode_snapshot(snap)).unwrap()
   assert decoded.state == "holding" && decoded.version == 4
   assert decoded.shallow_history == [("active", "holding")]
+  assert decoded.deep_history == [("active", "holding")]
 }
 
 @test fn test_std_fsm_static_verification_and_mermaid() {
@@ -169,6 +171,21 @@ fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
   // Deep history returns directly to remembered descendant leaf "prep_b"
   let (cd, _) = c2.send("RESUME_DEEP", 0).unwrap()
   assert cd.current == "prep_b"
+
+  // Save/restore via JSON snapshot between PAUSE and RESUME_DEEP must still return to leaf "prep_b" (not compound "prep")!
+  let snap = state.take_snapshot(c2, fn(ctx: Int) { ctx.to_string() })
+  let decoded = state.decode_snapshot(state.encode_snapshot(snap)).unwrap()
+  let restored = state.restore_from_snapshot(
+    c0,
+    decoded,
+    fn(raw: String) { raw.to_int().ok_or("bad ctx") },
+    [],
+    fn(_name: String, _p: String) { Ok(0) },
+  ).unwrap()
+  let (cd_restored, _) = restored.send("RESUME_DEEP", 0).unwrap()
+  assert cd_restored.current == "prep_b"
+  let (cs_restored, _) = restored.send("RESUME_SHALLOW", 0).unwrap()
+  assert cs_restored.current == "prep_a"
 }
 
 @test fn test_always_transitions_and_final_state() {
@@ -191,11 +208,14 @@ fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
   let (c1, s1) = c0.send("BOOST", 10).unwrap()
   assert c1.current == "work"
   assert s1.changed && c1.context == 15
+  // Internal `always` transition adds to log (2 entries) but external event_version stays 1!
+  assert c1.log.len() == 2 && c1.event_version == 1
 
   // Entering final_state emits "done.job"
   let (c2, s2) = c1.send("FINISH", 0).unwrap()
   assert c2.current == "completed"
   assert c2.is_in_final()
+  assert c2.event_version == 2
   assert s2.actions.contains("done.job")
 }
 
@@ -204,9 +224,10 @@ fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
   let (c1, _) = c0.send("START", 400.0).unwrap()
   let (c2, _) = c1.send("REACHED", 400.0).unwrap()
   let (c3, _) = c2.send("PAUSE", 0.0).unwrap()
-  assert c3.current == "paused" && c3.log.len() == 3
+  assert c3.current == "paused" && c3.log.len() == 3 && c3.event_version == 3
 
   let snap = state.take_snapshot(c3, fn(ctx: OvenCtx) { ctx.temp_c.to_string() })
+  assert snap.version == 3
   let encoded = state.encode_snapshot(snap)
   let decoded = state.decode_snapshot(encoded).unwrap()
 
@@ -230,6 +251,9 @@ fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
   // Restored shallow history takes "paused" -> "holding" without re-running seq 1 (temp stays 400.0, not 999.0)
   assert restored.current == "holding"
   assert (restored.context.temp_c - 400.0).abs() < 1.0e-12
+  // Re-taking a snapshot after delta replay must preserve monotonic version 4 (not 1)!
+  let snap2 = state.take_snapshot(restored, fn(ctx: OvenCtx) { ctx.temp_c.to_string() })
+  assert snap2.version == 4
 }
 
 @test fn test_parallel_sync_join_helpers() {

@@ -14,6 +14,7 @@ pub struct Snapshot {
   pub context_json: String,
   pub version: Int,
   pub shallow_history: Array[(String, String)],
+  pub deep_history: Array[(String, String)],
 }
 
 /// Serialize an event log into a compact JSON array string.
@@ -70,17 +71,35 @@ pub fn import_log_json(raw: String) -> Result[Array[EventRecord], String] {
   Ok(out)
 }
 
-/// Serialize a `Snapshot` into JSON text.
-pub fn encode_snapshot(snap: Snapshot) -> String {
+fn encode_history_pairs(pairs: Array[(String, String)]) -> serde.Value {
   let mut hist: Array[serde.Value] = []
-  for (k, v) in snap.shallow_history {
+  for (k, v) in pairs {
     hist = hist.push(serde.List([serde.Text(k), serde.Text(v)]))
   }
+  serde.List(hist)
+}
+
+fn decode_history_pairs(val: serde.Value, field: String) -> Result[Array[(String, String)], String] {
+  let arr = val.as_array().ok_or("invalid " + field)?
+  let mut out: Array[(String, String)] = []
+  for pair_val in arr {
+    let pair = pair_val.as_array().ok_or("invalid history pair in " + field)?
+    if pair.len() != 2 {
+      return Err("history pair must have 2 elements in " + field)
+    }
+    out = out.push((pair[0].as_string().ok_or("invalid history key")?, pair[1].as_string().ok_or("invalid history value")?))
+  }
+  Ok(out)
+}
+
+/// Serialize a `Snapshot` into JSON text.
+pub fn encode_snapshot(snap: Snapshot) -> String {
   serde.stringify_json(serde.Object([
     ("state", serde.Text(snap.state)),
     ("context_json", serde.Text(snap.context_json)),
     ("version", serde.Int(snap.version)),
-    ("shallow_history", serde.List(hist)),
+    ("shallow_history", encode_history_pairs(snap.shallow_history)),
+    ("deep_history", encode_history_pairs(snap.deep_history)),
   ]))
 }
 
@@ -96,7 +115,8 @@ pub fn decode_snapshot(raw: String) -> Result[Snapshot, String] {
   let mut st = ""
   let mut ctx = ""
   let mut ver = 0
-  let mut hist: Array[(String, String)] = []
+  let mut sh: Array[(String, String)] = []
+  let mut dh: Array[(String, String)] = []
   let mut has_st = false
   for (k, v) in obj {
     if k == "state" {
@@ -107,29 +127,31 @@ pub fn decode_snapshot(raw: String) -> Result[Snapshot, String] {
     } else if k == "version" {
       ver = v.as_int().ok_or("invalid version")?
     } else if k == "shallow_history" {
-      let arr = v.as_array().ok_or("invalid shallow_history")?
-      for pair_val in arr {
-        let pair = pair_val.as_array().ok_or("invalid history pair")?
-        if pair.len() != 2 {
-          return Err("history pair must have 2 elements")
-        }
-        hist = hist.push((pair[0].as_string().ok_or("invalid history key")?, pair[1].as_string().ok_or("invalid history value")?))
-      }
+      sh = decode_history_pairs(v, "shallow_history")?
+    } else if k == "deep_history" {
+      dh = decode_history_pairs(v, "deep_history")?
     }
   }
   if !has_st {
     return Err("snapshot missing state field")
   }
-  Ok(Snapshot { state: st, context_json: ctx, version: ver, shallow_history: hist })
+  Ok(Snapshot { state: st, context_json: ctx, version: ver, shallow_history: sh, deep_history: dh })
 }
 
 /// Capture a `Snapshot` directly from a live `Chart` using `encode_ctx` to serialize its context.
 pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> Snapshot {
-  let mut hist: Array[(String, String)] = []
+  let mut sh: Array[(String, String)] = []
+  let mut dh: Array[(String, String)] = []
   for s in chart.states {
     match chart.shallow_history.get(s.name) {
       Some(child) => {
-        hist = hist.push((s.name, child))
+        sh = sh.push((s.name, child))
+      },
+      None => (),
+    }
+    match chart.deep_history.get(s.name) {
+      Some(leaf) => {
+        dh = dh.push((s.name, leaf))
       },
       None => (),
     }
@@ -137,12 +159,13 @@ pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> S
   Snapshot {
     state: chart.current,
     context_json: encode_ctx(chart.context),
-    version: chart.log.len(),
-    shallow_history: hist,
+    version: chart.event_version,
+    shallow_history: sh,
+    deep_history: dh,
   }
 }
 
-/// Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, and shallow history) and replay only delta events with `seq > snap.version`.
+/// Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, shallow/deep history, and `event_version`) and replay only delta events with `seq > snap.version`.
 pub fn restore_from_snapshot[C, E](
   template: Chart[C, E],
   snap: Snapshot,
@@ -162,16 +185,19 @@ pub fn restore_from_snapshot[C, E](
   }
   let ctx = decode_ctx(snap.context_json)?
   let mut sh: Map[String, String] = Map.new()
-  let mut dh: Map[String, String] = Map.new()
   for (parent, child) in snap.shallow_history {
     sh = sh.insert(parent, child)
-    dh = dh.insert(parent, child)
+  }
+  let mut dh: Map[String, String] = Map.new()
+  for (parent, leaf) in snap.deep_history {
+    dh = dh.insert(parent, leaf)
   }
   let mut cur = Chart {
     current: snap.state,
     context: ctx,
     shallow_history: sh,
     deep_history: dh,
+    event_version: snap.version,
     log: [],
     ..template
   }
@@ -179,7 +205,7 @@ pub fn restore_from_snapshot[C, E](
     if rec.seq > snap.version {
       let ev = decode_event(rec.event_name, rec.payload_json)?
       let (next, _) = cur.send(rec.event_name, ev)?
-      cur = next
+      cur = Chart { event_version: rec.seq, ..next }
     }
   }
   Ok(cur)
@@ -191,7 +217,7 @@ pub fn replay[C, E](initial: Chart[C, E], records: Array[EventRecord], decode_ev
   for rec in records {
     let ev = decode_event(rec.event_name, rec.payload_json)?
     let (next, _) = cur.send(rec.event_name, ev)?
-    cur = next
+    cur = Chart { event_version: rec.seq, ..next }
   }
   Ok(cur)
 }
