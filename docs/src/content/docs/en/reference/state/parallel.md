@@ -105,3 +105,48 @@ pub fn region(self: Self, name: String) -> Option[Region[C, E]]
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `name` | `String` | Panel title or series name |
+
+### `all_in`
+
+Return `true` when every orthogonal region is currently inside `state_name` (leaf or ancestor).
+
+```shiki
+pub fn all_in(self: Self, state_name: String) -> Bool
+```
+
+- **Call (method):** `value.all_in(state_name)`
+- **Returns:** `Bool` — boolean (`true` / `false`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `state_name` | `String` | string |
+
+### `any_in`
+
+Return `true` when at least one orthogonal region is currently inside `state_name`.
+
+```shiki
+pub fn any_in(self: Self, state_name: String) -> Bool
+```
+
+- **Call (method):** `value.any_in(state_name)`
+- **Returns:** `Bool` — boolean (`true` / `false`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `state_name` | `String` | string |
+
+### `join_ready`
+
+Return `true` when every `(region_name, expected_state)` synchronization target is satisfied.
+
+```shiki
+pub fn join_ready(self: Self, targets: Array[(String, String)]) -> Bool
+```
+
+- **Call (method):** `value.join_ready(targets)`
+- **Returns:** `Bool` — boolean (`true` / `false`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `targets` | `Array[(String, String)]` | array of 2-element tuple |

@@ -3,17 +3,20 @@ pub struct StateSpec[C, E] {
   pub name: String,
   pub parent: Option[String],
   pub initial_child: Option[String],
+  pub is_final: Bool,
   pub on_entry: Option[fn(C) -> (C, Array[String])],
   pub on_exit: Option[fn(C) -> (C, Array[String])],
 }
 
-/// Transition rule triggered by `event_name` from state `from` (or any descendant of `from`).
+/// Transition rule triggered by `event_name` (or eventless when `event_name == ""`) from state `from` (or any descendant of `from`).
 pub struct Rule[C, E] {
   pub from: String,
   pub event_name: String,
   pub target: String,
   pub use_history: Bool,
+  pub use_deep_history: Bool,
   pub guard: Option[fn(C, E) -> Bool],
+  pub always_guard: Option[fn(C) -> Bool],
   pub action: Option[fn(C, E) -> (C, Array[String])],
 }
 
@@ -34,7 +37,7 @@ pub struct StepResult[C] {
   pub actions: Array[String],
 }
 
-/// Typed hierarchical Statechart holding active state, context, shallow history, and transition log.
+/// Typed hierarchical Statechart holding active state, context, shallow/deep history, and transition log.
 pub struct Chart[C, E] {
   pub initial: String,
   pub states: Array[StateSpec[C, E]],
@@ -42,22 +45,51 @@ pub struct Chart[C, E] {
   pub current: String,
   pub context: C,
   pub shallow_history: Map[String, String],
+  pub deep_history: Map[String, String],
   pub log: Array[HistoryEntry],
 }
 
 /// Construct an atomic (leaf) state specification with no parent or hooks.
 pub fn atomic[C, E](name: String) -> StateSpec[C, E] {
-  StateSpec { name, parent: None, initial_child: None, on_entry: None, on_exit: None }
+  StateSpec { name, parent: None, initial_child: None, is_final: false, on_entry: None, on_exit: None }
+}
+
+/// Construct a final leaf state specification; entering it emits a `"done.<parent>"` (or `"done.<name>"`) completion action.
+pub fn final_state[C, E](name: String) -> StateSpec[C, E] {
+  StateSpec { name, parent: None, initial_child: None, is_final: true, on_entry: None, on_exit: None }
 }
 
 /// Construct a compound (parent) state specification with an initial child state.
 pub fn compound[C, E](name: String, initial_child: String) -> StateSpec[C, E] {
-  StateSpec { name, parent: None, initial_child: Some(initial_child), on_entry: None, on_exit: None }
+  StateSpec { name, parent: None, initial_child: Some(initial_child), is_final: false, on_entry: None, on_exit: None }
 }
 
 /// Construct a basic transition rule from `from` to `target` on `event_name`.
 pub fn on[C, E](from: String, event_name: String, target: String) -> Rule[C, E] {
-  Rule { from, event_name, target, use_history: false, guard: None, action: None }
+  Rule {
+    from,
+    event_name,
+    target,
+    use_history: false,
+    use_deep_history: false,
+    guard: None,
+    always_guard: None,
+    action: None,
+  }
+}
+
+/// Construct an eventless automatic (`always`) transition rule evaluated immediately upon entering `from` (or its descendants).
+pub fn always[C, E](from: String, target: String) -> Rule[C, E] {
+  Rule {
+    from,
+    event_name: "",
+    target,
+    use_history: false,
+    use_deep_history: false,
+    guard: None,
+    always_guard: None,
+    action: None,
+  }
 }
 
 impl[C, E] StateSpec[C, E] {
@@ -83,14 +115,24 @@ impl[C, E] Rule[C, E] {
     Rule { guard: Some(pred), ..self }
   }
 
+  /// Attach a context-only guard predicate (used by eventless `always` transitions and also checked on regular rules).
+  pub fn with_ctx_guard(self: Self, pred: fn(C) -> Bool) -> Rule[C, E] {
+    Rule { always_guard: Some(pred), ..self }
+  }
+
   /// Attach a transition action producing an updated context and emitted effect labels.
   pub fn with_action(self: Self, act: fn(C, E) -> (C, Array[String])) -> Rule[C, E] {
     Rule { action: Some(act), ..self }
   }
 
-  /// Re-enter the target compound state's last remembered child (Shallow History) if available.
+  /// Re-enter the target compound state's last remembered immediate child (Shallow History) if available.
   pub fn with_history(self: Self) -> Rule[C, E] {
-    Rule { use_history: true, ..self }
+    Rule { use_history: true, use_deep_history: false, ..self }
+  }
+
+  /// Re-enter the target compound state's last remembered descendant leaf (Deep History) if available.
+  pub fn with_deep_history(self: Self) -> Rule[C, E] {
+    Rule { use_history: false, use_deep_history: true, ..self }
   }
 }
 
@@ -131,7 +173,24 @@ fn lineage[C, E](states: Array[StateSpec[C, E]], name: String) -> Result[Array[S
   Ok(out)
 }
 
-fn resolve_leaf[C, E](states: Array[StateSpec[C, E]], target: String, history: Map[String, String], use_history: Bool) -> Result[String, String] {
+fn resolve_leaf[C, E](
+  states: Array[StateSpec[C, E]],
+  target: String,
+  shallow_history: Map[String, String],
+  deep_history: Map[String, String],
+  use_history: Bool,
+  use_deep_history: Bool,
+) -> Result[String, String] {
+  if use_deep_history {
+    match deep_history.get(target) {
+      Some(remembered_leaf) => {
+        if find_state(states, remembered_leaf).is_some() {
+          return Ok(remembered_leaf)
+        }
+      },
+      None => (),
+    }
+  }
   let mut cur = target
   let mut hops = 0
   loop {
@@ -147,8 +206,9 @@ fn resolve_leaf[C, E](states: Array[StateSpec[C, E]], target: String, history: M
     }
     match spec.initial_child {
       Some(default_child) => {
-        if use_history {
-          match history.get(cur) {
+        // Shallow history applies only to the direct target compound state; nested children follow initial_child.
+        if use_history && hops == 1 {
+          match shallow_history.get(cur) {
             Some(remembered) => { cur = remembered },
             None => { cur = default_child },
           }
@@ -163,8 +223,136 @@ fn resolve_leaf[C, E](states: Array[StateSpec[C, E]], target: String, history: M
   }
 }
 
+fn enter_path[C, E](
+  states: Array[StateSpec[C, E]],
+  path: Array[String],
+  start_idx: Int,
+  initial_ctx: C,
+  initial_actions: Array[String],
+) -> (C, Array[String]) {
+  let mut ctx = initial_ctx
+  let mut actions = initial_actions
+  for ni in start_idx..<path.len() {
+    let entering = path[ni]
+    let spec = find_state(states, entering).unwrap()
+    match spec.on_entry {
+      Some(f) => {
+        let (next_ctx, emitted) = f(ctx)
+        ctx = next_ctx
+        for a in emitted { actions = actions.push(a) }
+      },
+      None => (),
+    }
+    if spec.is_final {
+      let done_label = match spec.parent {
+        Some(p) => "done." + p,
+        None => "done." + spec.name,
+      }
+      actions = actions.push(done_label)
+    }
+  }
+  (ctx, actions)
+}
+
+fn settle_always[C, E](chart: Chart[C, E], initial_actions: Array[String]) -> Result[(Chart[C, E], Array[String]), String] {
+  let mut cur = chart
+  let mut all_actions = initial_actions
+  let mut steps = 0
+  loop {
+    let cur_path = cur.active_path()
+    let mut matched: Option[Rule[C, E]] = None
+    let mut idx = cur_path.len()
+    while idx > 0 && matched.is_none() {
+      idx -= 1
+      let st = cur_path[idx]
+      for r in cur.rules {
+        if r.from == st && r.event_name.is_empty() {
+          let ok = match r.always_guard {
+            Some(g) => g(cur.context),
+            None => true,
+          }
+          if ok {
+            matched = Some(r)
+            break
+          }
+        }
+      }
+    }
+    let Some(rule) = matched else {
+      return Ok((cur, all_actions))
+    }
+    steps += 1
+    if steps > 32 {
+      return Err("eventless always transition loop exceeded 32 steps at state: " + cur.current)
+    }
+
+    let target_leaf = resolve_leaf(
+      cur.states,
+      rule.target,
+      cur.shallow_history,
+      cur.deep_history,
+      rule.use_history,
+      rule.use_deep_history,
+    )?
+    let next_path = lineage(cur.states, target_leaf)?
+    let mut common = 0
+    let min_len = cur_path.len().min(next_path.len())
+    while common < min_len && cur_path[common] == next_path[common] {
+      common += 1
+    }
+    if cur_path.len() == next_path.len() && common == cur_path.len() && common > 0 {
+      common -= 1
+    }
+
+    let mut ctx = cur.context
+    let mut step_actions: Array[String] = []
+    let mut sh = cur.shallow_history
+    let mut dh = cur.deep_history
+    let cur_leaf = cur.current
+    let mut ei = cur_path.len()
+    while ei > common {
+      ei -= 1
+      let exiting = cur_path[ei]
+      if ei > 0 {
+        sh = sh.insert(cur_path[ei - 1], exiting)
+        dh = dh.insert(cur_path[ei - 1], cur_leaf)
+      }
+      let spec = find_state(cur.states, exiting).unwrap()
+      match spec.on_exit {
+        Some(f) => {
+          let (next_ctx, emitted) = f(ctx)
+          ctx = next_ctx
+          for a in emitted { step_actions = step_actions.push(a) }
+        },
+        None => (),
+      }
+    }
+
+    let (entered_ctx, entered_actions) = enter_path(cur.states, next_path, common, ctx, step_actions)
+    ctx = entered_ctx
+    step_actions = entered_actions
+    for a in step_actions { all_actions = all_actions.push(a) }
+
+    let entry = HistoryEntry {
+      seq: cur.log.len() + 1,
+      from: cur.current,
+      event_name: "",
+      to: target_leaf,
+      actions: step_actions,
+    }
+    cur = Chart {
+      current: target_leaf,
+      context: ctx,
+      shallow_history: sh,
+      deep_history: dh,
+      log: cur.log.push(entry),
+      ..cur
+    }
+  }
+}
+
 impl[C, E] Chart[C, E] {
-  /// Validate hierarchy and transition rules, resolve the initial leaf state, and execute initial entry hooks.
+  /// Validate hierarchy and transition rules, resolve the initial leaf state, execute initial entry hooks, and settle any `always` transitions.
   pub fn new(initial: String, context: C, states: Array[StateSpec[C, E]], rules: Array[Rule[C, E]]) -> Result[(Chart[C, E], Array[String]), String] {
     let mut names: Array[String] = []
     for s in states {
@@ -195,32 +383,22 @@ impl[C, E] Chart[C, E] {
         return Err("rule references unknown target state: " + r.target)
       }
     }
-    let empty_hist: Map[String, String] = Map.new()
-    let leaf = resolve_leaf(states, initial, empty_hist, false)?
+    let empty_sh: Map[String, String] = Map.new()
+    let empty_dh: Map[String, String] = Map.new()
+    let leaf = resolve_leaf(states, initial, empty_sh, empty_dh, false, false)?
     let path = lineage(states, leaf)?
-    let mut ctx = context
-    let mut actions: Array[String] = []
-    for st_name in path {
-      let spec = find_state(states, st_name).unwrap()
-      match spec.on_entry {
-        Some(f) => {
-          let (next_ctx, emitted) = f(ctx)
-          ctx = next_ctx
-          for a in emitted { actions = actions.push(a) }
-        },
-        None => (),
-      }
-    }
+    let (ctx, actions) = enter_path(states, path, 0, context, [])
     let chart = Chart {
       initial: leaf,
       states,
       rules,
       current: leaf,
       context: ctx,
-      shallow_history: empty_hist,
+      shallow_history: empty_sh,
+      deep_history: empty_dh,
       log: [],
     }
-    Ok((chart, actions))
+    settle_always(chart, actions)
   }
 
   /// Return the root-to-leaf active state path for the current state.
@@ -233,8 +411,19 @@ impl[C, E] Chart[C, E] {
     self.active_path().contains(state_name)
   }
 
+  /// Return `true` when the current leaf state is marked as a final state.
+  pub fn is_in_final(self: Self) -> Bool {
+    match find_state(self.states, self.current) {
+      Some(spec) => spec.is_final,
+      None => false,
+    }
+  }
+
   /// Check whether at least one transition rule (and its guard) can handle `(event_name, event)` from the current state.
   pub fn can_handle(self: Self, event_name: String, event: E) -> Bool {
+    if event_name.is_empty() {
+      return false
+    }
     let path = self.active_path()
     let mut idx = path.len()
     while idx > 0 {
@@ -242,11 +431,15 @@ impl[C, E] Chart[C, E] {
       let st = path[idx]
       for r in self.rules {
         if r.from == st && r.event_name == event_name {
-          let ok = match r.guard {
+          let ok_ev = match r.guard {
             Some(g) => g(self.context, event),
             None => true,
           }
-          if ok {
+          let ok_ctx = match r.always_guard {
+            Some(g) => g(self.context),
+            None => true,
+          }
+          if ok_ev && ok_ctx {
             return true
           }
         }
@@ -255,8 +448,11 @@ impl[C, E] Chart[C, E] {
     false
   }
 
-  /// Dispatch `(event_name, event)` using innermost-first event bubbling and LCA entry/exit ordering.
+  /// Dispatch `(event_name, event)` using innermost-first event bubbling, LCA entry/exit ordering, and automatic `always` settlement.
   pub fn send(self: Self, event_name: String, event: E) -> Result[(Chart[C, E], StepResult[C]), String] {
+    if event_name.is_empty() {
+      return Err("event_name cannot be empty; use always() for eventless transitions")
+    }
     let cur_path = self.active_path()
     let mut matched: Option[Rule[C, E]] = None
     let mut idx = cur_path.len()
@@ -265,11 +461,15 @@ impl[C, E] Chart[C, E] {
       let st = cur_path[idx]
       for r in self.rules {
         if r.from == st && r.event_name == event_name {
-          let ok = match r.guard {
+          let ok_ev = match r.guard {
             Some(g) => g(self.context, event),
             None => true,
           }
-          if ok {
+          let ok_ctx = match r.always_guard {
+            Some(g) => g(self.context),
+            None => true,
+          }
+          if ok_ev && ok_ctx {
             matched = Some(r)
             break
           }
@@ -281,7 +481,14 @@ impl[C, E] Chart[C, E] {
       return Ok((self, res))
     }
 
-    let target_leaf = resolve_leaf(self.states, rule.target, self.shallow_history, rule.use_history)?
+    let target_leaf = resolve_leaf(
+      self.states,
+      rule.target,
+      self.shallow_history,
+      self.deep_history,
+      rule.use_history,
+      rule.use_deep_history,
+    )?
     let next_path = lineage(self.states, target_leaf)?
 
     // Compute Lowest Common Ancestor (LCA) prefix length.
@@ -297,15 +504,18 @@ impl[C, E] Chart[C, E] {
 
     let mut ctx = self.context
     let mut actions: Array[String] = []
-    let mut hist = self.shallow_history
+    let mut sh = self.shallow_history
+    let mut dh = self.deep_history
+    let cur_leaf = self.current
 
-    // 1. Exit states from leaf up to LCA, recording shallow history for compound parents.
+    // 1. Exit states from leaf up to LCA, recording shallow & deep history for compound parents.
     let mut ei = cur_path.len()
     while ei > common {
       ei -= 1
       let exiting = cur_path[ei]
       if ei > 0 {
-        hist = hist.insert(cur_path[ei - 1], exiting)
+        sh = sh.insert(cur_path[ei - 1], exiting)
+        dh = dh.insert(cur_path[ei - 1], cur_leaf)
       }
       let spec = find_state(self.states, exiting).unwrap()
       match spec.on_exit {
@@ -329,18 +539,9 @@ impl[C, E] Chart[C, E] {
     }
 
     // 3. Enter states from LCA down to resolved target leaf.
-    for ni in common..<next_path.len() {
-      let entering = next_path[ni]
-      let spec = find_state(self.states, entering).unwrap()
-      match spec.on_entry {
-        Some(f) => {
-          let (next_ctx, emitted) = f(ctx)
-          ctx = next_ctx
-          for a in emitted { actions = actions.push(a) }
-        },
-        None => (),
-      }
-    }
+    let (entered_ctx, entered_actions) = enter_path(self.states, next_path, common, ctx, actions)
+    ctx = entered_ctx
+    actions = entered_actions
 
     let entry = HistoryEntry {
       seq: self.log.len() + 1,
@@ -352,11 +553,13 @@ impl[C, E] Chart[C, E] {
     let updated = Chart {
       current: target_leaf,
       context: ctx,
-      shallow_history: hist,
+      shallow_history: sh,
+      deep_history: dh,
       log: self.log.push(entry),
       ..self
     }
-    let res = StepResult { state: target_leaf, context: ctx, changed: true, actions }
-    Ok((updated, res))
+    let (settled, all_actions) = settle_always(updated, actions)?
+    let res = StepResult { state: settled.current, context: settled.context, changed: true, actions: all_actions }
+    Ok((settled, res))
   }
 }

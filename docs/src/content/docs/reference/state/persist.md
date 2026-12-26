@@ -113,6 +113,47 @@ pub fn decode_snapshot(raw: String) -> Result[Snapshot, String]
 | --- | --- | --- |
 | `raw` | `String` | 文字列 |
 
+### `take_snapshot`
+
+実行中の `Chart` から `encode_ctx` でコンテキストをシリアライズし、`Snapshot` を直接生成します。
+
+```shiki
+pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> Snapshot
+```
+
+- **呼び出し方（関数）:** `persist.take_snapshot(chart, encode_ctx)`
+- **戻り値:** `Snapshot` — `Snapshot` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `chart` | `Chart[C, E]` | `Chart[C, E]` 型 |
+| `encode_ctx` | `fn(C) -> String` | 関数（クロージャ） |
+
+### `restore_from_snapshot`
+
+`Snapshot` から現在状態・コンテキスト・Shallow History を直接復元し、`seq > snap.version` の差分イベントのみをリプレイします。
+
+```shiki
+pub fn restore_from_snapshot[C, E](
+  template: Chart[C, E],
+  snap: Snapshot,
+  decode_ctx: fn(String) -> Result[C, String],
+  delta_records: Array[EventRecord],
+  decode_event: fn(String, String) -> Result[E, String],
+) -> Result[Chart[C, E], String]
+```
+
+- **呼び出し方（関数）:** `persist.restore_from_snapshot(template, snap, decode_ctx, delta_records, decode_event)`
+- **戻り値:** `Result[Chart[C, E], String]` — 成功時は `Chart[C, E]` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `template` | `Chart[C, E]` | `Chart[C, E]` 型 |
+| `snap` | `Snapshot` | `Snapshot` 型 |
+| `decode_ctx` | `fn(String) -> Result[C, String]` | 関数（クロージャ） |
+| `delta_records` | `Array[EventRecord]` | `EventRecord` 型の配列 |
+| `decode_event` | `fn(String, String) -> Result[E, String]` | 関数（クロージャ） |
+
 ### `replay`
 
 初期 `Chart` に対して `EventRecord` 列を決定的にリプレイします。

@@ -24,6 +24,7 @@ pub struct StateSpec[C, E] {
   pub name: String,
   pub parent: Option[String],
   pub initial_child: Option[String],
+  pub is_final: Bool,
   pub on_entry: Option[fn(C) -> (C, Array[String])],
   pub on_exit: Option[fn(C) -> (C, Array[String])],
 }
@@ -34,12 +35,13 @@ pub struct StateSpec[C, E] {
 | `name` | `String` | Panel title or series name |
 | `parent` | `Option[String]` | Parent plot `ScaleMap` |
 | `initial_child` | `Option[String]` | optional (`Some(...)` or `None`; inner: string) |
+| `is_final` | `Bool` | boolean (`true` / `false`) |
 | `on_entry` | `Option[fn(C) -> (C, Array[String])]` | optional (`Some(...)` or `None`; inner: callback function / closure) |
 | `on_exit` | `Option[fn(C) -> (C, Array[String])]` | optional (`Some(...)` or `None`; inner: callback function / closure) |
 
 ### `Rule`
 
-Transition rule triggered by `event_name` from state `from` (or any descendant of `from`).
+Transition rule triggered by `event_name` (or eventless when `event_name == ""`) from state `from` (or any descendant of `from`).
 
 ```shiki
 pub struct Rule[C, E] {
@@ -47,7 +49,9 @@ pub struct Rule[C, E] {
   pub event_name: String,
   pub target: String,
   pub use_history: Bool,
+  pub use_deep_history: Bool,
   pub guard: Option[fn(C, E) -> Bool],
+  pub always_guard: Option[fn(C) -> Bool],
   pub action: Option[fn(C, E) -> (C, Array[String])],
 }
 ```
@@ -58,7 +62,9 @@ pub struct Rule[C, E] {
 | `event_name` | `String` | string |
 | `target` | `String` | string |
 | `use_history` | `Bool` | boolean (`true` / `false`) |
+| `use_deep_history` | `Bool` | boolean (`true` / `false`) |
 | `guard` | `Option[fn(C, E) -> Bool]` | optional (`Some(...)` or `None`; inner: callback function / closure) |
+| `always_guard` | `Option[fn(C) -> Bool]` | optional (`Some(...)` or `None`; inner: callback function / closure) |
 | `action` | `Option[fn(C, E) -> (C, Array[String])]` | optional (`Some(...)` or `None`; inner: callback function / closure) |
 
 ### `HistoryEntry`
@@ -105,7 +111,7 @@ pub struct StepResult[C] {
 
 ### `Chart`
 
-Typed hierarchical Statechart holding active state, context, shallow history, and transition log.
+Typed hierarchical Statechart holding active state, context, shallow/deep history, and transition log.
 
 ```shiki
 pub struct Chart[C, E] {
@@ -115,6 +121,7 @@ pub struct Chart[C, E] {
   pub current: String,
   pub context: C,
   pub shallow_history: Map[String, String],
+  pub deep_history: Map[String, String],
   pub log: Array[HistoryEntry],
 }
 ```
@@ -127,6 +134,7 @@ pub struct Chart[C, E] {
 | `current` | `String` | string |
 | `context` | `C` | `C` value |
 | `shallow_history` | `Map[String, String]` | `Map[String, String]` value |
+| `deep_history` | `Map[String, String]` | `Map[String, String]` value |
 | `log` | `Array[HistoryEntry]` | array of `HistoryEntry` value |
 
 ### `atomic`
@@ -138,6 +146,21 @@ pub fn atomic[C, E](name: String) -> StateSpec[C, E]
 ```
 
 - **Call (function):** `machine.atomic(name)`
+- **Returns:** `StateSpec[C, E]` — `StateSpec[C, E]` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `name` | `String` | Panel title or series name |
+
+### `final_state`
+
+Construct a final leaf state specification; entering it emits a `"done.<parent>"` (or `"done.<name>"`) completion action.
+
+```shiki
+pub fn final_state[C, E](name: String) -> StateSpec[C, E]
+```
+
+- **Call (function):** `machine.final_state(name)`
 - **Returns:** `StateSpec[C, E]` — `StateSpec[C, E]` value
 
 | Parameter | Type | Description |
@@ -177,13 +200,29 @@ pub fn on[C, E](from: String, event_name: String, target: String) -> Rule[C, E]
 | `event_name` | `String` | string |
 | `target` | `String` | string |
 
+### `always`
+
+Construct an eventless automatic (`always`) transition rule evaluated immediately upon entering `from` (or its descendants).
+
+```shiki
+pub fn always[C, E](from: String, target: String) -> Rule[C, E]
+```
+
+- **Call (function):** `machine.always(from, target)`
+- **Returns:** `Rule[C, E]` — `Rule[C, E]` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `from` | `String` | string |
+| `target` | `String` | string |
+
 ## `Chart`
 
 Associated functions (`Chart.fn_name(...)`) and methods (`value.method(...)`) on `Chart`.
 
 ### `new`
 
-Validate hierarchy and transition rules, resolve the initial leaf state, and execute initial entry hooks.
+Validate hierarchy and transition rules, resolve the initial leaf state, execute initial entry hooks, and settle any `always` transitions.
 
 ```shiki
 pub fn new(initial: String, context: C, states: Array[StateSpec[C, E]], rules: Array[Rule[C, E]]) -> Result[(Chart[C, E], Array[String]), String]
@@ -225,6 +264,17 @@ pub fn in_state(self: Self, state_name: String) -> Bool
 | --- | --- | --- |
 | `state_name` | `String` | string |
 
+### `is_in_final`
+
+Return `true` when the current leaf state is marked as a final state.
+
+```shiki
+pub fn is_in_final(self: Self) -> Bool
+```
+
+- **Call (method):** `value.is_in_final()`
+- **Returns:** `Bool` — boolean (`true` / `false`)
+
 ### `can_handle`
 
 Check whether at least one transition rule (and its guard) can handle `(event_name, event)` from the current state.
@@ -243,7 +293,7 @@ pub fn can_handle(self: Self, event_name: String, event: E) -> Bool
 
 ### `send`
 
-Dispatch `(event_name, event)` using innermost-first event bubbling and LCA entry/exit ordering.
+Dispatch `(event_name, event)` using innermost-first event bubbling, LCA entry/exit ordering, and automatic `always` settlement.
 
 ```shiki
 pub fn send(self: Self, event_name: String, event: E) -> Result[(Chart[C, E], StepResult[C]), String]
@@ -276,6 +326,21 @@ pub fn with_guard(self: Self, pred: fn(C, E) -> Bool) -> Rule[C, E]
 | --- | --- | --- |
 | `pred` | `fn(C, E) -> Bool` | callback function / closure |
 
+### `with_ctx_guard`
+
+Attach a context-only guard predicate (used by eventless `always` transitions and also checked on regular rules).
+
+```shiki
+pub fn with_ctx_guard(self: Self, pred: fn(C) -> Bool) -> Rule[C, E]
+```
+
+- **Call (method):** `value.with_ctx_guard(pred)`
+- **Returns:** `Rule[C, E]` — `Rule[C, E]` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `pred` | `fn(C) -> Bool` | callback function / closure |
+
 ### `with_action`
 
 Attach a transition action producing an updated context and emitted effect labels.
@@ -293,13 +358,24 @@ pub fn with_action(self: Self, act: fn(C, E) -> (C, Array[String])) -> Rule[C, E
 
 ### `with_history`
 
-Re-enter the target compound state's last remembered child (Shallow History) if available.
+Re-enter the target compound state's last remembered immediate child (Shallow History) if available.
 
 ```shiki
 pub fn with_history(self: Self) -> Rule[C, E]
 ```
 
 - **Call (method):** `value.with_history()`
+- **Returns:** `Rule[C, E]` — `Rule[C, E]` value
+
+### `with_deep_history`
+
+Re-enter the target compound state's last remembered descendant leaf (Deep History) if available.
+
+```shiki
+pub fn with_deep_history(self: Self) -> Rule[C, E]
+```
+
+- **Call (method):** `value.with_deep_history()`
 - **Returns:** `Rule[C, E]` — `Rule[C, E]` value
 
 ## `StateSpec`

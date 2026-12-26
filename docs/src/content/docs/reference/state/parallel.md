@@ -105,3 +105,48 @@ pub fn region(self: Self, name: String) -> Option[Region[C, E]]
 | 引数 | 型 | 説明 |
 | --- | --- | --- |
 | `name` | `String` | パネルタイトルまたは系列名 |
+
+### `all_in`
+
+すべての直交リージョンが `state_name`（リーフまたは祖先状態）内にある場合に `true` を返します。
+
+```shiki
+pub fn all_in(self: Self, state_name: String) -> Bool
+```
+
+- **呼び出し方（メソッド）:** `value.all_in(state_name)`
+- **戻り値:** `Bool` — 真偽値（`true` / `false`）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `state_name` | `String` | 文字列 |
+
+### `any_in`
+
+いずれか 1 つ以上の直交リージョンが `state_name` 内にある場合に `true` を返します。
+
+```shiki
+pub fn any_in(self: Self, state_name: String) -> Bool
+```
+
+- **呼び出し方（メソッド）:** `value.any_in(state_name)`
+- **戻り値:** `Bool` — 真偽値（`true` / `false`）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `state_name` | `String` | 文字列 |
+
+### `join_ready`
+
+指定されたすべての `(region_name, expected_state)` 同期条件を各リージョンが満たしている場合に `true` を返します。
+
+```shiki
+pub fn join_ready(self: Self, targets: Array[(String, String)]) -> Bool
+```
+
+- **呼び出し方（メソッド）:** `value.join_ready(targets)`
+- **戻り値:** `Bool` — 真偽値（`true` / `false`）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `targets` | `Array[(String, String)]` | 2 要素のタプルの配列 |

@@ -59,4 +59,41 @@ impl[C, E] Parallel[C, E] {
     }
     None
   }
+
+  /// Return `true` when every orthogonal region is currently inside `state_name` (leaf or ancestor).
+  pub fn all_in(self: Self, state_name: String) -> Bool {
+    for reg in self.regions {
+      if !reg.chart.in_state(state_name) {
+        return false
+      }
+    }
+    true
+  }
+
+  /// Return `true` when at least one orthogonal region is currently inside `state_name`.
+  pub fn any_in(self: Self, state_name: String) -> Bool {
+    for reg in self.regions {
+      if reg.chart.in_state(state_name) {
+        return true
+      }
+    }
+    false
+  }
+
+  /// Return `true` when every `(region_name, expected_state)` synchronization target is satisfied.
+  pub fn join_ready(self: Self, targets: Array[(String, String)]) -> Bool {
+    for (reg_name, expected) in targets {
+      match self.region(reg_name) {
+        Some(reg) => {
+          if !reg.chart.in_state(expected) {
+            return false
+          }
+        },
+        None => {
+          return false
+        },
+      }
+    }
+    true
+  }
 }

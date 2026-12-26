@@ -66,9 +66,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 These symbols can be imported directly from this module without importing their defining module.
 
-- [`state.machine`](./machine/) · `StateSpec`, `Rule`, `HistoryEntry`, `StepResult`, `Chart`, `atomic`, `compound`, `on`
+- [`state.machine`](./machine/) · `StateSpec`, `Rule`, `HistoryEntry`, `StepResult`, `Chart`, `atomic`, `final_state`, `compound`, `on`, `always`
 - [`state.parallel`](./parallel/) · `Region`, `Parallel`
-- [`state.persist`](./persist/) · `EventRecord`, `Snapshot`, `export_log_json`, `import_log_json`, `encode_snapshot`, `decode_snapshot`, `replay`
+- [`state.persist`](./persist/) · `EventRecord`, `Snapshot`, `export_log_json`, `import_log_json`, `encode_snapshot`, `decode_snapshot`, `take_snapshot`, `restore_from_snapshot`, `replay`
 - [`state.verify`](./verify/) · `AnalysisReport`, `to_fsm`, `analyze`
 
 ## Public API

@@ -140,3 +140,111 @@ fn build_oven_chart() -> (state.Chart[OvenCtx, F64], Array[String]) {
   assert report.reachable.contains("fault")
   assert report.mermaid.contains("stateDiagram")
 }
+
+@test fn test_deep_history_vs_shallow_history() {
+  let states: Array[state.StateSpec[Int, Int]] = [
+    state.compound("work", "prep"),
+    state.compound("prep", "prep_a").under("work"),
+    state.atomic("prep_a").under("prep"),
+    state.atomic("prep_b").under("prep"),
+    state.atomic("paused"),
+  ]
+  let rules: Array[state.Rule[Int, Int]] = [
+    state.on("prep_a", "NEXT", "prep_b"),
+    state.on("work", "PAUSE", "paused"),
+    state.on("paused", "RESUME_SHALLOW", "work").with_history(),
+    state.on("paused", "RESUME_DEEP", "work").with_deep_history(),
+  ]
+  let (c0, _) = state.Chart.new("work", 0, states, rules).unwrap()
+  assert c0.current == "prep_a"
+  let (c1, _) = c0.send("NEXT", 0).unwrap()
+  assert c1.current == "prep_b"
+  let (c2, _) = c1.send("PAUSE", 0).unwrap()
+  assert c2.current == "paused"
+
+  // Shallow history returns to child "prep" and enters its initial child "prep_a"
+  let (cs, _) = c2.send("RESUME_SHALLOW", 0).unwrap()
+  assert cs.current == "prep_a"
+
+  // Deep history returns directly to remembered descendant leaf "prep_b"
+  let (cd, _) = c2.send("RESUME_DEEP", 0).unwrap()
+  assert cd.current == "prep_b"
+}
+
+@test fn test_always_transitions_and_final_state() {
+  let states: Array[state.StateSpec[Int, Int]] = [
+    state.compound("job", "check"),
+    state.atomic("check").under("job"),
+    state.atomic("work").under("job"),
+    state.final_state("completed").under("job"),
+  ]
+  let rules: Array[state.Rule[Int, Int]] = [
+    state.always("check", "work").with_ctx_guard(fn(c: Int) { c >= 10 }),
+    state.on("check", "BOOST", "check").with_action(fn(c: Int, v: Int) { (c + v, ["boost"]) }),
+    state.on("work", "FINISH", "completed"),
+  ]
+  let (c0, _) = state.Chart.new("job", 5, states, rules).unwrap()
+  assert c0.current == "check"
+  assert !c0.is_in_final()
+
+  // BOOST raises context to 15, causing automatic `always` transition check -> work
+  let (c1, s1) = c0.send("BOOST", 10).unwrap()
+  assert c1.current == "work"
+  assert s1.changed && c1.context == 15
+
+  // Entering final_state emits "done.job"
+  let (c2, s2) = c1.send("FINISH", 0).unwrap()
+  assert c2.current == "completed"
+  assert c2.is_in_final()
+  assert s2.actions.contains("done.job")
+}
+
+@test fn test_restore_from_snapshot_and_delta_replay() {
+  let (c0, _) = build_oven_chart()
+  let (c1, _) = c0.send("START", 400.0).unwrap()
+  let (c2, _) = c1.send("REACHED", 400.0).unwrap()
+  let (c3, _) = c2.send("PAUSE", 0.0).unwrap()
+  assert c3.current == "paused" && c3.log.len() == 3
+
+  let snap = state.take_snapshot(c3, fn(ctx: OvenCtx) { ctx.temp_c.to_string() })
+  let encoded = state.encode_snapshot(snap)
+  let decoded = state.decode_snapshot(encoded).unwrap()
+
+  // Records 1..3 are already reflected in snap (version=3); only seq=4 ("RESUME") should replay!
+  let all_records = [
+    state.EventRecord { seq: 1, event_name: "START", payload_json: "999.0" },
+    state.EventRecord { seq: 2, event_name: "REACHED", payload_json: "999.0" },
+    state.EventRecord { seq: 3, event_name: "PAUSE", payload_json: "0.0" },
+    state.EventRecord { seq: 4, event_name: "RESUME", payload_json: "0.0" },
+  ]
+  let restored = state.restore_from_snapshot(
+    c0,
+    decoded,
+    fn(raw: String) {
+      let t = raw.to_f64().ok_or("bad temp")?
+      Ok(OvenCtx { temp_c: t, door_closed: true, cycles: 1 })
+    },
+    all_records,
+    fn(_name: String, payload: String) { payload.to_f64().ok_or("bad payload") },
+  ).unwrap()
+  // Restored shallow history takes "paused" -> "holding" without re-running seq 1 (temp stays 400.0, not 999.0)
+  assert restored.current == "holding"
+  assert (restored.context.temp_c - 400.0).abs() < 1.0e-12
+}
+
+@test fn test_parallel_sync_join_helpers() {
+  let s1: Array[state.StateSpec[Int, Int]] = [state.atomic("idle"), state.atomic("ready")]
+  let r1: Array[state.Rule[Int, Int]] = [state.on("idle", "GO", "ready")]
+  let (ch1, _) = state.Chart.new("idle", 0, s1, r1).unwrap()
+  let (ch2, _) = state.Chart.new("idle", 0, s1, r1).unwrap()
+  let p0 = state.Parallel.new([
+    state.Region { name: "a", chart: ch1 },
+    state.Region { name: "b", chart: ch2 },
+  ]).unwrap()
+  assert p0.all_in("idle")
+  assert !p0.any_in("ready")
+  assert !p0.join_ready([("a", "ready"), ("b", "ready")])
+  let (p1, _) = p0.broadcast("GO", 0).unwrap()
+  assert p1.all_in("ready")
+  assert p1.join_ready([("a", "ready"), ("b", "ready")])
+}

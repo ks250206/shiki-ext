@@ -113,6 +113,47 @@ pub fn decode_snapshot(raw: String) -> Result[Snapshot, String]
 | --- | --- | --- |
 | `raw` | `String` | string |
 
+### `take_snapshot`
+
+Capture a `Snapshot` directly from a live `Chart` using `encode_ctx` to serialize its context.
+
+```shiki
+pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> Snapshot
+```
+
+- **Call (function):** `persist.take_snapshot(chart, encode_ctx)`
+- **Returns:** `Snapshot` — `Snapshot` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `chart` | `Chart[C, E]` | `Chart[C, E]` value |
+| `encode_ctx` | `fn(C) -> String` | callback function / closure |
+
+### `restore_from_snapshot`
+
+Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, and shallow history) and replay only delta events with `seq > snap.version`.
+
+```shiki
+pub fn restore_from_snapshot[C, E](
+  template: Chart[C, E],
+  snap: Snapshot,
+  decode_ctx: fn(String) -> Result[C, String],
+  delta_records: Array[EventRecord],
+  decode_event: fn(String, String) -> Result[E, String],
+) -> Result[Chart[C, E], String]
+```
+
+- **Call (function):** `persist.restore_from_snapshot(template, snap, decode_ctx, delta_records, decode_event)`
+- **Returns:** `Result[Chart[C, E], String]` — `Ok` with `Chart[C, E]` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `template` | `Chart[C, E]` | `Chart[C, E]` value |
+| `snap` | `Snapshot` | `Snapshot` value |
+| `decode_ctx` | `fn(String) -> Result[C, String]` | callback function / closure |
+| `delta_records` | `Array[EventRecord]` | array of `EventRecord` value |
+| `decode_event` | `fn(String, String) -> Result[E, String]` | callback function / closure |
+
 ### `replay`
 
 Deterministically replay a sequence of `EventRecord`s against an initial `Chart`.

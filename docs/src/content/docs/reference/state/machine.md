@@ -24,6 +24,7 @@ pub struct StateSpec[C, E] {
   pub name: String,
   pub parent: Option[String],
   pub initial_child: Option[String],
+  pub is_final: Bool,
   pub on_entry: Option[fn(C) -> (C, Array[String])],
   pub on_exit: Option[fn(C) -> (C, Array[String])],
 }
@@ -34,12 +35,13 @@ pub struct StateSpec[C, E] {
 | `name` | `String` | パネルタイトルまたは系列名 |
 | `parent` | `Option[String]` | 親プロットの座標変換マップ |
 | `initial_child` | `Option[String]` | 省略可能（`Some(...)` または `None`、中身: 文字列） |
+| `is_final` | `Bool` | 真偽値（`true` / `false`） |
 | `on_entry` | `Option[fn(C) -> (C, Array[String])]` | 省略可能（`Some(...)` または `None`、中身: 関数（クロージャ）） |
 | `on_exit` | `Option[fn(C) -> (C, Array[String])]` | 省略可能（`Some(...)` または `None`、中身: 関数（クロージャ）） |
 
 ### `Rule`
 
-状態 `from`（またはその子孫状態）からイベント `event_name` で発火する遷移ルールです。
+状態 `from`（またはその子孫状態）から `event_name`（空文字列のときはイベントレス `always`）で発火する遷移ルール。
 
 ```shiki
 pub struct Rule[C, E] {
@@ -47,7 +49,9 @@ pub struct Rule[C, E] {
   pub event_name: String,
   pub target: String,
   pub use_history: Bool,
+  pub use_deep_history: Bool,
   pub guard: Option[fn(C, E) -> Bool],
+  pub always_guard: Option[fn(C) -> Bool],
   pub action: Option[fn(C, E) -> (C, Array[String])],
 }
 ```
@@ -58,7 +62,9 @@ pub struct Rule[C, E] {
 | `event_name` | `String` | 文字列 |
 | `target` | `String` | 文字列 |
 | `use_history` | `Bool` | 真偽値（`true` / `false`） |
+| `use_deep_history` | `Bool` | 真偽値（`true` / `false`） |
 | `guard` | `Option[fn(C, E) -> Bool]` | 省略可能（`Some(...)` または `None`、中身: 関数（クロージャ）） |
+| `always_guard` | `Option[fn(C) -> Bool]` | 省略可能（`Some(...)` または `None`、中身: 関数（クロージャ）） |
 | `action` | `Option[fn(C, E) -> (C, Array[String])]` | 省略可能（`Some(...)` または `None`、中身: 関数（クロージャ）） |
 
 ### `HistoryEntry`
@@ -105,7 +111,7 @@ pub struct StepResult[C] {
 
 ### `Chart`
 
-現在状態・型付きコンテキスト・Shallow History・遷移履歴を保持する階層 Statechart です。
+現在状態・型付きコンテキスト・Shallow/Deep History・遷移履歴ログを保持する階層 Statechart。
 
 ```shiki
 pub struct Chart[C, E] {
@@ -115,6 +121,7 @@ pub struct Chart[C, E] {
   pub current: String,
   pub context: C,
   pub shallow_history: Map[String, String],
+  pub deep_history: Map[String, String],
   pub log: Array[HistoryEntry],
 }
 ```
@@ -127,6 +134,7 @@ pub struct Chart[C, E] {
 | `current` | `String` | 文字列 |
 | `context` | `C` | `C` 型 |
 | `shallow_history` | `Map[String, String]` | `Map[String, String]` 型 |
+| `deep_history` | `Map[String, String]` | `Map[String, String]` 型 |
 | `log` | `Array[HistoryEntry]` | `HistoryEntry` 型の配列 |
 
 ### `atomic`
@@ -138,6 +146,21 @@ pub fn atomic[C, E](name: String) -> StateSpec[C, E]
 ```
 
 - **呼び出し方（関数）:** `machine.atomic(name)`
+- **戻り値:** `StateSpec[C, E]` — `StateSpec[C, E]` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `name` | `String` | パネルタイトルまたは系列名 |
+
+### `final_state`
+
+終了リーフ状態仕様を作成します。入場時に `"done.<parent>"`（親がない場合は `"done.<name>"`）の完了アクションを発行します。
+
+```shiki
+pub fn final_state[C, E](name: String) -> StateSpec[C, E]
+```
+
+- **呼び出し方（関数）:** `machine.final_state(name)`
 - **戻り値:** `StateSpec[C, E]` — `StateSpec[C, E]` 型
 
 | 引数 | 型 | 説明 |
@@ -177,13 +200,29 @@ pub fn on[C, E](from: String, event_name: String, target: String) -> Rule[C, E]
 | `event_name` | `String` | 文字列 |
 | `target` | `String` | 文字列 |
 
+### `always`
+
+`from`（またはその子孫）への入場直後に自動評価されるイベントレス遷移ルール（`always`）を作成します。
+
+```shiki
+pub fn always[C, E](from: String, target: String) -> Rule[C, E]
+```
+
+- **呼び出し方（関数）:** `machine.always(from, target)`
+- **戻り値:** `Rule[C, E]` — `Rule[C, E]` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `from` | `String` | 文字列 |
+| `target` | `String` | 文字列 |
+
 ## `Chart`
 
 `Chart` 型の関連関数（`Chart.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
 
 ### `new`
 
-階層とルールを検証し、初期の葉状態を解決して初期 entry フックを実行します。
+状態階層と遷移ルールを検証し、初期リーフ状態を解決して初期 entry フックを実行した後、`always` 自動遷移を収束させます。
 
 ```shiki
 pub fn new(initial: String, context: C, states: Array[StateSpec[C, E]], rules: Array[Rule[C, E]]) -> Result[(Chart[C, E], Array[String]), String]
@@ -225,6 +264,17 @@ pub fn in_state(self: Self, state_name: String) -> Bool
 | --- | --- | --- |
 | `state_name` | `String` | 文字列 |
 
+### `is_in_final`
+
+現在のリーフ状態が終了状態（`final_state`）である場合に `true` を返します。
+
+```shiki
+pub fn is_in_final(self: Self) -> Bool
+```
+
+- **呼び出し方（メソッド）:** `value.is_in_final()`
+- **戻り値:** `Bool` — 真偽値（`true` / `false`）
+
 ### `can_handle`
 
 現在状態から `(event_name, event)` を受理できるルール（ガード成立含む）が存在するか判定します。
@@ -243,7 +293,7 @@ pub fn can_handle(self: Self, event_name: String, event: E) -> Bool
 
 ### `send`
 
-内側から外側へのイベントバブリングと LCA 順の exit/action/entry 実行でイベントを処理します。
+最内状態からのイベントバブリングと LCA 順の exit/entry 実行、および遷移後の `always` 自動収束を行って `(event_name, event)` を処理します。
 
 ```shiki
 pub fn send(self: Self, event_name: String, event: E) -> Result[(Chart[C, E], StepResult[C]), String]
@@ -276,6 +326,21 @@ pub fn with_guard(self: Self, pred: fn(C, E) -> Bool) -> Rule[C, E]
 | --- | --- | --- |
 | `pred` | `fn(C, E) -> Bool` | 関数（クロージャ） |
 
+### `with_ctx_guard`
+
+コンテキストのみを参照するガード条件を付与します（イベントレス `always` 遷移および通常ルール双方で評価されます）。
+
+```shiki
+pub fn with_ctx_guard(self: Self, pred: fn(C) -> Bool) -> Rule[C, E]
+```
+
+- **呼び出し方（メソッド）:** `value.with_ctx_guard(pred)`
+- **戻り値:** `Rule[C, E]` — `Rule[C, E]` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `pred` | `fn(C) -> Bool` | 関数（クロージャ） |
+
 ### `with_action`
 
 更新後コンテキストとアクションラベル列を返す遷移アクションを設定します。
@@ -293,13 +358,24 @@ pub fn with_action(self: Self, act: fn(C, E) -> (C, Array[String])) -> Rule[C, E
 
 ### `with_history`
 
-遷移先が複合状態のとき、前回離脱した子状態（Shallow History）へ復帰します。
+遷移先の複合状態で直前にアクティブだった直接の子状態へ復帰します（Shallow History）。
 
 ```shiki
 pub fn with_history(self: Self) -> Rule[C, E]
 ```
 
 - **呼び出し方（メソッド）:** `value.with_history()`
+- **戻り値:** `Rule[C, E]` — `Rule[C, E]` 型
+
+### `with_deep_history`
+
+遷移先の複合状態で直前にアクティブだった最深リーフ状態へ直接復帰します（Deep History）。
+
+```shiki
+pub fn with_deep_history(self: Self) -> Rule[C, E]
+```
+
+- **呼び出し方（メソッド）:** `value.with_deep_history()`
 - **戻り値:** `Rule[C, E]` — `Rule[C, E]` 型
 
 ## `StateSpec`

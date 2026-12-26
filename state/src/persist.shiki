@@ -123,6 +123,68 @@ pub fn decode_snapshot(raw: String) -> Result[Snapshot, String] {
   Ok(Snapshot { state: st, context_json: ctx, version: ver, shallow_history: hist })
 }
 
+/// Capture a `Snapshot` directly from a live `Chart` using `encode_ctx` to serialize its context.
+pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> Snapshot {
+  let mut hist: Array[(String, String)] = []
+  for s in chart.states {
+    match chart.shallow_history.get(s.name) {
+      Some(child) => {
+        hist = hist.push((s.name, child))
+      },
+      None => (),
+    }
+  }
+  Snapshot {
+    state: chart.current,
+    context_json: encode_ctx(chart.context),
+    version: chart.log.len(),
+    shallow_history: hist,
+  }
+}
+
+/// Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, and shallow history) and replay only delta events with `seq > snap.version`.
+pub fn restore_from_snapshot[C, E](
+  template: Chart[C, E],
+  snap: Snapshot,
+  decode_ctx: fn(String) -> Result[C, String],
+  delta_records: Array[EventRecord],
+  decode_event: fn(String, String) -> Result[E, String],
+) -> Result[Chart[C, E], String] {
+  let mut found = false
+  for s in template.states {
+    if s.name == snap.state {
+      found = true
+      break
+    }
+  }
+  if !found {
+    return Err("snapshot state not found in chart: " + snap.state)
+  }
+  let ctx = decode_ctx(snap.context_json)?
+  let mut sh: Map[String, String] = Map.new()
+  let mut dh: Map[String, String] = Map.new()
+  for (parent, child) in snap.shallow_history {
+    sh = sh.insert(parent, child)
+    dh = dh.insert(parent, child)
+  }
+  let mut cur = Chart {
+    current: snap.state,
+    context: ctx,
+    shallow_history: sh,
+    deep_history: dh,
+    log: [],
+    ..template
+  }
+  for rec in delta_records {
+    if rec.seq > snap.version {
+      let ev = decode_event(rec.event_name, rec.payload_json)?
+      let (next, _) = cur.send(rec.event_name, ev)?
+      cur = next
+    }
+  }
+  Ok(cur)
+}
+
 /// Deterministically replay a sequence of `EventRecord`s against an initial `Chart`.
 pub fn replay[C, E](initial: Chart[C, E], records: Array[EventRecord], decode_event: fn(String, String) -> Result[E, String]) -> Result[Chart[C, E], String] {
   let mut cur = initial

@@ -76,10 +76,11 @@ pub fn to_fsm[C, E](chart: Chart[C, E]) -> Result[fsm.Machine, String] {
     for r in chart.rules {
       if is_descendant(chart, leaf, r.from) {
         let tgt = default_leaf(chart, r.target)
-        let key = leaf + "|" + r.event_name + "|" + tgt
+        let ev_label = if r.event_name.is_empty() { "always" } else { r.event_name }
+        let key = leaf + "|" + ev_label + "|" + tgt
         if !seen.contains(key) {
           seen = seen.push(key)
-          transitions = transitions.push(fsm.transition(leaf, r.event_name, tgt))
+          transitions = transitions.push(fsm.transition(leaf, ev_label, tgt))
         }
       }
     }

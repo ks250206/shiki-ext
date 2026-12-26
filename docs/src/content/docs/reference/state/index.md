@@ -66,9 +66,9 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 以下のシンボルは元のモジュールを直接 import せず、このモジュールからそのまま利用できます。
 
-- [`state.machine`](./machine/) · `StateSpec`, `Rule`, `HistoryEntry`, `StepResult`, `Chart`, `atomic`, `compound`, `on`
+- [`state.machine`](./machine/) · `StateSpec`, `Rule`, `HistoryEntry`, `StepResult`, `Chart`, `atomic`, `final_state`, `compound`, `on`, `always`
 - [`state.parallel`](./parallel/) · `Region`, `Parallel`
-- [`state.persist`](./persist/) · `EventRecord`, `Snapshot`, `export_log_json`, `import_log_json`, `encode_snapshot`, `decode_snapshot`, `replay`
+- [`state.persist`](./persist/) · `EventRecord`, `Snapshot`, `export_log_json`, `import_log_json`, `encode_snapshot`, `decode_snapshot`, `take_snapshot`, `restore_from_snapshot`, `replay`
 - [`state.verify`](./verify/) · `AnalysisReport`, `to_fsm`, `analyze`
 
 ## 公開 API
