@@ -97,7 +97,7 @@ pub struct VirtualBench {
 
 ### `AsyncDevice`
 
-Async hardware abstraction trait for non-blocking instrument drivers (SCPI, Modbus, OPC UA, MQTT, or virtual benches).
+ノンブロッキング実験装置ドライバ（SCPI・Modbus・OPC UA・MQTT・仮想ベンチ等）向けの非同期抽象トレイト。
 
 ```shiki
 pub trait AsyncDevice {
@@ -109,7 +109,7 @@ pub trait AsyncDevice {
 
 ### `AsyncVirtualBench`
 
-Concurrency-safe async wrapper around `VirtualBench` implementing `AsyncDevice`.
+`AsyncDevice` を実装する `Mutex` ベースの並行安全な仮想ベンチ。
 
 ```shiki
 pub struct AsyncVirtualBench {
@@ -177,7 +177,7 @@ pub fn scpi_read[T: std.scpi.ScpiTransport](transport: T, channel: String, comma
 
 ### `new`
 
-Wrap an existing `VirtualBench` inside a `Mutex` for async `RunEngine` execution.
+既存の `VirtualBench` を `Mutex` でラップし、非同期 `RunEngine` で実行可能にします。
 
 ```shiki
 pub async fn new(bench: VirtualBench) -> Result[AsyncVirtualBench, String] effects { Async }
@@ -192,7 +192,7 @@ pub async fn new(bench: VirtualBench) -> Result[AsyncVirtualBench, String] effec
 
 ### `snapshot`
 
-Take a consistent snapshot of the underlying `VirtualBench`.
+内部の `VirtualBench` の一貫したスナップショットを取得します。
 
 ```shiki
 pub async fn snapshot(self: Self) -> Result[VirtualBench, String] effects { Async }
@@ -203,7 +203,7 @@ pub async fn snapshot(self: Self) -> Result[VirtualBench, String] effects { Asyn
 
 ### `update_sensor`
 
-Update a simulated sensor reading safely under the bench mutex.
+ベンチのミューテックス下で模擬センサー読み値を安全に更新します。
 
 ```shiki
 pub async fn update_sensor(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async }

@@ -65,7 +65,7 @@ pub struct RunReport {
 
 ### `PausedRun`
 
-Suspended experiment state captured cleanly at a `PlanStep.Checkpoint` for later resumption via `resume_plan`.
+`PlanStep.Checkpoint` で一時停止された実験状態。`resume_plan` で途中から安全に再開できます。
 
 ```shiki
 pub struct PausedRun {
@@ -101,7 +101,7 @@ pub struct PausedRun {
 
 ### `PlanOutcome`
 
-Outcome of a resumable plan execution: either finished (`Completed`) or cleanly suspended at a checkpoint (`Paused`).
+一時停止可能なプラン実行の結果。完了（`Completed`）またはチェックポイントでの一時停止（`Paused`）。
 
 ```shiki
 pub enum PlanOutcome {
@@ -117,7 +117,7 @@ pub enum PlanOutcome {
 
 ### `AsyncRunReport`
 
-Complete record of an async `RunEngine` execution over any `AsyncDevice`.
+任意の `AsyncDevice` に対する非同期 `RunEngine` 実行の完全レポート。
 
 ```shiki
 pub struct AsyncRunReport {
@@ -143,7 +143,7 @@ pub struct AsyncRunReport {
 
 ### `run_plan_resumable`
 
-Execute a declarative `PlanStep` sequence on `bench` with optional suspension at a matching `PlanStep.Checkpoint(label)` (parking actuators if `park_on_pause` is `true`).
+指定した `PlanStep.Checkpoint(label)` での一時停止に対応してプランを実行します（`park_on_pause` が `true` の場合は停止時に全アクチュエータを安全値へ退避します）。
 
 ```shiki
 pub fn run_plan_resumable(
@@ -176,7 +176,7 @@ pub fn run_plan_resumable(
 
 ### `resume_plan`
 
-Resume a `PausedRun` suspended at a checkpoint, transitioning the safety chart via Shallow History (`RESUME`) and continuing from `paused.next_step_idx`.
+チェックポイントで一時停止した `PausedRun` を Shallow History（`RESUME`）で復帰し、`paused.next_step_idx` から続行します。
 
 ```shiki
 pub fn resume_plan(
@@ -203,7 +203,7 @@ pub fn resume_plan(
 
 ### `run_plan`
 
-Execute a declarative `PlanStep` sequence on `bench` to completion with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
+連続安全インターロック・異常時自動 `safe_shutdown`・`observe` トレース付きで宣言的プランを最後まで実行します。
 
 ```shiki
 pub fn run_plan(
@@ -232,7 +232,7 @@ pub fn run_plan(
 
 ### `run_plan_async`
 
-Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, automatic `safe_stop()`, and monotonic-clock tracing.
+Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
 
 ```shiki
 pub async fn run_plan_async[D: AsyncDevice](

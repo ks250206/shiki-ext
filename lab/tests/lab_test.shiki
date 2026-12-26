@@ -123,7 +123,7 @@ fn build_iv_bench() -> lab.VirtualBench {
 @test fn test_configurable_pid_and_adaptive_gp_scan() {
   let t_lim = lab.RangeLimit.new(20.0, 500.0, 25.0).unwrap()
   let b0 = lab.VirtualBench.new().register(lab.actuator("heater_c", "C", t_lim), 25.0).unwrap()
-  let fast_pid = lab.PidSpec { kp: 0.8, ki: 0.1, kd: 0.02, dt: 0.5, out_min: -50.0, out_max: 50.0 }
+  let fast_pid = lab.PidSpec { kp: 0.7, ki: 0.0, kd: 0.05, dt: 0.5, out_min: -50.0, out_max: 50.0 }
   let steps = [
     lab.PlanStep.Stage(["heater_c"]),
     lab.PlanStep.SettlePidWith("heater_c", 120.0, 0.25, 40, fast_pid),
@@ -132,7 +132,7 @@ fn build_iv_bench() -> lab.VirtualBench {
   ]
   let rep = lab.run_plan("run-pid-custom", "pid_custom", [], steps, b0, [], fn(b: lab.VirtualBench) { b }).unwrap()
   assert rep.status == "success"
-  assert (rep.bench.readings.get("heater_c").unwrap_or(0.0) - 120.0).abs() <= 0.5
+  assert (rep.bench.readings.get("heater_c").unwrap_or(0.0) - 120.0).abs() <= 0.25
 
   // Multi-dimensional safety-constrained GP optimization: maximize -(x-1.5)^2 - (y-1.0)^2 subject to x + y <= 3.0
   let axes = [
@@ -218,5 +218,110 @@ fn build_iv_bench() -> lab.VirtualBench {
   assert rep2.tripped.is_some()
   let snap = await dev2.snapshot()?
   assert snap.setpoints.get("bias_v") == Some(0.0)
+  Ok(())
+}
+
+struct FailingStopDevice {
+  fail_set: Bool,
+}
+
+impl lab.AsyncDevice for FailingStopDevice {
+  async fn set_channel(self: Self, _channel: String, _value: F64) -> Result[Unit, String] effects { Async, Clock } {
+    if self.fail_set {
+      Err("overvoltage limit")
+    } else {
+      Ok(())
+    }
+  }
+
+  async fn read_channel(self: Self, _channel: String) -> Result[lab.Reading, String] effects { Async, Clock } {
+    Err("sensor disconnect")
+  }
+
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock } {
+    Err("relay stuck")
+  }
+}
+
+@test async fn test_async_read_error_triggers_safe_stop_and_surfaces_stop_failure() -> Result[Unit, String] effects { Async, Clock } {
+  // 1. MoveTo 2V then TriggerRead(["missing"]) must return Err AND drive bias_v back to safe_val 0V
+  let dev = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let steps_read_err = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.MoveTo("bias_v", 2.0),
+    lab.PlanStep.TriggerRead(["missing"]),
+  ]
+  let res1 = await lab.run_plan_async("err-read", "sweep", [], steps_read_err, dev, [])
+  assert res1.is_err()
+  let snap1 = await dev.snapshot()?
+  assert snap1.setpoints.get("bias_v") == Some(0.0)
+
+  // 2. MoveTo 2V then SettlePid on missing channel must also safe_stop bias_v back to 0V
+  let dev_pid = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let steps_pid_err = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.MoveTo("bias_v", 2.0),
+    lab.PlanStep.SettlePid("missing", 1.0, 0.01, 3),
+  ]
+  let res2 = await lab.run_plan_async("err-pid-read", "sweep", [], steps_pid_err, dev_pid, [])
+  assert res2.is_err()
+  let snap2 = await dev_pid.snapshot()?
+  assert snap2.setpoints.get("bias_v") == Some(0.0)
+
+  // 3. When safe_stop itself fails after a read error, BOTH errors must be reported
+  let bad_dev = FailingStopDevice { fail_set: false }
+  let res3 = await lab.run_plan_async("err-both", "sweep", [], steps_read_err, bad_dev, [])
+  assert res3.is_err()
+  let msg3 = res3.unwrap_err()
+  assert msg3.contains("sensor disconnect") && msg3.contains("relay stuck")
+
+  // 4. When safe_stop fails during a MoveTo soft-limit trip, BOTH errors must be reported
+  let bad_set_dev = FailingStopDevice { fail_set: true }
+  let res4 = await lab.run_plan_async("err-trip-stop", "sweep", [], [lab.PlanStep.MoveTo("bias_v", 9.0)], bad_set_dev, [])
+  assert res4.is_err()
+  let msg4 = res4.unwrap_err()
+  assert msg4.contains("overvoltage limit") && msg4.contains("relay stuck")
+  Ok(())
+}
+
+@test async fn test_pid_non_convergence_aborts_and_final_iter_convergence_succeeds() -> Result[Unit, String] effects { Async, Clock } {
+  let identity = fn(b: lab.VirtualBench) { b }
+  let non_conv_steps = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.SettlePid("bias_v", 2.0, 0.001, 1),
+    lab.PlanStep.TriggerRead(["bias_v"]),
+  ]
+
+  // Sync non-convergence must abort before TriggerRead and drive bias_v back to safe_val = 0.0
+  let rep_sync = lab.run_plan("pid-nc-sync", "pid", [], non_conv_steps, build_iv_bench(), [], identity)?
+  assert rep_sync.status == "aborted"
+  assert rep_sync.safety_state == "safe_stop"
+  assert rep_sync.events == 0
+  assert rep_sync.tripped.unwrap().rule_name == "pid_timeout"
+  assert rep_sync.bench.setpoints.get("bias_v") == Some(0.0)
+
+  // Async non-convergence must also abort before TriggerRead and safe_stop bias_v to 0.0
+  let dev_nc = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let rep_async = await lab.run_plan_async("pid-nc-async", "pid", [], non_conv_steps, dev_nc, [])?
+  assert rep_async.status == "aborted"
+  assert rep_async.safety_state == "safe_stop"
+  assert rep_async.events == 0
+  assert rep_async.tripped.unwrap().rule_name == "pid_timeout"
+  let snap_nc = await dev_nc.snapshot()?
+  assert snap_nc.setpoints.get("bias_v") == Some(0.0)
+
+  // Exact convergence on the VERY LAST iteration (max_iters = 1, kp = 1.0 moves 0.0 -> 2.0 in 1 step) must succeed!
+  let exact_pid = lab.PidSpec { kp: 1.0, ki: 0.0, kd: 0.0, dt: 1.0, out_min: -10.0, out_max: 10.0 }
+  let exact_steps = [
+    lab.PlanStep.Stage(["bias_v"]),
+    lab.PlanStep.SettlePidWith("bias_v", 2.0, 0.001, 1, exact_pid),
+    lab.PlanStep.TriggerRead(["bias_v"]),
+  ]
+  let rep_ok_sync = lab.run_plan("pid-exact-sync", "pid", [], exact_steps, build_iv_bench(), [], identity)?
+  assert rep_ok_sync.status == "success" && rep_ok_sync.safety_state == "idle" && rep_ok_sync.events == 1
+
+  let dev_ok = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let rep_ok_async = await lab.run_plan_async("pid-exact-async", "pid", [], exact_steps, dev_ok, [])?
+  assert rep_ok_async.status == "success" && rep_ok_async.safety_state == "idle" && rep_ok_async.events == 1
   Ok(())
 }

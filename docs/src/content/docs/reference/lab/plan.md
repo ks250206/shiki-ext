@@ -17,7 +17,7 @@ sidebar:
 
 ### `PidSpec`
 
-Configurable PID controller parameters used by `PlanStep.SettlePidWith`.
+`PlanStep.SettlePidWith` で使用するカスタム PID 制御パラメータ。
 
 ```shiki
 pub struct PidSpec {
@@ -41,7 +41,7 @@ pub struct PidSpec {
 
 ### `AxisRange`
 
-Bounded continuous search axis for multi-dimensional autonomous experiments.
+多次元自律実験向けの有界連続探索軸。
 
 ```shiki
 pub struct AxisRange {
@@ -191,7 +191,7 @@ pub fn adaptive_tpe_scan(
 
 ### `adaptive_gp_scan`
 
-Run a multi-dimensional, safety-constrained Bayesian optimization experiment using `tune`'s Gaussian Process sampler (`constraints[i] <= 0.0` indicates feasible).
+`tune` のガウス過程サンプラーを用い、安全制約（`constraints[i] <= 0.0` が実行可能領域）付きの多次元ベイズ最適化実験を実行します。
 
 ```shiki
 pub fn adaptive_gp_scan(
@@ -222,7 +222,7 @@ pub fn adaptive_gp_scan(
 
 ### `default_pid`
 
-Default conservative PID tuning (`kp=0.6, ki=0.05, kd=0.0, dt=1.0, [-1000, 1000]`).
+保守的な既定 PID ゲイン（`kp=0.6, ki=0.05, kd=0.0, dt=1.0, [-1000, 1000]`）を返します。
 
 ```shiki
 pub fn default_pid() -> PidSpec

@@ -232,7 +232,7 @@ pub fn run_plan(
 
 ### `run_plan_async`
 
-Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, automatic `safe_stop()`, and monotonic-clock tracing.
+Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
 
 ```shiki
 pub async fn run_plan_async[D: AsyncDevice](

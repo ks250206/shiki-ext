@@ -68,13 +68,23 @@ fn run_pid_loop(
   initial_bench: VirtualBench,
   plant_step: fn(VirtualBench) -> VirtualBench,
 ) -> Result[(VirtualBench, Option[TripEvent]), String] {
+  if tol.is_nan() || tol < 0.0 || max_iters < 0 {
+    return Err("invalid PID tolerance or max_iters")
+  }
   let cfg = control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max)?
   let mut pid = control.pid(cfg)
   let mut bench = initial_bench
   let dt = if spec.dt > 0.0 { spec.dt } else { 1.0 }
+  let mut converged = false
   for _ in 0..<max_iters {
-    let cur = bench.readings.get(ch).unwrap_or(0.0)
+    let cur = match bench.readings.get(ch) {
+      Some(v) => v,
+      None => {
+        return Err("unknown channel: " + ch)
+      },
+    }
     if (target - cur).abs() <= tol {
+      converged = true
       break
     }
     let (u, next_pid) = pid.step(target, cur, dt)?
@@ -85,6 +95,18 @@ fn run_pid_loop(
       Err(msg) => {
         return Ok((bench.safe_shutdown(), Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg })))
       },
+    }
+  }
+  if !converged {
+    let final_cur = match bench.readings.get(ch) {
+      Some(v) => v,
+      None => {
+        return Err("unknown channel: " + ch)
+      },
+    }
+    if (target - final_cur).abs() > tol {
+      let msg = "PID did not converge to " + target.to_string() + " within " + max_iters.to_string() + " iterations (last=" + final_cur.to_string() + ")"
+      return Ok((bench.safe_shutdown(), Some(TripEvent { rule_name: "pid_timeout", channel: ch, observed: final_cur, message: msg })))
     }
   }
   Ok((bench, None))
@@ -329,7 +351,84 @@ pub fn run_plan(
   }
 }
 
-/// Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, automatic `safe_stop()`, and monotonic-clock tracing.
+async fn safe_stop_or_combine[D: AsyncDevice](device: D, cause: String) -> String effects { Async, Clock } {
+  match await device.safe_stop() {
+    Ok(_) => cause,
+    Err(stop_err) => cause + "; safe_stop failed: " + stop_err,
+  }
+}
+
+async fn require_safe_stop[D: AsyncDevice](device: D, cause: String) -> Result[Unit, String] effects { Async, Clock } {
+  match await device.safe_stop() {
+    Ok(_) => Ok(()),
+    Err(stop_err) => Err(cause + "; safe_stop failed: " + stop_err),
+  }
+}
+
+async fn run_pid_loop_async[D: AsyncDevice](
+  device: D,
+  ch: String,
+  target: F64,
+  tol: F64,
+  max_iters: Int,
+  spec: PidSpec,
+) -> Result[Option[TripEvent], String] effects { Async, Clock } {
+  if tol.is_nan() || tol < 0.0 || max_iters < 0 {
+    return Err(await safe_stop_or_combine(device, "invalid PID tolerance or max_iters"))
+  }
+  let cfg = match control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max) {
+    Ok(c) => c,
+    Err(msg) => {
+      return Err(await safe_stop_or_combine(device, msg))
+    },
+  }
+  let mut pid = control.pid(cfg)
+  let dt = if spec.dt > 0.0 { spec.dt } else { 1.0 }
+  let mut converged = false
+  for _ in 0..<max_iters {
+    let cur = match await device.read_channel(ch) {
+      Ok(r) => r.value,
+      Err(msg) => {
+        return Err(await safe_stop_or_combine(device, msg))
+      },
+    }
+    if (target - cur).abs() <= tol {
+      converged = true
+      break
+    }
+    let (u, next_pid) = match pid.step(target, cur, dt) {
+      Ok(pair) => pair,
+      Err(msg) => {
+        return Err(await safe_stop_or_combine(device, msg))
+      },
+    }
+    pid = next_pid
+    let next_val = cur + u
+    match await device.set_channel(ch, next_val) {
+      Ok(_) => (),
+      Err(msg) => {
+        await require_safe_stop(device, msg)?
+        return Ok(Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg }))
+      },
+    }
+  }
+  if !converged {
+    let final_cur = match await device.read_channel(ch) {
+      Ok(r) => r.value,
+      Err(msg) => {
+        return Err(await safe_stop_or_combine(device, msg))
+      },
+    }
+    if (target - final_cur).abs() > tol {
+      let msg = "PID did not converge to " + target.to_string() + " within " + max_iters.to_string() + " iterations (last=" + final_cur.to_string() + ")"
+      await require_safe_stop(device, msg)?
+      return Ok(Some(TripEvent { rule_name: "pid_timeout", channel: ch, observed: final_cur, message: msg }))
+    }
+  }
+  Ok(None)
+}
+
+/// Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
 pub async fn run_plan_async[D: AsyncDevice](
   run_uid: String,
   plan_name: String,
@@ -363,80 +462,53 @@ pub async fn run_plan_async[D: AsyncDevice](
         match await device.set_channel(ch, val) {
           Ok(_) => (),
           Err(msg) => {
+            await require_safe_stop(device, msg)?
             let (sc_stop, _) = sc.send("ESTOP", msg)?
             sc = sc_stop
-            let _ = await device.safe_stop()
             tripped = Some(TripEvent { rule_name: "soft_limit", channel: ch, observed: val, message: msg })
             break
           },
         }
       },
       PlanStep.SettlePid(ch, target, tol, max_iters) => {
-        let spec = PidSpec.default_pid()
-        let cfg = control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max)?
-        let mut pid = control.pid(cfg)
-        for _ in 0..<max_iters {
-          let cur = await device.read_channel(ch)?.value
-          if (target - cur).abs() <= tol {
+        match await run_pid_loop_async(device, ch, target, tol, max_iters, PidSpec.default_pid())? {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
             break
-          }
-          let (u, next_pid) = pid.step(target, cur, spec.dt)?
-          pid = next_pid
-          let next_val = cur + u
-          match await device.set_channel(ch, next_val) {
-            Ok(_) => (),
-            Err(msg) => {
-              let (sc_stop, _) = sc.send("ESTOP", msg)?
-              sc = sc_stop
-              let _ = await device.safe_stop()
-              tripped = Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg })
-              break
-            },
-          }
-        }
-        if tripped.is_some() {
-          break
+          },
+          None => (),
         }
       },
       PlanStep.SettlePidWith(ch, target, tol, max_iters, spec) => {
-        let cfg = control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max)?
-        let mut pid = control.pid(cfg)
-        let dt = if spec.dt > 0.0 { spec.dt } else { 1.0 }
-        for _ in 0..<max_iters {
-          let cur = await device.read_channel(ch)?.value
-          if (target - cur).abs() <= tol {
+        match await run_pid_loop_async(device, ch, target, tol, max_iters, spec)? {
+          Some(ev) => {
+            let (sc_stop, _) = sc.send("ESTOP", ev.message)?
+            sc = sc_stop
+            tripped = Some(ev)
             break
-          }
-          let (u, next_pid) = pid.step(target, cur, dt)?
-          pid = next_pid
-          let next_val = cur + u
-          match await device.set_channel(ch, next_val) {
-            Ok(_) => (),
-            Err(msg) => {
-              let (sc_stop, _) = sc.send("ESTOP", msg)?
-              sc = sc_stop
-              let _ = await device.safe_stop()
-              tripped = Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg })
-              break
-            },
-          }
-        }
-        if tripped.is_some() {
-          break
+          },
+          None => (),
         }
       },
       PlanStep.TriggerRead(chs) => {
         let ev_start = (await Clock.monotonic_nanos()).unwrap_or(root_start)
         let mut batch: Array[Reading] = []
         for ch in chs {
-          let r = await device.read_channel(ch)?
+          let r = match await device.read_channel(ch) {
+            Ok(rec) => rec,
+            Err(msg) => {
+              return Err(await safe_stop_or_combine(device, msg))
+            },
+          }
           batch = batch.push(r)
         }
         match check_interlocks(interlocks, batch, prev_vals) {
           Some(ev) => {
+            await require_safe_stop(device, ev.message)?
             let (sc_stop, _) = sc.send("ESTOP", ev.message)?
             sc = sc_stop
-            let _ = await device.safe_stop()
             tripped = Some(ev)
             break
           },
