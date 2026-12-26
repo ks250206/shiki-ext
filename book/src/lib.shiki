@@ -1,0 +1,52 @@
+pub import markdown.{
+  Frontmatter,
+  HeadingEntry,
+  HeroAction,
+  HeroSpec,
+  LinkRef,
+  PageSection,
+  ParsedPage,
+  SidebarMeta,
+  parse_frontmatter,
+  render_markdown,
+  render_markdown_for_route,
+  sanitize_html,
+  slugify,
+}
+pub import highlight.{CodeMeta, highlight_code, highlight_code_with_meta, highlight_line, parse_code_meta, parse_highlight_lines}
+pub import nav.{
+  Breadcrumb,
+  NavItem,
+  PageLink,
+  PageMeta,
+  SidebarSpec,
+  breadcrumbs,
+  build_sidebar_from_pages,
+  build_sidebar_tree,
+  flatten_nav,
+  parse_summary,
+  prev_next,
+  resolve_sidebar_specs,
+}
+pub import search.{SearchDoc, SearchHit, SearchIndex, make_excerpt, tokenize_search}
+pub import check.{LinkIssue, LinkIssueKind, check_links, normalize_route}
+pub import theme.{LocaleLink, PageRenderContext, ThemeOptions, render_client_js, render_not_found_html, render_page_html, render_stylesheet}
+pub import site.{
+  LocaleConfig,
+  SiteBuilder,
+  SiteBundle,
+  SiteConfig,
+  SourcePage,
+  TopNavLink,
+  build_dir,
+  build_dir_with_public,
+  load_from_dir,
+  load_public_dir,
+  write_bundle,
+  write_bundle_incremental,
+}
+pub import config.{load_book_toml, parse_book_toml}
+pub import serve.{resolve_request, serve_bundle}
+
+/// Version of the Shiki `book` HTML documentation generator package.
+pub fn version() -> String { "0.2.0" }

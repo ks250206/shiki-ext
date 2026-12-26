@@ -1,0 +1,552 @@
+import std.bytes
+import std.http
+import std.serde
+import book
+
+@test fn test_frontmatter_markdown_gfm_callouts_tabs_and_xss_guard() {
+  let md = "---\n" +
+    "title: Getting Started\n" +
+    "description: Quick guide to Shiki book\n" +
+    "order: 1\n" +
+    "badge: New\n" +
+    "tags: [docs, shiki]\n" +
+    "---\n\n" +
+    "## はじめの一歩\n\n" +
+    "Welcome to **Shiki** *book* with ~~legacy~~ and `inline` plus $E = mc^2$.\n\n" +
+    ":::tip[Pro Tip]\n" +
+    "Use `book.SiteBuilder` for zero-Node docs.\n" +
+    ":::\n\n" +
+    "> [!WARNING]\n" +
+    "> Watch out for broken links.\n\n" +
+    "| Package | Status | Score |\n" +
+    "| :--- | :---: | ---: |\n" +
+    "| `book` | Ready | 100 |\n\n" +
+    "- [x] Markdown parser\n" +
+    "- [ ] Live reload\n\n" +
+    ":::tabs\n" +
+    "=== Shiki\n" +
+    "```shiki title=\"main.shiki\" {2}\n" +
+    "import book\n" +
+    "fn main() -> Int { 42 } // answer\n" +
+    "```\n" +
+    "=== Mermaid\n" +
+    "```mermaid\n" +
+    "flowchart LR\n" +
+    "  MD --> HTML\n" +
+    "```\n" +
+    ":::\n\n" +
+    "Safe [link](/guide/install) and unsafe [xss](javascript:alert(1)).\n\n" +
+    "## Setup\n\n" +
+    "## Setup\n"
+
+  let page = book.render_markdown(md).unwrap()
+  assert page.frontmatter.title == "Getting Started"
+  assert page.frontmatter.order == Some(1)
+  assert page.frontmatter.badge == "New"
+  assert page.frontmatter.tags == ["docs", "shiki"]
+
+  // Headings and duplicate slug deduplication (including Japanese slug)
+  assert page.headings.len() == 3
+  assert page.headings[0].id == "はじめの一歩"
+  assert page.headings[1].id == "setup"
+  assert page.headings[2].id == "setup-1"
+
+  // Extended features rendered properly
+  assert page.html.contains("callout-tip") && page.html.contains("Pro Tip")
+  assert page.html.contains("callout-warning") && page.html.contains("Watch out for broken links.")
+  assert page.html.contains("text-align:center") && page.html.contains("text-align:right")
+  assert page.html.contains("task-list") && page.html.contains("checked disabled")
+  assert page.html.contains("role=\"tablist\"") && page.html.contains("role=\"tabpanel\"")
+  assert page.html.contains("main.shiki") && page.html.contains("code-line is-hl")
+  assert page.html.contains("tok-kw") && page.html.contains("tok-type") && page.html.contains("tok-comment")
+  assert page.html.contains("<pre class=\"mermaid\">")
+  assert page.html.contains("math-inline")
+
+  // XSS URL blocked
+  assert page.html.contains("href=\"/guide/install\"")
+  assert !page.html.contains("javascript:")
+
+  // Unterminated frontmatter errors cleanly
+  assert book.parse_frontmatter("---\ntitle: oops\nno close").is_err()
+}
+
+@test fn test_highlight_languages_and_line_specs() {
+  assert book.parse_highlight_lines("{2,4-6,2}") == [2, 4, 5, 6]
+  let js_hl = book.highlight_line("ts", "const x: number = 42 // hi")
+  assert js_hl.contains("tok-kw") && js_hl.contains("tok-type") && js_hl.contains("tok-num") && js_hl.contains("tok-comment")
+  let py_hl = book.highlight_line("python", "def run(): return True # ok")
+  assert py_hl.contains("tok-kw") && py_hl.contains("tok-fn") && py_hl.contains("tok-lit")
+  let json_hl = book.highlight_line("json", "{\"name\": \"shiki\", \"ok\": true}")
+  assert json_hl.contains("tok-attr") && json_hl.contains("tok-str") && json_hl.contains("tok-lit")
+}
+
+@test fn test_expressive_code_multiline_comments_shiki_keywords_diff_and_ins_del() {
+  let meta = book.parse_code_meta("shiki title=\"proof.shiki\" {1} ins={3} del={2}")
+  assert meta.lang == "shiki"
+  assert meta.title == "proof.shiki"
+  assert meta.hl_lines == [1]
+  assert meta.ins_lines == [3]
+  assert meta.del_lines == [2]
+
+  let code = "/* multi-line\n" +
+    "   block comment */\n" +
+    "theorem add_zero(x: Int) requires x >= 0 ensures x == x { by rfl }\n"
+  let html = book.highlight_code_with_meta(meta, code)
+  assert html.contains("code-line is-hl")
+  assert html.contains("code-line is-del")
+  assert html.contains("code-line is-ins")
+  assert html.contains("tok-comment")
+  assert html.contains("<span class=\"tok-kw\">theorem</span>")
+  assert html.contains("<span class=\"tok-kw\">requires</span>")
+  assert html.contains("<span class=\"tok-kw\">ensures</span>")
+
+  let diff_meta = book.parse_code_meta("diff")
+  let diff_html = book.highlight_code_with_meta(diff_meta, "@@ -1,2 +1,2 @@\n-old line\n+new line")
+  assert diff_html.contains("tok-hunk")
+  assert diff_html.contains("is-del") && diff_html.contains("is-ins")
+}
+
+@test fn test_starlight_splash_hero_and_nested_sidebar_frontmatter() {
+  let splash_md = "---\n" +
+    "title: Shiki Ext\n" +
+    "description: Scientific computing libraries for Shiki\n" +
+    "template: splash\n" +
+    "last_updated: 2026-12-26\n" +
+    "hero:\n" +
+    "  title: 'Shiki のための <span>科学計算</span> ライブラリ'\n" +
+    "  tagline: Materials science, plotting, and zero-Node docs.\n" +
+    "  image:\n" +
+    "    html: '<img src=\"/wh.svg\" alt=\"Williamson-Hall plot\" />'\n" +
+    "  actions:\n" +
+    "    - text: はじめる\n" +
+    "      link: /guide/getting-started/\n" +
+    "      icon: right-arrow\n" +
+    "      variant: primary\n" +
+    "    - text: GitHub\n" +
+    "      link: https://github.com/ks250206/shiki-ext\n" +
+    "      icon: external\n" +
+    "      variant: secondary\n" +
+    "---\n\n" +
+    "## Features\n\n" +
+    "Pure Shiki.\n"
+
+  let ref_md = "---\n" +
+    "title: matlib.xrd\n" +
+    "sidebar:\n" +
+    "  label: XRD Analysis\n" +
+    "  order: 0\n" +
+    "  badge: Stable\n" +
+    "---\n\n" +
+    "Bragg law.\n"
+
+  let hidden_md = "---\n" +
+    "title: Secret\n" +
+    "sidebar:\n" +
+    "  hidden: true\n" +
+    "---\n\n" +
+    "Not in sidebar.\n"
+
+  let cfg = book.SiteConfig.new("Shiki Ext")
+    .with_base_path("/shiki-ext")
+    .with_site_url("https://ks250206.github.io")
+  let bundle = book.SiteBuilder.new(cfg)
+    .add_page("index.md", splash_md)
+    .add_page("guide/getting-started.md", "---\ntitle: Getting Started\n---\n\nHello.\n")
+    .add_page("reference/matlib/xrd.md", ref_md)
+    .add_page("reference/hidden.md", hidden_md)
+    .build().unwrap()
+
+  let home_html = bundle.files.get("index.html").unwrap()
+  assert home_html.contains("data-template=\"splash\"")
+  assert home_html.contains("hero-banner")
+  assert home_html.contains("<span>科学計算</span>")
+  assert home_html.contains("src=\"/shiki-ext/wh.svg\"")
+  assert home_html.contains("hero-btn-primary")
+  assert home_html.contains("href=\"/shiki-ext/guide/getting-started/\"")
+  assert home_html.contains("2026-12-26")
+
+  let ref_html = bundle.files.get("reference/matlib/xrd/index.html").unwrap()
+  assert ref_html.contains("XRD Analysis")
+  assert ref_html.contains("Stable")
+  assert !ref_html.contains("Secret")
+}
+
+@test fn test_safe_raw_html_and_xss_sanitization() {
+  let md = "---\ntitle: Raw HTML\n---\n\n" +
+    "Water is H<sub>2</sub>O and x<sup>2</sup>.\n\n" +
+    "<details>\n" +
+    "<summary>Expand formula</summary>\n\n" +
+    "<figure><img src=\"/wh.svg\" alt=\"Plot\" /><figcaption>XRD fit</figcaption></figure>\n" +
+    "</details>\n\n" +
+    "<script>alert(1)</script>\n" +
+    "<div onclick=\"evil()\" class=\"safe\">Keep text</div>\n"
+
+  let page = book.render_markdown(md).unwrap()
+  assert page.html.contains("H<sub>2</sub>O")
+  assert page.html.contains("x<sup>2</sup>")
+  assert page.html.contains("<details>") && page.html.contains("<summary>Expand formula</summary>")
+  assert page.html.contains("<figure>") && page.html.contains("<figcaption>XRD fit</figcaption>")
+  assert !page.html.contains("<script") && !page.html.contains("alert(1)")
+  assert !page.html.contains("onclick")
+  assert page.html.contains("Keep text")
+}
+
+@test fn test_gfm_nested_lists_footnotes_reflinks_autolinks_and_components() {
+  let md = "---\ntitle: Components\n---\n\n" +
+    "- Level 1\n" +
+    "  - Level 2\n" +
+    "    - Level 3\n\n" +
+    "Inline multi-backtick ``code with `tick` inside``, [Shiki Ext][repo], and <https://example.org>.\n\n" +
+    "Bragg's law[^bragg] explains diffraction.\n\n" +
+    "[^bragg]: $n\\lambda = 2d\\sin\\theta$.\n\n" +
+    "[repo]: https://github.com/ks250206/shiki-ext\n\n" +
+    ":::cards\n" +
+    "=== Matlib | /guide/matlib\n" +
+    "Materials science toolkit.\n" +
+    "=== Tune\n" +
+    "Hyperparameter optimization.\n" +
+    ":::\n\n" +
+    ":::steps\n" +
+    "1. Install Shiki.\n" +
+    "2. Run `book.build_dir`.\n" +
+    ":::\n\n" +
+    ":::filetree\n" +
+    "- docs/\n" +
+    "  - index.md\n" +
+    ":::\n"
+
+  let page = book.render_markdown(md).unwrap()
+  assert page.html.contains("<ul>") && page.html.contains("Level 3")
+  assert page.html.contains("<code>code with `tick` inside</code>")
+  assert page.html.contains("href=\"https://github.com/ks250206/shiki-ext\"")
+  assert page.html.contains("href=\"https://example.org\"")
+  assert page.html.contains("class=\"footnotes\"") && page.html.contains("fn-bragg")
+  assert page.html.contains("class=\"doc-cards\"") && page.html.contains("href=\"/guide/matlib\"")
+  assert page.html.contains("class=\"doc-steps\"")
+  assert page.html.contains("class=\"doc-filetree\"")
+}
+
+@test fn test_navigation_summary_prev_next_and_breadcrumbs() {
+  let summary = "# Guide\n" +
+    "- [Introduction](index.md)\n" +
+    "- [Installation](guide/install.md)\n" +
+    "  - [Linux](guide/linux.md)\n" +
+    "# Reference\n" +
+    "- [API](api/index.md)\n"
+
+  let nav = book.parse_summary(summary)
+  assert nav.len() == 2
+  assert nav[0].title == "Guide" && nav[0].children.len() == 2
+  assert nav[0].children[1].children.len() == 1
+
+  let (p, n) = book.prev_next(nav, "/guide/install")
+  assert p.unwrap().route == "/"
+  assert n.unwrap().route == "/guide/linux"
+
+  let crumbs = book.breadcrumbs(nav, "/guide/linux")
+  assert crumbs.len() == 3
+  assert crumbs[0].title == "Guide"
+  assert crumbs[1].title == "Installation"
+  assert crumbs[2].title == "Linux"
+}
+
+@test fn test_deep_recursive_sidebar_hybrid_specs_section_search_seo_and_binary_assets() {
+  let specs = [
+    book.SidebarSpec.Group("ガイド", [("en", "Guides")], false, [
+      book.SidebarSpec.Page("guide/start"),
+    ]),
+    book.SidebarSpec.Group("API リファレンス", [("en", "API Reference")], true, [
+      book.SidebarSpec.Autogenerate("reference/matlib", true),
+    ]),
+  ]
+
+  let mut theme = book.ThemeOptions.default_theme()
+  theme = book.ThemeOptions { favicon: "/favicon.svg", og_image: "/og.png", ..theme }
+
+  let cfg = book.SiteConfig.new("Shiki Ext")
+    .with_site_url("https://ks250206.github.io")
+    .with_base_path("/shiki-ext")
+    .with_locales([
+      book.LocaleConfig.root("ja", "日本語", "ja"),
+      book.LocaleConfig.prefixed("en", "English", "en"),
+    ])
+    .with_sidebar_specs(specs)
+    .with_theme(theme)
+
+  let bundle = book.SiteBuilder.new(cfg)
+    .add_locale_page("ja", "guide/start.md", "---\ntitle: 入門\n---\n\n## インストール\n\nコマンドを実行。\n")
+    .add_locale_page("en", "guide/start.md", "---\ntitle: Start\n---\n\n## Installation\n\nRun the CLI.\n")
+    .add_locale_page("ja", "reference/matlib/atomistic/alloy/monte_carlo.md", "---\ntitle: monte_carlo\nsidebar:\n  order: 2\n---\n\n## Metropolis\n\nCanonical MC sampling.\n")
+    .add_locale_page("en", "reference/matlib/atomistic/alloy/monte_carlo.md", "---\ntitle: monte_carlo\nsidebar:\n  order: 2\n---\n\n## Metropolis\n\nCanonical MC sampling.\n")
+    .add_asset_text("favicon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
+    .add_asset_bytes("og.png", [137, 80, 78, 71])
+    .build().unwrap()
+
+  // Deep 4-level recursive sidebar rendered and translated per locale
+  let ja_mc = bundle.files.get("reference/matlib/atomistic/alloy/monte_carlo/index.html").unwrap()
+  assert ja_mc.contains("API リファレンス")
+  assert ja_mc.contains("atomistic") && ja_mc.contains("alloy") && ja_mc.contains("monte_carlo")
+
+  let en_mc = bundle.files.get("en/reference/matlib/atomistic/alloy/monte_carlo/index.html").unwrap()
+  assert en_mc.contains("API Reference")
+
+  // SEO canonical, hreflang, OGP, favicon on normal pages; deliberately omitted on 404.html
+  assert ja_mc.contains("<link rel=\"canonical\" href=\"https://ks250206.github.io/shiki-ext/reference/matlib/atomistic/alloy/monte_carlo/\" />")
+  assert ja_mc.contains("hreflang=\"en\"") && ja_mc.contains("hreflang=\"x-default\"")
+  assert ja_mc.contains("og:image\" content=\"https://ks250206.github.io/shiki-ext/og.png\"")
+  assert ja_mc.contains("<link rel=\"icon\" href=\"/shiki-ext/favicon.svg\" />")
+
+  let not_found = bundle.files.get("404.html").unwrap()
+  assert !not_found.contains("rel=\"canonical\"") && !not_found.contains("og:url")
+
+  // Per-locale search indexes & heading-level #anchor deep-linking
+  assert bundle.files.get("search-index-ja.json").is_some()
+  assert bundle.files.get("search-index-en.json").is_some()
+  let sec_hits = bundle.search_index.query("Metropolis", "en", 5)
+  let mut has_anchor = false
+  for h in sec_hits {
+    if h.anchor == "metropolis" {
+      has_anchor = true
+    }
+  }
+  assert has_anchor
+
+  // Binary and SVG assets served cleanly via resolve_request
+  let r_svg = book.resolve_request(bundle, "/shiki-ext", http.get("/shiki-ext/favicon.svg")).unwrap()
+  assert r_svg.status == 200
+  assert http.header_values(r_svg.headers, "content-type") == ["image/svg+xml"]
+
+  let r_png = book.resolve_request(bundle, "/shiki-ext", http.get("/shiki-ext/og.png")).unwrap()
+  assert r_png.status == 200
+  assert r_png.body == [137, 80, 78, 71]
+  assert http.header_values(r_png.headers, "content-type") == ["image/png"]
+}
+
+@test fn test_book_toml_declarative_configuration() {
+  let toml = "# Shiki book configuration\n" +
+    "[site]\n" +
+    "title = \"Shiki Ext\"\n" +
+    "description = \"Scientific libraries\"\n" +
+    "site_url = \"https://ks250206.github.io\"\n" +
+    "base_path = \"/shiki-ext\"\n" +
+    "strict_links = true\n\n" +
+    "[theme]\n" +
+    "accent = \"#0ea5e9\"\n" +
+    "favicon = \"/favicon.svg\"\n" +
+    "enable_math = true\n\n" +
+    "[[locales]]\n" +
+    "code = \"ja\"\n" +
+    "label = \"日本語\"\n" +
+    "lang = \"ja\"\n" +
+    "default = true\n\n" +
+    "[[locales]]\n" +
+    "code = \"en\"\n" +
+    "label = \"English\"\n" +
+    "lang = \"en\"\n\n" +
+    "[[top_nav]]\n" +
+    "label = \"Guide\"\n" +
+    "href = \"/guide/start\"\n\n" +
+    "[[sidebar]]\n" +
+    "label = \"ガイド\"\n" +
+    "translations.en = \"Guides\"\n" +
+    "items = [\"guide/start\"]\n\n" +
+    "[[sidebar]]\n" +
+    "label = \"API\"\n" +
+    "collapsed = true\n" +
+    "autogenerate = \"reference\"\n"
+
+  let cfg = book.parse_book_toml(toml).unwrap()
+  assert cfg.title == "Shiki Ext"
+  assert cfg.base_path == "/shiki-ext"
+  assert cfg.strict_links
+  assert cfg.theme.accent == "#0ea5e9"
+  assert cfg.theme.favicon == "/favicon.svg"
+  assert cfg.theme.enable_math
+  assert cfg.locales.len() == 2 && cfg.locales[0].is_default && !cfg.locales[1].is_default
+  assert cfg.top_nav.len() == 1 && cfg.top_nav[0].label == "Guide"
+  assert cfg.sidebar_specs.is_some()
+  assert cfg.sidebar_specs.unwrap().len() == 2
+
+  assert book.parse_book_toml("[site]\ndescription = \"no title\"").is_err()
+}
+
+@test fn test_bilingual_search_english_and_japanese_bigrams() {
+  let docs = [
+    book.SearchDoc {
+      route: "/guide/state",
+      anchor: "",
+      title: "状態遷移マシン入門",
+      section: "ガイド",
+      excerpt: "階層 Statechart を使って安全に状態管理を行います",
+      locale: "ja",
+      headings: ["階層状態", "永続化リプレイ"],
+      body: "Shiki の state パッケージで階層状態遷移とスナップショット復元を実装します。",
+    },
+    book.SearchDoc {
+      route: "/en/guide/state",
+      anchor: "",
+      title: "Hierarchical Statecharts",
+      section: "Guide",
+      excerpt: "Build type-safe hierarchical statecharts in Shiki",
+      locale: "en",
+      headings: ["Shallow History", "Persistence"],
+      body: "Deterministic replay and static deadlock verification.",
+    },
+  ]
+  let idx = book.SearchIndex.build(docs)
+
+  // Japanese bigram search
+  let ja_hits = idx.query("状態遷移", "ja", 5)
+  assert ja_hits.len() == 1 && ja_hits[0].route == "/guide/state"
+
+  // English word & prefix search
+  let en_hits = idx.query("deadlock", "en", 5)
+  assert en_hits.len() == 1 && en_hits[0].route == "/en/guide/state"
+
+  // Valid JSON export for Cmd+K client search
+  let raw_json = idx.to_json()
+  assert serde.parse_json(raw_json).is_ok()
+  assert raw_json.contains("状態遷移マシン入門")
+  let ja_json = idx.to_json_for_locale("ja")
+  assert ja_json.contains("状態遷移マシン入門") && !ja_json.contains("Hierarchical Statecharts")
+}
+
+@test fn test_static_link_and_anchor_checker() {
+  let p_home = book.render_markdown("---\ntitle: Home\n---\n\nSee [Start](guide/start.md#install) and [Ext](https://example.com).\n").unwrap()
+  let p_start = book.render_markdown("---\ntitle: Start\n---\n\n## Install\n\n#RRGGBB hex literal line.\n\nSee [Plot](../plot/#charts) and [Home](/).\n").unwrap()
+  let p_plot = book.render_markdown("---\ntitle: Plot\n---\n\n## Charts\n\nBack to [Start](../start/#install).\n").unwrap()
+  assert p_start.html.contains("#RRGGBB hex literal line.")
+  let clean = book.check_links([("/", p_home), ("/guide/start", p_start), ("/guide/plot", p_plot)])
+  assert clean.is_empty()
+
+  let p_bad = book.render_markdown("---\ntitle: Bad\n---\n\n[Missing](/nope) and [BadAnchor](/guide/start#missing-sec).\n").unwrap()
+  let issues = book.check_links([("/", p_home), ("/guide/start", p_start), ("/guide/plot", p_plot), ("/bad", p_bad)])
+  assert issues.len() == 2
+  assert match issues[0].kind { book.LinkIssueKind.BrokenPage => true, _ => false }
+  assert match issues[1].kind { book.LinkIssueKind.BrokenAnchor => true, _ => false }
+}
+
+@test fn test_multilocale_site_build_strict_mode_and_http_preview_router() {
+  let cfg = book.SiteConfig.new("Shiki Docs")
+    .with_description("Pure Shiki documentation generator")
+    .with_site_url("https://ks250206.github.io")
+    .with_base_path("/shiki-book")
+    .with_locales([
+      book.LocaleConfig.root("ja", "日本語", "ja"),
+      book.LocaleConfig.prefixed("en", "English", "en"),
+    ])
+    .with_top_nav([book.TopNavLink { label: "Guide", href: "/guide/start" }])
+    .strict()
+
+  let bundle = book.SiteBuilder.new(cfg)
+    .add_locale_page("ja", "index.md", "---\ntitle: ホーム\norder: 1\n---\n\n[ガイドへ](/guide/start#セットアップ)\n")
+    .add_locale_page("ja", "guide/start.md", "---\ntitle: スタートガイド\norder: 2\n---\n\n## セットアップ\n\n```shiki\nlet x = 1\n```\n")
+    .add_locale_page("ja", "guide/draft.md", "---\ntitle: 下書き\ndraft: true\n---\n\nDraft only.\n")
+    .add_locale_page("en", "index.md", "---\ntitle: Home\norder: 1\n---\n\nGo to [Start](/en/guide/start#setup).\n")
+    .add_locale_page("en", "guide/start.md", "---\ntitle: Getting Started\norder: 2\n---\n\n## Setup\n\nHello!\n")
+    .build().unwrap()
+
+  assert bundle.link_issues.is_empty()
+  // Draft page excluded by default
+  assert bundle.files.get("guide/draft/index.html").is_none()
+  assert bundle.files.get("index.html").is_some()
+  assert bundle.files.get("guide/start/index.html").is_some()
+  assert bundle.files.get("en/guide/start/index.html").is_some()
+  assert bundle.files.get("assets/style.css").is_some()
+  assert bundle.files.get("assets/app.js").is_some()
+  assert bundle.files.get("search-index.json").is_some()
+  assert bundle.files.get("search-index-ja.json").is_some()
+  assert bundle.files.get("search-index-en.json").is_some()
+  assert bundle.files.get("sitemap.xml").is_some()
+  assert bundle.files.get("robots.txt").is_some()
+  assert bundle.files.get("404.html").is_some()
+
+  // Locale switcher on /guide/start links directly to /shiki-book/en/guide/start/
+  let ja_home = bundle.files.get("index.html").unwrap()
+  assert ja_home.contains("href=\"/shiki-book/guide/start/#セットアップ\"")
+  let ja_start = bundle.files.get("guide/start/index.html").unwrap()
+  assert ja_start.contains("/shiki-book/en/guide/start/")
+  assert ja_start.contains("data-locale=\"ja\"")
+
+  let sitemap = bundle.files.get("sitemap.xml").unwrap()
+  assert sitemap.contains("https://ks250206.github.io/shiki-book/en/guide/start/")
+
+  // HTTP preview router tests (resolve_request)
+  let r_home = book.resolve_request(bundle, "/shiki-book", http.get("/shiki-book/")).unwrap()
+  assert r_home.status == 200
+  assert bytes.from_utf8(r_home.body).unwrap().contains("ホーム")
+
+  let r_clean = book.resolve_request(bundle, "/shiki-book", http.get("/shiki-book/guide/start")).unwrap()
+  assert r_clean.status == 200
+
+  let r_css = book.resolve_request(bundle, "/shiki-book", http.get("/shiki-book/assets/style.css")).unwrap()
+  assert r_css.status == 200
+  assert http.header_values(r_css.headers, "content-type") == ["text/css; charset=utf-8"]
+
+  let r_head = book.resolve_request(bundle, "/shiki-book", http.request("HEAD", "/shiki-book/")).unwrap()
+  assert r_head.status == 200 && r_head.body.is_empty()
+
+  let r_trav = book.resolve_request(bundle, "/shiki-book", http.get("/shiki-book/../etc/passwd")).unwrap()
+  assert r_trav.status == 400
+
+  let r_post = book.resolve_request(bundle, "/shiki-book", http.post("/shiki-book/")).unwrap()
+  assert r_post.status == 405
+
+  let r_404 = book.resolve_request(bundle, "/shiki-book", http.get("/shiki-book/missing")).unwrap()
+  assert r_404.status == 404
+}
+
+@test fn test_summary_theme_options_auto_sidebar_and_strict_failure() {
+  let theme_opts = book.ThemeOptions {
+    accent: "#0ea5e9",
+    accent_dark: "#38bdf8",
+    custom_css: ".brand { letter-spacing: 0.02em; }",
+    enable_mermaid: true,
+    enable_math: true,
+    footer_text: "Copyright 2026 Shiki",
+    github_url: "https://github.com/ks250206/shiki-ext",
+    edit_url_base: "https://github.com/ks250206/shiki-ext/edit/main/docs/",
+    favicon: "/favicon.svg",
+    og_image: "/og.png",
+  }
+  let cfg = book.SiteConfig.new("My Book")
+    .with_theme(theme_opts)
+    .strict()
+
+  let summary = "# Overview\n- [Welcome](index.md)\n- [Quickstart](guide/quick.md)\n"
+  let bundle = book.SiteBuilder.new(cfg)
+    .with_summary(summary)
+    .add_page("index.md", "---\ntitle: Welcome\n---\n\nSee [Quickstart](guide/quick.md).\n")
+    .add_page("guide/quick.md", "---\ntitle: Quickstart\n---\n\n## Run\n\n$$a^2 + b^2 = c^2$$\n")
+    .build().unwrap()
+
+  let welcome_html = bundle.files.get("index.html").unwrap()
+  assert welcome_html.contains("href=\"/guide/quick/\"")
+  let quick_html = bundle.files.get("guide/quick/index.html").unwrap()
+  assert quick_html.contains("katex.min.css")
+  assert quick_html.contains("mermaid.esm.min.mjs")
+  assert quick_html.contains("pager-prev") && quick_html.contains("Welcome")
+  assert quick_html.contains("Edit this page") && quick_html.contains("edit/main/docs/guide/quick.md")
+  assert quick_html.contains("https://github.com/ks250206/shiki-ext")
+
+  let css = bundle.files.get("assets/style.css").unwrap()
+  assert css.contains("#0ea5e9") && css.contains("letter-spacing: 0.02em")
+
+  // Strict mode rejects broken internal links
+  let bad = book.SiteBuilder.new(cfg)
+    .add_page("index.md", "---\ntitle: Home\n---\n\nBroken [ref](/does-not-exist).\n")
+    .build()
+  assert bad.is_err()
+
+  // Auto-sidebar respects frontmatter order before lexicographical route
+  let auto_nav = book.build_sidebar_from_pages([
+    ("/guide/z_first", "First", Some(1), "New"),
+    ("/guide/a_second", "Second", Some(2), ""),
+    ("/", "Home", Some(0), ""),
+  ])
+  assert auto_nav.len() == 2
+  assert auto_nav[0].route == "/"
+  assert auto_nav[1].children[0].route == "/guide/z_first"
+  assert auto_nav[1].children[0].badge == "New"
+  assert auto_nav[1].children[1].route == "/guide/a_second"
+}

@@ -1,0 +1,432 @@
+import check.{normalize_route}
+
+/// Hierarchical sidebar navigation node (page link, collapsible group, or both).
+pub struct NavItem {
+  pub title: String,
+  pub route: String,
+  pub badge: String,
+  pub collapsed: Bool,
+  pub children: Array[NavItem],
+}
+
+/// Page metadata summary used to build recursive and hybrid sidebars.
+pub struct PageMeta {
+  pub route: String,
+  pub title: String,
+  pub order: Option[Int],
+  pub badge: String,
+  pub hidden: Bool,
+}
+
+/// Starlight-compatible declarative sidebar specification supporting explicit links, translated groups, and recursive directory autogeneration.
+pub enum SidebarSpec {
+  Page(String),
+  Link(String, String, Array[(String, String)]),
+  Group(String, Array[(String, String)], Bool, Array[SidebarSpec]),
+  Autogenerate(String, Bool),
+}
+
+/// Flat page link used for Prev/Next navigation.
+pub struct PageLink {
+  pub title: String,
+  pub route: String,
+}
+
+/// Single segment in a page breadcrumb trail.
+pub struct Breadcrumb {
+  pub title: String,
+  pub route: Option[String],
+}
+
+impl NavItem {
+  /// Construct a leaf page navigation link.
+  pub fn page(title: String, route: String) -> NavItem {
+    NavItem { title, route: normalize_route(route), badge: "", collapsed: false, children: [] }
+  }
+
+  /// Construct a collapsible sidebar section group containing `children`.
+  pub fn group(title: String, children: Array[NavItem]) -> NavItem {
+    NavItem { title, route: "", badge: "", collapsed: false, children }
+  }
+
+  /// Attach a short badge label (for example `"New"` or `"Beta"`) to this navigation item.
+  pub fn with_badge(self: Self, badge: String) -> NavItem {
+    NavItem { badge, ..self }
+  }
+
+  /// Mark this navigation group as collapsed by default.
+  pub fn set_collapsed(self: Self, collapsed: Bool) -> NavItem {
+    NavItem { collapsed, ..self }
+  }
+}
+
+fn parse_md_link(raw: String) -> Option[(String, String)] {
+  let t = raw.trim()
+  if !t.starts_with("[") {
+    return None
+  }
+  match t.split_once("](") {
+    Some((label_part, rest)) => {
+      match rest.split_once(")") {
+        Some((href, _)) => {
+          let label = label_part.substring(1, label_part.len()).unwrap_or("").trim()
+          Some((label, href.trim()))
+        },
+        None => None,
+      }
+    },
+    None => None,
+  }
+}
+
+fn leading_spaces(line: String) -> Int {
+  let mut n = 0
+  for c in line.chars() {
+    if c == ' ' {
+      n += 1
+    } else if c == '\t' {
+      n += 2
+    } else {
+      break
+    }
+  }
+  n
+}
+
+/// Parse an mdBook-style `SUMMARY.md` file into a nested `Array[NavItem]` sidebar tree.
+pub fn parse_summary(summary_md: String) -> Array[NavItem] {
+  let lines = summary_md.replace("\r\n", "\n").split("\n")
+  let mut root: Array[NavItem] = []
+  let mut cur_group_title = ""
+  let mut cur_group_items: Array[NavItem] = []
+  let mut in_group = false
+
+  for line in lines {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+      continue
+    }
+    if trimmed.starts_with("#") {
+      if in_group {
+        root = root.push(NavItem.group(cur_group_title, cur_group_items))
+        cur_group_items = []
+      }
+      let mut t = trimmed
+      while t.starts_with("#") {
+        t = t.substring(1, t.len()).unwrap_or("")
+      }
+      cur_group_title = t.trim()
+      in_group = !cur_group_title.is_empty()
+      continue
+    }
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+      let indent = leading_spaces(line)
+      let body = trimmed.substring(2, trimmed.len()).unwrap_or("").trim()
+      let item = match parse_md_link(body) {
+        Some((label, href)) => NavItem.page(label, href),
+        None => NavItem.group(body, []),
+      }
+      if indent >= 2 {
+        if in_group && !cur_group_items.is_empty() {
+          let last_idx = cur_group_items.len() - 1
+          let parent = cur_group_items[last_idx]
+          let updated = NavItem { children: parent.children.push(item), ..parent }
+          let mut next: Array[NavItem] = []
+          for i in 0..<last_idx { next = next.push(cur_group_items[i]) }
+          cur_group_items = next.push(updated)
+        } else if !root.is_empty() {
+          let last_idx = root.len() - 1
+          let parent = root[last_idx]
+          let updated = NavItem { children: parent.children.push(item), ..parent }
+          let mut next: Array[NavItem] = []
+          for i in 0..<last_idx { next = next.push(root[i]) }
+          root = next.push(updated)
+        } else {
+          root = root.push(item)
+        }
+      } else if in_group {
+        cur_group_items = cur_group_items.push(item)
+      } else {
+        root = root.push(item)
+      }
+    }
+  }
+  if in_group && !cur_group_items.is_empty() {
+    root = root.push(NavItem.group(cur_group_title, cur_group_items))
+  }
+  root
+}
+
+fn title_case_segment(seg: String) -> String {
+  let clean = seg.replace("-", " ").replace("_", " ").trim()
+  if clean.is_empty() {
+    return "Docs"
+  }
+  let cs = clean.chars().collect()
+  let first = cs[0].to_string().to_upper()
+  let mut rest: Array[String] = [first]
+  for i in 1..<cs.len() {
+    rest = rest.push(cs[i].to_string())
+  }
+  rest.join("")
+}
+
+struct RelEntry {
+  rel_segs: Array[String],
+  route: String,
+  title: String,
+  order: Int,
+  badge: String,
+}
+
+fn sort_rel_entries(items: Array[RelEntry]) -> Array[RelEntry] {
+  let mut arr = items
+  let n = arr.len()
+  for i in 0..<n {
+    for j in 0..<(n - 1 - i) {
+      let a = arr[j]
+      let b = arr[j + 1]
+      let swap = if a.order != b.order { a.order > b.order } else { a.route > b.route }
+      if swap {
+        arr[j] = b
+        arr[j + 1] = a
+      }
+    }
+  }
+  arr
+}
+
+fn split_nonempty(route: String) -> Array[String] {
+  let mut parts: Array[String] = []
+  for s in normalize_route(route).split("/") {
+    if !s.is_empty() {
+      parts = parts.push(s)
+    }
+  }
+  parts
+}
+
+fn build_recursive_level(entries: Array[RelEntry], depth: Int, collapsed_dirs: Bool) -> Array[NavItem] {
+  let mut direct_leaves: Array[RelEntry] = []
+  let mut dir_names: Array[String] = []
+  let mut dir_map: Map[String, Array[RelEntry]] = Map.new()
+
+  for e in entries {
+    if e.rel_segs.len() <= depth {
+      direct_leaves = direct_leaves.push(e)
+    } else if e.rel_segs.len() == depth + 1 {
+      // Could be a leaf OR the index page of a subdirectory with the same name
+      direct_leaves = direct_leaves.push(e)
+    } else {
+      let d = e.rel_segs[depth]
+      if !dir_names.contains(d) {
+        dir_names = dir_names.push(d)
+      }
+      let prev = dir_map.get(d).unwrap_or([])
+      dir_map = dir_map.insert(d, prev.push(e))
+    }
+  }
+
+  // Move any direct leaf whose segment name matches a subdirectory into that subdirectory as its index entry
+  let mut pure_leaves: Array[RelEntry] = []
+  for lf in direct_leaves {
+    if lf.rel_segs.len() == depth + 1 && dir_names.contains(lf.rel_segs[depth]) {
+      let d = lf.rel_segs[depth]
+      let prev = dir_map.get(d).unwrap_or([])
+      dir_map = dir_map.insert(d, prev.push(lf))
+    } else {
+      pure_leaves = pure_leaves.push(lf)
+    }
+  }
+
+  let mut out: Array[NavItem] = []
+  for p in sort_rel_entries(pure_leaves) {
+    out = out.push(NavItem.page(p.title, p.route).with_badge(p.badge))
+  }
+  for d in dir_names.sorted() {
+    let sub_entries = dir_map.get(d).unwrap_or([])
+    let children = build_recursive_level(sub_entries, depth + 1, collapsed_dirs)
+    out = out.push(NavItem.group(d, children).set_collapsed(collapsed_dirs))
+  }
+  out
+}
+
+/// Recursively build an arbitrary-depth collapsible sidebar tree from `pages` under `base_dir` (e.g. `"reference/matlib"` or `""`), folding `index.md` pages into their directory group and sorting by `(order, route)`.
+pub fn build_sidebar_tree(pages: Array[PageMeta], base_dir: String, collapsed_dirs: Bool) -> Array[NavItem] {
+  let base_segs = if base_dir.trim().is_empty() || base_dir.trim() == "/" {
+    []
+  } else {
+    split_nonempty(base_dir)
+  }
+  let mut matching: Array[RelEntry] = []
+  for p in pages {
+    if p.hidden {
+      continue
+    }
+    let norm = normalize_route(p.route)
+    let segs = split_nonempty(norm)
+    if segs.len() < base_segs.len() {
+      continue
+    }
+    let mut prefix_ok = true
+    for i in 0..<base_segs.len() {
+      if segs[i] != base_segs[i] {
+        prefix_ok = false
+        break
+      }
+    }
+    if !prefix_ok {
+      continue
+    }
+    let mut rel: Array[String] = []
+    for i in base_segs.len()..<segs.len() {
+      rel = rel.push(segs[i])
+    }
+    let ord = p.order.unwrap_or(100000)
+    let display = if !p.title.is_empty() {
+      p.title
+    } else if !rel.is_empty() {
+      title_case_segment(rel[rel.len() - 1])
+    } else {
+      "Overview"
+    }
+    matching = matching.push(RelEntry { rel_segs: rel, route: norm, title: display, order: ord, badge: p.badge })
+  }
+  build_recursive_level(matching, 0, collapsed_dirs)
+}
+
+/// Automatically build a grouped sidebar from `(route, title, order, badge)` page tuples sorted by `(order, route)`.
+pub fn build_sidebar_from_pages(pages: Array[(String, String, Option[Int], String)]) -> Array[NavItem] {
+  let mut metas: Array[PageMeta] = []
+  for (route, title, order, badge) in pages {
+    metas = metas.push(PageMeta { route, title, order, badge, hidden: false })
+  }
+  build_sidebar_tree(metas, "", false)
+}
+
+fn translated_label(default_label: String, translations: Array[(String, String)], locale_code: String) -> String {
+  for (code, text) in translations {
+    if code == locale_code && !text.is_empty() {
+      return text
+    }
+  }
+  default_label
+}
+
+fn locale_prefix_route(raw_route: String, locale_code: String, is_default: Bool) -> String {
+  let norm = normalize_route(raw_route)
+  if is_default {
+    norm
+  } else if norm == "/" {
+    normalize_route("/" + locale_code)
+  } else if norm.starts_with("/" + locale_code + "/") || norm == "/" + locale_code {
+    norm
+  } else {
+    normalize_route("/" + locale_code + norm)
+  }
+}
+
+fn find_page_meta(pages: Array[PageMeta], target_route: String) -> Option[PageMeta] {
+  let norm = normalize_route(target_route)
+  for p in pages {
+    if normalize_route(p.route) == norm {
+      return Some(p)
+    }
+  }
+  None
+}
+
+/// Resolve Starlight-compatible hybrid `SidebarSpec` definitions (explicit pages, translated groups, and recursive `Autogenerate` directories) for a given locale.
+pub fn resolve_sidebar_specs(
+  specs: Array[SidebarSpec],
+  pages: Array[PageMeta],
+  locale_code: String,
+  is_default_locale: Bool,
+) -> Array[NavItem] {
+  let mut out: Array[NavItem] = []
+  for spec in specs {
+    match spec {
+      SidebarSpec.Page(raw_route) => {
+        let route = locale_prefix_route(raw_route, locale_code, is_default_locale)
+        match find_page_meta(pages, route) {
+          Some(pm) if !pm.hidden => {
+            let lbl = if !pm.title.is_empty() { pm.title } else { route }
+            out = out.push(NavItem.page(lbl, route).with_badge(pm.badge))
+          },
+          _ => (),
+        }
+      },
+      SidebarSpec.Link(label, raw_route, translations) => {
+        let route = locale_prefix_route(raw_route, locale_code, is_default_locale)
+        let lbl = translated_label(label, translations, locale_code)
+        out = out.push(NavItem.page(lbl, route))
+      },
+      SidebarSpec.Group(label, translations, collapsed, children_specs) => {
+        let lbl = translated_label(label, translations, locale_code)
+        let children = resolve_sidebar_specs(children_specs, pages, locale_code, is_default_locale)
+        if !children.is_empty() {
+          out = out.push(NavItem.group(lbl, children).set_collapsed(collapsed))
+        }
+      },
+      SidebarSpec.Autogenerate(dir, collapsed) => {
+        let target_dir = locale_prefix_route(dir, locale_code, is_default_locale)
+        let items = build_sidebar_tree(pages, target_dir, collapsed)
+        for item in items {
+          out = out.push(item)
+        }
+      },
+    }
+  }
+  out
+}
+
+/// Flatten a nested sidebar tree into reading order for Prev/Next navigation.
+pub fn flatten_nav(items: Array[NavItem]) -> Array[PageLink] {
+  let mut out: Array[PageLink] = []
+  for item in items {
+    if !item.route.is_empty() {
+      out = out.push(PageLink { title: item.title, route: normalize_route(item.route) })
+    }
+    for sub in flatten_nav(item.children) {
+      out = out.push(sub)
+    }
+  }
+  out
+}
+
+/// Compute the previous and next `PageLink` neighbors for `current_route` in sidebar reading order.
+pub fn prev_next(items: Array[NavItem], current_route: String) -> (Option[PageLink], Option[PageLink]) {
+  let flat = flatten_nav(items)
+  let target = normalize_route(current_route)
+  for i in 0..<flat.len() {
+    if flat[i].route == target {
+      let prev = if i > 0 { Some(flat[i - 1]) } else { None }
+      let next = if i + 1 < flat.len() { Some(flat[i + 1]) } else { None }
+      return (prev, next)
+    }
+  }
+  (None, None)
+}
+
+fn find_crumbs(items: Array[NavItem], target: String, prefix: Array[Breadcrumb]) -> Option[Array[Breadcrumb]] {
+  for item in items {
+    let r_opt = if item.route.is_empty() { None } else { Some(normalize_route(item.route)) }
+    let next_prefix = prefix.push(Breadcrumb { title: item.title, route: r_opt })
+    if !item.route.is_empty() && normalize_route(item.route) == target {
+      return Some(next_prefix)
+    }
+    match find_crumbs(item.children, target, next_prefix) {
+      Some(found) => {
+        return Some(found)
+      },
+      None => (),
+    }
+  }
+  None
+}
+
+/// Resolve the breadcrumb trail from the sidebar root down to `current_route`.
+pub fn breadcrumbs(items: Array[NavItem], current_route: String) -> Array[Breadcrumb] {
+  let target = normalize_route(current_route)
+  find_crumbs(items, target, []).unwrap_or([])
+}

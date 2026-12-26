@@ -1,0 +1,274 @@
+import std.serde
+
+/// Indexed documentation page or heading section stored inside `SearchIndex` and serialized to per-locale JSON.
+pub struct SearchDoc {
+  pub route: String,
+  pub anchor: String,
+  pub title: String,
+  pub section: String,
+  pub excerpt: String,
+  pub locale: String,
+  pub headings: Array[String],
+  pub body: String,
+}
+
+/// Ranked full-text search hit returned by `SearchIndex.query` (with optional heading `#anchor` for deep linking).
+pub struct SearchHit {
+  pub route: String,
+  pub anchor: String,
+  pub title: String,
+  pub section: String,
+  pub excerpt: String,
+  pub score: F64,
+}
+
+/// Pure-Shiki full-text search index supporting English words, Japanese/CJK bigrams, section deep-linking, and per-locale JSON export.
+pub struct SearchIndex {
+  pub docs: Array[SearchDoc],
+  pub postings: Map[String, Array[Int]],
+}
+
+fn is_ascii_word(c: Char) -> Bool {
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+fn is_cjk_or_kana(c: Char) -> Bool {
+  let code = c.to_int()
+  (code >= 0x3040 && code <= 0x30FF) ||
+    (code >= 0x3400 && code <= 0x4DBF) ||
+    (code >= 0x4E00 && code <= 0x9FFF) ||
+    (code >= 0xF900 && code <= 0xFAFF)
+}
+
+/// Tokenize mixed English and Japanese/CJK text into lowercase ASCII words and CJK/Kana bigrams (with single-char fallback).
+pub fn tokenize_search(text: String) -> Array[String] {
+  let cs = text.chars().collect()
+  let n = cs.len()
+  let mut tokens: Array[String] = []
+  let mut seen: Map[String, Bool] = Map.new()
+  let mut i = 0
+
+  while i < n {
+    let c = cs[i]
+    if is_ascii_word(c) {
+      let mut word_parts: Array[String] = []
+      while i < n && is_ascii_word(cs[i]) {
+        word_parts = word_parts.push(cs[i].to_string().to_lower())
+        i += 1
+      }
+      let w = word_parts.join("")
+      if w.len() >= 2 && seen.get(w).is_none() {
+        seen = seen.insert(w, true)
+        tokens = tokens.push(w)
+      }
+      continue
+    }
+    if is_cjk_or_kana(c) {
+      let mut run: Array[String] = []
+      while i < n && is_cjk_or_kana(cs[i]) {
+        run = run.push(cs[i].to_string())
+        i += 1
+      }
+      if run.len() == 1 {
+        let tok = run[0]
+        if seen.get(tok).is_none() {
+          seen = seen.insert(tok, true)
+          tokens = tokens.push(tok)
+        }
+      } else {
+        for j in 0..<(run.len() - 1) {
+          let bg = run[j] + run[j + 1]
+          if seen.get(bg).is_none() {
+            seen = seen.insert(bg, true)
+            tokens = tokens.push(bg)
+          }
+        }
+      }
+      continue
+    }
+    i += 1
+  }
+  tokens
+}
+
+/// Truncate plain text cleanly to a short search excerpt of at most `max_chars` characters.
+pub fn make_excerpt(plain: String, max_chars: Int) -> String {
+  let cleaned = plain.replace("\n", " ").trim()
+  let cs = cleaned.chars().collect()
+  if cs.len() <= max_chars {
+    return cleaned
+  }
+  let mut parts: Array[String] = []
+  for i in 0..<max_chars {
+    parts = parts.push(cs[i].to_string())
+  }
+  parts.join("").trim() + "..."
+}
+
+fn serialize_docs(docs: Array[SearchDoc]) -> String {
+  let mut doc_vals: Array[serde.Value] = []
+  for d in docs {
+    let mut h_vals: Array[serde.Value] = []
+    for h in d.headings { h_vals = h_vals.push(serde.Text(h)) }
+    let body_limit = if d.anchor.is_empty() { 220 } else { 140 }
+    let body_snippet = make_excerpt(d.body, body_limit)
+    let excerpt_snippet = make_excerpt(d.excerpt, 120)
+    doc_vals = doc_vals.push(serde.Object([
+      ("route", serde.Text(d.route)),
+      ("anchor", serde.Text(d.anchor)),
+      ("title", serde.Text(d.title)),
+      ("section", serde.Text(d.section)),
+      ("excerpt", serde.Text(excerpt_snippet)),
+      ("locale", serde.Text(d.locale)),
+      ("headings", serde.List(h_vals)),
+      ("body", serde.Text(body_snippet)),
+    ]))
+  }
+  serde.stringify_json(serde.Object([
+    ("version", serde.Int(2)),
+    ("docs", serde.List(doc_vals)),
+  ]))
+}
+
+impl SearchIndex {
+  /// Build an inverted search index from `docs`.
+  pub fn build(docs: Array[SearchDoc]) -> SearchIndex {
+    let mut postings: Map[String, Array[Int]] = Map.new()
+    for doc_id in 0..<docs.len() {
+      let d = docs[doc_id]
+      let combined = d.title + " " + d.section + " " + d.headings.join(" ") + " " + d.body
+      let toks = tokenize_search(combined)
+      for tok in toks {
+        let list = postings.get(tok).unwrap_or([])
+        postings = postings.insert(tok, list.push(doc_id))
+      }
+    }
+    SearchIndex { docs, postings }
+  }
+
+  /// Query the index for `q` (optionally filtered to `locale` when non-empty), returning up to `limit` hits ranked by relevance.
+  pub fn query(self: Self, q: String, locale: String, limit: Int) -> Array[SearchHit] {
+    let trimmed = q.trim()
+    if trimmed.is_empty() || limit <= 0 {
+      return []
+    }
+    let q_lower = trimmed.to_lower()
+    let q_toks = tokenize_search(trimmed)
+    let mut scores: Map[Int, F64] = Map.new()
+    let mut candidate_ids: Array[Int] = []
+
+    for tok in q_toks {
+      match self.postings.get(tok) {
+        Some(doc_ids) => {
+          let idf = ((self.docs.len() + 1).to_f64() / (doc_ids.len() + 1).to_f64()).ln() + 1.0
+          for id in doc_ids {
+            if scores.get(id).is_none() {
+              candidate_ids = candidate_ids.push(id)
+            }
+            scores = scores.insert(id, scores.get(id).unwrap_or(0.0) + idf)
+          }
+        },
+        None => (),
+      }
+    }
+
+    for id in 0..<self.docs.len() {
+      let d = self.docs[id]
+      if !locale.is_empty() && d.locale != locale {
+        continue
+      }
+      let title_l = d.title.to_lower()
+      let body_l = d.body.to_lower()
+      let mut bonus = 0.0
+      if title_l == q_lower {
+        bonus += 10.0
+      } else if title_l.contains(q_lower) {
+        bonus += 5.0
+      }
+      for h in d.headings {
+        if h.to_lower().contains(q_lower) {
+          bonus += 3.0
+        }
+      }
+      if body_l.contains(q_lower) {
+        bonus += 1.5
+      }
+      if bonus > 0.0 {
+        if scores.get(id).is_none() {
+          candidate_ids = candidate_ids.push(id)
+        }
+        scores = scores.insert(id, scores.get(id).unwrap_or(0.0) + bonus)
+      }
+    }
+
+    let mut hits: Array[SearchHit] = []
+    for id in candidate_ids {
+      let d = self.docs[id]
+      if !locale.is_empty() && d.locale != locale {
+        continue
+      }
+      let sc = scores.get(id).unwrap_or(0.0)
+      if sc > 0.0 {
+        hits = hits.push(SearchHit {
+          route: d.route,
+          anchor: d.anchor,
+          title: d.title,
+          section: d.section,
+          excerpt: d.excerpt,
+          score: sc,
+        })
+      }
+    }
+
+    let n = hits.len()
+    for i in 0..<n {
+      for j in 0..<(n - 1 - i) {
+        let a = hits[j]
+        let b = hits[j + 1]
+        let swap = if (a.score - b.score).abs() > 1.0e-12 {
+          a.score < b.score
+        } else {
+          (a.route + "#" + a.anchor) > (b.route + "#" + b.anchor)
+        }
+        if swap {
+          hits[j] = b
+          hits[j + 1] = a
+        }
+      }
+    }
+
+    let cap = limit.min(hits.len())
+    let mut out: Array[SearchHit] = []
+    for i in 0..<cap {
+      out = out.push(hits[i])
+    }
+    out
+  }
+
+  /// Serialize the full search index across all locales as compact JSON (`search-index.json`).
+  pub fn to_json(self: Self) -> String {
+    serialize_docs(self.docs)
+  }
+
+  /// Serialize only entries matching `locale` into a lightweight per-locale JSON payload (`search-index-<locale>.json`).
+  pub fn to_json_for_locale(self: Self, locale: String) -> String {
+    let mut filtered: Array[SearchDoc] = []
+    for d in self.docs {
+      if d.locale == locale {
+        filtered = filtered.push(d)
+      }
+    }
+    serialize_docs(filtered)
+  }
+
+  /// Serialize page-level entries (`anchor == ""`) across all locales into a compact fallback JSON index.
+  pub fn to_pages_json(self: Self) -> String {
+    let mut pages: Array[SearchDoc] = []
+    for d in self.docs {
+      if d.anchor.is_empty() {
+        pages = pages.push(d)
+      }
+    }
+    serialize_docs(pages)
+  }
+}
