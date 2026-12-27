@@ -158,8 +158,8 @@ fn is_keyword(lang: String, word: String) -> Bool {
     let kws = [
       "fn", "async", "await", "effects", "effect", "invariant", "requires", "ensures", "decreases",
       "theorem", "axiom", "ghost", "lemma", "by", "exact", "apply", "trans", "rfl", "symm", "simp",
-      "generator", "yield", "defer", "comptime", "macro", "local", "affine", "dyn", "newtype",
-      "forall", "exists", "struct", "enum", "trait", "impl", "pub", "import", "module", "let", "mut",
+      "generator", "yield", "defer", "comptime", "macro", "local", "once", "affine", "linear", "dyn", "newtype",
+      "forall", "exists", "struct", "enum", "trait", "impl", "pub", "import", "module", "let", "mut", "const",
       "match", "if", "else", "for", "in", "while", "loop", "return", "break", "continue", "assert",
       "where", "type", "as",
     ]

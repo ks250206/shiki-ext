@@ -1,0 +1,17 @@
+[workspace]
+members = [
+  "plot",
+  "matlib",
+  "tune",
+  "parse",
+  "observe",
+  "state",
+  "flow",
+  "lab",
+  "book",
+  "examples",
+  "paper",
+  "manual",
+  "render",
+  "compat",
+]

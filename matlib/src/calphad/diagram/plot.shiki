@@ -17,7 +17,7 @@ pub fn gibbs_panel(slot: p.Slot, title: String, iso: Isotherm) -> Result[String,
     let c = iso.curve(m.name)?
     curves = curves.push(Curve { name: m.name, x: c.iter().map(fn(q: (F64, F64)) { q.0 }).collect(), y: c.iter().map(fn(q: (F64, F64)) { q.1 / 1000.0 }).collect(), color: slot.style.palette.series_color(curves.len()), dash: "" })
   }
-  let (lo, hi) = p.extent(curves.iter().flat_map(fn(c: Curve) { c.y }).collect())?
+  let (lo, hi) = p.extent(curves.iter().flat_map(fn(c: Curve) { c.y.iter() }).collect())?
   let pad = 0.06 * (hi - lo) + 1.0e-6
   let named = curves.len().to_f64() * (slot.style.legend_font_pt + 2.6)
   let height = slot.height - 44.0
@@ -73,7 +73,7 @@ pub fn amounts_panel(slot: p.Slot, title: String, steps: Array[Equilibrium]) -> 
     return Err("expected at least two temperatures")
   }
   let t = steps.iter().map(fn(e: Equilibrium) { e.temperature }).collect()
-  let names = steps.iter().flat_map(fn(e: Equilibrium) { e.phases.iter().map(fn(q: PhaseState) { q.name }).collect() }).collect().unique()
+  let names = steps.iter().flat_map(fn(e: Equilibrium) { e.phases.iter().map(fn(q: PhaseState) { q.name }) }).collect().unique()
   let curves = (0..<names.len()).map(fn(k: Int) { Curve { name: names[k], x: t, y: steps.iter().map(fn(e: Equilibrium) { e.amount(names[k]) }).collect(), color: slot.style.palette.series_color(k), dash: "" } }).collect()
   p.stacked(slot, title, "Temperature (K)", [Row { label: "Amount of phase", curves: curves, floor: Some(0.0) }])
 }

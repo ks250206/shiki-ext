@@ -111,7 +111,7 @@ pub struct StepResult[C] {
 
 ### `Chart`
 
-Typed hierarchical Statechart holding active state, context, shallow/deep history, external event version, and transition log.
+現在状態・型付きコンテキスト・Shallow/Deep History・外部イベントバージョン・遷移履歴ログを保持する階層 Statechart。
 
 ```shiki
 pub struct Chart[C, E] {

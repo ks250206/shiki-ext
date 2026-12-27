@@ -208,7 +208,7 @@ impl Model {
     // Every combination of constituents needs a reference energy.
     let mut members: Array[Array[String]] = [[]]
     for l in present {
-      members = members.iter().flat_map(fn(m: Array[String]) { l.iter().map(fn(c: String) { m.push(c) }).collect() }).collect()
+      members = members.iter().flat_map(fn(m: Array[String]) { l.iter().map(fn(c: String) { m.push(c) }) }).collect()
       if members.len() > 100000 {
         return Err(phase + ": too many end members")
       }

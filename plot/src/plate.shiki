@@ -270,8 +270,8 @@ pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> R
   if rows.is_empty() || rows.iter().any(fn(r: Row) { r.curves.is_empty() }) {
     return Err("expected curves in every row")
   }
-  let all = rows.iter().flat_map(fn(r: Row) { r.curves }).collect()
-  let (x0, x1) = extent(all.iter().flat_map(fn(c: Curve) { c.x }).collect())?
+  let all = rows.iter().flat_map(fn(r: Row) { r.curves.iter() }).collect()
+  let (x0, x1) = extent(all.iter().flat_map(fn(c: Curve) { c.x.iter() }).collect())?
   if !(x1 > x0) {
     return Err("expected a range of horizontal values")
   }
@@ -286,7 +286,7 @@ pub fn stacked(slot: Slot, name: String, x_label: String, rows: Array[Row]) -> R
   let mut out = title(slot, name)
   for i in 0..<rows.len() {
     let r = rows[i]
-    let (lo, hi) = extent(r.curves.iter().flat_map(fn(c: Curve) { c.y }).collect().concat(match r.floor { Some(v) => [v], None => [] }))?
+    let (lo, hi) = extent(r.curves.iter().flat_map(fn(c: Curve) { c.y.iter() }).collect().concat(match r.floor { Some(v) => [v], None => [] }))?
     // A constant still needs a scale.
     let pad = if hi > lo { 0.08 * (hi - lo) } else { (0.05 * hi.abs()).max(1.0e-12) }
     let low = if r.floor == Some(lo) { lo } else { lo - pad }

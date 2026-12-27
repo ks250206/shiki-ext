@@ -136,8 +136,8 @@ pub fn structure_panel(slot: p.Slot, title: String, s: AtomicSystem, v: View) ->
   }
 
   // Limits of everything on the page.
-  let xs = (0..<at.len()).flat_map(fn(k: Int) { [at[k].x - size(atoms[k].1), at[k].x + size(atoms[k].1)] }).collect().concat(corners.iter().map(fn(r: Vec3) { r.x }).collect()).concat(arrows.iter().map(fn(a: (Vec3, Vec3, String)) { a.1.x }).collect())
-  let ys = (0..<at.len()).flat_map(fn(k: Int) { [at[k].y - size(atoms[k].1), at[k].y + size(atoms[k].1)] }).collect().concat(corners.iter().map(fn(r: Vec3) { r.y }).collect()).concat(arrows.iter().map(fn(a: (Vec3, Vec3, String)) { a.1.y }).collect())
+  let xs = (0..<at.len()).flat_map(fn(k: Int) { [at[k].x - size(atoms[k].1), at[k].x + size(atoms[k].1)].iter() }).collect().concat(corners.iter().map(fn(r: Vec3) { r.x }).collect()).concat(arrows.iter().map(fn(a: (Vec3, Vec3, String)) { a.1.x }).collect())
+  let ys = (0..<at.len()).flat_map(fn(k: Int) { [at[k].y - size(atoms[k].1), at[k].y + size(atoms[k].1)].iter() }).collect().concat(corners.iter().map(fn(r: Vec3) { r.y }).collect()).concat(arrows.iter().map(fn(a: (Vec3, Vec3, String)) { a.1.y }).collect())
   let ((x0, x1), (y0, y1)) = (p.extent(xs)?, p.extent(ys)?)
   let legend = v.legend && v.values.is_none()
   let (left, top) = (if v.axes { 34.0 } else { 8.0 }, if title.is_empty() { 8.0 } else { 20.0 })

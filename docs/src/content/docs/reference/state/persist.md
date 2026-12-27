@@ -133,7 +133,7 @@ pub fn take_snapshot[C, E](chart: Chart[C, E], encode_ctx: fn(C) -> String) -> S
 
 ### `restore_from_snapshot`
 
-Restore a `Chart` directly from a `Snapshot` (reconstructing active state, context, shallow/deep history, and `event_version`) and replay only delta events with `seq > snap.version`.
+`Snapshot` から現在状態・コンテキスト・Shallow/Deep History・`event_version` を直接復元し、`seq > snap.version` の差分イベントのみをリプレイします。
 
 ```shiki
 pub fn restore_from_snapshot[C, E](
