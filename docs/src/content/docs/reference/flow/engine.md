@@ -83,7 +83,7 @@ pub struct RunState {
 
 ### `retry_schedule_ms`
 
-Compute the deterministic jittered exponential backoff schedule (in milliseconds) for `spec` via `std.retry`.
+`std.retry` を用いて `spec` の決定的ジッター付き指数バックオフ待機スケジュール（ミリ秒）を計算します。
 
 ```shiki
 pub fn retry_schedule_ms(spec: StepSpec, seed: Int) -> Result[Array[Int], String]
@@ -99,7 +99,7 @@ pub fn retry_schedule_ms(spec: StepSpec, seed: Int) -> Result[Array[Int], String
 
 ### `import_checkpoint_json`
 
-Restore a durable `RunState` from JSON previously created by `RunState.export_checkpoint_json`.
+`RunState.export_checkpoint_json` で保存した JSON から永続実行状態 `RunState` を復元します。
 
 ```shiki
 pub fn import_checkpoint_json(raw: String, seed: Int) -> Result[RunState, String]
@@ -115,7 +115,7 @@ pub fn import_checkpoint_json(raw: String, seed: Int) -> Result[RunState, String
 
 ### `execute_dag`
 
-Execute or resume a workflow DAG with deterministic caching, conditional skip (`when_cond`), retries, approval gates, and tracing.
+決定的キャッシュ・条件スキップ（`when_cond`）・リトライ・承認ゲート・トレース記録付きでワークフロー DAG を実行または再開します。
 
 ```shiki
 pub fn execute_dag(
@@ -138,7 +138,7 @@ pub fn execute_dag(
 
 ### `execute_dag_async`
 
-Execute or resume a workflow DAG asynchronously, running independent steps within each topological wave concurrently via `Task.all` with `std.retry` exponential backoff and monotonic `Clock` span timestamps.
+各トポロジカルウェーブ内の独立ステップを `Task.all` で並列実行し、`std.retry` 指数バックオフと単調時計 `Clock` スパン計測付きでワークフロー DAG を非同期実行または再開します。
 
 ```shiki
 pub async fn execute_dag_async(
@@ -231,7 +231,7 @@ pub fn step_output(self: Self, step_id: String) -> Option[String]
 
 ### `is_complete`
 
-Return `true` when every step in `wf` has reached `Succeeded`, `Cached`, or `Skipped`.
+`wf` 内のすべてのステップが `Succeeded`・`Cached`・`Skipped` のいずれかに到達している場合 `true` を返します。
 
 ```shiki
 pub fn is_complete(self: Self, wf: Workflow) -> Bool
@@ -246,7 +246,7 @@ pub fn is_complete(self: Self, wf: Workflow) -> Bool
 
 ### `export_checkpoint_json`
 
-Export the current durable run checkpoint (outcomes, outputs, approvals, and span summary) as JSON.
+現在の実行チェックポイント（各ステップ結果・出力・承認状態・スパン数）を JSON 文字列として出力します。
 
 ```shiki
 pub fn export_checkpoint_json(self: Self) -> String

@@ -18,7 +18,7 @@ fn clock(times: Array[F64]) -> Result[(F64, String), String] { Ok(if p.extent(ti
 /// Mean squared displacements. A diffusion coefficient adds its line over the
 /// times of its fit and its value with the standard error.
 pub fn msd_panel(slot: p.Slot, title: String, parts: Array[(String, TimeSeries, Option[Diffusion])]) -> Result[String, String] {
-  let (unit, name) = clock(parts.iter().flat_map(fn(q: (String, TimeSeries, Option[Diffusion])) { q.1.time }).collect())?
+  let (unit, name) = clock(parts.iter().flat_map(fn(q: (String, TimeSeries, Option[Diffusion])) { q.1.time.iter() }).collect())?
   let mut curves: Array[Curve] = []
   for k in 0..<parts.len() {
     let (label, s, diffusion) = parts[k]
@@ -43,7 +43,7 @@ pub fn msd_panel(slot: p.Slot, title: String, parts: Array[(String, TimeSeries, 
 
 /// Velocity autocorrelations divided by their values at time zero.
 pub fn vacf_panel(slot: p.Slot, title: String, parts: Array[(String, TimeSeries)]) -> Result[String, String] {
-  let (unit, name) = clock(parts.iter().flat_map(fn(q: (String, TimeSeries)) { q.1.time }).collect())?
+  let (unit, name) = clock(parts.iter().flat_map(fn(q: (String, TimeSeries)) { q.1.time.iter() }).collect())?
   let mut curves: Array[Curve] = []
   for k in 0..<parts.len() {
     let (label, s) = parts[k]

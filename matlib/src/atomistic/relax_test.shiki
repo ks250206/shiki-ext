@@ -101,7 +101,7 @@ fn told(r: Result[Relaxation, Interrupted]) -> Result[Relaxation, String] {
   let model = argon()?.with_skin(0.0)?
   let start = relax.start(rattled(crystal()?, 0.1)?)
   let slow = async fn(s: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, Clock } {
-    await Task.sleep(1)
+    let _ = await Task.sleep(1)
     model.evaluate(s, stress)
   }
   let a = told(await relax.minimize_async(slow, start, relax.options(), 100))?

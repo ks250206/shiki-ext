@@ -59,7 +59,7 @@ fn lattice(k: Int, m: Int) -> Array[Array[F64]] {
   for _ in 0..<(k - 1) {
     rows = rows.iter().flat_map(fn(r: Array[Int]) {
       let left = m - r.iter().fold(0, fn(a: Int, b: Int) { a + b })
-      (0..=left).map(fn(v: Int) { r.push(v) }).collect()
+      (0..=left).map(fn(v: Int) { r.push(v) })
     }).collect()
   }
   rows.iter().map(fn(r: Array[Int]) { r.push(m - r.iter().fold(0, fn(a: Int, b: Int) { a + b })).iter().map(fn(v: Int) { v.to_f64() / m.to_f64() }).collect() }).collect()
@@ -75,7 +75,7 @@ fn samples(m: Model) -> Array[Array[F64]] {
   let mut out: Array[Array[F64]] = [[]]
   for c in m.constituents {
     let own = lattice(c.len(), steps)
-    out = out.iter().flat_map(fn(y: Array[F64]) { own.iter().map(fn(z: Array[F64]) { y.concat(z) }).collect() }).collect()
+    out = out.iter().flat_map(fn(y: Array[F64]) { own.iter().map(fn(z: Array[F64]) { y.concat(z) }) }).collect()
   }
   out
 }

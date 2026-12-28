@@ -158,8 +158,8 @@ fn is_keyword(lang: String, word: String) -> Bool {
     let kws = [
       "fn", "async", "await", "effects", "effect", "invariant", "requires", "ensures", "decreases",
       "theorem", "axiom", "ghost", "lemma", "by", "exact", "apply", "trans", "rfl", "symm", "simp",
-      "generator", "yield", "defer", "comptime", "macro", "local", "affine", "dyn", "newtype",
-      "forall", "exists", "struct", "enum", "trait", "impl", "pub", "import", "module", "let", "mut",
+      "generator", "yield", "defer", "comptime", "macro", "local", "once", "affine", "linear", "dyn", "newtype",
+      "forall", "exists", "struct", "enum", "trait", "impl", "pub", "import", "module", "let", "mut", "const",
       "match", "if", "else", "for", "in", "while", "loop", "return", "break", "continue", "assert",
       "where", "type", "as",
     ]
@@ -254,29 +254,69 @@ fn span_tok(cls: String, raw: String) -> String {
   "<span class=\"" + cls + "\">" + html.escape(raw) + "</span>"
 }
 
-fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool) -> (String, Bool) {
+/// Shiki words that act as keywords only next to particular words, so that names such as `t.linear` keep their own color.
+fn is_contextual_name(cs: Array[Char], start: Int, end: Int, word: String) -> Bool {
+  if word == "linear" || word == "affine" {
+    let mut lo = end
+    while lo < cs.len() && (cs[lo] == ' ' || cs[lo] == '\t') { lo += 1 }
+    let mut hi = lo
+    while hi < cs.len() && is_ident_cont(cs[hi]) { hi += 1 }
+    !["struct", "enum", "newtype"].contains(slice_chars(cs, lo, hi))
+  } else if word == "once" {
+    let mut hi = start
+    while hi > 0 && (cs[hi - 1] == ' ' || cs[hi - 1] == '\t') { hi -= 1 }
+    let mut lo = hi
+    while lo > 0 && is_ident_cont(cs[lo - 1]) { lo -= 1 }
+    slice_chars(cs, lo, hi) != "local"
+  } else {
+    false
+  }
+}
+
+/// Position after the block comment text from `from`, and the nesting depth left open there.
+/// Shiki and Rust nest `/* ... */`; the other languages close at the first `*/`.
+fn skip_block_comment(norm: String, cs: Array[Char], from: Int, open: Int) -> (Int, Int) {
+  let nests = norm == "shiki" || norm == "rust"
+  let mut i = from
+  let mut depth = open
+  while depth > 0 && i + 1 < cs.len() {
+    if cs[i] == '*' && cs[i + 1] == '/' {
+      depth -= 1
+      i += 2
+    } else if nests && cs[i] == '/' && cs[i + 1] == '*' {
+      depth += 1
+      i += 2
+    } else {
+      i += 1
+    }
+  }
+  (if depth > 0 { cs.len() } else { i }, depth)
+}
+
+/// Highlight one line. The number is the depth of block comments open before and after the line.
+fn highlight_line_stateful(norm: String, line: String, depth_in: Int) -> (String, Int) {
   if norm == "diff" {
     if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
-      return (span_tok("tok-hunk", line), false)
+      return (span_tok("tok-hunk", line), 0)
     } else if line.starts_with("+") {
-      return (span_tok("tok-ins", line), false)
+      return (span_tok("tok-ins", line), 0)
     } else if line.starts_with("-") {
-      return (span_tok("tok-del", line), false)
+      return (span_tok("tok-del", line), 0)
     }
-    return (html.escape(line), false)
+    return (html.escape(line), 0)
   }
   if norm.is_empty() || norm == "text" || norm == "txt" || norm == "plain" {
-    return (html.escape(line), false)
+    return (html.escape(line), 0)
   }
   let cs = line.chars().collect()
   let n = cs.len()
   let mut i = 0
   let mut out: Array[String] = []
-  let mut in_block = in_block_comment_in
+  let mut depth = depth_in
 
   while i < n {
     // Continue open C-style /* ... */ or HTML <!-- ... --> block comment across lines
-    if in_block {
+    if depth > 0 {
       let start = i
       if norm == "html" || norm == "xml" {
         let mut closed = false
@@ -291,25 +331,14 @@ fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool
         if !closed {
           i = n
         } else {
-          in_block = false
+          depth = 0
         }
         out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
         continue
       } else {
-        let mut closed = false
-        while i + 1 < n {
-          if cs[i] == '*' && cs[i + 1] == '/' {
-            i += 2
-            closed = true
-            break
-          }
-          i += 1
-        }
-        if !closed {
-          i = n
-        } else {
-          in_block = false
-        }
+        let (end, left) = skip_block_comment(norm, cs, i, depth)
+        i = end
+        depth = left
         out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
         continue
       }
@@ -319,20 +348,9 @@ fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool
     // Block comment start: /* ... */
     if uses_slash_comment(norm) && c == '/' && i + 1 < n && cs[i + 1] == '*' {
       let start = i
-      i += 2
-      let mut closed = false
-      while i + 1 < n {
-        if cs[i] == '*' && cs[i + 1] == '/' {
-          i += 2
-          closed = true
-          break
-        }
-        i += 1
-      }
-      if !closed {
-        i = n
-        in_block = true
-      }
+      let (end, left) = skip_block_comment(norm, cs, i + 2, 1)
+      i = end
+      depth = left
       out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
       continue
     }
@@ -351,7 +369,7 @@ fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool
       }
       if !closed {
         i = n
-        in_block = true
+        depth = 1
       }
       out = out.push(span_tok("tok-comment", slice_chars(cs, start, i)))
       continue
@@ -446,7 +464,7 @@ fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool
       i += 1
       while i < n && is_ident_cont(cs[i]) { i += 1 }
       let word = slice_chars(cs, start, i)
-      if is_keyword(norm, word) {
+      if is_keyword(norm, word) && !(norm == "shiki" && is_contextual_name(cs, start, i, word)) {
         out = out.push(span_tok("tok-kw", word))
       } else if is_literal_word(norm, word) {
         out = out.push(span_tok("tok-lit", word))
@@ -466,12 +484,12 @@ fn highlight_line_stateful(norm: String, line: String, in_block_comment_in: Bool
     out = out.push(html.escape(c.to_string()))
     i += 1
   }
-  (out.join(""), in_block)
+  (out.join(""), depth)
 }
 
 /// Tokenize a single line of source code for `lang` into HTML spans with `tok-*` CSS classes.
 pub fn highlight_line(lang: String, line: String) -> String {
-  let (res, _) = highlight_line_stateful(normalize_lang(lang), line, false)
+  let (res, _) = highlight_line_stateful(normalize_lang(lang), line, 0)
   res
 }
 
@@ -481,13 +499,13 @@ pub fn highlight_code_with_meta(meta: CodeMeta, code: String) -> String {
   let badge = if norm.is_empty() { "text" } else { norm }
   let raw_lines = code.split("\n")
   let mut line_html: Array[String] = []
-  let mut in_block = false
+  let mut depth = 0
   let mut idx = 0
   while idx < raw_lines.len() {
     let line_no = idx + 1
     let raw_line = raw_lines[idx]
-    let (body, next_in_block) = highlight_line_stateful(norm, raw_line, in_block)
-    in_block = next_in_block
+    let (body, next_depth) = highlight_line_stateful(norm, raw_line, depth)
+    depth = next_depth
     let is_ins = meta.ins_lines.contains(line_no) || (norm == "diff" && raw_line.starts_with("+") && !raw_line.starts_with("+++"))
     let is_del = meta.del_lines.contains(line_no) || (norm == "diff" && raw_line.starts_with("-") && !raw_line.starts_with("---"))
     let cls = if is_ins {

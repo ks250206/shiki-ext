@@ -3,7 +3,7 @@ title: First calculation
 description: Install a local package, estimate crystallite size from a diffraction peak, and learn the core Shiki types used across the API reference.
 ---
 
-Use the [Shiki CLI](https://ks250206.github.io/shiki-lang/en/guide/start/) version 0.9.0 or later. Place your new application (for example `demo`) alongside `shiki-ext`.
+Use the [Shiki CLI](https://ks250206.github.io/shiki-lang/en/guide/start/) version 0.13.0 or later. Place your new application (for example `demo`) alongside `shiki-ext`.
 
 ```sh
 git clone https://github.com/ks250206/shiki-ext

@@ -114,7 +114,7 @@ pub fn with_retries(self: Self, max_retries: Int) -> StepSpec
 
 ### `with_backoff`
 
-Configure retries with exponential backoff bounds `(base_ms, max_ms)` used by `std.retry`.
+`std.retry` で用いる指数バックオフ範囲 `(base_ms, max_ms)` 付きのリトライ回数を設定します。
 
 ```shiki
 pub fn with_backoff(self: Self, max_retries: Int, base_ms: Int, max_ms: Int) -> StepSpec
@@ -142,7 +142,7 @@ pub fn gated(self: Self) -> StepSpec
 
 ### `when_cond`
 
-Attach a conditional execution predicate evaluated on upstream dependency outputs; if `false`, the step is marked `Skipped`.
+依存ステップの出力に対して評価される条件述語を設定します。`false` を返した場合、そのステップは `Skipped` となります。
 
 ```shiki
 pub fn when_cond(self: Self, pred: fn(Map[String, String]) -> Bool) -> StepSpec
@@ -217,7 +217,7 @@ pub fn validate(self: Self) -> Result[Array[String], String]
 
 ### `levels`
 
-Validate the workflow DAG and partition step IDs into topological execution waves (steps within each wave are independent and can run concurrently).
+ワークフロー DAG を検証し、並列実行可能な独立ステップごとのトポロジカル実行ウェーブに分割します。
 
 ```shiki
 pub fn levels(self: Self) -> Result[Array[Array[String]], String]

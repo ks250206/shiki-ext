@@ -364,7 +364,7 @@ fn advance_cell(state: State, v: VariableCell, now: UnitCell, forces: Array[F64]
   let strain = frame(v.reference, now)
   let inner = turned(frame(now, v.reference), s.coords)
   let (a, b, c) = vector_forces(v, now, stress)
-  let pull = [a, b, c].iter().flat_map(fn(t: Vec3) { t.scale(1.0 / weight).to_array() }).collect()
+  let pull = [a, b, c].iter().flat_map(fn(t: Vec3) { t.scale(1.0 / weight).to_array().iter() }).collect()
   let x = inner.concat(now.to_array().iter().map(fn(t: F64) { t * weight }).collect())
   let (next, step) = propose(state, x, masked(turned(strain.transpose(), forces), state.free).concat(pull), o)
   let n = s.coords.len()

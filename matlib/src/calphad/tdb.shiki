@@ -286,7 +286,7 @@ impl Database {
         continue
       }
       kept = kept.push(p)
-      if let Some(n) = p.value.pieces.iter().flat_map(fn(q: (F64, expression.Expression)) { q.1.references() }).collect().iter().find(fn(n: String) { !BUILT_IN.contains(n) && !self.functions.contains_key(n) }) { bad = bad.insert(p.phase, name + " needs the unknown function " + n) }
+      if let Some(n) = p.value.pieces.iter().flat_map(fn(q: (F64, expression.Expression)) { q.1.references().iter() }).find(fn(n: String) { !BUILT_IN.contains(n) && !self.functions.contains_key(n) }) { bad = bad.insert(p.phase, name + " needs the unknown function " + n) }
     }
     let phases = self.phases.iter().map(fn(q: Phase) { if q.unsupported == None { Phase { unsupported: bad.get(q.name), ..q } } else { q } }).collect()
     Ok(Database { phases: phases, parameters: kept, ignored: ignored, ..self })

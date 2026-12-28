@@ -840,7 +840,7 @@ pub fn waterfall(slot: p.Slot, name: String, x_label: String, y_label: String, c
   if curves.is_empty() || !(offset > 0.0 && offset.is_finite()) {
     return Err("expected at least one curve and a positive vertical offset")
   }
-  let (x0, x1) = p.extent(curves.iter().flat_map(fn(c: p.Curve) { c.x }).collect())?
+  let (x0, x1) = p.extent(curves.iter().flat_map(fn(c: p.Curve) { c.x.iter() }).collect())?
   if !(x1 > x0) {
     return Err("expected a positive horizontal span")
   }

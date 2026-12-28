@@ -150,7 +150,7 @@ impl Band {
         }
       }
     }
-    let all = (0..<(x.len() - 2)).flat_map(fn(m: Int) { indices.iter().map(fn(i: Int) { m * n + i }).collect() }).collect()
+    let all = (0..<(x.len() - 2)).flat_map(fn(m: Int) { indices.iter().map(fn(i: Int) { m * n + i }) }).collect()
     Ok(Band { inner: self.inner.fix_atoms(all)?, ..self })
   }
   /// The structures to evaluate: every image except the ends.

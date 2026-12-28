@@ -167,7 +167,7 @@ impl Calculator for Wells {
   let start = md.start(crystal(2)?, 4).with_temperature(30.0)?
   let o = Options { ensemble: md.Langevin((30.0, 0.01)), dt: 5.0 }
   let slow = async fn(s: AtomicSystem, stress: Bool) -> Result[Evaluation, CalculationError] effects { Async, Clock } {
-    await Task.sleep(1)
+    let _ = await Task.sleep(1)
     model.evaluate(s, stress)
   }
   let a = (await md.run_async(slow, start, o, 20, true)).map_err(told)?

@@ -2,7 +2,7 @@
 
 [公式ドキュメント（日本語）](https://ks250206.github.io/shiki-ext/) · [English documentation](https://ks250206.github.io/shiki-ext/en/) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
 
-式 Edition 2026 の科学計算と材料分析のライブラリです。**式 CLI 0.9.0 以降**が必要です。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
+式 Edition 2026 の科学計算と材料分析のライブラリです。**式 CLI 0.13.0 以降**（Edition 2026・`[workspace]` 対応）が必要です。測定の不確かさを扱う回帰、スペクトルの背景補正、回折幅からの結晶子サイズ推定などを、式の配列、物理量、`Result` で組み合わせられます。
 
 数値計算には式の標準ライブラリを使い、`matlib` が材料固有の型・物理モデル・原子シミュレーション・状態図・フェーズフィールド計算をすべて定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
 
@@ -97,10 +97,11 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
 - API 一覧　[matlib](https://ks250206.github.io/shiki-ext/reference/matlib/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
-- 式 CLI 0.9.0 の組み込み Stage 2 と Stage 0 で、全パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
+- 式 CLI 0.13.0 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 14 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
+  0.13.0 の Stage 2 には、依存先のサブモジュールを import するパッケージ（`matlib`・`tune` など）の lint と `shiki doc`、および `tune`・`lab`・`examples`・`render` の test が失敗する CLI 側の不具合があります。これらを含む検査は `SHIKI_FRONTEND=stage0` で実行してください。
 
 ```sh
-./scripts/check.sh
+shiki check
 SHIKI_FRONTEND=stage0 ./scripts/check.sh
 cd docs
 npm ci
