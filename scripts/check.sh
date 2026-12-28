@@ -17,7 +17,12 @@ for package in plot matlib tune parse observe state flow lab book examples paper
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
-  shiki test "$package"
+  case "$package" in
+    # Stage 2 of Shiki 0.14.0 cannot decode enums that share a variant name
+    # (shiki-lang#916).
+    tune | lab) SHIKI_FRONTEND=stage0 shiki test "$package" ;;
+    *) shiki test "$package" ;;
+  esac
 done
 python3 scripts/check_guides.py
 shiki run examples | diff -u docs/public/wh.svg -
