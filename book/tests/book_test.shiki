@@ -106,6 +106,24 @@ import book
   assert diff_html.contains("is-del") && diff_html.contains("is-ins")
 }
 
+@test fn test_nested_block_comments_and_contextual_keywords() {
+  let comment = "<span class=\"tok-comment\">"
+  let kw = "<span class=\"tok-kw\">"
+  // The outer comment ends at the second `*/`, on one line and across lines.
+  assert book.highlight_line("shiki", "/* a /* b */ let */ let") == comment + "/* a /* b */ let */</span> " + kw + "let</span>"
+  let html = book.highlight_code_with_meta(book.parse_code_meta("shiki"), "/* a /* b\n*/ let\n*/ let")
+  assert html.contains(comment + "*/ let</span>")
+  assert html.contains(comment + "*/</span> " + kw + "let</span>")
+  // JavaScript block comments do not nest.
+  assert book.highlight_line("js", "/* a /* b */ let") == comment + "/* a /* b */</span> " + kw + "let</span>"
+
+  assert book.highlight_line("shiki", "linear struct A").contains(kw + "linear</span>")
+  assert book.highlight_line("shiki", "affine newtype B").contains(kw + "affine</span>")
+  assert book.highlight_line("shiki", "local once f: X").contains(kw + "once</span>")
+  assert !book.highlight_line("shiki", "t.linear + affine").contains("tok-kw")
+  assert book.highlight_line("shiki", "once(x)").contains("<span class=\"tok-fn\">once</span>")
+}
+
 @test fn test_starlight_splash_hero_and_nested_sidebar_frontmatter() {
   let splash_md = "---\n" +
     "title: Shiki Ext\n" +
