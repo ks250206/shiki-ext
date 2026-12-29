@@ -1,7 +1,6 @@
 [workspace]
 members = [
   "plot",
-  "matlib",
   "tune",
   "parse",
   "observe",

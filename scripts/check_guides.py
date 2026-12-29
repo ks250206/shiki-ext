@@ -32,13 +32,3 @@ for guide in pages:
             print(guide.name, packages, result[:36])
             if output and result.strip() != output.strip():
                 raise ValueError(f"{guide}: expected {output!r}, got {result!r}")
-            if "view.render_crystal_structure_svg(" in source:
-                if (root / "docs/public/ellipsoid.svg").read_text().strip() != result.strip():
-                    raise ValueError(f"{guide}: update ellipsoid.svg from the thermal ellipsoid example")
-            if "plots.render_rsm_svg(" in source:
-                if (root / "docs/public/rsm.svg").read_text().strip() != result.strip():
-                    raise ValueError(f"{guide}: update rsm.svg from the RSM example")
-            if "surface.render_afm_svg(" in source:
-                expected_image = root / "docs/public/surface.svg"
-                if expected_image.read_text().strip() != result.strip():
-                    raise ValueError(f"{guide}: update {expected_image.name} from the AFM example")

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "paper",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "ff60771d68ca3e480c145f74214d183e4ac1b83b7ebeddc4aae020a2bff24d06",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {
+        "matlib": 1,
+        "plot": 2
+      }
+    },
+    {
+      "name": "matlib",
+      "version": "0.1.0",
+      "source": "git",
+      "sha256": "d200b3c92a4822e3e673145b3268d8031357d4c240d9c03a5ffeefbed235bef5",
+      "git": "https://github.com/ks250206/matlib.git",
+      "rev": "e60397b701697486620c11b169153f559868e567",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "FileSystem",
+        "Network",
+        "Process",
+        "Unsafe"
+      ],
+      "dependencies": {
+        "plot": 2
+      }
+    },
+    {
+      "name": "plot",
+      "version": "0.1.0",
+      "source": "git",
+      "sha256": "68d76c602f04e081f00b310b62cc8f5606a84ce8cf5469a3851aa236861839a3",
+      "git": "https://github.com/ks250206/shiki-ext.git",
+      "rev": "2706d8481b64353dbedae9495392818fda92e801",
+      "subdir": "plot",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {}
+    }
+  ]
+}

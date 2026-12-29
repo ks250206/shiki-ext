@@ -4,27 +4,33 @@ description: 式で測定値を処理し、材料特性を推定して、残差�
 template: splash
 hero:
   title: 'Shiki Ext <span>科学計算</span>'
-  tagline: '回折ピークの幅から結晶子サイズとひずみを求める。式の型と標準ライブラリを使って、測定データから推定値と残差の図を作ります。'
+  tagline: 式で測定データを図にし、パラメーター探索や実験を自動化します。右の図は Matlib と組み合わせた Williamson–Hall 解析の例です。
   image:
     html: '<img src="./wh.svg" width="800" height="710" alt="4 本の反射を使った Williamson–Hall 解析と残差" />'
   actions:
-    - text: 最初の計算
+    - text: 最初の作図
       link: ./guide/start/
       icon: right-arrow
     - text: 材料分析
-      link: ./guide/materials/
+      link: https://ks250206.github.io/matlib/guide/materials/
       variant: secondary
 ---
 
-## 目的から選ぶ
+## Shiki Ext のガイド
 
-- [材料分析](./guide/materials/) で単位、モデルの仮定、解析区間を確認する
-- [電池解析・モデリング](./guide/battery/) で充放電サイクル分割、GITT/PITT、LLI/LAM 劣化診断、ECM/EKF/SPM、電池特化 EIS と作図を行う
-- [原子シミュレーション](./guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
-- [状態図と凝固](./guide/calphad/)、[組織の形成](./guide/phasefield/)、[拡散と析出](./guide/kinetics/) で合金と熱処理を検討する
-- [強度と寿命](./guide/reliability/)、[EBSD と集合組織](./guide/texture/)、[高圧実験の圧力](./guide/pressure/) で測定結果を解析する
 - [ブラックボックス最適化（tune）](./guide/tune/) で TPE・CMA-ES・NSGA-II・ガウス過程によるハイパーパラメータ探索・多目的制約付き最適化を行う
 - [作図](./guide/plot/) で測定点とモデルを重ね、主要論文誌スタイルの SVG・PDF・PNG を出力する
+- [パーサー](./guide/parse/)、[ログ・分散トレース](./guide/observe/)、[状態機械](./guide/state/) でデータと装置の状態を扱う
+- [ワークフロー](./guide/flow/) と [実験装置の制御](./guide/lab/) で実験を自動化する
+- [book](./guide/book/) で HTML ドキュメントを生成する
+
+## 独立した [Matlib](https://ks250206.github.io/matlib/) で材料を解析する
+
+- [材料分析](https://ks250206.github.io/matlib/guide/materials/) で単位、モデルの仮定、解析区間を確認する
+- [電池解析・モデリング](https://ks250206.github.io/matlib/guide/battery/) で充放電サイクル分割、GITT/PITT、LLI/LAM 劣化診断、ECM/EKF/SPM、電池特化 EIS と作図を行う
+- [原子シミュレーション](https://ks250206.github.io/matlib/guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
+- [状態図と凝固](https://ks250206.github.io/matlib/guide/calphad/)、[組織の形成](https://ks250206.github.io/matlib/guide/phasefield/)、[拡散と析出](https://ks250206.github.io/matlib/guide/kinetics/) で合金と熱処理を検討する
+- [強度と寿命](https://ks250206.github.io/matlib/guide/reliability/)、[EBSD と集合組織](https://ks250206.github.io/matlib/guide/texture/)、[高圧実験の圧力](https://ks250206.github.io/matlib/guide/pressure/) で測定結果を解析する
 
 ## API リファレンス
 
@@ -32,7 +38,7 @@ hero:
 
 | パッケージ | 主な内容 |
 | --- | --- |
-| [matlib](./reference/matlib/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡・電池・原子シミュレーション（`matlib.atomistic`）・CALPHAD 状態図/凝固（`matlib.calphad`）・2D フェーズフィールド（`matlib.phasefield`） |
+| [matlib](https://ks250206.github.io/matlib/reference/matlib/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡・電池・原子シミュレーション（`matlib.atomistic`）・CALPHAD 状態図/凝固（`matlib.calphad`）・2D フェーズフィールド（`matlib.phasefield`） |
 | [tune](./reference/tune/) | Optuna / Rustuna スタイルのブラックボックス最適化（TPE/MOTPE・CMA-ES・NSGA-II・GP・プルーナー・PED-ANOVA 重要度・可視化） |
 | [plot](./reference/plot/) | 主要論文誌プリセット・汎用 1D/2D プロット・カラーマップ・PDF/EPS/PNG 出力 |
 

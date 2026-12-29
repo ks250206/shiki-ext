@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" matlib/src plot/src examples/src; then
+if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" plot/src examples/src; then
   echo "Material models must be implemented by matlib" >&2
   exit 1
 fi
@@ -9,11 +9,7 @@ if grep -nRE --include="*.shiki" "^(pub )?import (science|atomistic|calphad|phas
   echo "Use std modules instead of removed science, and matlib.{atomistic,calphad,phasefield} for materials modules" >&2
   exit 1
 fi
-if grep -nRE --include="*.shiki" "^(pub )?import science\b" matlib/src; then
-  echo "science has been removed; import std modules" >&2
-  exit 1
-fi
-for package in plot matlib tune parse observe state flow lab book examples paper manual render compat; do
+for package in plot tune parse observe state flow lab book examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"

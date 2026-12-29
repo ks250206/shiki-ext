@@ -1,6 +1,6 @@
 """Index public MoonBit declarations against Shiki's typed package docs.
 
-Run with the two reference checkouts next to shiki-ext at the commits in DESIGN.md.
+Run with matlib and the two reference checkouts next to shiki-ext at the commits in DESIGN.md.
 The index tracks destinations. Signature and numerical parity require separate tests.
 """
 from collections import Counter
@@ -174,7 +174,7 @@ def standard_functions(module):
 index = {}
 standard_types = {}
 for pkg in (*repos, "plot", "compat"):
-    api = json.loads(subprocess.check_output(["shiki","doc",pkg,"--format","json"],cwd=root))
+    api = json.loads(subprocess.check_output(["shiki","doc",str(root.parent / "matlib") if pkg == "matlib" else pkg,"--format","json"],cwd=root))
     for kind in ("constants","types","functions","reexports"):
         for item in api[kind]:
             dest = pkg+"."+item["name"].removeprefix("lib.")
@@ -279,7 +279,7 @@ native=total["shiki"]+total["std"]+total["idiom"]
 - **{total["cpu"]} 件**の `cpu` は GPU 関連計算の CPU 実行に限ります。`runtime` **{total["runtime"]} 件**は GPU の低水準操作などで、拡張側では提供していません。実行系は [式本体 #550](https://github.com/ks250206/shiki-lang/issues/550) に合わせます。この Issue は MoonBit の全シンボルとの互換性を約束するものではありません。
 - それ以外の未対応または対応未確認は `open` **{total["open"]} 件**です。
 
-これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [matlib](docs/src/content/docs/reference/matlib/index.md)・[plot](docs/src/content/docs/reference/plot/index.md) を参照してください。
+これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [matlib](https://ks250206.github.io/matlib/reference/matlib/)・[plot](docs/src/content/docs/reference/plot/index.md) を参照してください。
 
 | 参照元 | 関数計 | {" | ".join(categories)} |
 | --- | ---: | {" | ".join(["---:"]*len(categories))} |
