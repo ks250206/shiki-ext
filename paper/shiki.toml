@@ -5,5 +5,5 @@ edition = "2026"
 license = "MIT"
 
 [dependencies]
-plot = { path = "../plot" }
-matlib = { path = "../matlib" }
+plot = { git = "https://github.com/ks250206/shiki-ext.git", rev = "2706d8481b64353dbedae9495392818fda92e801", subdir = "plot" }
+matlib = { git = "https://github.com/ks250206/matlib.git", rev = "e60397b701697486620c11b169153f559868e567" }

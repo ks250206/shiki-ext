@@ -1,10 +1,15 @@
 import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
+import movedRoutes from './matlib-routes.json' with { type: 'json' }
 import shiki from './src/grammar.mjs'
 
 export default defineConfig({
   site: 'https://ks250206.github.io',
   base: process.env.SHIKI_BASE || '/',
+  // Preserve inbound links to the Japanese and English materials documentation.
+  redirects: Object.fromEntries(['', 'en/'].flatMap(locale =>
+    movedRoutes.map(route => [`/${locale}${route}/`, `https://ks250206.github.io/matlib/${locale}${route}/`])
+  )),
   trailingSlash: 'always',
   integrations: [
     starlight({
@@ -21,10 +26,9 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/materials', 'guide/battery', 'guide/atomistic', 'guide/calphad', 'guide/phasefield', 'guide/kinetics', 'guide/reliability', 'guide/texture', 'guide/pressure', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/observe', 'guide/state', 'guide/flow', 'guide/lab', 'guide/book', 'guide/compat'] },
+          items: ['guide/start', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/observe', 'guide/state', 'guide/flow', 'guide/lab', 'guide/book', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
           items: [
-            { label: 'matlib', collapsed: false, items: [{ autogenerate: { directory: 'reference/matlib', collapsed: true } }] },
             { label: 'tune', collapsed: true, items: [{ autogenerate: { directory: 'reference/tune', collapsed: true } }] },
             { label: 'plot', collapsed: true, items: [{ autogenerate: { directory: 'reference/plot', collapsed: true } }] },
             { label: 'parse', collapsed: true, items: [{ autogenerate: { directory: 'reference/parse', collapsed: true } }] },
