@@ -6,4 +6,4 @@ license = "MIT"
 
 [dependencies]
 observe = { path = "../observe" }
-michi = { git = "https://github.com/ks250206/michi.git", rev = "224abcf7ee99c5fc7c680bec63fa03b7cf845c28" }
+michi = { git = "https://github.com/ks250206/michi.git", rev = "eff4eb4b37a711756fae228e8b8676a62bdd28a6" }
