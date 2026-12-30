@@ -1,5 +1,5 @@
-import matlib.raman
-import matlib.raman.plot as spectra
+import zairyo.raman
+import zairyo.raman.plot as spectra
 import std.math
 import plot
 

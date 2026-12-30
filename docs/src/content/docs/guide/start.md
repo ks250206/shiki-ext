@@ -3,7 +3,7 @@ title: 最初の作図
 description: 配列から論文用の SVG 図を作ります。
 ---
 
-[式 CLI](https://ks250206.github.io/shiki-lang/) 0.14.0 以降を用意します。回折ピークから結晶子サイズを推定する例は [Matlib](https://ks250206.github.io/matlib/guide/start/) に移りました。
+[式 CLI](https://ks250206.github.io/shiki-lang/) 0.14.0 以降を用意します。回折ピークから結晶子サイズを推定する例は [Zairyo](https://ks250206.github.io/zairyo/guide/start/) に移りました。
 
 ```sh
 git clone https://github.com/ks250206/shiki-ext

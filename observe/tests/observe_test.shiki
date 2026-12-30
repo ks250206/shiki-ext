@@ -52,7 +52,7 @@ import observe
 @test fn test_structured_logger_with_span_correlation() {
   let t0 = observe.Tracer.new("xrd-pipeline", 1)
   let (_, span) = t0.start_root("fit_peaks", 100)
-  let l0 = observe.Logger.new("matlib.xrd", log.Level.Info)
+  let l0 = observe.Logger.new("zairyo.xrd", log.Level.Info)
     .with_field("sample", "Li7La3Zr2O12")
     .with_span(span.context)
   let l1 = l0

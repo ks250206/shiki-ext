@@ -2,7 +2,7 @@
 
 リポジトリのルートで実行します。式 CLI 0.14.0 以降を使います。出力先のファイルは新規作成です。
 
-Matlib のパネルは Matlib と同じ Git 版の `plot` を使います。`tune_suite` は `tune` と型を揃えるため、ワークスペースの `plot` を `localplot` として読み込み、`tuning.render` 内で SVG に変換します。
+Zairyo のパネルは Zairyo と同じ Git 版の `plot` を使います。`tune_suite` は `tune` と型を揃えるため、ワークスペースの `plot` を `localplot` として読み込み、`tuning.render` 内で SVG に変換します。
 
 ```sh
 shiki run manual -- rietveld_xps > render/work/p25.svg

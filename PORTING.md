@@ -2,14 +2,14 @@
 
 [全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の公開宣言 2,341 件を収録します。下表はそのうち関数・メソッド 1,865 件を集計したものです。型・定数・公開値・エラー型も TSV で検索できます。
 
-式 CLI 0.9.0 以降では、数値計算と画像出力を `science`・`plot` から標準ライブラリに委ね、材料モデルは `matlib` で定義します。[移行時の呼び出し例](DESIGN.md#呼び出しの変更) も参照してください。
+式 CLI 0.9.0 以降では、数値計算と画像出力を `science`・`plot` から標準ライブラリに委ね、材料モデルは `zairyo` で定義します。[移行時の呼び出し例](DESIGN.md#呼び出しの変更) も参照してください。
 
 - 式のパッケージで対応先を確認したものは **1,340 件**です。拡張側の関数（薄いラッパーを含む）や型を `shiki`、標準関数・再公開とその型のメソッドを `std`、言語機能・フィールド・標準型のメソッド等を `idiom` に分類します。例外は `Result[T, String]` で扱います。
 - **411 件**は [互換パッケージ](compat/README.md) 経由です。式に独立実装した件数には含めません。式に対応先がある場合でも、参照版のオプションを指定するには [互換 API 一覧](compat/bindings.tsv) で同じ記号を検索し、オプション付きの `_with` を使えます。
 - **97 件**の `cpu` は GPU 関連計算の CPU 実行に限ります。`runtime` **17 件**は GPU の低水準操作などで、拡張側では提供していません。実行系は [式本体 #550](https://github.com/ks250206/shiki-lang/issues/550) に合わせます。この Issue は MoonBit の全シンボルとの互換性を約束するものではありません。
 - それ以外の未対応または対応未確認は `open` **0 件**です。
 
-これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [matlib](https://ks250206.github.io/matlib/reference/matlib/)・[plot](docs/src/content/docs/reference/plot/index.md) を参照してください。
+これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [zairyo](https://ks250206.github.io/zairyo/reference/zairyo/)・[plot](docs/src/content/docs/reference/plot/index.md) を参照してください。
 
 | 参照元 | 関数計 | shiki | std | idiom | compat | cpu | runtime | open |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

@@ -1,5 +1,5 @@
-import matlib.xrd
-import matlib.xrd.plot as diffraction
+import zairyo.xrd
+import zairyo.xrd.plot as diffraction
 import plot
 
 fn main() -> Result[Unit, String] effects { Console } {

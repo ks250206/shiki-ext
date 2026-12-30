@@ -2,11 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if grep -nRE --include="*.shiki" "(std\.(battery|crystal|eis|spectroscopy|xps)\b|\bEis\.)" plot/src examples/src; then
-  echo "Material models must be implemented by matlib" >&2
+  echo "Material models must be implemented by zairyo" >&2
   exit 1
 fi
 if grep -nRE --include="*.shiki" "^(pub )?import (science|atomistic|calphad|phasefield)\b" plot/src examples/src manual/src paper/src; then
-  echo "Use std modules instead of removed science, and matlib.{atomistic,calphad,phasefield} for materials modules" >&2
+  echo "Use std modules instead of removed science, and zairyo.{atomistic,calphad,phasefield} for materials modules" >&2
   exit 1
 fi
 for package in plot tune parse observe observe_michi state flow lab book examples paper manual render compat; do

@@ -4,7 +4,7 @@ description: 式で測定値を処理し、材料特性を推定して、残差�
 template: splash
 hero:
   title: 'Shiki Ext <span>科学計算</span>'
-  tagline: 式で測定データを図にし、パラメーター探索や実験を自動化します。右の図は Matlib と組み合わせた Williamson–Hall 解析の例です。
+  tagline: 式で測定データを図にし、パラメーター探索や実験を自動化します。右の図は Zairyo と組み合わせた Williamson–Hall 解析の例です。
   image:
     html: '<img src="./wh.svg" width="800" height="710" alt="4 本の反射を使った Williamson–Hall 解析と残差" />'
   actions:
@@ -12,7 +12,7 @@ hero:
       link: ./guide/start/
       icon: right-arrow
     - text: 材料分析
-      link: https://ks250206.github.io/matlib/guide/materials/
+      link: https://ks250206.github.io/zairyo/guide/materials/
       variant: secondary
 ---
 
@@ -24,13 +24,13 @@ hero:
 - [ワークフロー](./guide/flow/) と [実験装置の制御](./guide/lab/) で実験を自動化する
 - [book](./guide/book/) で HTML ドキュメントを生成する
 
-## 独立した [Matlib](https://ks250206.github.io/matlib/) で材料を解析する
+## 独立した [Zairyo](https://ks250206.github.io/zairyo/) で材料を解析する
 
-- [材料分析](https://ks250206.github.io/matlib/guide/materials/) で単位、モデルの仮定、解析区間を確認する
-- [電池解析・モデリング](https://ks250206.github.io/matlib/guide/battery/) で充放電サイクル分割、GITT/PITT、LLI/LAM 劣化診断、ECM/EKF/SPM、電池特化 EIS と作図を行う
-- [原子シミュレーション](https://ks250206.github.io/matlib/guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
-- [状態図と凝固](https://ks250206.github.io/matlib/guide/calphad/)、[組織の形成](https://ks250206.github.io/matlib/guide/phasefield/)、[拡散と析出](https://ks250206.github.io/matlib/guide/kinetics/) で合金と熱処理を検討する
-- [強度と寿命](https://ks250206.github.io/matlib/guide/reliability/)、[EBSD と集合組織](https://ks250206.github.io/matlib/guide/texture/)、[高圧実験の圧力](https://ks250206.github.io/matlib/guide/pressure/) で測定結果を解析する
+- [材料分析](https://ks250206.github.io/zairyo/guide/materials/) で単位、モデルの仮定、解析区間を確認する
+- [電池解析・モデリング](https://ks250206.github.io/zairyo/guide/battery/) で充放電サイクル分割、GITT/PITT、LLI/LAM 劣化診断、ECM/EKF/SPM、電池特化 EIS と作図を行う
+- [原子シミュレーション](https://ks250206.github.io/zairyo/guide/atomistic/) で原子の並びを組み、エネルギーと力から構造を緩和し、分子動力学を実行して解析する
+- [状態図と凝固](https://ks250206.github.io/zairyo/guide/calphad/)、[組織の形成](https://ks250206.github.io/zairyo/guide/phasefield/)、[拡散と析出](https://ks250206.github.io/zairyo/guide/kinetics/) で合金と熱処理を検討する
+- [強度と寿命](https://ks250206.github.io/zairyo/guide/reliability/)、[EBSD と集合組織](https://ks250206.github.io/zairyo/guide/texture/)、[高圧実験の圧力](https://ks250206.github.io/zairyo/guide/pressure/) で測定結果を解析する
 
 ## API リファレンス
 
@@ -38,7 +38,7 @@ hero:
 
 | パッケージ | 主な内容 |
 | --- | --- |
-| [matlib](https://ks250206.github.io/matlib/reference/matlib/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡・電池・原子シミュレーション（`matlib.atomistic`）・CALPHAD 状態図/凝固（`matlib.calphad`）・2D フェーズフィールド（`matlib.phasefield`） |
+| [zairyo](https://ks250206.github.io/zairyo/reference/zairyo/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡・電池・原子シミュレーション（`zairyo.atomistic`）・CALPHAD 状態図/凝固（`zairyo.calphad`）・2D フェーズフィールド（`zairyo.phasefield`） |
 | [tune](./reference/tune/) | Optuna / Rustuna スタイルのブラックボックス最適化（TPE/MOTPE・CMA-ES・NSGA-II・GP・プルーナー・PED-ANOVA 重要度・可視化） |
 | [plot](./reference/plot/) | 主要論文誌プリセット・汎用 1D/2D プロット・カラーマップ・PDF/EPS/PNG 出力 |
 

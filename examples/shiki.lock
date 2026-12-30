@@ -6,32 +6,12 @@
       "name": "examples",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "f5f49b4aefb624be08e1e89fc0764d4754db6c21d1ba68f15912dbfe629dbbf7",
+      "sha256": "13fc900e26dbc2087fcc001185b64ac8f8d105ac9c5ff056d0e171ffc7f8265c",
       "license": "MIT",
       "effects": [],
       "dependencies": {
-        "matlib": 1,
-        "plot": 2
-      }
-    },
-    {
-      "name": "matlib",
-      "version": "0.1.0",
-      "source": "git",
-      "sha256": "d200b3c92a4822e3e673145b3268d8031357d4c240d9c03a5ffeefbed235bef5",
-      "git": "https://github.com/ks250206/matlib.git",
-      "rev": "e60397b701697486620c11b169153f559868e567",
-      "license": "MIT",
-      "effects": [
-        "Async",
-        "Clock",
-        "FileSystem",
-        "Network",
-        "Process",
-        "Unsafe"
-      ],
-      "dependencies": {
-        "plot": 2
+        "plot": 1,
+        "zairyo": 2
       }
     },
     {
@@ -45,6 +25,26 @@
       "license": "MIT",
       "effects": [],
       "dependencies": {}
+    },
+    {
+      "name": "zairyo",
+      "version": "0.1.0",
+      "source": "git",
+      "sha256": "71a2e2ad92acc73657f2bbc797cca9152b91ca40c3be89509862efda689f8ff8",
+      "git": "https://github.com/ks250206/zairyo.git",
+      "rev": "1f70c54c928fa643071ba96ea81b9028523f818b",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "FileSystem",
+        "Network",
+        "Process",
+        "Unsafe"
+      ],
+      "dependencies": {
+        "plot": 1
+      }
     }
   ]
 }
