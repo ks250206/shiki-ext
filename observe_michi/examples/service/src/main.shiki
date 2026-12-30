@@ -21,7 +21,7 @@ async fn serve(collector: String) -> Result[Unit, String] effects { Async, Clock
   let server = await web.listen_with("127.0.0.1:18811", web.serve_options())?
   println("http://127.0.0.1:18811 -> " + collector)
   // The exporter sends what remains after the server has finished its last request.
-  let results = await Task.join(serve_api(server, app.routes(shared), exporter), exporter.run(5000, report))
+  let results = await Task.join(serve_api(server, app.routes(shared), exporter), observe.run_exporter(exporter, 5000, report))
   for result in results { result? }
   Ok(())
 }

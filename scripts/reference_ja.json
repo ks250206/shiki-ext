@@ -138,7 +138,7 @@
   "Arrhenius fit of ionic conductivity: `ln(sigma * T) = ln(sigma_0) - E_a / (k_B * T)` regressed against `1000 / T` (K⁻¹), returning activation energy in eV and kJ/mol.": "イオン伝導度のアレニウス回帰：`ln(sigma * T) = ln(sigma_0) - E_a / (k_B * T)` を `1000 / T`（K⁻¹）に対して線形フィットし、活性化エネルギーを eV および kJ/mol で返します。",
   "Arrhenius ionic conductivity panel (`sigma * T` on log10 Y vs `1000/T (K^-1)` on bottom X) with a converted top temperature axis in degrees Celsius and activation energy annotation.": "アレニウス型イオン伝導度プロットパネル（縦軸に `sigma * T` の対数、下横軸に `1000/T (K⁻¹)`、上軸に °C 換算目盛りと活性化エネルギー注釈付き）。",
   "Arrow annotation pointing to `(tx, ty)` from label at `(lx, ly)` in data\ncoordinates, with an optional bordered text box.": "データ座標でラベル位置 `(lx, ly)` から対象点 `(tx, ty)` を指す矢印注釈（枠付きテキストボックスは任意）。",
-  "Ask `run` to deliver what remains and return.": "`run` に、残りを送信して終了するよう伝えます。",
+  "Ask `run_exporter` to deliver what remains and return.": "`run_exporter` に、残りを送信して終了するよう伝えます。",
   "Assemble columns from Shiki Hessian-vector products.": "Shiki のヘッセ行列–ベクトル積から各列を組み立てる。",
   "Assigned value.": "割り当てられた値。",
   "Async hardware abstraction trait for non-blocking instrument drivers (SCPI, Modbus, OPC UA, MQTT, or virtual benches).": "ノンブロッキング実験装置ドライバ（SCPI・Modbus・OPC UA・MQTT・仮想ベンチ等）向けの非同期抽象トレイト。",

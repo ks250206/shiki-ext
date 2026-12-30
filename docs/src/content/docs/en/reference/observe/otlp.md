@@ -81,6 +81,25 @@ pub struct Exporter {
 
 - **Fields:** Private (construct via associated functions and operate via the methods below).
 
+### `run_exporter`
+
+Export every `interval_ms`, or sooner when spans pile up, until `stop` is called.
+Failures go to `on_error` and are retried with increasing delays.
+After `stop`, up to three attempts are made to deliver what remains.
+
+```shiki
+pub async fn run_exporter(exporter: Exporter, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e }
+```
+
+- **Call (function):** `otlp.run_exporter(exporter, interval_ms, on_error)` · Required effects: `effects { Async, Clock, Network | e }`
+- **Returns:** `Result[Unit, String]` — `Ok(())` on success or `Err(String)` on failure (propagate with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `exporter` | `Exporter` | `Exporter` value |
+| `interval_ms` | `Int` | integer |
+| `on_error` | `async fn(String) -> Unit effects { Async \| e }` | `async fn(String) -> Unit effects { Async \| e }` value |
+
 ## `Exporter`
 
 Associated functions (`Exporter.fn_name(...)`) and methods (`value.method(...)`) on `Exporter`.
@@ -114,27 +133,9 @@ pub async fn flush(self: Self) -> Result[ExportReport, String] effects { Async, 
 - **Call (method):** `value.flush()` · Required effects: `effects { Async, Clock, Network }`
 - **Returns:** `Result[ExportReport, String]` — `Ok` with `ExportReport` value, or `Err(String)` on failure (unwrap with `?`)
 
-### `run`
-
-Export every `interval_ms`, or sooner when spans pile up, until `stop` is called.
-Failures go to `on_error` and are retried with increasing delays.
-After `stop`, up to three attempts are made to deliver what remains.
-
-```shiki
-pub async fn run(self: Self, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e }
-```
-
-- **Call (method):** `value.run(interval_ms, on_error)` · Required effects: `effects { Async, Clock, Network | e }`
-- **Returns:** `Result[Unit, String]` — `Ok(())` on success or `Err(String)` on failure (propagate with `?`)
-
-| Parameter | Type | Description |
-| --- | --- | --- |
-| `interval_ms` | `Int` | integer |
-| `on_error` | `async fn(String) -> Unit effects { Async \| e }` | `async fn(String) -> Unit effects { Async \| e }` value |
-
 ### `stop`
 
-Ask `run` to deliver what remains and return.
+Ask `run_exporter` to deliver what remains and return.
 
 ```shiki
 pub async fn stop(self: Self) -> Result[Unit, String] effects { Async }

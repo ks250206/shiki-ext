@@ -4,7 +4,7 @@ pub import metrics.{Counter, Gauge, Histogram, Registry, normalize_labels}
 pub import export.{to_prometheus, spans_to_otlp_json, metrics_to_otlp_json, metrics_to_otlp_json_at}
 pub import runtime.{SharedRegistry, AsyncTracer, random_seed}
 pub import propagation.{extract, inject}
-pub import otlp.{Exporter, ExporterOptions, ExportReport}
+pub import otlp.{Exporter, ExporterOptions, ExportReport, run_exporter}
 
 /// Version of the Shiki `observe` package.
 pub fn version() -> String { "0.2.0" }

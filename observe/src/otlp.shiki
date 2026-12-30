@@ -237,53 +237,6 @@ impl Exporter {
     (await self.export()).map_err(error_text)
   }
 
-  /// Export every `interval_ms`, or sooner when spans pile up, until `stop` is called.
-  /// Failures go to `on_error` and are retried with increasing delays.
-  /// After `stop`, up to three attempts are made to deliver what remains.
-  pub async fn run(self: Self, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e } {
-    if interval_ms < 1 {
-      return Err("expected a positive export interval")
-    }
-    let backoff = retry.backoff_options(64, self.options.base_delay_ms, self.options.max_delay_ms, self.started_ns)?
-    let mut failures = 0
-    let mut last_attempts = 0
-    let mut known_dropped = 0
-    loop {
-      let stopping = await Atomic.load(self.stopped)?
-      let mut wait = interval_ms
-      match await self.export() {
-        Ok(_) => {
-          if stopping {
-            return Ok(())
-          }
-          failures = 0
-        },
-        Err(err) => {
-          await on_error(error_text(err))
-          wait = retry.delay_ms(backoff, failures.min(63))?
-          if let Temporary(_, requested) = err { wait = wait.max(requested) }
-          failures += 1
-          if stopping {
-            last_attempts += 1
-            if last_attempts == 3 {
-              let left = await self.tracer.pending()?
-              if left > 0 { await on_error("export stopped with " + left.to_string() + " spans undelivered") }
-              return Ok(())
-            }
-            // Do not hold up the shutdown for a long delay.
-            wait = wait.min(1000)
-          }
-        },
-      }
-      let dropped = await self.tracer.dropped()?
-      if dropped > known_dropped {
-        await on_error("export queue is full: dropped " + (dropped - known_dropped).to_string() + " spans")
-        known_dropped = dropped
-      }
-      await self.pause(wait, stopping, failures == 0)?
-    }
-  }
-
   // Sleep in short steps so that stop() and a filling queue are noticed.
   async fn pause(self: Self, ms: Int, stopping: Bool, eager: Bool) -> Result[Unit, String] effects { Async, Clock } {
     let mut rest = ms
@@ -296,9 +249,58 @@ impl Exporter {
     Ok(())
   }
 
-  /// Ask `run` to deliver what remains and return.
+  /// Ask `run_exporter` to deliver what remains and return.
   pub async fn stop(self: Self) -> Result[Unit, String] effects { Async } {
     await Atomic.store(self.stopped, true)
+  }
+}
+
+// Not a method: Shiki 0.14.1 native builds reject methods whose effects are open.
+
+/// Export every `interval_ms`, or sooner when spans pile up, until `stop` is called.
+/// Failures go to `on_error` and are retried with increasing delays.
+/// After `stop`, up to three attempts are made to deliver what remains.
+pub async fn run_exporter(exporter: Exporter, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e } {
+  if interval_ms < 1 {
+    return Err("expected a positive export interval")
+  }
+  let backoff = retry.backoff_options(64, exporter.options.base_delay_ms, exporter.options.max_delay_ms, exporter.started_ns)?
+  let mut failures = 0
+  let mut last_attempts = 0
+  let mut known_dropped = 0
+  loop {
+    let stopping = await Atomic.load(exporter.stopped)?
+    let mut wait = interval_ms
+    match await exporter.export() {
+      Ok(_) => {
+        if stopping {
+          return Ok(())
+        }
+        failures = 0
+      },
+      Err(err) => {
+        await on_error(error_text(err))
+        wait = retry.delay_ms(backoff, failures.min(63))?
+        if let Temporary(_, requested) = err { wait = wait.max(requested) }
+        failures += 1
+        if stopping {
+          last_attempts += 1
+          if last_attempts == 3 {
+            let left = await exporter.tracer.pending()?
+            if left > 0 { await on_error("export stopped with " + left.to_string() + " spans undelivered") }
+            return Ok(())
+          }
+          // Do not hold up the shutdown for a long delay.
+          wait = wait.min(1000)
+        }
+      },
+    }
+    let dropped = await exporter.tracer.dropped()?
+    if dropped > known_dropped {
+      await on_error("export queue is full: dropped " + (dropped - known_dropped).to_string() + " spans")
+      known_dropped = dropped
+    }
+    await exporter.pause(wait, stopping, failures == 0)?
   }
 }
 

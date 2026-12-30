@@ -36,7 +36,7 @@
       "name": "observe",
       "version": "0.2.0",
       "source": "path",
-      "sha256": "054f10d469b38d1a0462eb2941381e73e9e43d9ada9955c5d8ddefb295f9bd2f",
+      "sha256": "d7a448f055ecf737eef130f7dcd2ab1fd1c02deda042afef71870645cb19e66f",
       "license": "MIT",
       "effects": [
         "Async",

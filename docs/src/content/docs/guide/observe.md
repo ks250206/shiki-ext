@@ -105,11 +105,11 @@ async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console
 
 ## 4. OpenTelemetry Collector へ送る
 
-`AsyncTracer.queued` のスパンと `SharedRegistry` を、`Exporter` が OTLP/HTTP（JSON）で送信します。サーバーと並べて動かします。
+`AsyncTracer.queued` のスパンと `SharedRegistry` を、`Exporter` が OTLP/HTTP（JSON）で送信します。`run_exporter` をサーバーと並べて動かします。
 
 ```shiki
 let exporter = await observe.Exporter.new(observe.ExporterOptions { endpoint: collector, .. }, shared.tracer, shared.registry)?
-let results = await Task.join(serve_api(server, app.routes(shared), exporter), exporter.run(5000, report))
+let results = await Task.join(serve_api(server, app.routes(shared), exporter), observe.run_exporter(exporter, 5000, report))
 ```
 
 [動かせるサービスの例](https://github.com/ks250206/shiki-ext/blob/main/observe_michi/examples/service/src/main.shiki) では、SIGTERM を受けると処理中のリクエストを終え、残りのスパンを送ってから終了します。

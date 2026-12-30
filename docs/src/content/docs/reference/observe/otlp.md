@@ -81,6 +81,23 @@ pub struct Exporter {
 
 - **フィールド:** 非公開（関連関数・コンストラクタから生成し、下のメソッドから操作します）
 
+### `run_exporter`
+
+`stop` が呼ばれるまで `interval_ms` ごとに送信します。スパンがたまったときは早めに送信します。失敗は `on_error` に渡し、間隔を延ばしながら再試行します。`stop` の後は、残りの送信を最大 3 回試みます。
+
+```shiki
+pub async fn run_exporter(exporter: Exporter, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e }
+```
+
+- **呼び出し方（関数）:** `otlp.run_exporter(exporter, interval_ms, on_error)` · 必要なエフェクト: `effects { Async, Clock, Network | e }`
+- **戻り値:** `Result[Unit, String]` — 成功時は `Ok(())`、失敗時は `Err(String)`（`?` でエラー伝播）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `exporter` | `Exporter` | `Exporter` 型 |
+| `interval_ms` | `Int` | 整数 |
+| `on_error` | `async fn(String) -> Unit effects { Async \| e }` | `async fn(String) -> Unit effects { Async \| e }` 型 |
+
 ## `Exporter`
 
 `Exporter` 型の関連関数（`Exporter.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
@@ -113,25 +130,9 @@ pub async fn flush(self: Self) -> Result[ExportReport, String] effects { Async, 
 - **呼び出し方（メソッド）:** `value.flush()` · 必要なエフェクト: `effects { Async, Clock, Network }`
 - **戻り値:** `Result[ExportReport, String]` — 成功時は `ExportReport` 型、失敗時は `Err(String)`（`?` で値を取り出し）
 
-### `run`
-
-`stop` が呼ばれるまで `interval_ms` ごとに送信します。スパンがたまったときは早めに送信します。失敗は `on_error` に渡し、間隔を延ばしながら再試行します。`stop` の後は、残りの送信を最大 3 回試みます。
-
-```shiki
-pub async fn run(self: Self, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e }
-```
-
-- **呼び出し方（メソッド）:** `value.run(interval_ms, on_error)` · 必要なエフェクト: `effects { Async, Clock, Network | e }`
-- **戻り値:** `Result[Unit, String]` — 成功時は `Ok(())`、失敗時は `Err(String)`（`?` でエラー伝播）
-
-| 引数 | 型 | 説明 |
-| --- | --- | --- |
-| `interval_ms` | `Int` | 整数 |
-| `on_error` | `async fn(String) -> Unit effects { Async \| e }` | `async fn(String) -> Unit effects { Async \| e }` 型 |
-
 ### `stop`
 
-`run` に、残りを送信して終了するよう伝えます。
+`run_exporter` に、残りを送信して終了するよう伝えます。
 
 ```shiki
 pub async fn stop(self: Self) -> Result[Unit, String] effects { Async }

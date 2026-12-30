@@ -67,7 +67,7 @@ async fn scenario(shared: app.Observed, bodies: Channel[String]) -> Result[Unit,
   let note = async fn(message: String) -> Unit effects { Async } {
     let _ = await Channel.try_send(errors, message)
   }
-  for result in await Task.join(target.run(60000, note), stop_after(target, 1500)) { result? }
+  for result in await Task.join(observe.run_exporter(target, 60000, note), stop_after(target, 1500)) { result? }
   let failures = await received(errors)?
   assert failures == ["OTLP export failed: /v1/traces returned HTTP 503", "OTLP export failed: /v1/traces returned HTTP 503"]
   let mut spans = 0
@@ -95,7 +95,7 @@ async fn scenario(shared: app.Observed, bodies: Channel[String]) -> Result[Unit,
   // Stopping without a collector ends after three attempts and says what was lost.
   let stranded = await exporter(shared, "http://127.0.0.1:4318")?
   await stranded.stop()?
-  await stranded.run(60000, note)?
+  await observe.run_exporter(stranded, 60000, note)?
   let last = await received(errors)?
   assert last.len() == 4 && last[3] == "export stopped with 2 spans undelivered"
   let report = await (await exporter(shared, "http://" + COLLECTOR)?).flush()?

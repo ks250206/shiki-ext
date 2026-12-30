@@ -105,11 +105,11 @@ Each request records the following. Labels use the registered route pattern inst
 
 ## 4. Send to an OpenTelemetry collector
 
-`Exporter` sends the spans of `AsyncTracer.queued` and a `SharedRegistry` over OTLP/HTTP (JSON). Run it next to the server.
+`Exporter` sends the spans of `AsyncTracer.queued` and a `SharedRegistry` over OTLP/HTTP (JSON). Start `run_exporter` next to the server.
 
 ```shiki
 let exporter = await observe.Exporter.new(observe.ExporterOptions { endpoint: collector, .. }, shared.tracer, shared.registry)?
-let results = await Task.join(serve_api(server, app.routes(shared), exporter), exporter.run(5000, report))
+let results = await Task.join(serve_api(server, app.routes(shared), exporter), observe.run_exporter(exporter, 5000, report))
 ```
 
 On SIGTERM, the [runnable service example](https://github.com/ks250206/shiki-ext/blob/main/observe_michi/examples/service/src/main.shiki) finishes its current requests, sends the remaining spans, and exits.

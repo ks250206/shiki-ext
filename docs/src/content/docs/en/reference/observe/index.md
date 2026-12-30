@@ -69,7 +69,7 @@ These symbols can be imported directly from this module without importing their 
 - [`observe.export`](./export/) · `to_prometheus`, `spans_to_otlp_json`, `metrics_to_otlp_json`, `metrics_to_otlp_json_at`
 - [`observe.logger`](./logger/) · `Logger`
 - [`observe.metrics`](./metrics/) · `Counter`, `Gauge`, `Histogram`, `Registry`, `normalize_labels`
-- [`observe.otlp`](./otlp/) · `Exporter`, `ExporterOptions`, `ExportReport`
+- [`observe.otlp`](./otlp/) · `Exporter`, `ExporterOptions`, `ExportReport`, `run_exporter`
 - [`observe.propagation`](./propagation/) · `extract`, `inject`
 - [`observe.runtime`](./runtime/) · `SharedRegistry`, `AsyncTracer`, `random_seed`
 - [`observe.trace`](./trace/) · `SpanContext`, `SpanStatus`, `SpanKind`, `AttrValue`, `SpanEvent`, `Span`, `Sampler`, `Tracer`, `parse_traceparent`, `parse_tracestate`
