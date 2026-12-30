@@ -1,6 +1,6 @@
 """Index public MoonBit declarations against Shiki's typed package docs.
 
-Run with matlib and the two reference checkouts next to shiki-ext at the commits in DESIGN.md.
+Run with zairyo and the two reference checkouts next to shiki-ext at the commits in DESIGN.md.
 The index tracks destinations. Signature and numerical parity require separate tests.
 """
 from collections import Counter
@@ -11,7 +11,7 @@ import re
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-repos = {"science": "moonScienceCore", "matlib": "moonMatlib"}
+repos = {"science": "moonScienceCore", "zairyo": "moonMatlib"}
 # Shiki idioms and deliberate module moves. Use qualified destinations when
 # the implementation belongs to another module.
 moves = {
@@ -35,9 +35,9 @@ moves = {
     "optimize": "l_bfgs_b=lbfgsb",
     "ode": "rk45_events=rk45_solve",
     "interpolate": "interp1d_linear=interpolate PchipInterpolator.new=pchip Akima1DInterpolator.new=akima BilinearInterpolator.new=grid2d BicubicInterpolator.new=grid2d",
-    "crystal": "NeighborSite=Neighbor SymOp.apply_frac=Operation.apply CrystalStructure.unit_cell_composition=Structure.composition parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=matlib.elements.Element.from_symbol Element.from_z=matlib.elements.Element.from_z SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
+    "crystal": "NeighborSite=Neighbor SymOp.apply_frac=Operation.apply CrystalStructure.unit_cell_composition=Structure.composition parse_cif_number=parse_measurement CrystalStructure=Structure CrystalStructure.from_cif=from_cif CrystalStructure.neighbors=neighbors CrystalStructure.expanded_sites=expand CrystalStructure.density_g_cm3=density_g_cm3 Element.from_symbol=zairyo.elements.Element.from_symbol Element.from_z=zairyo.elements.Element.from_z SymOp=Operation SymOp.parse_xyz=parse_operation SymOp.identity=identity SymOp.to_xyz=Operation.to_xyz SymOp.compose=Operation.compose",
     "xps": "XpsSpectrum=Spectrum XpsSpectrum.length=Spectrum.len XpsSpectrum.shift_energy=Spectrum.shift XpsSpectrum.slice=Spectrum.crop parse_vamas=from_vamas fit_xps=fit shirley_background=shirley XpsFitOptions.default=fit_options XpsFitOptions=FitOptions",
-    "xrd": "PeakWidthInput.new=Peak.new Radiation=Source Radiation.wavelength_angstrom=Source.wavelength_angstrom Radiation.components=Source.components BroadeningSubtraction=Broadening ReflectionIndex=matlib.crystal.Reflection FormFactorCoeffs.eval=matlib.crystal.FormFactorCoeffs.eval generate_reflection_indices=matlib.crystal.reflection_indices scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
+    "xrd": "PeakWidthInput.new=Peak.new Radiation=Source Radiation.wavelength_angstrom=Source.wavelength_angstrom Radiation.components=Source.components BroadeningSubtraction=Broadening ReflectionIndex=zairyo.crystal.Reflection FormFactorCoeffs.eval=zairyo.crystal.FormFactorCoeffs.eval generate_reflection_indices=zairyo.crystal.reflection_indices scherrer_size_nm=scherrer_nm williamson_hall_analysis=williamson_hall PeakWidthInput=Peak",
     "xrr": "two_theta_to_qz=qz",
     "optics": "fit_tauc_bandgap=tauc ev_to_wavelength_nm=science.units.ev_to_wavelength_nm",
     "thermal": "kissinger_analysis=kissinger",
@@ -45,80 +45,80 @@ moves = {
     "mechanics": "fit_hollomon=hollomon",
     "eis": "eval_impedance=impedance simulate_circuit=simulate EisSpectrum=Spectrum CircuitElement=Circuit",
     "plot": (
-        "AfmPlotConfig=matlib.afm.plot.AfmPlotConfig "
-        "AfmPlotConfig.default=matlib.afm.plot.AfmPlotConfig.default "
+        "AfmPlotConfig=zairyo.afm.plot.AfmPlotConfig "
+        "AfmPlotConfig.default=zairyo.afm.plot.AfmPlotConfig.default "
         "ColorMap=plot.raster.ColorMap "
-        "CrystalPlotConfig=matlib.crystal.plot.CrystalPlotConfig "
-        "CrystalPlotConfig.default=matlib.crystal.plot.CrystalPlotConfig.default "
-        "EisPlotConfig=matlib.eis.plot.EisPlotConfig "
-        "EisPlotConfig.default=matlib.eis.plot.EisPlotConfig.default "
-        "FractionalBounds=matlib.crystal.plot.FractionalBounds "
-        "FractionalBounds.new=matlib.crystal.plot.FractionalBounds.new "
-        "FractionalBounds.uniform=matlib.crystal.plot.FractionalBounds.uniform "
-        "PdfBondMarker=matlib.xrd.plot.PdfBondMarker "
-        "PdfBondMarker.new=matlib.xrd.plot.PdfBondMarker.new "
-        "PdfPlotConfig=matlib.xrd.plot.PdfPlotConfig "
-        "PdfPlotConfig.default=matlib.xrd.plot.PdfPlotConfig.default "
-        "PolyhedronSpec=matlib.crystal.plot.PolyhedronSpec "
-        "PolyhedronSpec.new=matlib.crystal.plot.PolyhedronSpec.new "
-        "RamanPlotConfig=matlib.raman.plot.RamanPlotConfig "
-        "RamanPlotConfig.default=matlib.raman.plot.RamanPlotConfig.default "
-        "RsmPlotConfig=matlib.xrd.plot.RsmPlotConfig "
-        "RsmPlotConfig.default=matlib.xrd.plot.RsmPlotConfig.default "
-        "SaedPlotConfig=matlib.tem.plot.SaedPlotConfig "
-        "SaedPlotConfig.default=matlib.tem.plot.SaedPlotConfig.default "
-        "SemPlotConfig=matlib.sem.plot.SemPlotConfig "
-        "SemPlotConfig.default=matlib.sem.plot.SemPlotConfig.default "
-        "StereogramPlotConfig=matlib.tem.plot.StereogramPlotConfig "
-        "StereogramPlotConfig.default=matlib.tem.plot.StereogramPlotConfig.default "
-        "WilliamsonHallPlotConfig=matlib.xrd.plot.WilliamsonHallPlotConfig "
-        "WilliamsonHallPlotConfig.default=matlib.xrd.plot.WilliamsonHallPlotConfig.default "
-        "XafsPlotConfig=matlib.xafs.plot.XafsPlotConfig "
-        "XafsPlotConfig.default=matlib.xafs.plot.XafsPlotConfig.default "
-        "XpsPlotConfig=matlib.xps.plot.XpsPlotConfig "
-        "XpsPlotConfig.default=matlib.xps.plot.XpsPlotConfig.default "
-        "XrdPlotConfig=matlib.xrd.plot.XrdPlotConfig "
-        "XrdPlotConfig.default=matlib.xrd.plot.XrdPlotConfig.default "
-        "XrdStackSeries=matlib.xrd.plot.XrdStackSeries "
-        "XrdStackSeries.new=matlib.xrd.plot.XrdStackSeries.new "
-        "XrrPlotConfig=matlib.xrr.plot.XrrPlotConfig "
-        "XrrPlotConfig.default=matlib.xrr.plot.XrrPlotConfig.default "
-        "plot_multiphase_rietveld_svg=matlib.xrd.plot.rietveld "
-        "plot_rietveld_svg=matlib.xrd.plot.plot_rietveld_svg "
-        "plot_xps_svg=matlib.xps.plot.plot_xps_svg "
-        "plot_xrd_stack_svg=matlib.xrd.plot.plot_xrd_stack_svg "
-        "render_afm_svg=matlib.afm.plot.render_afm_svg "
-        "render_binary_hull_svg=matlib.thermo.plot.binary_hull "
-        "render_bjh_svg=matlib.sorption.plot.bjh "
-        "render_crystal_structure_svg=matlib.crystal.plot.render_crystal_structure_svg "
-        "render_cv_svg=matlib.electrochem.plot.cv "
-        "render_dqdv_svg=matlib.electrochem.plot.dqdv "
-        "render_dsc_svg=matlib.thermal.plot.dsc "
-        "render_eis_drt_svg=matlib.eis.plot.drt "
-        "render_eis_nyquist_svg=matlib.eis.plot.render_eis_nyquist_svg "
-        "render_elastic_polar_svg=matlib.mechanics.plot.render_elastic_polar_svg "
-        "render_exafs_k_svg=matlib.xafs.plot.render_exafs_k_svg "
-        "render_exafs_r_svg=matlib.xafs.plot.render_exafs_r_svg "
-        "render_isotherm_svg=matlib.sorption.plot.isotherm "
-        "render_pareto_svg=matlib.discovery.plot.pareto "
-        "render_pdf_svg=matlib.xrd.plot.render_pdf_svg "
-        "render_pourbaix_svg=matlib.thermo.plot.pourbaix "
-        "render_raman_svg=matlib.raman.plot.render_raman_svg "
-        "render_rsm_svg=matlib.xrd.plot.render_rsm_svg "
-        "render_saed_svg=matlib.tem.plot.render_saed_svg "
-        "render_sem_histogram_svg=matlib.sem.plot.histogram "
-        "render_sem_svg=matlib.sem.plot.render_sem_svg "
-        "render_stereogram_svg=matlib.tem.plot.render_stereogram_svg "
-        "render_stress_strain_svg=matlib.mechanics.plot.stress_strain "
-        "render_tafel_svg=matlib.electrochem.plot.tafel "
-        "render_tauc_svg=matlib.optics.plot.tauc "
-        "render_ternary_phase_svg=matlib.thermo.plot.render_ternary_phase_svg "
-        "render_tga_svg=matlib.thermal.plot.tga "
-        "render_williamson_hall_svg=matlib.xrd.plot.render_williamson_hall_svg "
-        "render_xafs_norm_svg=matlib.xafs.plot.normalized "
-        "render_xrr_svg=matlib.xrr.plot.render_xrr_svg "
-        "v02_species_markup=matlib.thermo.plot.species_markup "
-        "v02_species_markup_with_charge=matlib.thermo.plot.species_markup_with_charge "
+        "CrystalPlotConfig=zairyo.crystal.plot.CrystalPlotConfig "
+        "CrystalPlotConfig.default=zairyo.crystal.plot.CrystalPlotConfig.default "
+        "EisPlotConfig=zairyo.eis.plot.EisPlotConfig "
+        "EisPlotConfig.default=zairyo.eis.plot.EisPlotConfig.default "
+        "FractionalBounds=zairyo.crystal.plot.FractionalBounds "
+        "FractionalBounds.new=zairyo.crystal.plot.FractionalBounds.new "
+        "FractionalBounds.uniform=zairyo.crystal.plot.FractionalBounds.uniform "
+        "PdfBondMarker=zairyo.xrd.plot.PdfBondMarker "
+        "PdfBondMarker.new=zairyo.xrd.plot.PdfBondMarker.new "
+        "PdfPlotConfig=zairyo.xrd.plot.PdfPlotConfig "
+        "PdfPlotConfig.default=zairyo.xrd.plot.PdfPlotConfig.default "
+        "PolyhedronSpec=zairyo.crystal.plot.PolyhedronSpec "
+        "PolyhedronSpec.new=zairyo.crystal.plot.PolyhedronSpec.new "
+        "RamanPlotConfig=zairyo.raman.plot.RamanPlotConfig "
+        "RamanPlotConfig.default=zairyo.raman.plot.RamanPlotConfig.default "
+        "RsmPlotConfig=zairyo.xrd.plot.RsmPlotConfig "
+        "RsmPlotConfig.default=zairyo.xrd.plot.RsmPlotConfig.default "
+        "SaedPlotConfig=zairyo.tem.plot.SaedPlotConfig "
+        "SaedPlotConfig.default=zairyo.tem.plot.SaedPlotConfig.default "
+        "SemPlotConfig=zairyo.sem.plot.SemPlotConfig "
+        "SemPlotConfig.default=zairyo.sem.plot.SemPlotConfig.default "
+        "StereogramPlotConfig=zairyo.tem.plot.StereogramPlotConfig "
+        "StereogramPlotConfig.default=zairyo.tem.plot.StereogramPlotConfig.default "
+        "WilliamsonHallPlotConfig=zairyo.xrd.plot.WilliamsonHallPlotConfig "
+        "WilliamsonHallPlotConfig.default=zairyo.xrd.plot.WilliamsonHallPlotConfig.default "
+        "XafsPlotConfig=zairyo.xafs.plot.XafsPlotConfig "
+        "XafsPlotConfig.default=zairyo.xafs.plot.XafsPlotConfig.default "
+        "XpsPlotConfig=zairyo.xps.plot.XpsPlotConfig "
+        "XpsPlotConfig.default=zairyo.xps.plot.XpsPlotConfig.default "
+        "XrdPlotConfig=zairyo.xrd.plot.XrdPlotConfig "
+        "XrdPlotConfig.default=zairyo.xrd.plot.XrdPlotConfig.default "
+        "XrdStackSeries=zairyo.xrd.plot.XrdStackSeries "
+        "XrdStackSeries.new=zairyo.xrd.plot.XrdStackSeries.new "
+        "XrrPlotConfig=zairyo.xrr.plot.XrrPlotConfig "
+        "XrrPlotConfig.default=zairyo.xrr.plot.XrrPlotConfig.default "
+        "plot_multiphase_rietveld_svg=zairyo.xrd.plot.rietveld "
+        "plot_rietveld_svg=zairyo.xrd.plot.plot_rietveld_svg "
+        "plot_xps_svg=zairyo.xps.plot.plot_xps_svg "
+        "plot_xrd_stack_svg=zairyo.xrd.plot.plot_xrd_stack_svg "
+        "render_afm_svg=zairyo.afm.plot.render_afm_svg "
+        "render_binary_hull_svg=zairyo.thermo.plot.binary_hull "
+        "render_bjh_svg=zairyo.sorption.plot.bjh "
+        "render_crystal_structure_svg=zairyo.crystal.plot.render_crystal_structure_svg "
+        "render_cv_svg=zairyo.electrochem.plot.cv "
+        "render_dqdv_svg=zairyo.electrochem.plot.dqdv "
+        "render_dsc_svg=zairyo.thermal.plot.dsc "
+        "render_eis_drt_svg=zairyo.eis.plot.drt "
+        "render_eis_nyquist_svg=zairyo.eis.plot.render_eis_nyquist_svg "
+        "render_elastic_polar_svg=zairyo.mechanics.plot.render_elastic_polar_svg "
+        "render_exafs_k_svg=zairyo.xafs.plot.render_exafs_k_svg "
+        "render_exafs_r_svg=zairyo.xafs.plot.render_exafs_r_svg "
+        "render_isotherm_svg=zairyo.sorption.plot.isotherm "
+        "render_pareto_svg=zairyo.discovery.plot.pareto "
+        "render_pdf_svg=zairyo.xrd.plot.render_pdf_svg "
+        "render_pourbaix_svg=zairyo.thermo.plot.pourbaix "
+        "render_raman_svg=zairyo.raman.plot.render_raman_svg "
+        "render_rsm_svg=zairyo.xrd.plot.render_rsm_svg "
+        "render_saed_svg=zairyo.tem.plot.render_saed_svg "
+        "render_sem_histogram_svg=zairyo.sem.plot.histogram "
+        "render_sem_svg=zairyo.sem.plot.render_sem_svg "
+        "render_stereogram_svg=zairyo.tem.plot.render_stereogram_svg "
+        "render_stress_strain_svg=zairyo.mechanics.plot.stress_strain "
+        "render_tafel_svg=zairyo.electrochem.plot.tafel "
+        "render_tauc_svg=zairyo.optics.plot.tauc "
+        "render_ternary_phase_svg=zairyo.thermo.plot.render_ternary_phase_svg "
+        "render_tga_svg=zairyo.thermal.plot.tga "
+        "render_williamson_hall_svg=zairyo.xrd.plot.render_williamson_hall_svg "
+        "render_xafs_norm_svg=zairyo.xafs.plot.normalized "
+        "render_xrr_svg=zairyo.xrr.plot.render_xrr_svg "
+        "v02_species_markup=zairyo.thermo.plot.species_markup "
+        "v02_species_markup_with_charge=zairyo.thermo.plot.species_markup_with_charge "
     ),
 }
 # Shiki 0.9 exposes several constructors as module functions.
@@ -138,10 +138,10 @@ members = {
     "interpolate": "PchipInterpolator.eval=science.interpolate.Pchip.eval Akima1DInterpolator.eval=science.interpolate.Akima.eval BilinearInterpolator.eval=science.interpolate.Grid2D.eval_bilinear BicubicInterpolator.eval=science.interpolate.Grid2D.eval_bicubic",
     "geometry": "Quaternion.norm=science.geometry.Quaternion.norm Quaternion.normalize=science.geometry.Quaternion.normalize Quaternion.rotate_vec3=science.geometry.Quaternion.rotate_vec3 Quaternion.conj=science.geometry.Quaternion.conjugate",
     "matrix": "Matrix.copy=assignment ComplexMatrix.copy=assignment Matrix.mat_mul_into=science.matrix.Matrix.matmul",
-    "composition": "Composition.elements=matlib.composition.Composition.elements Composition.atomic_fractions=matlib.composition.Composition.atomic_fractions",
-    "xps": "XpsSpectrum.new=matlib.xps.Spectrum.try_from",
+    "composition": "Composition.elements=zairyo.composition.Composition.elements Composition.atomic_fractions=zairyo.composition.Composition.atomic_fractions",
+    "xps": "XpsSpectrum.new=zairyo.xps.Spectrum.try_from",
     "uncertainty": "UFloat.ln=science.uncertainty.Uncertain.ln UFloat.exp=science.uncertainty.Uncertain.exp UFloat.sqrt=science.uncertainty.Uncertain.sqrt UFloat.pow=science.uncertainty.Uncertain.pow",
-    "xrr": "Layer.new=matlib.xrr.Layer.try_from",
+    "xrr": "Layer.new=zairyo.xrr.Layer.try_from",
 }
 for module, owner, entries in [
     ("matrix", "Matrix", "add cols:col_count rows:row_count frobenius_norm get get_col:col get_row:row is_square mat_mul:matmul mat_vec:mul_vec mul_vector:mul_vec raw_data:to_flat scale sub to_rows trace transpose unsafe_get:get"),
@@ -174,7 +174,7 @@ def standard_functions(module):
 index = {}
 standard_types = {}
 for pkg in (*repos, "plot", "compat"):
-    api = json.loads(subprocess.check_output(["shiki","doc",str(root.parent / "matlib") if pkg == "matlib" else pkg,"--format","json"],cwd=root))
+    api = json.loads(subprocess.check_output(["shiki","doc",str(root.parent / "zairyo") if pkg == "zairyo" else pkg,"--format","json"],cwd=root))
     for kind in ("constants","types","functions","reexports"):
         for item in api[kind]:
             dest = pkg+"."+item["name"].removeprefix("lib.")
@@ -215,11 +215,11 @@ def lookup(pkg, module, original):
         if function in standard_functions(module_name):
             return "std", target
         raise ValueError(f"Missing standard function {target}")
-    if not target.startswith(("science.","matlib.","plot.")):
+    if not target.startswith(("science.","zairyo.","plot.")):
         target = ".".join(filter(None,(pkg,module,target)))
     if module == "crystal":
         target = target.replace("CrystalStructure.", "Structure.").replace("SymOp.", "Operation.")
-        target = target.replace("matlib.crystal.Lattice.", "matlib.spectroscopy.Lattice.")
+        target = target.replace("zairyo.crystal.Lattice.", "zairyo.spectroscopy.Lattice.")
     if module == "stats":
         target = re.sub(r"(Standard|Robust|MinMax)Scaler", "Scaler", target)
     if module == "eis":
@@ -272,14 +272,14 @@ native=total["shiki"]+total["std"]+total["idiom"]
 
 [全宣言の対応表](api-map.tsv) は [参照版](DESIGN.md) の公開宣言 {len(rows)-1:,} 件を収録します。下表はそのうち関数・メソッド {total.total():,} 件を集計したものです。型・定数・公開値・エラー型も TSV で検索できます。
 
-式 CLI 0.9.0 以降では、数値計算と画像出力を `science`・`plot` から標準ライブラリに委ね、材料モデルは `matlib` で定義します。[移行時の呼び出し例](DESIGN.md#呼び出しの変更) も参照してください。
+式 CLI 0.9.0 以降では、数値計算と画像出力を `science`・`plot` から標準ライブラリに委ね、材料モデルは `zairyo` で定義します。[移行時の呼び出し例](DESIGN.md#呼び出しの変更) も参照してください。
 
 - 式のパッケージで対応先を確認したものは **{native:,} 件**です。拡張側の関数（薄いラッパーを含む）や型を `shiki`、標準関数・再公開とその型のメソッドを `std`、言語機能・フィールド・標準型のメソッド等を `idiom` に分類します。例外は `Result[T, String]` で扱います。
 - **{total["compat"]:,} 件**は [互換パッケージ](compat/README.md) 経由です。式に独立実装した件数には含めません。式に対応先がある場合でも、参照版のオプションを指定するには [互換 API 一覧](compat/bindings.tsv) で同じ記号を検索し、オプション付きの `_with` を使えます。
 - **{total["cpu"]} 件**の `cpu` は GPU 関連計算の CPU 実行に限ります。`runtime` **{total["runtime"]} 件**は GPU の低水準操作などで、拡張側では提供していません。実行系は [式本体 #550](https://github.com/ks250206/shiki-lang/issues/550) に合わせます。この Issue は MoonBit の全シンボルとの互換性を約束するものではありません。
 - それ以外の未対応または対応未確認は `open` **{total["open"]} 件**です。
 
-これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [matlib](https://ks250206.github.io/matlib/reference/matlib/)・[plot](docs/src/content/docs/reference/plot/index.md) を参照してください。
+これは名前と用途で移植先を探す索引です。引数、戻り値、精度、全オプションの一致を保証しません。分野の `plot` モジュールでパネルを作り、投稿用の `plot.paper` や `plot.paper_fit` に渡せます。式の宣言は [zairyo](https://ks250206.github.io/zairyo/reference/zairyo/)・[plot](docs/src/content/docs/reference/plot/index.md) を参照してください。
 
 | 参照元 | 関数計 | {" | ".join(categories)} |
 | --- | ---: | {" | ".join(["---:"]*len(categories))} |

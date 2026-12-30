@@ -1,8 +1,8 @@
 import std.constants
 import plot.plate as p
-import matlib.battery.cycling as cyc
-import matlib.battery.plot as bplot
-import matlib.battery.transport as tr
+import zairyo.battery.cycling as cyc
+import zairyo.battery.plot as bplot
+import zairyo.battery.transport as tr
 
 fn voltage_panel(slot: p.Slot) -> Result[String, String] {
   let n = 50

@@ -128,7 +128,7 @@ pub fn parse_summary(summary_md: String) -> Array[NavItem]
 
 ### `build_sidebar_tree`
 
-`base_dir`（例: `"reference/matlib"` や `""`）配下の `pages` から任意深度の折りたたみサイドバーツリーを再帰構築し、`index.md` をディレクトリグループへ折り畳みつつ `(order, route)` 順で整列します。
+`base_dir`（例: `"reference/zairyo"` や `""`）配下の `pages` から任意深度の折りたたみサイドバーツリーを再帰構築し、`index.md` をディレクトリグループへ折り畳みつつ `(order, route)` 順で整列します。
 
 ```shiki
 pub fn build_sidebar_tree(pages: Array[PageMeta], base_dir: String, collapsed_dirs: Bool) -> Array[NavItem]

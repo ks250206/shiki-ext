@@ -738,7 +738,7 @@ pub fn compose_figure_svg(panels: Array[FigurePanel], columns: Int, style: PlotS
   }
   Ok(out + "</svg>")
 }
-/// Convert std.plot and matlib panels to a print-size SVG without scaling text.
+/// Convert std.plot and zairyo panels to a print-size SVG without scaling text.
 pub fn paper(preset: JournalPreset, panels: Array[chart.Panel]) -> Result[String, String] {
   let style = PlotStyle.from_preset(preset, None)
   let mut figures: Array[FigurePanel] = []

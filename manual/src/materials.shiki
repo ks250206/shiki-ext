@@ -1,37 +1,37 @@
 import std.geometry.{Quaternion, Vec3}
 import std.math
 import std.random
-import matlib.atomistic.{UnitCell}
-import matlib.atomistic.alloy
-import matlib.atomistic.alloy.{Interactions, Parent, Sample}
-import matlib.atomistic.alloy.plot as mixing
-import matlib.atomistic.electronic
-import matlib.atomistic.electronic.{Bands}
-import matlib.atomistic.electronic.plot as electrons
-import matlib.calphad
-import matlib.calphad.{Database}
-import matlib.calphad.diagram.plot as phases
-import matlib.kinetics.{Arrhenius}
-import matlib.kinetics.plot as change
-import matlib.kinetics.precipitation
-import matlib.kinetics.precipitation.{Alloy}
-import matlib.kinetics.transformation.{Transformation}
-import matlib.pressure
-import matlib.pressure.plot as squeeze
-import matlib.reliability
-import matlib.reliability.fatigue
-import matlib.reliability.plot as endurance
-import matlib.spectroscopy.{Lattice}
-import matlib.texture
-import matlib.texture.{CubicHigh}
-import matlib.texture.grains
-import matlib.texture.plot as orient
-import matlib.texture.pole
-import matlib.texture.scan.{Grid, Phase, Scan}
-import matlib.phasefield.{Separation}
-import matlib.phasefield.grid as cells
-import matlib.phasefield.grid.plot as fields
-import matlib.phasefield.separation
+import zairyo.atomistic.{UnitCell}
+import zairyo.atomistic.alloy
+import zairyo.atomistic.alloy.{Interactions, Parent, Sample}
+import zairyo.atomistic.alloy.plot as mixing
+import zairyo.atomistic.electronic
+import zairyo.atomistic.electronic.{Bands}
+import zairyo.atomistic.electronic.plot as electrons
+import zairyo.calphad
+import zairyo.calphad.{Database}
+import zairyo.calphad.diagram.plot as phases
+import zairyo.kinetics.{Arrhenius}
+import zairyo.kinetics.plot as change
+import zairyo.kinetics.precipitation
+import zairyo.kinetics.precipitation.{Alloy}
+import zairyo.kinetics.transformation.{Transformation}
+import zairyo.pressure
+import zairyo.pressure.plot as squeeze
+import zairyo.reliability
+import zairyo.reliability.fatigue
+import zairyo.reliability.plot as endurance
+import zairyo.spectroscopy.{Lattice}
+import zairyo.texture
+import zairyo.texture.{CubicHigh}
+import zairyo.texture.grains
+import zairyo.texture.plot as orient
+import zairyo.texture.pole
+import zairyo.texture.scan.{Grid, Phase, Scan}
+import zairyo.phasefield.{Separation}
+import zairyo.phasefield.grid as cells
+import zairyo.phasefield.grid.plot as fields
+import zairyo.phasefield.separation
 import plot.plate as p
 
 // Made-up systems. None describes a real alloy.

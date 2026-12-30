@@ -1,20 +1,20 @@
 import std.geometry as v
-import matlib.xafs.plot as absorption
-import matlib.eis.plot as impedance
-import matlib.xrr.plot as reflect
-import matlib.afm.plot as topo
-import matlib.afm as afm
-import matlib.raman.plot as vib
+import zairyo.xafs.plot as absorption
+import zairyo.eis.plot as impedance
+import zairyo.xrr.plot as reflect
+import zairyo.afm.plot as topo
+import zairyo.afm as afm
+import zairyo.raman.plot as vib
 import plot
 import plot.plate as p
 import plot.journal as j
-import matlib.crystal as c
-import matlib.crystal.plot as cp
-import matlib.tem as tem
-import matlib.tem.plot as tp
-import matlib.xrd as xrd
-import matlib.xrd.plot as xp
-import matlib.xps.plot as photo
+import zairyo.crystal as c
+import zairyo.crystal.plot as cp
+import zairyo.tem as tem
+import zairyo.tem.plot as tp
+import zairyo.xrd as xrd
+import zairyo.xrd.plot as xp
+import zairyo.xps.plot as photo
 import battery
 import data as d
 import materials

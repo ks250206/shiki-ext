@@ -1,6 +1,6 @@
 # 標準ライブラリと拡張パッケージの分担
 
-式 CLI 0.14.0 以降（Edition 2026）に対応しています。`plot` は式の標準ライブラリだけに依存し、`tune` は Optuna / Rustuna 相当の汎用ブラックボックス最適化（可視化のみ `plot` に依存）を提供します。独立した [Matlib](https://github.com/ks250206/matlib) が材料研究に関するすべての型、単位、物理モデル、原子シミュレーション（`matlib.atomistic`）、状態図・凝固計算（`matlib.calphad`）、フェーズフィールド計算（`matlib.phasefield`）を提供します。旧 `science` パッケージは削除され、数値計算は式の標準ライブラリ（`std.*`）を直接使います。`matlib.<分野>.plot` や `tune.viz` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
+式 CLI 0.14.0 以降（Edition 2026）に対応しています。`plot` は式の標準ライブラリだけに依存し、`tune` は Optuna / Rustuna 相当の汎用ブラックボックス最適化（可視化のみ `plot` に依存）を提供します。独立した [Zairyo](https://github.com/ks250206/zairyo) が材料研究に関するすべての型、単位、物理モデル、原子シミュレーション（`zairyo.atomistic`）、状態図・凝固計算（`zairyo.calphad`）、フェーズフィールド計算（`zairyo.phasefield`）を提供します。旧 `science` パッケージは削除され、数値計算は式の標準ライブラリ（`std.*`）を直接使います。`zairyo.<分野>.plot` や `tune.viz` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
 
 ## 科学計算
 
@@ -29,7 +29,7 @@
 | `bayes.SparseGaussianProcess.fit_kmeans` | `std.learn.kmeans` の重心を `std.gp.fit_sparse` に渡す |
 | `line`、`weighted_line` | `std.stats.linregress`、`weighted_linregress`（予測値と残差は返さない） |
 
-材料モデルの設計、原子シミュレーション、結晶データの出典は [Matlib の設計](https://github.com/ks250206/matlib/blob/main/DESIGN.md) を参照してください。
+材料モデルの設計、原子シミュレーション、結晶データの出典は [Zairyo の設計](https://github.com/ks250206/zairyo/blob/main/DESIGN.md) を参照してください。
 
 ## 作図と出力
 
@@ -59,11 +59,11 @@
 
 | 旧 import | 変更先 | データの作成例 |
 | --- | --- | --- |
-| `std.crystal` | `matlib.crystal` | `crystal.from_cif(text)?` |
-| `std.spectroscopy` | `matlib.spectroscopy` | `spectroscopy.atomic_mass("Fe")` |
-| `std.eis` | `matlib.eis` | `eis.Circuit.R(Quantity[F64, Ohm](5.0))` |
-| `std.xps` | `matlib.xps` | `xps.Spectrum.try_from(energy, counts, "C 1s")?` |
-| `std.battery` | `matlib.battery` | `battery.integrate(samples)?` |
+| `std.crystal` | `zairyo.crystal` | `crystal.from_cif(text)?` |
+| `std.spectroscopy` | `zairyo.spectroscopy` | `spectroscopy.atomic_mass("Fe")` |
+| `std.eis` | `zairyo.eis` | `eis.Circuit.R(Quantity[F64, Ohm](5.0))` |
+| `std.xps` | `zairyo.xps` | `xps.Spectrum.try_from(energy, counts, "C 1s")?` |
+| `std.battery` | `zairyo.battery` | `battery.integrate(samples)?` |
 
 
 ## 参照した版

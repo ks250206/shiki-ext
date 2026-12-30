@@ -6,9 +6,9 @@ import shiki from './src/grammar.mjs'
 export default defineConfig({
   site: 'https://ks250206.github.io',
   base: process.env.SHIKI_BASE || '/',
-  // Preserve inbound links to the Japanese and English materials documentation.
+  // Preserve inbound links to the materials documentation, which moved out as matlib and is now zairyo.
   redirects: Object.fromEntries(['', 'en/'].flatMap(locale =>
-    movedRoutes.map(route => [`/${locale}${route}/`, `https://ks250206.github.io/matlib/${locale}${route}/`])
+    movedRoutes.map(route => [`/${locale}${route}/`, `https://ks250206.github.io/zairyo/${locale}${route.replace('reference/matlib', 'reference/zairyo')}/`])
   )),
   trailingSlash: 'always',
   integrations: [

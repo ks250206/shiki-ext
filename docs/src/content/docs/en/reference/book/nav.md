@@ -128,7 +128,7 @@ pub fn parse_summary(summary_md: String) -> Array[NavItem]
 
 ### `build_sidebar_tree`
 
-Recursively build an arbitrary-depth collapsible sidebar tree from `pages` under `base_dir` (e.g. `"reference/matlib"` or `""`), folding `index.md` pages into their directory group and sorting by `(order, route)`.
+Recursively build an arbitrary-depth collapsible sidebar tree from `pages` under `base_dir` (e.g. `"reference/zairyo"` or `""`), folding `index.md` pages into their directory group and sorting by `(order, route)`.
 
 ```shiki
 pub fn build_sidebar_tree(pages: Array[PageMeta], base_dir: String, collapsed_dirs: Bool) -> Array[NavItem]

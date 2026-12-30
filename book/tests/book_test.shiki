@@ -149,7 +149,7 @@ import book
     "Pure Shiki.\n"
 
   let ref_md = "---\n" +
-    "title: matlib.xrd\n" +
+    "title: zairyo.xrd\n" +
     "sidebar:\n" +
     "  label: XRD Analysis\n" +
     "  order: 0\n" +
@@ -170,7 +170,7 @@ import book
   let bundle = book.SiteBuilder.new(cfg)
     .add_page("index.md", splash_md)
     .add_page("guide/getting-started.md", "---\ntitle: Getting Started\n---\n\nHello.\n")
-    .add_page("reference/matlib/xrd.md", ref_md)
+    .add_page("reference/zairyo/xrd.md", ref_md)
     .add_page("reference/hidden.md", hidden_md)
     .build().unwrap()
 
@@ -183,7 +183,7 @@ import book
   assert home_html.contains("href=\"/shiki-ext/guide/getting-started/\"")
   assert home_html.contains("2026-12-26")
 
-  let ref_html = bundle.files.get("reference/matlib/xrd/index.html").unwrap()
+  let ref_html = bundle.files.get("reference/zairyo/xrd/index.html").unwrap()
   assert ref_html.contains("XRD Analysis")
   assert ref_html.contains("Stable")
   assert !ref_html.contains("Secret")
@@ -219,7 +219,7 @@ import book
     "[^bragg]: $n\\lambda = 2d\\sin\\theta$.\n\n" +
     "[repo]: https://github.com/ks250206/shiki-ext\n\n" +
     ":::cards\n" +
-    "=== Matlib | /guide/matlib\n" +
+    "=== Zairyo | /guide/zairyo\n" +
     "Materials science toolkit.\n" +
     "=== Tune\n" +
     "Hyperparameter optimization.\n" +
@@ -239,7 +239,7 @@ import book
   assert page.html.contains("href=\"https://github.com/ks250206/shiki-ext\"")
   assert page.html.contains("href=\"https://example.org\"")
   assert page.html.contains("class=\"footnotes\"") && page.html.contains("fn-bragg")
-  assert page.html.contains("class=\"doc-cards\"") && page.html.contains("href=\"/guide/matlib\"")
+  assert page.html.contains("class=\"doc-cards\"") && page.html.contains("href=\"/guide/zairyo\"")
   assert page.html.contains("class=\"doc-steps\"")
   assert page.html.contains("class=\"doc-filetree\"")
 }
@@ -274,7 +274,7 @@ import book
       book.SidebarSpec.Page("guide/start"),
     ]),
     book.SidebarSpec.Group("API リファレンス", [("en", "API Reference")], true, [
-      book.SidebarSpec.Autogenerate("reference/matlib", true),
+      book.SidebarSpec.Autogenerate("reference/zairyo", true),
     ]),
   ]
 
@@ -294,22 +294,22 @@ import book
   let bundle = book.SiteBuilder.new(cfg)
     .add_locale_page("ja", "guide/start.md", "---\ntitle: 入門\n---\n\n## インストール\n\nコマンドを実行。\n")
     .add_locale_page("en", "guide/start.md", "---\ntitle: Start\n---\n\n## Installation\n\nRun the CLI.\n")
-    .add_locale_page("ja", "reference/matlib/atomistic/alloy/monte_carlo.md", "---\ntitle: monte_carlo\nsidebar:\n  order: 2\n---\n\n## Metropolis\n\nCanonical MC sampling.\n")
-    .add_locale_page("en", "reference/matlib/atomistic/alloy/monte_carlo.md", "---\ntitle: monte_carlo\nsidebar:\n  order: 2\n---\n\n## Metropolis\n\nCanonical MC sampling.\n")
+    .add_locale_page("ja", "reference/zairyo/atomistic/alloy/monte_carlo.md", "---\ntitle: monte_carlo\nsidebar:\n  order: 2\n---\n\n## Metropolis\n\nCanonical MC sampling.\n")
+    .add_locale_page("en", "reference/zairyo/atomistic/alloy/monte_carlo.md", "---\ntitle: monte_carlo\nsidebar:\n  order: 2\n---\n\n## Metropolis\n\nCanonical MC sampling.\n")
     .add_asset_text("favicon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
     .add_asset_bytes("og.png", [137, 80, 78, 71])
     .build().unwrap()
 
   // Deep 4-level recursive sidebar rendered and translated per locale
-  let ja_mc = bundle.files.get("reference/matlib/atomistic/alloy/monte_carlo/index.html").unwrap()
+  let ja_mc = bundle.files.get("reference/zairyo/atomistic/alloy/monte_carlo/index.html").unwrap()
   assert ja_mc.contains("API リファレンス")
   assert ja_mc.contains("atomistic") && ja_mc.contains("alloy") && ja_mc.contains("monte_carlo")
 
-  let en_mc = bundle.files.get("en/reference/matlib/atomistic/alloy/monte_carlo/index.html").unwrap()
+  let en_mc = bundle.files.get("en/reference/zairyo/atomistic/alloy/monte_carlo/index.html").unwrap()
   assert en_mc.contains("API Reference")
 
   // SEO canonical, hreflang, OGP, favicon on normal pages; deliberately omitted on 404.html
-  assert ja_mc.contains("<link rel=\"canonical\" href=\"https://ks250206.github.io/shiki-ext/reference/matlib/atomistic/alloy/monte_carlo/\" />")
+  assert ja_mc.contains("<link rel=\"canonical\" href=\"https://ks250206.github.io/shiki-ext/reference/zairyo/atomistic/alloy/monte_carlo/\" />")
   assert ja_mc.contains("hreflang=\"en\"") && ja_mc.contains("hreflang=\"x-default\"")
   assert ja_mc.contains("og:image\" content=\"https://ks250206.github.io/shiki-ext/og.png\"")
   assert ja_mc.contains("<link rel=\"icon\" href=\"/shiki-ext/favicon.svg\" />")

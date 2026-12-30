@@ -31,7 +31,7 @@ import flow
   let wf = flow.Workflow.new("materials_calc")
     .add_step(flow.step("prep", "build", []).with_version("1.0"))
     .add_step(flow.step("dft", "qe", ["prep"]).with_version("1.0").gated())
-    .add_step(flow.step("analyze", "matlib", ["dft"]).with_version("1.0"))
+    .add_step(flow.step("analyze", "zairyo", ["dft"]).with_version("1.0"))
 
   let params: Map[String, String] = Map.new().insert("prep", "Si").insert("dft", "ecut=60")
   let runner = fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] {
@@ -254,7 +254,7 @@ import flow
   let wf = flow.Workflow.new("param_change_resume")
     .add_step(flow.step("prep", "build", []).with_version("1.0"))
     .add_step(flow.step("dft", "qe", ["prep"]).with_version("1.0").gated())
-    .add_step(flow.step("analyze", "matlib", ["dft"]).with_version("1.0"))
+    .add_step(flow.step("analyze", "zairyo", ["dft"]).with_version("1.0"))
 
   let sync_runner = fn(id: String, deps: Map[String, String], param: String) -> Result[String, String] {
     if id == "prep" {

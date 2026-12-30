@@ -442,7 +442,7 @@ pub fn compose_figure_svg(panels: Array[FigurePanel], columns: Int, style: PlotS
 
 ### `paper`
 
-文字サイズを拡大縮小せずに、std.plot および matlib パネルを印刷サイズの SVG に変換する。
+文字サイズを拡大縮小せずに、std.plot および zairyo パネルを印刷サイズの SVG に変換する。
 
 ```shiki
 pub fn paper(preset: JournalPreset, panels: Array[std.plot.Panel]) -> Result[String, String]

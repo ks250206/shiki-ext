@@ -443,7 +443,7 @@ pub fn compose_figure_svg(panels: Array[FigurePanel], columns: Int, style: PlotS
 
 ### `paper`
 
-Convert std.plot and matlib panels to a print-size SVG without scaling text.
+Convert std.plot and zairyo panels to a print-size SVG without scaling text.
 
 ```shiki
 pub fn paper(preset: JournalPreset, panels: Array[std.plot.Panel]) -> Result[String, String]

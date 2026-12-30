@@ -3,7 +3,7 @@ title: First plot
 description: Create a publication figure from arrays with Shiki Ext.
 ---
 
-Install [Shiki CLI](https://ks250206.github.io/shiki-lang/en/) 0.14.0 or later. For diffraction peak analysis see [Matlib](https://ks250206.github.io/matlib/en/guide/start/).
+Install [Shiki CLI](https://ks250206.github.io/shiki-lang/en/) 0.14.0 or later. For diffraction peak analysis see [Zairyo](https://ks250206.github.io/zairyo/en/guide/start/).
 
 ```sh
 git clone https://github.com/ks250206/shiki-ext

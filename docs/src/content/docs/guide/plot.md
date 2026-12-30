@@ -87,7 +87,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 [作例のコード](https://github.com/ks250206/shiki-ext/blob/main/paper/src/main.shiki) では、左は 532 nm での合成ラマンスペクトルをローレンツ関数 2 本でフィットした結果、右は低欠陥領域の経験式による推定です。帯は D/G 積分面積比を ±8% 変えた感度を示します。統計的な信頼区間としては使えません。
 
-`compose_figure_svg` の第 2 引数は列数、第 4 引数は間隔（mm）です。領域が小さすぎるとエラーになります。凡例が長い場合は `with_legend(false)` と直接注記を組み合わせます。`Custom(width, height)` は mm 単位です。印刷時に縦横の単位長を揃えるには `equal_aspect()?`、専用図には `matlib.eis.plot.nyquist_figure` や `matlib.tem.plot.saed_figure` を使います。
+`compose_figure_svg` の第 2 引数は列数、第 4 引数は間隔（mm）です。領域が小さすぎるとエラーになります。凡例が長い場合は `with_legend(false)` と直接注記を組み合わせます。`Custom(width, height)` は mm 単位です。印刷時に縦横の単位長を揃えるには `equal_aspect()?`、専用図には `zairyo.eis.plot.nyquist_figure` や `zairyo.tem.plot.saed_figure` を使います。
 
 ### ベクトル形式と 600 dpi の画像
 
@@ -139,7 +139,7 @@ shiki run render --policy render/files.json -- raman.svg font.pdf --font Regular
 
 ## 材料データの作図
 
-[回折幅、AFM、逆格子マップ、結晶構造などの作図例](https://ks250206.github.io/matlib/guide/plot/)
+[回折幅、AFM、逆格子マップ、結晶構造などの作図例](https://ks250206.github.io/zairyo/guide/plot/)
 
 ## 精密文字計量・数式ラベル・クリップ・ハッチ・CMYK 出力
 

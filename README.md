@@ -4,7 +4,7 @@
 
 式 Edition 2026 向けの作図、最適化、実験自動化、開発支援ライブラリです。**式 CLI 0.14.0 以降**（Edition 2026・`[workspace]` 対応）が必要です。
 
-数値計算には式の標準ライブラリを使い、独立した [Matlib](https://github.com/ks250206/matlib) が材料固有の型・物理モデル・原子シミュレーション・状態図・フェーズフィールド計算をすべて定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
+数値計算には式の標準ライブラリを使い、独立した [Zairyo](https://github.com/ks250206/zairyo) が材料固有の型・物理モデル・原子シミュレーション・状態図・フェーズフィールド計算をすべて定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
 
 | パッケージ | 用途 | 依存 |
 | --- | --- | --- |
@@ -22,9 +22,9 @@
 
 [参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上のパッケージは MoonBit なしで動きます。
 
-## Matlib と組み合わせる
+## Zairyo と組み合わせる
 
-材料モデルの実装と[日英のガイド](https://ks250206.github.io/matlib/)は [ks250206/matlib](https://github.com/ks250206/matlib) に移りました。既存の `import matlib.*` は変更不要です。以下の作例では Git 依存をロックしています。
+材料モデルの実装と[日英のガイド](https://ks250206.github.io/zairyo/)は [ks250206/zairyo](https://github.com/ks250206/zairyo) に移りました。以前の名前は `matlib` です。`import matlib.*` を使っているアプリは、[移行手順](https://github.com/ks250206/zairyo#matlib-から移行する)に沿って更新してください。以下の作例では Git 依存をロックしています。
 
 リポジトリのルートから実行します。
 
@@ -64,7 +64,7 @@ shiki run render --policy render/files.json -- raman.svg raman.tiff --dpi 600
 
 <img src="docs/public/properties_suite.svg" alt="結晶方位マップ、逆極点図、ワイブルプロット、S–N 曲線、金の等温線、モデルのバンド" width="930" />
 
-[熱振動楕円体の作例](https://ks250206.github.io/matlib/guide/materials/#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
+[熱振動楕円体の作例](https://ks250206.github.io/zairyo/guide/materials/#熱振動楕円体とサイト対称性) では、SrTiO₃ の合成変位テンソルを 50% 確率面として表示します。
 
 <img src="docs/public/ellipsoid.svg" alt="ペロブスカイト型 SrTiO₃ の TiO₆ 八面体。酸素の楕円体は対称操作で回転する" width="540" />
 
@@ -77,15 +77,15 @@ shiki add tune --path ../shiki-ext/tune
 shiki add plot --path ../shiki-ext/plot
 ```
 
-`tune` はローカルの `plot` を参照します。材料分析用のアプリでは以下のように Matlib を追加します。`plot` も直接 import する場合は、型が一致するようにローカル版の代わりに Matlib と同じ Git 版を使います。
+`tune` はローカルの `plot` を参照します。材料分析用のアプリでは以下のように Zairyo を追加します。`plot` も直接 import する場合は、型が一致するようにローカル版の代わりに Zairyo と同じ Git 版を使います。
 
 ```sh
-shiki add matlib --git https://github.com/ks250206/matlib.git --branch main
+shiki add zairyo --git https://github.com/ks250206/zairyo.git --branch main
 shiki add plot --git https://github.com/ks250206/shiki-ext.git --rev 2706d8481b64353dbedae9495392818fda92e801 --subdir plot
 ```
 
 ```shiki
-import matlib.xrd
+import zairyo.xrd
 
 fn main() -> Result[Unit, String] effects { Console } {
   let peak = xrd.Peak { two_theta_deg: 30.0, fwhm_deg: 0.25, instrument_deg: 0.10 }
@@ -95,14 +95,14 @@ fn main() -> Result[Unit, String] effects { Console } {
 }
 ```
 
-`src/main.shiki` に保存して `shiki run` を実行すると `35.9 nm` と表示します。材料固有の型は `matlib` で定義しています。結晶は `matlib.crystal.Structure`、XPS は `matlib.xps.Spectrum`、回路は `matlib.eis.Circuit` を使ってください。[標準ライブラリからの移行](DESIGN.md#材料モデルの移行) に import の変更例があります。
+`src/main.shiki` に保存して `shiki run` を実行すると `35.9 nm` と表示します。材料固有の型は `zairyo` で定義しています。結晶は `zairyo.crystal.Structure`、XPS は `zairyo.xps.Spectrum`、回路は `zairyo.eis.Circuit` を使ってください。[標準ライブラリからの移行](DESIGN.md#材料モデルの移行) に import の変更例があります。
 
 [移植一覧](PORTING.md) で、式の実装、標準ライブラリ経由、参照版を呼び出す機能、CPU のみの計算、GPU 実行系に残る項目を区別しています。
 
 ## 開発と検証
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
-- API 一覧　[matlib](https://ks250206.github.io/matlib/reference/matlib/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
+- API 一覧　[zairyo](https://ks250206.github.io/zairyo/reference/zairyo/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
 - 式 CLI 0.14.0 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 13 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
   0.14.0 の `shiki test` は、`tune` とそれに依存する `lab` で、同じモジュールの enum が同名のバリアントを持つ場合の不具合（[shiki-lang#916](https://github.com/ks250206/shiki-lang/pull/916) で修正中）により失敗します。そのため `scripts/check.sh` は、この2つのテストだけを `SHIKI_FRONTEND=stage0` で実行します。
 
