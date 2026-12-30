@@ -9,7 +9,7 @@ if grep -nRE --include="*.shiki" "^(pub )?import (science|atomistic|calphad|phas
   echo "Use std modules instead of removed science, and matlib.{atomistic,calphad,phasefield} for materials modules" >&2
   exit 1
 fi
-for package in plot tune parse observe state flow lab book examples paper manual render compat; do
+for package in plot tune parse observe observe_michi state flow lab book examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
@@ -21,6 +21,12 @@ for package in plot tune parse observe state flow lab book examples paper manual
   esac
 done
 python3 scripts/check_guides.py
+# Real HTTP between a michi service, the exporter, and a local collector.
+service=observe_michi/examples/service
+shiki fmt --check "$service"
+shiki check "$service" --locked --policy "$service/policy.json"
+shiki lint "$service"
+shiki run "$service" --locked --policy "$service/policy.json"
 shiki run examples | diff -u docs/public/wh.svg -
 shiki run paper | diff -u docs/public/raman.svg -
 for name in rietveld_xps crystal_tem_pdf characterization_suite atomistic_suite alloy_suite properties_suite plot_suite battery_suite tune_suite; do

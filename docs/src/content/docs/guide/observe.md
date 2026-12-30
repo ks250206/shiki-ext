@@ -57,3 +57,65 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```text title="実行結果"
 logs=1 prom=true
 ```
+
+## 3. michi のサーバーを計測する
+
+`observe_michi` は [michi](https://github.com/ks250206/michi) 用のミドルウェアです。`shiki add observe_michi --path ../shiki-ext/observe_michi` で追加し、ほかのミドルウェアより先に登録します。
+
+```shiki
+import std.http
+import michi
+import observe
+import observe_michi
+
+struct Hello {}
+impl michi.SyncHandler for Hello {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] { ctx.text(http.StatusOk, "hello") }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let tracer = await observe.AsyncTracer.queued("api", 1, observe.Sampler.ParentBased(true))?
+  let registry = await observe.SharedRegistry.new(observe.Registry.new())?
+  let app = michi.router()
+    .use_mw(observe_michi.telemetry(tracer, registry))
+    .get_sync("/users/:id", Hello {})
+  let res = await app.fetch(http.get("/users/42"))
+  let spans = await tracer.drain(10)?
+  println(res.status.to_string() + " " + spans[0].name)
+  Ok(())
+}
+```
+
+```text title="実行結果"
+200 GET /users/:id
+```
+
+リクエストごとに次を記録します。ラベルには実際のパスではなくルートの登録パターンを使うので、ID ごとに系列が増えることはありません。
+
+| 記録 | ラベル・属性 |
+| --- | --- |
+| サーバースパン | メソッド、ルート、パス（クエリは含まない）、ステータス。5xx はエラー扱い |
+| `http_server_request_duration_seconds`（ヒストグラム） | メソッド、ルート |
+| `http_server_requests_total`（カウンター） | メソッド、ルート、ステータス |
+
+- リクエストの `traceparent` を引き継ぎます。信頼できないクライアントが直接アクセスするサービスでは、`telemetry(...).ignore_remote_parent()` で無視してください。
+- ハンドラーでは `observe_michi.current_span(ctx)` を使い、子スパンやログに結び付けます。外部へのリクエストには `observe.inject(req, span)` でヘッダーを付けます。
+- `observe_michi.metrics_page(registry)` を `/metrics` などに登録すると、Prometheus から取得できます。全ルートが載るため、内部向けに限定してください。
+- ストリーミングと WebSocket の時間は、応答を始めるまでの時間です。
+
+## 4. OpenTelemetry Collector へ送る
+
+`AsyncTracer.queued` のスパンと `SharedRegistry` を、`Exporter` が OTLP/HTTP（JSON）で送信します。`run_exporter` をサーバーと並べて動かします。
+
+```shiki
+let exporter = await observe.Exporter.new(observe.ExporterOptions { endpoint: collector, .. }, shared.tracer, shared.registry)?
+let results = await Task.join(serve_api(server, app.routes(shared), exporter), observe.run_exporter(exporter, 5000, report))
+```
+
+[動かせるサービスの例](https://github.com/ks250206/shiki-ext/blob/main/observe_michi/examples/service/src/main.shiki) では、SIGTERM を受けると処理中のリクエストを終え、残りのスパンを送ってから終了します。
+
+- キューは 8 本で、合計 512 KiB までです。満杯のときはリクエストを待たせず、新しいスパンを捨てます。捨てた件数は `on_error` に渡され、`tracer.dropped()` でも読めます。
+- 通信エラーと HTTP 429・502・503・504 では、スパンをキューに戻して再試行します。それ以外の HTTP エラーでは、その回の分を破棄して `on_error` に渡します。
+- 本番では `seed` に `observe.random_seed()` を使ってください。固定値では、再起動のたびに同じトレース ID を使ってしまいます。
+- ポリシーには、Collector の `network`（ホスト名で指定するなら `dns`、HTTPS なら `tls` も）、乱数の `random`、停止シグナルの `signals` が必要です（[設定例](https://github.com/ks250206/shiki-ext/blob/main/observe_michi/examples/service/policy.json)）。
+- `SharedRegistry` は 16 個に分割して保存し、1 個につき 64 KiB までです。上限に達すると、更新は `Err` を返します。

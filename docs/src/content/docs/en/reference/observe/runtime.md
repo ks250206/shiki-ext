@@ -1,6 +1,6 @@
 ---
 title: "observe.runtime"
-description: "observe.runtime · Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services."
+description: "observe.runtime · Concurrency-safe `SharedRegistry` (metrics spread over several `Mutex` shards) and `AsyncTracer`, which times spans and can hold them in a bounded export queue."
 sidebar:
   label: "runtime"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **Module path:** [`observe`](../) / `runtime`
 
-Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services.
+Concurrency-safe `SharedRegistry` (metrics spread over several `Mutex` shards) and `AsyncTracer`, which times spans and can hold them in a bounded export queue.
 
 - **Import:** `import observe.runtime`
 
@@ -17,7 +17,8 @@ Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTrace
 
 ### `SharedRegistry`
 
-Concurrency-safe shared metric registry backed by a `Mutex`.
+Concurrency-safe shared metric registry, split over several `Mutex` shards.
+A registry limited by `with_max_series` uses a single shard so that its limit stays exact.
 
 ```shiki
 pub struct SharedRegistry {
@@ -29,15 +30,27 @@ pub struct SharedRegistry {
 
 ### `AsyncTracer`
 
-Concurrency-safe async tracer backed by a `Mutex` with automatic monotonic-clock span timing.
+Concurrency-safe async tracer with automatic span timing in nanoseconds since the Unix epoch.
 
 ```shiki
 pub struct AsyncTracer {
+  pub service_name: String,
   /* private fields */
 }
 ```
 
 - **Fields:** Private (construct via associated functions and operate via the methods below).
+
+### `random_seed`
+
+Return an unpredictable tracer seed so that trace IDs differ between processes and restarts.
+
+```shiki
+pub async fn random_seed() -> Result[Int, String] effects { Async, Random }
+```
+
+- **Call (function):** `runtime.random_seed()` · Required effects: `effects { Async, Random }`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
 
 ## `AsyncTracer`
 
@@ -45,13 +58,14 @@ Associated functions (`AsyncTracer.fn_name(...)`) and methods (`value.method(...
 
 ### `new`
 
-Create a concurrency-safe async tracer with `service_name`, `seed`, and head `sampler`.
+Create a tracer that keeps finished spans in memory for `spans` and `to_otlp_json`.
+It holds about 64 KiB of spans; a long-running service should use `queued`.
 
 ```shiki
-pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async }
+pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async, Clock }
 ```
 
-- **Call (associated function):** `AsyncTracer.new(service_name, seed, sampler)` · Required effects: `effects { Async }`
+- **Call (associated function):** `AsyncTracer.new(service_name, seed, sampler)` · Required effects: `effects { Async, Clock }`
 - **Returns:** `Result[AsyncTracer, String]` — `Ok` with `AsyncTracer` value, or `Err(String)` on failure (unwrap with `?`)
 
 | Parameter | Type | Description |
@@ -60,9 +74,38 @@ pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[As
 | `seed` | `Int` | Deterministic RNG seed |
 | `sampler` | `Sampler` | `Sampler` value |
 
+### `queued`
+
+Create a tracer that hands finished spans to an `Exporter` through a bounded queue.
+Use `random_seed` for `seed`; equal seeds repeat the same trace IDs.
+
+```shiki
+pub async fn queued(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async, Clock }
+```
+
+- **Call (associated function):** `AsyncTracer.queued(service_name, seed, sampler)` · Required effects: `effects { Async, Clock }`
+- **Returns:** `Result[AsyncTracer, String]` — `Ok` with `AsyncTracer` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `service_name` | `String` | string |
+| `seed` | `Int` | Deterministic RNG seed |
+| `sampler` | `Sampler` | `Sampler` value |
+
+### `now_ns`
+
+Current time in nanoseconds since the Unix epoch, never moving backwards.
+
+```shiki
+pub async fn now_ns(self: Self) -> Result[Int, String] effects { Async, Clock }
+```
+
+- **Call (method):** `value.now_ns()` · Required effects: `effects { Async, Clock }`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
 ### `start_root`
 
-Start a new root span timestamped with `Clock.monotonic_nanos()`.
+Start a new root span at the current time.
 
 ```shiki
 pub async fn start_root(self: Self, name: String) -> Result[Span, String] effects { Async, Clock }
@@ -77,7 +120,7 @@ pub async fn start_root(self: Self, name: String) -> Result[Span, String] effect
 
 ### `start_child`
 
-Start a child span linked to `parent`, timestamped with `Clock.monotonic_nanos()`.
+Start a child span linked to `parent` at the current time.
 
 ```shiki
 pub async fn start_child(self: Self, parent: SpanContext, name: String) -> Result[Span, String] effects { Async, Clock }
@@ -93,7 +136,8 @@ pub async fn start_child(self: Self, parent: SpanContext, name: String) -> Resul
 
 ### `finish_and_record`
 
-Close `span` at the current monotonic timestamp and store it in the shared tracer.
+Close `span` at the current time and store it when it is sampled.
+A full export queue drops the span and adds one to `dropped`.
 
 ```shiki
 pub async fn finish_and_record(self: Self, span: Span) -> Result[Span, String] effects { Async, Clock }
@@ -108,7 +152,7 @@ pub async fn finish_and_record(self: Self, span: Span) -> Result[Span, String] e
 
 ### `spans`
 
-Return all recorded spans as a snapshot.
+Return the spans kept in memory. A `queued` tracer keeps none here.
 
 ```shiki
 pub async fn spans(self: Self) -> Result[Array[Span], String] effects { Async }
@@ -119,7 +163,7 @@ pub async fn spans(self: Self) -> Result[Array[Span], String] effects { Async }
 
 ### `to_otlp_json`
 
-Export recorded spans as an OpenTelemetry OTLP/JSON payload.
+Export the spans kept in memory as an OpenTelemetry OTLP/JSON payload.
 
 ```shiki
 pub async fn to_otlp_json(self: Self) -> Result[String, String] effects { Async }
@@ -128,13 +172,65 @@ pub async fn to_otlp_json(self: Self) -> Result[String, String] effects { Async 
 - **Call (method):** `value.to_otlp_json()` · Required effects: `effects { Async }`
 - **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
 
+### `drain`
+
+Remove up to `limit` spans from the export queue.
+
+```shiki
+pub async fn drain(self: Self, limit: Int) -> Result[Array[Span], String] effects { Async }
+```
+
+- **Call (method):** `value.drain(limit)` · Required effects: `effects { Async }`
+- **Returns:** `Result[Array[Span], String]` — `Ok` with array of `Span` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `limit` | `Int` | integer |
+
+### `requeue`
+
+Put drained spans back after a failed export. Spans that no longer fit are dropped.
+
+```shiki
+pub async fn requeue(self: Self, spans: Array[Span]) -> Result[Unit, String] effects { Async }
+```
+
+- **Call (method):** `value.requeue(spans)` · Required effects: `effects { Async }`
+- **Returns:** `Result[Unit, String]` — `Ok(())` on success or `Err(String)` on failure (propagate with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `spans` | `Array[Span]` | array of `Span` value |
+
+### `pending`
+
+Number of spans waiting for export.
+
+```shiki
+pub async fn pending(self: Self) -> Result[Int, String] effects { Async }
+```
+
+- **Call (method):** `value.pending()` · Required effects: `effects { Async }`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
+### `dropped`
+
+Number of spans lost because the export queue was full.
+
+```shiki
+pub async fn dropped(self: Self) -> Result[Int, String] effects { Async }
+```
+
+- **Call (method):** `value.dropped()` · Required effects: `effects { Async }`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
 ## `SharedRegistry`
 
 Associated functions (`SharedRegistry.fn_name(...)`) and methods (`value.method(...)`) on `SharedRegistry`.
 
 ### `new`
 
-Create a shared registry wrapping `initial`.
+Create a shared registry holding the series and limit of `initial`.
 
 ```shiki
 pub async fn new(initial: Registry) -> Result[SharedRegistry, String] effects { Async }
@@ -221,7 +317,7 @@ pub async fn observe_histogram(self: Self, name: String, help: String, labels: A
 
 ### `snapshot`
 
-Take a consistent snapshot of the underlying `Registry`.
+Read every series. Each series is consistent; different series may be read moments apart.
 
 ```shiki
 pub async fn snapshot(self: Self) -> Result[Registry, String] effects { Async }

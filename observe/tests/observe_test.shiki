@@ -1,3 +1,4 @@
+import std.http
 import std.log
 import std.serde
 import observe
@@ -205,4 +206,100 @@ import observe
   let mut sum = 0
   for b in buckets { sum += b }
   assert sum == total_count
+}
+
+fn sample_span(t: observe.Tracer, name: String) -> observe.Span {
+  let (_, span) = t.start_root(name, 1700000000000000000)
+  span.finish(1700000000000001000)
+}
+
+@test async fn test_queued_tracer_is_bounded_and_drops_instead_of_blocking() effects { Async, Clock } {
+  let tr = (await observe.AsyncTracer.queued("svc", 3, observe.Sampler.AlwaysOn)).unwrap()
+  let span = sample_span(observe.Tracer.new("svc", 1), "work").with_str("payload", "x".repeat(4000))
+  for _ in 0..<200 {
+    let _ = (await tr.finish_and_record(span)).unwrap()
+  }
+  let pending = (await tr.pending()).unwrap()
+  // 8 queues of 64 KiB hold about 4 KiB per span.
+  assert pending >= 100 && pending < 200
+  assert (await tr.dropped()) == Ok(200 - pending)
+  assert (await tr.drain(30)).unwrap().len() == 30
+  assert (await tr.pending()) == Ok(pending - 30)
+  assert (await tr.drain(1000)).unwrap().len() == pending - 30
+
+  // Many small spans fit, unlike the in-memory tracer, which is limited to one 64 KiB buffer.
+  for _ in 0..<1000 {
+    let _ = (await tr.finish_and_record(sample_span(observe.Tracer.new("svc", 1), "small"))).unwrap()
+  }
+  assert (await tr.pending()) == Ok(1000)
+}
+
+@test async fn test_async_spans_use_unix_time() effects { Async, Clock } {
+  let tr = (await observe.AsyncTracer.new("svc", 3, observe.Sampler.AlwaysOn)).unwrap()
+  let before = (await Clock.now_millis()).unwrap()
+  let span = (await tr.start_root("now")).unwrap()
+  assert (span.start_ns / 1000000 - before).abs() < 1000
+}
+
+@test async fn test_shared_registry_holds_more_than_one_mutex() effects { Async } {
+  let reg = (await observe.SharedRegistry.new(observe.Registry.new().set_gauge("kept", "Kept", [], 7.0).unwrap())).unwrap()
+  for i in 0..<400 {
+    (await reg.observe_histogram("latency_seconds", "Latency", [("route", i.to_string())], [0.1, 0.5, 1.0, 2.5, 5.0, 10.0], 0.2)).unwrap()
+  }
+  (await reg.add_counter("hits", "Hits", [("b", "2"), ("a", "1")], 2.0)).unwrap()
+  (await reg.inc_counter("hits", "Hits", [("a", "1"), ("b", "2")])).unwrap()
+  let snap = (await reg.snapshot()).unwrap()
+  assert snap.series_count() == 402
+  assert snap.gauge_value("kept", []) == Some(7.0)
+  assert snap.counter_value("hits", [("a", "1"), ("b", "2")]) == Some(3.0)
+
+  let capped = (await observe.SharedRegistry.new(observe.Registry.new().with_max_series(2).unwrap())).unwrap()
+  (await capped.inc_counter("a", "A", [])).unwrap()
+  (await capped.inc_counter("b", "B", [])).unwrap()
+  assert (await capped.inc_counter("c", "C", [])).is_err()
+}
+
+@test fn test_prometheus_groups_series_of_one_metric() {
+  let reg = observe.Registry.new()
+    .inc_counter("a_total", "A", [("k", "1")]).unwrap()
+    .inc_counter("b_total", "B\nsecond", []).unwrap()
+    .inc_counter("a_total", "A", [("k", "2")]).unwrap()
+  assert observe.to_prometheus(reg) == "# HELP a_total A\n# TYPE a_total counter\na_total{k=\"1\"} 1\na_total{k=\"2\"} 1\n# HELP b_total B\\nsecond\n# TYPE b_total counter\nb_total 1\n"
+}
+
+@test fn test_otlp_has_kind_temporality_and_times() {
+  let span = sample_span(observe.Tracer.new("svc", 1), "GET /").with_kind(observe.SpanKind.ServerKind)
+  assert observe.spans_to_otlp_json("svc", [span]).unwrap().contains("\"kind\":2")
+  let reg = observe.Registry.new().inc_counter("hits_total", "Hits", []).unwrap()
+  let json = observe.metrics_to_otlp_json_at("svc", reg, 10, 20).unwrap()
+  assert json.contains("\"aggregationTemporality\":2")
+  assert json.contains("\"startTimeUnixNano\":\"10\"") && json.contains("\"timeUnixNano\":\"20\"")
+}
+
+@test fn test_extract_and_inject_headers() {
+  let value = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  let req = http.get("/").with_header("Traceparent", value).with_header("tracestate", "a=1").with_header("accept", "*/*")
+  let ctx = observe.extract(req).unwrap()
+  assert ctx.to_traceparent() == value && ctx.trace_state == [("a", "1")]
+  assert observe.extract(req.with_header("traceparent", value)).is_none()
+  assert observe.extract(http.get("/").with_header("traceparent", "junk")).is_none()
+  assert observe.extract(http.get("/").with_header("traceparent", value).with_header("tracestate", "x".repeat(600) + "=1")).unwrap().trace_state.is_empty()
+
+  let child = observe.SpanContext { span_id: "1111111111111111", ..ctx }
+  let out = observe.inject(req, child)
+  assert out.header_values("traceparent") == [child.to_traceparent()]
+  assert out.header_values("tracestate") == ["a=1"] && out.header("accept") == Some("*/*")
+}
+
+@test async fn test_exporter_rejects_invalid_options() effects { Async, Clock } {
+  let tracer = (await observe.AsyncTracer.queued("svc", 1, observe.Sampler.AlwaysOn)).unwrap()
+  let registry = (await observe.SharedRegistry.new(observe.Registry.new())).unwrap()
+  assert (await observe.Exporter.new(observe.ExporterOptions { .. }, tracer, registry)).is_ok()
+  for options in [
+    observe.ExporterOptions { endpoint: "127.0.0.1:4318", .. },
+    observe.ExporterOptions { max_batch: 0, .. },
+    observe.ExporterOptions { base_delay_ms: 500, max_delay_ms: 100, .. },
+  ] {
+    assert (await observe.Exporter.new(options, tracer, registry)).is_err()
+  }
 }

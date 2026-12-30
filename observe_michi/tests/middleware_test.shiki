@@ -1,0 +1,104 @@
+import std.bytes
+import std.http
+import michi
+import observe
+import observe_michi
+
+struct Show {}
+
+impl michi.Handler for Show {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    if ctx.param_opt("id") == Some("boom") {
+      return Err(michi.Internal("secret detail"))
+    }
+    let trace = match observe_michi.current_span(ctx) {
+      Some(span) => span.to_traceparent(),
+      None => "none",
+    }
+    ctx.text(http.StatusOk, trace)
+  }
+}
+
+const PARENT: String = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+async fn parts(sampler: observe.Sampler) -> (observe.AsyncTracer, observe.SharedRegistry) effects { Async, Clock } {
+  let tracer = (await observe.AsyncTracer.queued("api", 7, sampler)).unwrap()
+  let registry = (await observe.SharedRegistry.new(observe.Registry.new())).unwrap()
+  (tracer, registry)
+}
+
+@test async fn records_spans_and_metrics_by_route() effects { Async, Clock, Network, Console } {
+  let (tracer, registry) = await parts(observe.Sampler.ParentBased(true))
+  let app = michi.router().use_mw(observe_michi.telemetry(tracer, registry)).get("/users/:id", Show {})
+  let req = http.get("/users/42?token=hidden").with_header("traceparent", PARENT).with_header("tracestate", "vendor=1")
+  let res = await app.fetch(req)
+  let spans = (await tracer.drain(10)).unwrap()
+  assert spans.len() == 1
+  let span = spans[0]
+  assert bytes.from_utf8(res.body) == Ok(span.context.to_traceparent())
+  assert span.name == "GET /users/:id"
+  assert span.kind == observe.SpanKind.ServerKind
+  assert span.context.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736"
+  assert span.context.trace_state == [("vendor", "1")]
+  assert span.parent_span_id == Some("00f067aa0ba902b7")
+  assert span.duration_ns().unwrap() >= 0
+  assert span.attributes.contains(("url.path", observe.AttrValue.StrVal("/users/42")))
+  assert span.status == observe.SpanStatus.Unset
+
+  for path in ["/users/43", "/users/boom", "/nothing/1", "/nothing/2"] {
+    let _ = await app.fetch(http.get(path))
+  }
+  let _ = await app.fetch(http.request("BREW", "/nothing"))
+  let snap = (await registry.snapshot()).unwrap()
+  let route = [("http_request_method", "GET"), ("http_route", "/users/:id")]
+  assert snap.histogram("http_server_request_duration_seconds", route).unwrap().count == 3
+  assert snap.counter_value("http_server_requests_total", route.push(("http_response_status_code", "200"))) == Some(2.0)
+  assert snap.counter_value("http_server_requests_total", route.push(("http_response_status_code", "500"))) == Some(1.0)
+  let missing = ("http_response_status_code", "404")
+  assert snap.counter_value("http_server_requests_total", [("http_request_method", "GET"), missing]) == Some(2.0)
+  assert snap.counter_value("http_server_requests_total", [("http_request_method", "_OTHER"), missing]) == Some(1.0)
+
+  let failed = (await tracer.drain(10)).unwrap().iter().filter(fn(s) { s.status != observe.SpanStatus.Unset }).collect()
+  assert failed.len() == 1
+  assert failed[0].status == observe.SpanStatus.ErrorStatus("")
+  assert failed[0].attributes.contains(("error.type", observe.AttrValue.StrVal("500")))
+}
+
+@test async fn follows_or_ignores_the_remote_parent() effects { Async, Clock, Network, Console } {
+  let (tracer, registry) = await parts(observe.Sampler.ParentBased(true))
+  let unsampled = http.get("/users/1").with_header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
+  let trusting = michi.router().use_mw(observe_michi.telemetry(tracer, registry)).get("/users/:id", Show {})
+  let _ = await trusting.fetch(unsampled)
+  assert (await tracer.pending()) == Ok(0)
+
+  let public = michi.router().use_mw(observe_michi.telemetry(tracer, registry).ignore_remote_parent()).get("/users/:id", Show {})
+  let _ = await public.fetch(unsampled)
+  let spans = (await tracer.drain(10)).unwrap()
+  assert spans.len() == 1 && spans[0].parent_span_id.is_none()
+  assert spans[0].context.trace_id != "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+
+@test async fn early_replies_are_recorded() effects { Async, Clock, Network, Console } {
+  let (tracer, registry) = await parts(observe.Sampler.AlwaysOn)
+  let app = michi.router()
+    .use_mw(observe_michi.telemetry(tracer, registry))
+    .use_mw(michi.csrf("https://example.test").unwrap())
+    .post("/users/:id", Show {})
+  let res = await app.fetch(http.post("/users/1").with_header("origin", "https://other.test"))
+  assert res.status == 403
+  assert (await tracer.drain(10)).unwrap()[0].name == "POST /users/:id"
+}
+
+@test async fn metrics_page_lists_series() effects { Async, Clock, Network, Console } {
+  let (tracer, registry) = await parts(observe.Sampler.AlwaysOff)
+  let app = michi.router()
+    .use_mw(observe_michi.telemetry(tracer, registry))
+    .get("/users/:id", Show {})
+    .get("/metrics", observe_michi.metrics_page(registry))
+  let _ = await app.fetch(http.get("/users/1"))
+  let page = await app.fetch(http.get("/metrics"))
+  assert page.header("content-type") == Some("text/plain; version=0.0.4; charset=utf-8")
+  let text = bytes.from_utf8(page.body).unwrap()
+  assert text.contains("http_server_requests_total{http_request_method=\"GET\",http_response_status_code=\"200\",http_route=\"/users/:id\"} 1")
+  assert text.contains("# TYPE http_server_request_duration_seconds histogram")
+}

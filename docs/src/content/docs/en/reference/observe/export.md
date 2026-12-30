@@ -17,7 +17,8 @@ Exporters for Prometheus / OpenMetrics text exposition (`to_prometheus`) and Ope
 
 ### `to_prometheus`
 
-Export all counters, gauges, and histograms in Prometheus / OpenMetrics text exposition format.
+Export all counters, gauges, and histograms in Prometheus text exposition format.
+Every series of one metric follows its `HELP` and `TYPE` lines, as the format requires.
 
 ```shiki
 pub fn to_prometheus(reg: Registry) -> String
@@ -48,7 +49,8 @@ pub fn spans_to_otlp_json(service_name: String, spans: Array[Span]) -> Result[St
 
 ### `metrics_to_otlp_json`
 
-Serialize a metric `Registry` into an OpenTelemetry OTLP/JSON `resourceMetrics` payload.
+Serialize a metric `Registry` into an OpenTelemetry OTLP/JSON `resourceMetrics` payload
+without timestamps. Use `metrics_to_otlp_json_at` for data sent to a collector.
 
 ```shiki
 pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[String, String]
@@ -61,3 +63,22 @@ pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[Strin
 | --- | --- | --- |
 | `service_name` | `String` | string |
 | `reg` | `Registry` | `Registry` value |
+
+### `metrics_to_otlp_json_at`
+
+Serialize a metric `Registry` into an OTLP/JSON payload for cumulative values that
+started at `start_ns` and were read at `now_ns`, both in nanoseconds since the Unix epoch.
+
+```shiki
+pub fn metrics_to_otlp_json_at(service_name: String, reg: Registry, start_ns: Int, now_ns: Int) -> Result[String, String]
+```
+
+- **Call (function):** `export.metrics_to_otlp_json_at(service_name, reg, start_ns, now_ns)`
+- **Returns:** `Result[String, String]` — `Ok` with string, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `service_name` | `String` | string |
+| `reg` | `Registry` | `Registry` value |
+| `start_ns` | `Int` | integer |
+| `now_ns` | `Int` | integer |

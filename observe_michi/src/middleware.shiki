@@ -1,0 +1,142 @@
+import std.http
+import michi
+import observe
+
+// Bucket bounds in seconds from the OpenTelemetry HTTP semantic conventions.
+const DURATION_BOUNDS: Array[F64] = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0]
+const KNOWN_METHODS: Array[String] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]
+
+/// michi middleware that records one server span, a duration histogram, and a
+/// status counter for each request. Register it before every other middleware.
+pub struct Telemetry {
+  tracer: observe.AsyncTracer,
+  registry: observe.SharedRegistry,
+  trust_remote: Bool,
+}
+
+/// Create the middleware. A valid `traceparent` request header becomes the parent span.
+pub fn telemetry(tracer: observe.AsyncTracer, registry: observe.SharedRegistry) -> Telemetry {
+  Telemetry { tracer, registry, trust_remote: true }
+}
+
+impl Telemetry {
+  /// Start a new trace for every request, ignoring `traceparent`.
+  /// Use this when untrusted clients reach the service directly.
+  pub fn ignore_remote_parent(self: Self) -> Telemetry {
+    Telemetry { trust_remote: false, ..self }
+  }
+}
+
+// The part of a span that is known before the handler runs.
+struct Started {
+  context: observe.SpanContext,
+  parent: Option[String],
+  start_ns: Int,
+}
+
+fn encode_started(value: Started) -> Result[String, String] {
+  Ok([value.context.to_traceparent(), value.parent.unwrap_or(""), value.start_ns.to_string(), value.context.to_tracestate()].join("\n"))
+}
+
+fn decode_started(raw: String) -> Result[Started, String] {
+  let parts = raw.split("\n")
+  if parts.len() != 4 {
+    return Err("invalid span local")
+  }
+  let context = observe.parse_traceparent(parts[0])?.with_tracestate(observe.parse_tracestate(parts[3])?)
+  let start_ns = parts[2].to_int().ok_or("invalid span start")?
+  Ok(Started { context, parent: if parts[1].is_empty() { None } else { Some(parts[1]) }, start_ns })
+}
+
+fn started_key() -> michi.LocalKey[Started] {
+  michi.local_key("observe.span", encode_started, decode_started)
+}
+
+fn started(ctx: michi.Context) -> Option[Started] {
+  michi.get_local(ctx.locals, started_key()).unwrap_or(None)
+}
+
+/// Trace context of the current request, for child spans, logs, and outgoing requests.
+pub fn current_span(ctx: michi.Context) -> Option[observe.SpanContext] {
+  match started(ctx) {
+    Some(value) => Some(value.context),
+    None => None,
+  }
+}
+
+// An arbitrary method from a client must not create new metric series.
+fn method_label(method: String) -> String {
+  if KNOWN_METHODS.contains(method) { method } else { "_OTHER" }
+}
+
+fn span_name(ctx: michi.Context) -> String {
+  let method = if KNOWN_METHODS.contains(ctx.req.method) { ctx.req.method } else { "HTTP" }
+  match ctx.route {
+    Some(route) => method + " " + route,
+    None => method,
+  }
+}
+
+fn server_span(ctx: michi.Context, begun: Started, status: Int) -> observe.Span {
+  let mut span = observe.Span {
+    name: span_name(ctx),
+    context: begun.context,
+    parent_span_id: begun.parent,
+    start_ns: begun.start_ns,
+    end_ns: None,
+    status: observe.SpanStatus.Unset,
+    attributes: [],
+    events: [],
+    kind: observe.SpanKind.ServerKind,
+  }
+  span = span
+    .with_str("http.request.method", method_label(ctx.req.method))
+    .with_str("url.path", http.path_only(ctx.req))
+    .with_int("http.response.status_code", status)
+  if let Some(route) = ctx.route { span = span.with_str("http.route", route) }
+  // Client errors are not failures of the server.
+  if status >= 500 { span.with_str("error.type", status.to_string()).set_error("") } else { span }
+}
+
+impl michi.Middleware for Telemetry {
+  fn label(self: Self) -> String { "Telemetry" }
+
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async, Clock } {
+    let remote = if self.trust_remote { observe.extract(ctx.req) } else { None }
+    let span = match remote {
+      Some(parent) => await self.tracer.start_child(parent, span_name(ctx)),
+      None => await self.tracer.start_root(span_name(ctx)),
+    }
+    match span {
+      Ok(s) => michi.set_local(ctx.locals, started_key(), Started { context: s.context, parent: s.parent_span_id, start_ns: s.start_ns }),
+      // A telemetry failure never fails the request.
+      Err(_) => Ok(ctx.locals),
+    }
+  }
+
+  async fn after(self: Self, ctx: michi.Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Clock } {
+    if let Some(begun) = started(ctx) {
+      let _ = await self.tracer.finish_and_record(server_span(ctx, begun, res.status))
+    }
+    let mut labels = [("http_request_method", method_label(ctx.req.method))]
+    if let Some(route) = ctx.route { labels = labels.push(("http_route", route)) }
+    let _ = await self.registry.observe_histogram("http_server_request_duration_seconds", "Time from receiving a request to starting its response.", labels, DURATION_BOUNDS, elapsed_ns.to_f64() / 1.0e9)
+    let _ = await self.registry.inc_counter("http_server_requests_total", "HTTP responses by status code.", labels.push(("http_response_status_code", res.status.to_string())))
+    res
+  }
+}
+
+/// Handler that serves the registry in the Prometheus text format.
+pub struct MetricsPage { registry: observe.SharedRegistry }
+
+/// Create a Prometheus handler. The page lists every route, so keep it on an internal address
+/// or behind authentication.
+pub fn metrics_page(registry: observe.SharedRegistry) -> MetricsPage { MetricsPage { registry } }
+
+impl michi.Handler for MetricsPage {
+  async fn handle(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let page = (await self.registry.to_prometheus()).map_err(fn(message: String) { michi.Internal(message) })?
+    let res = http.text(200, page).map_err(fn(message: String) { michi.Internal(message) })?
+    Ok(http.Response { headers: [("content-type", "text/plain; version=0.0.4; charset=utf-8")], ..res })
+  }
+}

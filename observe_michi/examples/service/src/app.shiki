@@ -1,0 +1,42 @@
+import std.http
+import michi
+import observe
+import observe_michi
+
+/// What the handlers and the exporter share.
+pub struct Observed {
+  pub tracer: observe.AsyncTracer,
+  pub registry: observe.SharedRegistry,
+}
+
+pub async fn observed(service_name: String) -> Result[Observed, String] effects { Async, Clock, Random } {
+  // Follow the caller's sampling decision and record every trace that starts here.
+  let tracer = await observe.AsyncTracer.queued(service_name, await observe.random_seed()?, observe.Sampler.ParentBased(true))?
+  let registry = await observe.SharedRegistry.new(observe.Registry.new())?
+  Ok(Observed { tracer, registry })
+}
+
+struct ShowUser { tracer: observe.AsyncTracer }
+
+impl michi.Handler for ShowUser {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock } {
+    let id = ctx.param_int("id")?
+    // A child span measures one step inside the request.
+    let step = match observe_michi.current_span(ctx) {
+      Some(parent) => (await self.tracer.start_child(parent, "load user")).ok(),
+      None => None,
+    }
+    let _ = await Task.sleep(5)
+    if let Some(span) = step {
+      let _ = await self.tracer.finish_and_record(span.with_int("user.id", id))
+    }
+    ctx.text(http.StatusOk, "user " + id.to_string())
+  }
+}
+
+pub fn routes(shared: Observed) -> michi.Router {
+  michi.router()
+    .use_mw(observe_michi.telemetry(shared.tracer, shared.registry))
+    .get("/users/:id", ShowUser { tracer: shared.tracer })
+    .get("/metrics", observe_michi.metrics_page(shared.registry))
+}

@@ -1,0 +1,119 @@
+import std.bytes
+import std.http
+import std.web
+import michi
+import observe
+import app
+
+const API: String = "127.0.0.1:18811"
+const COLLECTOR: String = "127.0.0.1:18812"
+const TRACE: String = "4bf92f3577b34da6a3ce929d0e0e4736"
+
+// A collector whose first answers are 503 and which then keeps request bodies.
+struct Collector {
+  failures: Atomic[Int],
+  bodies: Channel[String],
+}
+
+impl michi.Handler for Collector {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    if (await Atomic.fetch_add(self.failures, -1)).unwrap_or(0) > 0 {
+      return Ok(http.empty(503))
+    }
+    let _ = await Channel.try_send(self.bodies, ctx.req.path + " " + ctx.text_body()?)
+    ctx.text(http.StatusOk, "{\"partialSuccess\":{\"rejectedSpans\":\"1\"}}")
+  }
+}
+
+struct Refuse {}
+impl michi.SyncHandler for Refuse {
+  fn respond(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] { Ok(http.empty(400)) }
+}
+
+async fn serve(address: String, routes: michi.Router) -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let server = await web.listen_with(address, web.serve_options())?
+  await michi.serve(server, routes, michi.ServeConfig { .. })
+}
+
+async fn received(bodies: Channel[String]) -> Result[Array[String], String] effects { Async } {
+  let mut out: Array[String] = []
+  while let Some(body) = await Channel.try_recv(bodies)? { out = out.push(body) }
+  Ok(out)
+}
+
+async fn exporter(shared: app.Observed, endpoint: String) -> Result[observe.Exporter, String] effects { Async, Clock } {
+  let options = observe.ExporterOptions { endpoint, base_delay_ms: 10, max_delay_ms: 40, max_batch: 4, max_body_bytes: 2000, .. }
+  await observe.Exporter.new(options, shared.tracer, shared.registry)
+}
+
+async fn stop_after(target: observe.Exporter, ms: Int) -> Result[Unit, String] effects { Async, Clock } {
+  await Task.sleep(ms)?
+  await target.stop()
+}
+
+async fn scenario(shared: app.Observed, bodies: Channel[String]) -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  await Task.sleep(300)?
+  for id in 1..=5 {
+    let req = http.get("/users/" + id.to_string()).with_header("traceparent", "00-" + TRACE + "-00f067aa0ba902b7-01")
+    assert await web.request(API, req)?.status == 200
+  }
+  assert await shared.tracer.pending()? == 10
+  let page = bytes.from_utf8(await web.request(API, http.get("/metrics"))?.body)?
+  assert page.contains("http_route=\"/users/:id\"} 5")
+
+  // Two 503 responses: nothing is lost, and stop() delivers the rest.
+  let errors: Channel[String] = await Channel.new(64)?
+  let target = await exporter(shared, "http://" + COLLECTOR + "/")?
+  let note = async fn(message: String) -> Unit effects { Async } {
+    let _ = await Channel.try_send(errors, message)
+  }
+  for result in await Task.join(observe.run_exporter(target, 60000, note), stop_after(target, 1500)) { result? }
+  let failures = await received(errors)?
+  assert failures == ["OTLP export failed: /v1/traces returned HTTP 503", "OTLP export failed: /v1/traces returned HTTP 503"]
+  let mut spans = 0
+  let mut metrics = 0
+  for body in await received(bodies)? {
+    if body.starts_with("/v1/traces ") {
+      // Every span of the calls carries the caller's trace ID.
+      spans += body.split("\"traceId\":\"" + TRACE).len() - 1
+      assert body.byte_len() <= 2000 + 11
+    } else {
+      metrics += 1
+      assert body.starts_with("/v1/metrics ") && body.contains("\"timeUnixNano\"")
+    }
+  }
+  assert spans == 10 && metrics > 0
+  assert await shared.tracer.pending()? == 0
+
+  // A refused batch is reported and discarded; an unreachable collector keeps the spans.
+  let _ = await web.request(API, http.get("/users/6"))?
+  let refused = await (await exporter(shared, "http://" + COLLECTOR + "/refuse")?).flush()
+  assert refused.is_err() && await shared.tracer.pending()? == 0
+  let _ = await web.request(API, http.get("/users/7"))?
+  let unreachable = await (await exporter(shared, "http://127.0.0.1:4318")?).flush()
+  assert unreachable.is_err() && await shared.tracer.pending()? == 2
+  // Stopping without a collector ends after three attempts and says what was lost.
+  let stranded = await exporter(shared, "http://127.0.0.1:4318")?
+  await stranded.stop()?
+  await observe.run_exporter(stranded, 60000, note)?
+  let last = await received(errors)?
+  assert last.len() == 4 && last[3] == "export stopped with 2 spans undelivered"
+  let report = await (await exporter(shared, "http://" + COLLECTOR)?).flush()?
+  assert report.spans == 2 && report.series > 0 && report.rejected == 1
+  assert await shared.tracer.dropped()? == 0
+  println("service: spans and metrics delivered")
+  Ok(())
+}
+
+pub async fn run() -> Result[Unit, String] effects { Async, Clock, Network, Console, Random } {
+  let shared = await app.observed("example-api")?
+  let bodies: Channel[String] = await Channel.new(64)?
+  let sink = Collector { failures: await Atomic.new(2)?, bodies }
+  let collector = michi.router()
+    .post("/v1/traces", sink)
+    .post("/v1/metrics", sink)
+    .post_sync("/refuse/v1/traces", Refuse {})
+    .post_sync("/refuse/v1/metrics", Refuse {})
+  let (_, result) = await Task.select(scenario(shared, bodies), serve(API, app.routes(shared)), serve(COLLECTOR, collector))
+  result
+}

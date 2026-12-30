@@ -1,0 +1,322 @@
+import std.bytes
+import std.http
+import std.retry
+import std.serde
+import std.web
+import export.{metrics_to_otlp_json_at, spans_to_otlp_json}
+import metrics.{Registry}
+import runtime.{AsyncTracer, SharedRegistry}
+import trace.{Span}
+
+/// Settings for sending telemetry to an OpenTelemetry collector over OTLP/HTTP (JSON).
+pub struct ExporterOptions {
+  /// Base URL of the collector; `/v1/traces` and `/v1/metrics` are appended.
+  pub endpoint: String = "http://127.0.0.1:4318",
+  /// Extra request headers, such as an API key.
+  pub headers: Array[(String, String)] = [],
+  /// Most spans or metric series in one request.
+  pub max_batch: Int = 128,
+  /// Largest request body. Raise it together with `body_limit` in the runtime policy.
+  pub max_body_bytes: Int = 65536,
+  /// Time limit for one request.
+  pub timeout_ms: Int = 5000,
+  /// Delay after the first failure. It grows with each further one.
+  pub base_delay_ms: Int = 500,
+  /// Longest delay between attempts, unless the collector asks for more.
+  pub max_delay_ms: Int = 30000,
+}
+
+/// What one `flush` delivered.
+pub struct ExportReport {
+  /// Spans sent.
+  pub spans: Int,
+  /// Metric series sent.
+  pub series: Int,
+  /// Items the collector refused in otherwise successful requests.
+  pub rejected: Int,
+}
+
+/// Sends queued spans and cumulative metrics to a collector in the background.
+pub struct Exporter {
+  options: ExporterOptions,
+  client: web.Client,
+  tracer: AsyncTracer,
+  registry: SharedRegistry,
+  started_ns: Int,
+  stopped: Atomic[Bool],
+}
+
+// A temporary failure keeps its spans and may name a delay requested by the server.
+enum SendError {
+  Temporary(String, Int),
+  Permanent(String),
+}
+
+fn error_text(err: SendError) -> String {
+  match err {
+    Temporary(message, _) => message,
+    Permanent(message) => message,
+  }
+}
+
+fn permanent[T](result: Result[T, String]) -> Result[T, SendError] {
+  result.map_err(fn(message: String) { Permanent(message) })
+}
+
+fn field(value: serde.Value, name: String) -> Option[serde.Value] {
+  for (key, item) in value.as_object().unwrap_or([]) {
+    if key == name {
+      return Some(item)
+    }
+  }
+  None
+}
+
+// OTLP JSON writes 64-bit integers as strings, but accepts numbers too.
+fn rejected_items(body: Array[Int], name: String) -> Int {
+  let Ok(text) = bytes.from_utf8(body) else {
+    return 0
+  }
+  let Ok(root) = serde.parse_json(text) else {
+    return 0
+  }
+  let Some(partial) = field(root, "partialSuccess") else {
+    return 0
+  }
+  match field(partial, name) {
+    Some(serde.Text(raw)) => raw.to_int().unwrap_or(0),
+    Some(serde.Int(n)) => n,
+    _ => 0,
+  }
+}
+
+impl Exporter {
+  /// Create an exporter for a `queued` tracer and a shared registry.
+  pub async fn new(options: ExporterOptions, tracer: AsyncTracer, registry: SharedRegistry) -> Result[Exporter, String] effects { Async, Clock } {
+    if options.max_batch < 1 || options.max_body_bytes < 1 || options.timeout_ms < 1 {
+      return Err("exporter limits must be positive")
+    }
+    let _ = retry.backoff_options(64, options.base_delay_ms, options.max_delay_ms, 0)?
+    let endpoint = if options.endpoint.ends_with("/") {
+      options.endpoint.substring(0, options.endpoint.len() - 1).unwrap_or("")
+    } else { options.endpoint }
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+      return Err("exporter endpoint must be an http or https URL")
+    }
+    Ok(Exporter {
+      options: ExporterOptions { endpoint, ..options },
+      client: web.client(web.client_options())?,
+      tracer,
+      registry,
+      started_ns: await tracer.now_ns()?,
+      stopped: await Atomic.new(false)?,
+    })
+  }
+
+  async fn post(self: Self, path: String, payload: Array[Int], rejected: String) -> Result[Int, SendError] effects { Async, Clock, Network } {
+    let headers = [("content-type", "application/json")].concat(self.options.headers)
+    let req = http.Request { method: "POST", path, headers, body: payload }
+    let sent = match await Task.timeout(self.options.timeout_ms, web.fetch(self.client, self.options.endpoint + path, req)) {
+      Ok(Ok(result)) => result,
+      Ok(Err(message)) => {
+        let text = "OTLP export failed: " + message
+        return Err(if message.starts_with("permission denied") { Permanent(text) } else { Temporary(text, 0) })
+      },
+      Err(message) => {
+        return Err(Temporary("OTLP export failed: " + message, 0))
+      },
+    }
+    let res = sent.response
+    if res.status >= 200 && res.status < 300 {
+      return Ok(rejected_items(res.body, rejected))
+    }
+    let text = "OTLP export failed: " + path + " returned HTTP " + res.status.to_string()
+    // The only responses that OTLP/HTTP allows a client to retry.
+    if [429, 502, 503, 504].contains(res.status) {
+      let after = match http.header_values(res.headers, "retry-after").first() {
+        Some(raw) => raw.trim().to_int().unwrap_or(0).max(0).min(3600) * 1000,
+        None => 0,
+      }
+      return Err(Temporary(text, after))
+    }
+    Err(Permanent(text))
+  }
+
+  // Split a batch until each request fits. One oversized span is an error, never a silent loss.
+  async fn send_spans(self: Self, spans: Array[Span]) -> Result[Int, SendError] effects { Async, Clock, Network } {
+    let mut work = [spans]
+    let mut rejected = 0
+    while let Some(part) = work.last() {
+      work = work.slice(0, work.len() - 1).unwrap_or([])
+      let payload = permanent(bytes.utf8(permanent(spans_to_otlp_json(self.tracer.service_name, part))?))?
+      if payload.len() > self.options.max_body_bytes {
+        if part.len() == 1 {
+          return Err(Permanent("OTLP export failed: span " + part[0].name + " exceeds max_body_bytes"))
+        }
+        let half = part.len() / 2
+        work = work.push(part.slice(0, half).unwrap_or([])).push(part.slice(half, part.len()).unwrap_or([]))
+        continue
+      }
+      match await self.post("/v1/traces", payload, "rejectedSpans") {
+        Ok(n) => { rejected += n },
+        Err(err) => {
+          let mut unsent: Array[Span] = []
+          for rest in work { unsent = unsent.concat(rest) }
+          let reason = match err {
+            Temporary(_, _) => {
+              unsent = unsent.concat(part)
+              err
+            },
+            Permanent(message) => Permanent(message + "; discarded " + part.len().to_string() + " spans"),
+          }
+          permanent(await self.tracer.requeue(unsent))?
+          return Err(reason)
+        },
+      }
+    }
+    Ok(rejected)
+  }
+
+  // Values are cumulative, so a failed request needs no replay: the next one replaces it.
+  async fn send_metrics(self: Self, registry: Registry, now_ns: Int) -> Result[Int, SendError] effects { Async, Clock, Network } {
+    let mut work: Array[Registry] = []
+    let size = self.options.max_batch
+    for start in 0..<((registry.series_count() + size - 1) / size) {
+      work = work.push(series_range(registry, start * size, (start + 1) * size))
+    }
+    let mut rejected = 0
+    while let Some(part) = work.last() {
+      work = work.slice(0, work.len() - 1).unwrap_or([])
+      let encoded = metrics_to_otlp_json_at(self.tracer.service_name, part, self.started_ns, now_ns)
+      let payload = permanent(bytes.utf8(permanent(encoded)?))?
+      let count = part.series_count()
+      if payload.len() > self.options.max_body_bytes && count > 1 {
+        work = work.push(series_range(part, 0, count / 2)).push(series_range(part, count / 2, count))
+        continue
+      }
+      rejected += await self.post("/v1/metrics", payload, "rejectedDataPoints")?
+    }
+    Ok(rejected)
+  }
+
+  async fn export(self: Self) -> Result[ExportReport, SendError] effects { Async, Clock, Network } {
+    let mut report = ExportReport { spans: 0, series: 0, rejected: 0 }
+    // Stop at the spans that were waiting on entry, so new ones cannot starve the metrics.
+    let waiting = permanent(await self.tracer.pending())?
+    let mut refused: Option[SendError] = None
+    while report.spans < waiting {
+      let batch = permanent(await self.tracer.drain(self.options.max_batch))?
+      if batch.is_empty() { break }
+      match await self.send_spans(batch) {
+        Ok(rejected) => {
+          report.rejected += rejected
+          report.spans += batch.len()
+        },
+        Err(Permanent(message)) => {
+          // A collector may accept metrics only. Still deliver those.
+          refused = Some(Permanent(message))
+          break
+        },
+        Err(err) => {
+          return Err(err)
+        },
+      }
+    }
+    let registry = permanent(await self.registry.snapshot())?
+    report.rejected += await self.send_metrics(registry, permanent(await self.tracer.now_ns())?)?
+    report.series = registry.series_count()
+    match refused {
+      Some(err) => Err(err),
+      None => Ok(report),
+    }
+  }
+
+  /// Send everything that is waiting, once. After a temporary failure the spans stay queued;
+  /// after a permanent one, such as HTTP 400, the failed batch is discarded.
+  pub async fn flush(self: Self) -> Result[ExportReport, String] effects { Async, Clock, Network } {
+    (await self.export()).map_err(error_text)
+  }
+
+  // Sleep in short steps so that stop() and a filling queue are noticed.
+  async fn pause(self: Self, ms: Int, stopping: Bool, eager: Bool) -> Result[Unit, String] effects { Async, Clock } {
+    let mut rest = ms
+    while rest > 0 {
+      await Task.sleep(rest.min(200))?
+      rest -= 200
+      if !stopping && await Atomic.load(self.stopped)? { break }
+      if eager && await self.tracer.pending()? >= self.options.max_batch * 4 { break }
+    }
+    Ok(())
+  }
+
+  /// Ask `run_exporter` to deliver what remains and return.
+  pub async fn stop(self: Self) -> Result[Unit, String] effects { Async } {
+    await Atomic.store(self.stopped, true)
+  }
+}
+
+// Not a method: Shiki 0.14.1 native builds reject methods whose effects are open.
+
+/// Export every `interval_ms`, or sooner when spans pile up, until `stop` is called.
+/// Failures go to `on_error` and are retried with increasing delays.
+/// After `stop`, up to three attempts are made to deliver what remains.
+pub async fn run_exporter(exporter: Exporter, interval_ms: Int, on_error: async fn(String) -> Unit effects { Async | e }) -> Result[Unit, String] effects { Async, Clock, Network | e } {
+  if interval_ms < 1 {
+    return Err("expected a positive export interval")
+  }
+  let backoff = retry.backoff_options(64, exporter.options.base_delay_ms, exporter.options.max_delay_ms, exporter.started_ns)?
+  let mut failures = 0
+  let mut last_attempts = 0
+  let mut known_dropped = 0
+  loop {
+    let stopping = await Atomic.load(exporter.stopped)?
+    let mut wait = interval_ms
+    match await exporter.export() {
+      Ok(_) => {
+        if stopping {
+          return Ok(())
+        }
+        failures = 0
+      },
+      Err(err) => {
+        await on_error(error_text(err))
+        wait = retry.delay_ms(backoff, failures.min(63))?
+        if let Temporary(_, requested) = err { wait = wait.max(requested) }
+        failures += 1
+        if stopping {
+          last_attempts += 1
+          if last_attempts == 3 {
+            let left = await exporter.tracer.pending()?
+            if left > 0 { await on_error("export stopped with " + left.to_string() + " spans undelivered") }
+            return Ok(())
+          }
+          // Do not hold up the shutdown for a long delay.
+          wait = wait.min(1000)
+        }
+      },
+    }
+    let dropped = await exporter.tracer.dropped()?
+    if dropped > known_dropped {
+      await on_error("export queue is full: dropped " + (dropped - known_dropped).to_string() + " spans")
+      known_dropped = dropped
+    }
+    await exporter.pause(wait, stopping, failures == 0)?
+  }
+}
+
+fn part[T](items: Array[T], from: Int, to: Int) -> Array[T] {
+  let start = from.max(0).min(items.len())
+  items.slice(start, to.max(start).min(items.len())).unwrap_or([])
+}
+
+// Treat counters, gauges, and histograms as one sequence of series.
+fn series_range(reg: Registry, from: Int, to: Int) -> Registry {
+  let gauges = reg.counters.len()
+  let histograms = gauges + reg.gauges.len()
+  Registry {
+    counters: part(reg.counters, from, to),
+    gauges: part(reg.gauges, from - gauges, to - gauges),
+    histograms: part(reg.histograms, from - histograms, to - histograms),
+    max_series: None,
+  }
+}

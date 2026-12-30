@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "service",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "aa587b527d1d6fbb89907dfb7fe0916376765fa3e467831044ada86dd196362b",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {
+        "michi": 1,
+        "observe": 2,
+        "observe_michi": 3
+      }
+    },
+    {
+      "name": "michi",
+      "version": "0.1.0",
+      "source": "git",
+      "sha256": "52f1c598ecee05223b996551b23c587d245cfdf64d53c9d5a6871081dc8ff1a5",
+      "git": "https://github.com/ks250206/michi.git",
+      "rev": "eff4eb4b37a711756fae228e8b8676a62bdd28a6",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Console",
+        "FileSystem",
+        "Network",
+        "Process"
+      ],
+      "dependencies": {}
+    },
+    {
+      "name": "observe",
+      "version": "0.2.0",
+      "source": "path",
+      "sha256": "d7a448f055ecf737eef130f7dcd2ab1fd1c02deda042afef71870645cb19e66f",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Network",
+        "Random"
+      ],
+      "dependencies": {}
+    },
+    {
+      "name": "observe_michi",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "1a25351730475381b8ec7441e390715de8c1a8fce14168f41aabbf262a99d27e",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock"
+      ],
+      "dependencies": {
+        "michi": 1,
+        "observe": 2
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 title: "observe.runtime"
-description: "observe.runtime · 並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。"
+description: "observe.runtime · 並行タスクから安全に使える `SharedRegistry`（`Mutex` を分割したメトリクス集計）と、時刻を自動で記録し、送信待ちのスパンを上限付きキューに置ける `AsyncTracer` を提供します。"
 sidebar:
   label: "runtime"
 ---
@@ -9,7 +9,7 @@ sidebar:
 
 **モジュール階層:** [`observe`](../) / `runtime`
 
-並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。
+並行タスクから安全に使える `SharedRegistry`（`Mutex` を分割したメトリクス集計）と、時刻を自動で記録し、送信待ちのスパンを上限付きキューに置ける `AsyncTracer` を提供します。
 
 - **読み込み方:** `import observe.runtime`
 
@@ -17,7 +17,7 @@ sidebar:
 
 ### `SharedRegistry`
 
-`Mutex` で保護された並行安全な共有メトリクスレジストリです。
+複数の `Mutex` に分割した、並行安全な共有メトリクスレジストリです。`with_max_series` で上限を付けた場合は、上限を正確に守るため分割しません。
 
 ```shiki
 pub struct SharedRegistry {
@@ -29,15 +29,27 @@ pub struct SharedRegistry {
 
 ### `AsyncTracer`
 
-`Mutex` と `Clock.monotonic_nanos()` 自動計測を備えた並行安全非同期トレーサーです。
+スパンの時刻を Unix エポックからのナノ秒で自動記録する、並行安全な非同期トレーサーです。
 
 ```shiki
 pub struct AsyncTracer {
+  pub service_name: String,
   /* private fields */
 }
 ```
 
 - **フィールド:** 非公開（関連関数・コンストラクタから生成し、下のメソッドから操作します）
+
+### `random_seed`
+
+予測できないトレーサー用の種を返します。プロセスや再起動ごとにトレース ID を変えるために使います。
+
+```shiki
+pub async fn random_seed() -> Result[Int, String] effects { Async, Random }
+```
+
+- **呼び出し方（関数）:** `runtime.random_seed()` · 必要なエフェクト: `effects { Async, Random }`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
 
 ## `AsyncTracer`
 
@@ -45,13 +57,13 @@ pub struct AsyncTracer {
 
 ### `new`
 
-サービス名・シード・サンプラーを指定して非同期トレーサーを作成します。
+終了したスパンをメモリに保持し、`spans` と `to_otlp_json` で読み出すトレーサーを作ります。保持できるのは約 64 KiB までです。常駐サービスでは `queued` を使ってください。
 
 ```shiki
-pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async }
+pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async, Clock }
 ```
 
-- **呼び出し方（関連関数）:** `AsyncTracer.new(service_name, seed, sampler)` · 必要なエフェクト: `effects { Async }`
+- **呼び出し方（関連関数）:** `AsyncTracer.new(service_name, seed, sampler)` · 必要なエフェクト: `effects { Async, Clock }`
 - **戻り値:** `Result[AsyncTracer, String]` — 成功時は `AsyncTracer` 型、失敗時は `Err(String)`（`?` で値を取り出し）
 
 | 引数 | 型 | 説明 |
@@ -60,9 +72,37 @@ pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[As
 | `seed` | `Int` | 再現可能な乱数シード（整数） |
 | `sampler` | `Sampler` | `Sampler` 型 |
 
+### `queued`
+
+終了したスパンを上限付きキュー経由で `Exporter` に渡すトレーサーを作ります。`seed` には `random_seed` を使ってください。同じ値では同じトレース ID を繰り返します。
+
+```shiki
+pub async fn queued(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async, Clock }
+```
+
+- **呼び出し方（関連関数）:** `AsyncTracer.queued(service_name, seed, sampler)` · 必要なエフェクト: `effects { Async, Clock }`
+- **戻り値:** `Result[AsyncTracer, String]` — 成功時は `AsyncTracer` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `service_name` | `String` | 文字列 |
+| `seed` | `Int` | 再現可能な乱数シード（整数） |
+| `sampler` | `Sampler` | `Sampler` 型 |
+
+### `now_ns`
+
+Unix エポックからのナノ秒で表した現在時刻です。逆戻りしません。
+
+```shiki
+pub async fn now_ns(self: Self) -> Result[Int, String] effects { Async, Clock }
+```
+
+- **呼び出し方（メソッド）:** `value.now_ns()` · 必要なエフェクト: `effects { Async, Clock }`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
 ### `start_root`
 
-`Clock.monotonic_nanos()` で現在時刻を刻印したルートスパンを開始します。
+新しいルートスパンを現在時刻で開始します。
 
 ```shiki
 pub async fn start_root(self: Self, name: String) -> Result[Span, String] effects { Async, Clock }
@@ -77,7 +117,7 @@ pub async fn start_root(self: Self, name: String) -> Result[Span, String] effect
 
 ### `start_child`
 
-`Clock.monotonic_nanos()` で刻印した子スパンを `parent` に紐付けて開始します。
+`parent` につながる子スパンを現在時刻で開始します。
 
 ```shiki
 pub async fn start_child(self: Self, parent: SpanContext, name: String) -> Result[Span, String] effects { Async, Clock }
@@ -93,7 +133,7 @@ pub async fn start_child(self: Self, parent: SpanContext, name: String) -> Resul
 
 ### `finish_and_record`
 
-現在時刻で `span` を完了し共有トレーサーへ記録します。
+現在時刻で `span` を終了し、サンプリング対象なら保存します。送信キューが満杯のときはスパンを捨て、`dropped` を 1 増やします。
 
 ```shiki
 pub async fn finish_and_record(self: Self, span: Span) -> Result[Span, String] effects { Async, Clock }
@@ -108,7 +148,7 @@ pub async fn finish_and_record(self: Self, span: Span) -> Result[Span, String] e
 
 ### `spans`
 
-記録済みスパン一覧のスナップショットを返します。
+メモリに保持したスパンを返します。`queued` のトレーサーでは空です。
 
 ```shiki
 pub async fn spans(self: Self) -> Result[Array[Span], String] effects { Async }
@@ -119,7 +159,7 @@ pub async fn spans(self: Self) -> Result[Array[Span], String] effects { Async }
 
 ### `to_otlp_json`
 
-記録済みスパンを OpenTelemetry OTLP/JSON へ出力します。
+メモリに保持したスパンを OpenTelemetry OTLP/JSON 形式で出力します。
 
 ```shiki
 pub async fn to_otlp_json(self: Self) -> Result[String, String] effects { Async }
@@ -128,13 +168,65 @@ pub async fn to_otlp_json(self: Self) -> Result[String, String] effects { Async 
 - **呼び出し方（メソッド）:** `value.to_otlp_json()` · 必要なエフェクト: `effects { Async }`
 - **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
 
+### `drain`
+
+送信キューから最大 `limit` 件のスパンを取り出します。
+
+```shiki
+pub async fn drain(self: Self, limit: Int) -> Result[Array[Span], String] effects { Async }
+```
+
+- **呼び出し方（メソッド）:** `value.drain(limit)` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[Array[Span], String]` — 成功時は `Span` 型の配列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `limit` | `Int` | 整数 |
+
+### `requeue`
+
+送信に失敗したスパンをキューに戻します。入りきらないスパンは捨てます。
+
+```shiki
+pub async fn requeue(self: Self, spans: Array[Span]) -> Result[Unit, String] effects { Async }
+```
+
+- **呼び出し方（メソッド）:** `value.requeue(spans)` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[Unit, String]` — 成功時は `Ok(())`、失敗時は `Err(String)`（`?` でエラー伝播）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `spans` | `Array[Span]` | `Span` 型の配列 |
+
+### `pending`
+
+送信待ちのスパンの数です。
+
+```shiki
+pub async fn pending(self: Self) -> Result[Int, String] effects { Async }
+```
+
+- **呼び出し方（メソッド）:** `value.pending()` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
+### `dropped`
+
+送信キューが満杯で失われたスパンの数です。
+
+```shiki
+pub async fn dropped(self: Self) -> Result[Int, String] effects { Async }
+```
+
+- **呼び出し方（メソッド）:** `value.dropped()` · 必要なエフェクト: `effects { Async }`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
 ## `SharedRegistry`
 
 `SharedRegistry` 型の関連関数（`SharedRegistry.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。
 
 ### `new`
 
-`initial` をラップする共有レジストリを作成します。
+`initial` の系列と上限を引き継いだ共有レジストリを作ります。
 
 ```shiki
 pub async fn new(initial: Registry) -> Result[SharedRegistry, String] effects { Async }
@@ -221,7 +313,7 @@ pub async fn observe_histogram(self: Self, name: String, help: String, labels: A
 
 ### `snapshot`
 
-内部 `Registry` の一貫したスナップショットを取得します。
+全系列を読み出します。各系列の値は一貫していますが、系列ごとに読み出す時刻がわずかにずれることがあります。
 
 ```shiki
 pub async fn snapshot(self: Self) -> Result[Registry, String] effects { Async }

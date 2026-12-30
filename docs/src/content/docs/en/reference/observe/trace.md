@@ -53,6 +53,28 @@ pub enum SpanStatus {
 | `OkStatus` | none | `SpanStatus.OkStatus` |
 | `ErrorStatus` | `(String)` | `SpanStatus.ErrorStatus(...)` (string) |
 
+### `SpanKind`
+
+Role of a span in a request, exported as the OpenTelemetry span kind.
+
+```shiki
+pub enum SpanKind {
+  InternalKind,
+  ServerKind,
+  ClientKind,
+  ProducerKind,
+  ConsumerKind,
+}
+```
+
+| Variant | Payload | Description |
+| --- | --- | --- |
+| `InternalKind` | none | `SpanKind.InternalKind` |
+| `ServerKind` | none | `SpanKind.ServerKind` |
+| `ClientKind` | none | `SpanKind.ClientKind` |
+| `ProducerKind` | none | `SpanKind.ProducerKind` |
+| `ConsumerKind` | none | `SpanKind.ConsumerKind` |
+
 ### `AttrValue`
 
 Typed attribute value attached to spans and span events.
@@ -105,6 +127,7 @@ pub struct Span {
   pub status: SpanStatus,
   pub attributes: Array[(String, AttrValue)],
   pub events: Array[SpanEvent],
+  pub kind: SpanKind = InternalKind,
 }
 ```
 
@@ -118,6 +141,7 @@ pub struct Span {
 | `status` | `SpanStatus` | `SpanStatus` value |
 | `attributes` | `Array[(String, AttrValue)]` | array of 2-element tuple |
 | `events` | `Array[SpanEvent]` | array of `SpanEvent` value |
+| `kind` | `SpanKind = InternalKind` | Variant / format selector |
 
 ### `Sampler`
 
@@ -284,6 +308,21 @@ pub fn add_event(self: Self, name: String, timestamp_ns: Int, attributes: Array[
 | `name` | `String` | Panel title or series name |
 | `timestamp_ns` | `Int` | integer |
 | `attributes` | `Array[(String, AttrValue)]` | array of 2-element tuple |
+
+### `with_kind`
+
+Set the role of this span (`InternalKind` by default).
+
+```shiki
+pub fn with_kind(self: Self, kind: SpanKind) -> Span
+```
+
+- **Call (method):** `value.with_kind(kind)`
+- **Returns:** `Span` — `Span` value
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `kind` | `SpanKind` | Variant / format selector |
 
 ### `set_ok`
 

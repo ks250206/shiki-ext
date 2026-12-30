@@ -1,0 +1,30 @@
+import std.http
+import trace.{SpanContext, parse_traceparent, parse_tracestate}
+
+/// Read the W3C trace context of a request. Missing, repeated, or invalid
+/// `traceparent` headers give `None`; an invalid `tracestate` is ignored.
+pub fn extract(req: http.Request) -> Option[SpanContext] {
+  let parents = req.header_values("traceparent")
+  if parents.len() != 1 {
+    return None
+  }
+  let Ok(ctx) = parse_traceparent(parents[0]) else {
+    return None
+  }
+  let state = req.header_values("tracestate").join(",")
+  // W3C allows at most 32 entries and asks for 512 characters to be propagated.
+  let pairs = if state.byte_len() > 512 { [] } else { parse_tracestate(state).unwrap_or([]) }
+  Some(ctx.with_tracestate(if pairs.len() > 32 { [] } else { pairs }))
+}
+
+/// Replace the trace context headers of an outgoing request with `ctx`.
+pub fn inject(req: http.Request, ctx: SpanContext) -> http.Request {
+  let mut headers: Array[(String, String)] = []
+  for pair in req.headers {
+    let name = pair.0.to_lower()
+    if name != "traceparent" && name != "tracestate" { headers = headers.push(pair) }
+  }
+  headers = headers.push(("traceparent", ctx.to_traceparent()))
+  if !ctx.trace_state.is_empty() { headers = headers.push(("tracestate", ctx.to_tracestate())) }
+  http.Request { headers, ..req }
+}

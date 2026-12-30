@@ -17,7 +17,7 @@ sidebar:
 
 ### `to_prometheus`
 
-すべての Counter・Gauge・Histogram を Prometheus / OpenMetrics テキスト形式で出力します。
+全カウンター・ゲージ・ヒストグラムを Prometheus のテキスト形式で出力します。形式の規定どおり、同じメトリクスの系列は `HELP` と `TYPE` の直後にまとめます。
 
 ```shiki
 pub fn to_prometheus(reg: Registry) -> String
@@ -48,7 +48,7 @@ pub fn spans_to_otlp_json(service_name: String, spans: Array[Span]) -> Result[St
 
 ### `metrics_to_otlp_json`
 
-メトリクス `Registry` を OpenTelemetry OTLP/JSON の `resourceMetrics` 形式へシリアライズします。
+`Registry` を、時刻を含まない OpenTelemetry OTLP/JSON の `resourceMetrics` 形式に変換します。Collector に送るデータには `metrics_to_otlp_json_at` を使ってください。
 
 ```shiki
 pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[String, String]
@@ -61,3 +61,21 @@ pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[Strin
 | --- | --- | --- |
 | `service_name` | `String` | 文字列 |
 | `reg` | `Registry` | `Registry` 型 |
+
+### `metrics_to_otlp_json_at`
+
+`Registry` を OTLP/JSON 形式に変換します。値は `start_ns` から累積し、`now_ns` に読み出したものとして扱います。どちらも Unix エポックからのナノ秒です。
+
+```shiki
+pub fn metrics_to_otlp_json_at(service_name: String, reg: Registry, start_ns: Int, now_ns: Int) -> Result[String, String]
+```
+
+- **呼び出し方（関数）:** `export.metrics_to_otlp_json_at(service_name, reg, start_ns, now_ns)`
+- **戻り値:** `Result[String, String]` — 成功時は 文字列、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `service_name` | `String` | 文字列 |
+| `reg` | `Registry` | `Registry` 型 |
+| `start_ns` | `Int` | 整数 |
+| `now_ns` | `Int` | 整数 |

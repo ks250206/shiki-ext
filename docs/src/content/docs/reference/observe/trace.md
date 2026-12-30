@@ -53,6 +53,28 @@ pub enum SpanStatus {
 | `OkStatus` | なし | `SpanStatus.OkStatus` |
 | `ErrorStatus` | `(String)` | `SpanStatus.ErrorStatus(...)`（文字列） |
 
+### `SpanKind`
+
+リクエストにおけるスパンの役割です。OpenTelemetry の span kind として出力します。
+
+```shiki
+pub enum SpanKind {
+  InternalKind,
+  ServerKind,
+  ClientKind,
+  ProducerKind,
+  ConsumerKind,
+}
+```
+
+| バリアント | 保持する値 | 説明 |
+| --- | --- | --- |
+| `InternalKind` | なし | `SpanKind.InternalKind` |
+| `ServerKind` | なし | `SpanKind.ServerKind` |
+| `ClientKind` | なし | `SpanKind.ClientKind` |
+| `ProducerKind` | なし | `SpanKind.ProducerKind` |
+| `ConsumerKind` | なし | `SpanKind.ConsumerKind` |
+
 ### `AttrValue`
 
 スパンおよびスパンイベントに付与する型付き属性値です。
@@ -105,6 +127,7 @@ pub struct Span {
   pub status: SpanStatus,
   pub attributes: Array[(String, AttrValue)],
   pub events: Array[SpanEvent],
+  pub kind: SpanKind = InternalKind,
 }
 ```
 
@@ -118,6 +141,7 @@ pub struct Span {
 | `status` | `SpanStatus` | `SpanStatus` 型 |
 | `attributes` | `Array[(String, AttrValue)]` | 2 要素のタプルの配列 |
 | `events` | `Array[SpanEvent]` | `SpanEvent` 型の配列 |
+| `kind` | `SpanKind = InternalKind` | 種別・形式の指定 |
 
 ### `Sampler`
 
@@ -284,6 +308,21 @@ pub fn add_event(self: Self, name: String, timestamp_ns: Int, attributes: Array[
 | `name` | `String` | パネルタイトルまたは系列名 |
 | `timestamp_ns` | `Int` | 整数 |
 | `attributes` | `Array[(String, AttrValue)]` | 2 要素のタプルの配列 |
+
+### `with_kind`
+
+スパンの役割を設定します（既定は `InternalKind`）。
+
+```shiki
+pub fn with_kind(self: Self, kind: SpanKind) -> Span
+```
+
+- **呼び出し方（メソッド）:** `value.with_kind(kind)`
+- **戻り値:** `Span` — `Span` 型
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `kind` | `SpanKind` | 種別・形式の指定 |
 
 ### `set_ok`
 
