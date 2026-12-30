@@ -139,13 +139,13 @@ fn main() -> Result[Unit, String] effects { Console } {
     },
     "observe": {
         "ja": {
-            "summary": "`std.log` の上に階層スパン分散トレース（W3C `traceparent` / `tracestate`）・コンテキスト付き構造化ログ・メトリクス（Counter / Gauge / Histogram）・Prometheus / OTLP JSON エクスポートを統合した観測基盤パッケージです。",
+            "summary": "`std.log` の上に階層スパン分散トレース（W3C `traceparent` / `tracestate`）・コンテキスト付き構造化ログ・メトリクス（Counter / Gauge / Histogram）・Prometheus / OTLP JSON エクスポート・OpenTelemetry Collector への送信を統合した観測基盤パッケージです。",
             "guide": "[観測基盤ガイド（ログ・トレース・メトリクス）](../../guide/observe/)",
             "install": "shiki add observe --path ../shiki-ext/observe",
             "quickstart_note": "最小限の例：スパンを計測して Prometheus メトリクスとして出力します。",
         },
         "en": {
-            "summary": "Observability package built on `std.log` providing hierarchical distributed tracing (W3C `traceparent`/`tracestate`), span-correlated structured logging, metrics (`Counter`/`Gauge`/`Histogram`), and Prometheus + OTLP JSON exporters.",
+            "summary": "Observability package built on `std.log` providing hierarchical distributed tracing (W3C `traceparent`/`tracestate`), span-correlated structured logging, metrics (`Counter`/`Gauge`/`Histogram`), Prometheus + OTLP JSON output, and a background OpenTelemetry collector exporter.",
             "guide": "[Observability guide (logs, traces & metrics)](../../guide/observe/)",
             "install": "shiki add observe --path ../shiki-ext/observe",
             "quickstart_note": "Minimal example: record a traced span and export a Prometheus counter.",
@@ -158,6 +158,42 @@ fn main() -> Result[Unit, String] effects { Console } {
   let t = t.record(span.with_str("kind", "dft").set_ok().finish(1450))
   let reg = observe.Registry.new().inc_counter("jobs_total", "Completed jobs", [("kind", "dft")])?
   println("spans=" + t.span_count().to_string() + " prom=" + observe.to_prometheus(reg).contains("jobs_total").to_string())
+  Ok(())
+}""",
+    },
+    "observe_michi": {
+        "ja": {
+            "summary": "[michi](https://github.com/ks250206/michi) の HTTP サーバーに、サーバースパン・応答時間のヒストグラム・ステータス別カウンターを追加するミドルウェアです。W3C `traceparent` を引き継ぎ、Prometheus 用のページも用意します。",
+            "guide": "[観測基盤ガイド（michi のサーバーを計測する）](../../guide/observe/)",
+            "install": "shiki add observe_michi --path ../shiki-ext/observe_michi",
+            "quickstart_note": "最小限の例：リクエストを 1 件処理し、ルートの登録パターンを名前に持つスパンを確認します。",
+        },
+        "en": {
+            "summary": "Middleware that adds server spans, a duration histogram, and a status counter to [michi](https://github.com/ks250206/michi) HTTP servers. It continues W3C `traceparent` traces and provides a Prometheus page.",
+            "guide": "[Observability guide (instrumenting a michi server)](../../guide/observe/)",
+            "install": "shiki add observe_michi --path ../shiki-ext/observe_michi",
+            "quickstart_note": "Minimal example: handle one request and read the span named after its route pattern.",
+        },
+        "quickstart": """\
+import std.http
+import michi
+import observe
+import observe_michi
+
+struct Hello {}
+impl michi.SyncHandler for Hello {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] { ctx.text(http.StatusOk, "hello") }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let tracer = await observe.AsyncTracer.queued("api", 1, observe.Sampler.ParentBased(true))?
+  let registry = await observe.SharedRegistry.new(observe.Registry.new())?
+  let app = michi.router()
+    .use_mw(observe_michi.telemetry(tracer, registry))
+    .get_sync("/users/:id", Hello {})
+  let res = await app.fetch(http.get("/users/42"))
+  let spans = await tracer.drain(10)?
+  println(res.status.to_string() + " " + spans[0].name)
   Ok(())
 }""",
     },
@@ -499,9 +535,32 @@ fn main() -> Result[Unit, String] effects { Console } {
         "import": "import observe.export",
     },
     "observe.runtime": {
-        "ja": "並行タスクから安全にメトリクス集計・スパン計測を行う `Mutex` ベースの `SharedRegistry` と、`Clock.monotonic_nanos()` 自動計測対応の `AsyncTracer` を提供します。",
-        "en": "Concurrency-safe `Mutex`-backed `SharedRegistry` and monotonic-clock `AsyncTracer` for multi-task production services.",
+        "ja": "並行タスクから安全に使える `SharedRegistry`（`Mutex` を分割したメトリクス集計）と、時刻を自動で記録し、送信待ちのスパンを上限付きキューに置ける `AsyncTracer` を提供します。",
+        "en": "Concurrency-safe `SharedRegistry` (metrics spread over several `Mutex` shards) and `AsyncTracer`, which times spans and can hold them in a bounded export queue.",
         "import": "import observe.runtime",
+    },
+
+    "observe.propagation": {
+        "ja": "HTTP リクエストの `traceparent` / `tracestate` ヘッダーから文脈を読み取る `extract` と、送信するリクエストに付ける `inject` を提供します。",
+        "en": "Reads the W3C trace context of an incoming HTTP request (`extract`) and sets it on an outgoing one (`inject`).",
+        "import": "import observe.propagation",
+    },
+    "observe.otlp": {
+        "ja": "キューにたまったスパンとメトリクスを、OTLP/HTTP（JSON）で OpenTelemetry Collector へまとめて送る `Exporter` を提供します。",
+        "en": "Background `Exporter` that sends queued spans and metrics to an OpenTelemetry collector over OTLP/HTTP (JSON).",
+        "import": "import observe.otlp",
+    },
+
+    # ---------------- observe_michi (2) ----------------
+    "observe_michi": {
+        "ja": "`observe_michi` パッケージのトップレベルハブ。ミドルウェアと Prometheus 用ハンドラーを再公開します。",
+        "en": "Top-level hub for `observe_michi` re-exporting the middleware and the Prometheus handler.",
+        "import": "import observe_michi",
+    },
+    "observe_michi.middleware": {
+        "ja": "計測用ミドルウェア `telemetry`、処理中のスパンを取り出す `current_span`、Prometheus 用のハンドラー `metrics_page` を提供します。",
+        "en": "The `telemetry` middleware, `current_span` for the span of the current request, and the `metrics_page` Prometheus handler.",
+        "import": "import observe_michi.middleware",
     },
 
     # ---------------- state (5) ----------------

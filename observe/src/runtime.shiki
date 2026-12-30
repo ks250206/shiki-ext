@@ -1,23 +1,76 @@
+import std.hash
 import trace.{Span, SpanContext, Sampler, Tracer}
-import metrics.{Registry}
+import metrics.{Registry, normalize_labels}
 import export.{to_prometheus, spans_to_otlp_json}
 
-/// Concurrency-safe shared metric registry backed by a `Mutex`.
+// A Mutex or Channel holds at most 64 KiB. Spreading series and spans over
+// several raises that ceiling and shortens the time each update holds a lock.
+const REGISTRY_SHARDS: Int = 16
+const QUEUE_SHARDS: Int = 8
+
+/// Concurrency-safe shared metric registry, split over several `Mutex` shards.
+/// A registry limited by `with_max_series` uses a single shard so that its limit stays exact.
 pub struct SharedRegistry {
-  state: Mutex[Registry],
+  shards: Array[Mutex[Registry]],
 }
 
-/// Concurrency-safe async tracer backed by a `Mutex` with automatic monotonic-clock span timing.
+/// Concurrency-safe async tracer with automatic span timing in nanoseconds since the Unix epoch.
 pub struct AsyncTracer {
-  service_name: String,
+  pub service_name: String,
   state: Mutex[Tracer],
+  epoch_ns: Int,
+  queue: Option[SpanQueue],
+}
+
+// Finished spans waiting for an exporter. A full queue drops new spans
+// instead of delaying the request that produced them.
+struct SpanQueue {
+  channels: Array[Channel[Span]],
+  next: Atomic[Int],
+  dropped: Atomic[Int],
+}
+
+fn shard_of(name: String, labels: Array[(String, String)], count: Int) -> Int {
+  if count == 1 {
+    return 0
+  }
+  let mut key = name
+  for (k, v) in normalize_labels(labels) {
+    key = key + "\n" + k + "=" + v
+  }
+  let digest = hash.sha256_text(key).unwrap_or("0")
+  "0123456789abcdef".find(digest.substring(0, 1).unwrap_or("0")).unwrap_or(0) % count
+}
+
+/// Return an unpredictable tracer seed so that trace IDs differ between processes and restarts.
+pub async fn random_seed() -> Result[Int, String] effects { Async, Random } {
+  let mut seed = 0
+  for b in await Random.bytes(7)? {
+    seed = seed * 256 + b
+  }
+  Ok(seed)
 }
 
 impl SharedRegistry {
-  /// Create a shared registry wrapping `initial`.
+  /// Create a shared registry holding the series and limit of `initial`.
   pub async fn new(initial: Registry) -> Result[SharedRegistry, String] effects { Async } {
-    let state = await Mutex.new(initial)?
-    Ok(SharedRegistry { state })
+    if initial.max_series.is_some() {
+      return Ok(SharedRegistry { shards: [await Mutex.new(initial)?] })
+    }
+    let mut shards: Array[Mutex[Registry]] = []
+    for i in 0..<REGISTRY_SHARDS {
+      shards = shards.push(await Mutex.new(Registry {
+        counters: initial.counters.iter().filter(fn(c) { shard_of(c.name, c.labels, REGISTRY_SHARDS) == i }).collect(),
+        gauges: initial.gauges.iter().filter(fn(g) { shard_of(g.name, g.labels, REGISTRY_SHARDS) == i }).collect(),
+        histograms: initial.histograms.iter().filter(fn(h) { shard_of(h.name, h.labels, REGISTRY_SHARDS) == i }).collect(),
+        max_series: None,
+      })?)
+    }
+    Ok(SharedRegistry { shards })
+  }
+
+  fn shard(self: Self, name: String, labels: Array[(String, String)]) -> Mutex[Registry] {
+    self.shards[shard_of(name, labels, self.shards.len())]
   }
 
   /// Increment a counter by `1.0` across concurrent tasks.
@@ -27,7 +80,7 @@ impl SharedRegistry {
 
   /// Add `delta` to a counter safely under the registry mutex.
   pub async fn add_counter(self: Self, name: String, help: String, labels: Array[(String, String)], delta: F64) -> Result[Unit, String] effects { Async } {
-    let res = await Mutex.with(self.state, fn(r: Registry) {
+    let res = await Mutex.with(self.shard(name, labels), fn(r: Registry) {
       match r.add_counter(name, help, labels, delta) {
         Ok(next) => (next, Ok(())),
         Err(msg) => (r, Err(msg)),
@@ -38,7 +91,7 @@ impl SharedRegistry {
 
   /// Set a gauge safely under the registry mutex.
   pub async fn set_gauge(self: Self, name: String, help: String, labels: Array[(String, String)], value: F64) -> Result[Unit, String] effects { Async } {
-    let res = await Mutex.with(self.state, fn(r: Registry) {
+    let res = await Mutex.with(self.shard(name, labels), fn(r: Registry) {
       match r.set_gauge(name, help, labels, value) {
         Ok(next) => (next, Ok(())),
         Err(msg) => (r, Err(msg)),
@@ -49,7 +102,7 @@ impl SharedRegistry {
 
   /// Record a histogram observation safely under the registry mutex.
   pub async fn observe_histogram(self: Self, name: String, help: String, labels: Array[(String, String)], bounds: Array[F64], value: F64) -> Result[Unit, String] effects { Async } {
-    let res = await Mutex.with(self.state, fn(r: Registry) {
+    let res = await Mutex.with(self.shard(name, labels), fn(r: Registry) {
       match r.observe_histogram(name, help, labels, bounds, value) {
         Ok(next) => (next, Ok(())),
         Err(msg) => (r, Err(msg)),
@@ -58,9 +111,19 @@ impl SharedRegistry {
     res
   }
 
-  /// Take a consistent snapshot of the underlying `Registry`.
+  /// Read every series. Each series is consistent; different series may be read moments apart.
   pub async fn snapshot(self: Self) -> Result[Registry, String] effects { Async } {
-    await Mutex.with(self.state, fn(r: Registry) { (r, r) })
+    let mut all = Registry.new()
+    for shard in self.shards {
+      let part = await Mutex.with(shard, fn(r: Registry) { (r, r) })?
+      all = Registry {
+        counters: all.counters.concat(part.counters),
+        gauges: all.gauges.concat(part.gauges),
+        histograms: all.histograms.concat(part.histograms),
+        max_series: part.max_series,
+      }
+    }
+    Ok(all)
   }
 
   /// Render a Prometheus exposition snapshot directly from the shared registry.
@@ -70,41 +133,129 @@ impl SharedRegistry {
   }
 }
 
+async fn epoch_offset() -> Result[Int, String] effects { Async, Clock } {
+  Ok(await Clock.now_millis()? * 1000000 - await Clock.monotonic_nanos()?)
+}
+
 impl AsyncTracer {
-  /// Create a concurrency-safe async tracer with `service_name`, `seed`, and head `sampler`.
-  pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async } {
+  /// Create a tracer that keeps finished spans in memory for `spans` and `to_otlp_json`.
+  /// It holds about 64 KiB of spans; a long-running service should use `queued`.
+  pub async fn new(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async, Clock } {
     let state = await Mutex.new(Tracer.new(service_name, seed).with_sampler(sampler))?
-    Ok(AsyncTracer { service_name, state })
+    Ok(AsyncTracer { service_name, state, epoch_ns: await epoch_offset()?, queue: None })
   }
 
-  /// Start a new root span timestamped with `Clock.monotonic_nanos()`.
+  /// Create a tracer that hands finished spans to an `Exporter` through a bounded queue.
+  /// Use `random_seed` for `seed`; equal seeds repeat the same trace IDs.
+  pub async fn queued(service_name: String, seed: Int, sampler: Sampler) -> Result[AsyncTracer, String] effects { Async, Clock } {
+    let base = await AsyncTracer.new(service_name, seed, sampler)?
+    let mut channels: Array[Channel[Span]] = []
+    for _ in 0..<QUEUE_SHARDS {
+      channels = channels.push(await Channel.new[Span](1024)?)
+    }
+    let queue = SpanQueue { channels, next: await Atomic.new(0)?, dropped: await Atomic.new(0)? }
+    Ok(AsyncTracer { queue: Some(queue), ..base })
+  }
+
+  /// Current time in nanoseconds since the Unix epoch, never moving backwards.
+  pub async fn now_ns(self: Self) -> Result[Int, String] effects { Async, Clock } {
+    Ok(self.epoch_ns + await Clock.monotonic_nanos()?)
+  }
+
+  /// Start a new root span at the current time.
   pub async fn start_root(self: Self, name: String) -> Result[Span, String] effects { Async, Clock } {
-    let now = (await Clock.monotonic_nanos()).unwrap_or(0)
+    let now = await self.now_ns()?
     await Mutex.with(self.state, fn(t: Tracer) { t.start_root(name, now) })
   }
 
-  /// Start a child span linked to `parent`, timestamped with `Clock.monotonic_nanos()`.
+  /// Start a child span linked to `parent` at the current time.
   pub async fn start_child(self: Self, parent: SpanContext, name: String) -> Result[Span, String] effects { Async, Clock } {
-    let now = (await Clock.monotonic_nanos()).unwrap_or(0)
+    let now = await self.now_ns()?
     await Mutex.with(self.state, fn(t: Tracer) { t.start_child(parent, name, now) })
   }
 
-  /// Close `span` at the current monotonic timestamp and store it in the shared tracer.
+  /// Close `span` at the current time and store it when it is sampled.
+  /// A full export queue drops the span and adds one to `dropped`.
   pub async fn finish_and_record(self: Self, span: Span) -> Result[Span, String] effects { Async, Clock } {
-    let now = (await Clock.monotonic_nanos()).unwrap_or(span.start_ns)
-    let done = span.finish(now)
-    let _ = await Mutex.with(self.state, fn(t: Tracer) { (t.record(done), ()) })?
+    let done = span.finish(await self.now_ns()?)
+    match self.queue {
+      Some(queue) => if done.context.is_sampled() {
+        let _ = await queue.offer(done)?
+      },
+      None => {
+        let _ = await Mutex.with(self.state, fn(t: Tracer) { (t.record(done), ()) })?
+      },
+    }
     Ok(done)
   }
 
-  /// Return all recorded spans as a snapshot.
+  /// Return the spans kept in memory. A `queued` tracer keeps none here.
   pub async fn spans(self: Self) -> Result[Array[Span], String] effects { Async } {
     await Mutex.with(self.state, fn(t: Tracer) { (t, t.finished) })
   }
 
-  /// Export recorded spans as an OpenTelemetry OTLP/JSON payload.
+  /// Export the spans kept in memory as an OpenTelemetry OTLP/JSON payload.
   pub async fn to_otlp_json(self: Self) -> Result[String, String] effects { Async } {
     let all = await self.spans()?
     spans_to_otlp_json(self.service_name, all)
+  }
+
+  /// Remove up to `limit` spans from the export queue.
+  pub async fn drain(self: Self, limit: Int) -> Result[Array[Span], String] effects { Async } {
+    let mut out: Array[Span] = []
+    let Some(queue) = self.queue else {
+      return Ok(out)
+    }
+    for channel in queue.channels {
+      while out.len() < limit {
+        let Some(span) = await Channel.try_recv(channel)? else {
+          break
+        }
+        out = out.push(span)
+      }
+    }
+    Ok(out)
+  }
+
+  /// Put drained spans back after a failed export. Spans that no longer fit are dropped.
+  pub async fn requeue(self: Self, spans: Array[Span]) -> Result[Unit, String] effects { Async } {
+    if let Some(queue) = self.queue {
+      for span in spans {
+        let _ = await queue.offer(span)?
+      }
+    }
+    Ok(())
+  }
+
+  /// Number of spans waiting for export.
+  pub async fn pending(self: Self) -> Result[Int, String] effects { Async } {
+    let mut total = 0
+    if let Some(queue) = self.queue {
+      for channel in queue.channels { total += await Channel.len(channel)? }
+    }
+    Ok(total)
+  }
+
+  /// Number of spans lost because the export queue was full.
+  pub async fn dropped(self: Self) -> Result[Int, String] effects { Async } {
+    match self.queue {
+      Some(queue) => await Atomic.load(queue.dropped),
+      None => Ok(0),
+    }
+  }
+}
+
+impl SpanQueue {
+  async fn offer(self: Self, span: Span) -> Result[Bool, String] effects { Async } {
+    let first = await Atomic.fetch_add(self.next, 1)?
+    let n = self.channels.len()
+    for i in 0..<n {
+      // Err means that this single span exceeds the channel's size limit.
+      if (await Channel.try_send(self.channels[(first + i) % n], span)).unwrap_or(false) {
+        return Ok(true)
+      }
+    }
+    let _ = await Atomic.fetch_add(self.dropped, 1)?
+    Ok(false)
   }
 }

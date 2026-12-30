@@ -33,6 +33,7 @@ export default defineConfig({
             { label: 'plot', collapsed: true, items: [{ autogenerate: { directory: 'reference/plot', collapsed: true } }] },
             { label: 'parse', collapsed: true, items: [{ autogenerate: { directory: 'reference/parse', collapsed: true } }] },
             { label: 'observe', collapsed: true, items: [{ autogenerate: { directory: 'reference/observe', collapsed: true } }] },
+            { label: 'observe_michi', collapsed: true, items: [{ autogenerate: { directory: 'reference/observe_michi', collapsed: true } }] },
             { label: 'state', collapsed: true, items: [{ autogenerate: { directory: 'reference/state', collapsed: true } }] },
             { label: 'flow', collapsed: true, items: [{ autogenerate: { directory: 'reference/flow', collapsed: true } }] },
             { label: 'lab', collapsed: true, items: [{ autogenerate: { directory: 'reference/lab', collapsed: true } }] },

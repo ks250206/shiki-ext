@@ -57,3 +57,65 @@ fn main() -> Result[Unit, String] effects { Console } {
 ```text title="Output"
 logs=1 prom=true
 ```
+
+## 3. Instrument a michi server
+
+`observe_michi` is middleware for [michi](https://github.com/ks250206/michi). Add it with `shiki add observe_michi --path ../shiki-ext/observe_michi` and register it before every other middleware.
+
+```shiki
+import std.http
+import michi
+import observe
+import observe_michi
+
+struct Hello {}
+impl michi.SyncHandler for Hello {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] { ctx.text(http.StatusOk, "hello") }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let tracer = await observe.AsyncTracer.queued("api", 1, observe.Sampler.ParentBased(true))?
+  let registry = await observe.SharedRegistry.new(observe.Registry.new())?
+  let app = michi.router()
+    .use_mw(observe_michi.telemetry(tracer, registry))
+    .get_sync("/users/:id", Hello {})
+  let res = await app.fetch(http.get("/users/42"))
+  let spans = await tracer.drain(10)?
+  println(res.status.to_string() + " " + spans[0].name)
+  Ok(())
+}
+```
+
+```text title="Output"
+200 GET /users/:id
+```
+
+Each request records the following. Labels use the registered route pattern instead of the actual path, so IDs do not create new series.
+
+| Record | Labels and attributes |
+| --- | --- |
+| Server span | Method, route, path without the query, and status. 5xx counts as an error |
+| `http_server_request_duration_seconds` (histogram) | Method and route |
+| `http_server_requests_total` (counter) | Method, route, and status |
+
+- A `traceparent` request header is continued. If untrusted clients reach the service directly, ignore it with `telemetry(...).ignore_remote_parent()`.
+- In a handler, `observe_michi.current_span(ctx)` links child spans and logs. Use `observe.inject(req, span)` to add the headers to outgoing requests.
+- Register `observe_michi.metrics_page(registry)` at a path such as `/metrics` for Prometheus. The page lists every route, so keep it internal.
+- For streams and WebSockets, the duration ends when the response starts.
+
+## 4. Send to an OpenTelemetry collector
+
+`Exporter` sends the spans of `AsyncTracer.queued` and a `SharedRegistry` over OTLP/HTTP (JSON). Run it next to the server.
+
+```shiki
+let exporter = await observe.Exporter.new(observe.ExporterOptions { endpoint: collector, .. }, shared.tracer, shared.registry)?
+let results = await Task.join(serve_api(server, app.routes(shared), exporter), exporter.run(5000, report))
+```
+
+On SIGTERM, the [runnable service example](https://github.com/ks250206/shiki-ext/blob/main/observe_michi/examples/service/src/main.shiki) finishes its current requests, sends the remaining spans, and exits.
+
+- The queue has 8 parts and holds 512 KiB in total. When it is full, new spans are dropped instead of delaying requests. The number goes to `on_error` and is also available from `tracer.dropped()`.
+- After a network error or HTTP 429, 502, 503, or 504, spans return to the queue and are retried. After any other HTTP error, the failed batch is discarded and reported to `on_error`.
+- Use `observe.random_seed()` as the `seed` in production. A fixed value repeats the same trace IDs after every restart.
+- The policy needs `network` for the collector (plus `dns` for a host name and `tls` for HTTPS), `random`, and `signals` for shutdown ([example](https://github.com/ks250206/shiki-ext/blob/main/observe_michi/examples/service/policy.json)).
+- `SharedRegistry` is split into 16 parts of up to 64 KiB each. An update beyond that limit returns `Err`.

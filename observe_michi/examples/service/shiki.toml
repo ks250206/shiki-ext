@@ -1,0 +1,10 @@
+[package]
+name = "service"
+version = "0.1.0"
+edition = "2026"
+license = "MIT"
+
+[dependencies]
+observe = { path = "../../../observe" }
+observe_michi = { path = "../.." }
+michi = { git = "https://github.com/ks250206/michi.git", rev = "224abcf7ee99c5fc7c680bec63fa03b7cf845c28" }

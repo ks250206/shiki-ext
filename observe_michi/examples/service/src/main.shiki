@@ -1,0 +1,35 @@
+import std.web
+import michi
+import observe
+import app
+import verify
+
+async fn report(message: String) -> Unit effects { Async, Console } {
+  eprintln(message)
+}
+
+async fn serve_api(server: HttpServer, routes: michi.Router, exporter: observe.Exporter) -> Result[Unit, String] effects { Async, Clock, Network, Console, Process } {
+  let served = await michi.serve_until_signal(server, routes, michi.ServeConfig { .. }, 5000)
+  await exporter.stop()?
+  let _ = served?
+  Ok(())
+}
+
+async fn serve(collector: String) -> Result[Unit, String] effects { Async, Clock, Network, Console, Process, Random } {
+  let shared = await app.observed("example-api")?
+  let exporter = await observe.Exporter.new(observe.ExporterOptions { endpoint: collector, .. }, shared.tracer, shared.registry)?
+  let server = await web.listen_with("127.0.0.1:18811", web.serve_options())?
+  println("http://127.0.0.1:18811 -> " + collector)
+  // The exporter sends what remains after the server has finished its last request.
+  let results = await Task.join(serve_api(server, app.routes(shared), exporter), exporter.run(5000, report))
+  for result in results { result? }
+  Ok(())
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, Process, Random } {
+  let args = await Cli.args()?
+  match args.first() {
+    Some("serve") => await serve(args.get(1).unwrap_or("http://127.0.0.1:4318")),
+    _ => await verify.run(),
+  }
+}

@@ -1,6 +1,6 @@
 import std.serde
 import metrics.{Registry}
-import trace.{Span, AttrValue, SpanStatus}
+import trace.{Span, AttrValue, SpanStatus, SpanKind}
 
 fn escape_prom_label(v: String) -> String {
   v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
@@ -17,45 +17,51 @@ fn format_prom_labels(labels: Array[(String, String)]) -> String {
   "{" + parts.join(",") + "}"
 }
 
-/// Export all counters, gauges, and histograms in Prometheus / OpenMetrics text exposition format.
+fn prom_header(name: String, help: String, kind: String) -> Array[String] {
+  let text = help.replace("\\", "\\\\").replace("\n", "\\n")
+  ["# HELP " + name + " " + text, "# TYPE " + name + " " + kind]
+}
+
+fn unique_names(names: Array[String]) -> Array[String] {
+  let mut out: Array[String] = []
+  for name in names {
+    if !out.contains(name) { out = out.push(name) }
+  }
+  out
+}
+
+/// Export all counters, gauges, and histograms in Prometheus text exposition format.
+/// Every series of one metric follows its `HELP` and `TYPE` lines, as the format requires.
 pub fn to_prometheus(reg: Registry) -> String {
   let mut lines: Array[String] = []
-  let mut seen_help: Array[String] = []
-
-  for c in reg.counters {
-    if !seen_help.contains(c.name) {
-      seen_help = seen_help.push(c.name)
-      lines = lines.push("# HELP " + c.name + " " + c.help)
-      lines = lines.push("# TYPE " + c.name + " counter")
+  for name in unique_names(reg.counters.iter().map(fn(c) { c.name }).collect()) {
+    let series = reg.counters.iter().filter(fn(c) { c.name == name }).collect()
+    lines = lines.concat(prom_header(name, series[0].help, "counter"))
+    for c in series {
+      lines = lines.push(name + format_prom_labels(c.labels) + " " + c.value.to_string())
     }
-    lines = lines.push(c.name + format_prom_labels(c.labels) + " " + c.value.to_string())
   }
-
-  for g in reg.gauges {
-    if !seen_help.contains(g.name) {
-      seen_help = seen_help.push(g.name)
-      lines = lines.push("# HELP " + g.name + " " + g.help)
-      lines = lines.push("# TYPE " + g.name + " gauge")
+  for name in unique_names(reg.gauges.iter().map(fn(g) { g.name }).collect()) {
+    let series = reg.gauges.iter().filter(fn(g) { g.name == name }).collect()
+    lines = lines.concat(prom_header(name, series[0].help, "gauge"))
+    for g in series {
+      lines = lines.push(name + format_prom_labels(g.labels) + " " + g.value.to_string())
     }
-    lines = lines.push(g.name + format_prom_labels(g.labels) + " " + g.value.to_string())
   }
-
-  for h in reg.histograms {
-    if !seen_help.contains(h.name) {
-      seen_help = seen_help.push(h.name)
-      lines = lines.push("# HELP " + h.name + " " + h.help)
-      lines = lines.push("# TYPE " + h.name + " histogram")
+  for name in unique_names(reg.histograms.iter().map(fn(h) { h.name }).collect()) {
+    let series = reg.histograms.iter().filter(fn(h) { h.name == name }).collect()
+    lines = lines.concat(prom_header(name, series[0].help, "histogram"))
+    for h in series {
+      for i in 0..<h.bounds.len() {
+        let b_labels = h.labels.push(("le", h.bounds[i].to_string()))
+        lines = lines.push(name + "_bucket" + format_prom_labels(b_labels) + " " + h.counts[i].to_string())
+      }
+      let inf_labels = h.labels.push(("le", "+Inf"))
+      lines = lines.push(name + "_bucket" + format_prom_labels(inf_labels) + " " + h.count.to_string())
+      lines = lines.push(name + "_sum" + format_prom_labels(h.labels) + " " + h.sum.to_string())
+      lines = lines.push(name + "_count" + format_prom_labels(h.labels) + " " + h.count.to_string())
     }
-    for i in 0..<h.bounds.len() {
-      let b_labels = h.labels.push(("le", h.bounds[i].to_string()))
-      lines = lines.push(h.name + "_bucket" + format_prom_labels(b_labels) + " " + h.counts[i].to_string())
-    }
-    let inf_labels = h.labels.push(("le", "+Inf"))
-    lines = lines.push(h.name + "_bucket" + format_prom_labels(inf_labels) + " " + h.count.to_string())
-    lines = lines.push(h.name + "_sum" + format_prom_labels(h.labels) + " " + h.sum.to_string())
-    lines = lines.push(h.name + "_count" + format_prom_labels(h.labels) + " " + h.count.to_string())
   }
-
   lines.join("\n") + (if lines.is_empty() { "" } else { "\n" })
 }
 
@@ -74,6 +80,16 @@ fn otlp_status(status: SpanStatus) -> serde.Value {
     SpanStatus.Unset => serde.Object([("code", serde.Int(0))]),
     SpanStatus.OkStatus => serde.Object([("code", serde.Int(1))]),
     SpanStatus.ErrorStatus(msg) => serde.Object([("code", serde.Int(2)), ("message", serde.Text(msg))]),
+  }
+}
+
+fn otlp_kind(kind: SpanKind) -> Int {
+  match kind {
+    SpanKind.InternalKind => 1,
+    SpanKind.ServerKind => 2,
+    SpanKind.ClientKind => 3,
+    SpanKind.ProducerKind => 4,
+    SpanKind.ConsumerKind => 5,
   }
 }
 
@@ -101,6 +117,7 @@ pub fn spans_to_otlp_json(service_name: String, spans: Array[Span]) -> Result[St
       ("traceId", serde.Text(s.context.trace_id)),
       ("spanId", serde.Text(s.context.span_id)),
       ("name", serde.Text(s.name)),
+      ("kind", serde.Int(otlp_kind(s.kind))),
       ("startTimeUnixNano", serde.Text(s.start_ns.to_string())),
       ("endTimeUnixNano", serde.Text(s.end_ns.unwrap_or(s.start_ns).to_string())),
       ("attributes", serde.List(attrs)),
@@ -110,6 +127,9 @@ pub fn spans_to_otlp_json(service_name: String, spans: Array[Span]) -> Result[St
     match s.parent_span_id {
       Some(pid) => { fields = fields.push(("parentSpanId", serde.Text(pid))) },
       None => (),
+    }
+    if !s.context.trace_state.is_empty() {
+      fields = fields.push(("traceState", serde.Text(s.context.to_tracestate())))
     }
     span_vals = span_vals.push(serde.Object(fields))
   }
@@ -131,8 +151,25 @@ pub fn spans_to_otlp_json(service_name: String, spans: Array[Span]) -> Result[St
   Ok(serde.stringify_json(root))
 }
 
-/// Serialize a metric `Registry` into an OpenTelemetry OTLP/JSON `resourceMetrics` payload.
+/// Serialize a metric `Registry` into an OpenTelemetry OTLP/JSON `resourceMetrics` payload
+/// without timestamps. Use `metrics_to_otlp_json_at` for data sent to a collector.
 pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[String, String] {
+  metrics_payload(service_name, reg, [])
+}
+
+/// Serialize a metric `Registry` into an OTLP/JSON payload for cumulative values that
+/// started at `start_ns` and were read at `now_ns`, both in nanoseconds since the Unix epoch.
+pub fn metrics_to_otlp_json_at(service_name: String, reg: Registry, start_ns: Int, now_ns: Int) -> Result[String, String] {
+  metrics_payload(service_name, reg, [
+    ("startTimeUnixNano", serde.Text(start_ns.to_string())),
+    ("timeUnixNano", serde.Text(now_ns.to_string())),
+  ])
+}
+
+// OTLP rejects sums and histograms whose temporality is unspecified.
+const CUMULATIVE: Int = 2
+
+fn metrics_payload(service_name: String, reg: Registry, times: Array[(String, serde.Value)]) -> Result[String, String] {
   let mut metric_vals: Array[serde.Value] = []
   for c in reg.counters {
     let mut attrs: Array[serde.Value] = []
@@ -144,8 +181,9 @@ pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[Strin
       ("description", serde.Text(c.help)),
       ("sum", serde.Object([
         ("isMonotonic", serde.Bool(true)),
+        ("aggregationTemporality", serde.Int(CUMULATIVE)),
         ("dataPoints", serde.List([
-          serde.Object([("attributes", serde.List(attrs)), ("asDouble", serde.Float(c.value))]),
+          serde.Object(times.concat([("attributes", serde.List(attrs)), ("asDouble", serde.Float(c.value))])),
         ])),
       ])),
     ]))
@@ -160,7 +198,7 @@ pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[Strin
       ("description", serde.Text(g.help)),
       ("gauge", serde.Object([
         ("dataPoints", serde.List([
-          serde.Object([("attributes", serde.List(attrs)), ("asDouble", serde.Float(g.value))]),
+          serde.Object(times.concat([("attributes", serde.List(attrs)), ("asDouble", serde.Float(g.value))])),
         ])),
       ])),
     ]))
@@ -183,14 +221,15 @@ pub fn metrics_to_otlp_json(service_name: String, reg: Registry) -> Result[Strin
       ("name", serde.Text(h.name)),
       ("description", serde.Text(h.help)),
       ("histogram", serde.Object([
+        ("aggregationTemporality", serde.Int(CUMULATIVE)),
         ("dataPoints", serde.List([
-          serde.Object([
+          serde.Object(times.concat([
             ("attributes", serde.List(attrs)),
             ("count", serde.Int(h.count)),
             ("sum", serde.Float(h.sum)),
             ("explicitBounds", serde.List(b_vals)),
             ("bucketCounts", serde.List(c_vals)),
-          ]),
+          ])),
         ])),
       ])),
     ]))

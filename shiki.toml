@@ -4,6 +4,7 @@ members = [
   "tune",
   "parse",
   "observe",
+  "observe_michi",
   "state",
   "flow",
   "lab",

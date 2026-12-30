@@ -65,6 +65,12 @@ def split_top_level(text: str, sep: str = ",") -> list[str]:
     return parts
 
 
+def split_comment(line: str) -> tuple[str, str, str]:
+    """Like line.partition("//"), but not inside a string such as "http://..."."""
+    found = re.match(r'((?:[^"/]|"(?:\\.|[^"\\])*"|/(?!/))*)//(.*)$', line)
+    return (found[1], "//", found[2]) if found else (line, "", "")
+
+
 def imports(package: str, item: str) -> dict[str, str]:
     """Map each name that the module of an item can put before a dot to its full path."""
     parts = item.split(".")[:-1]
@@ -101,7 +107,7 @@ def qualify_signature(package: str, item: dict, locale: str) -> str:
     names = imports(package, item["name"])
     lines: list[str] = []
     for line in item["signature"].split("\n"):
-        code, mark, comment = line.partition("//")
+        code, mark, comment = split_comment(line)
         code = re.sub(r"(?<![\w.])(\w+)\.(?=\w)", lambda m: names.get(m[1], m[1]) + ".", code)
         if mark and locale == "":
             # Preserve /// vs // prefix and translate prose comments on Japanese pages.
@@ -505,7 +511,7 @@ def parse_struct_fields(sig: str) -> tuple[bool, list[tuple[str, str, str]]]:
             if c:
                 pending_comment.append(c)
             continue
-        code, _, inline_c = line.partition("//")
+        code, _, inline_c = split_comment(line)
         comment = " ".join(pending_comment)
         if inline_c.strip():
             ic = inline_c.lstrip("/").strip()
@@ -537,7 +543,7 @@ def parse_enum_variants(sig: str) -> list[tuple[str, str, str]]:
             if c:
                 pending_comment.append(c)
             continue
-        code, _, inline_c = line.partition("//")
+        code, _, inline_c = split_comment(line)
         comment = " ".join(pending_comment)
         if inline_c.strip():
             ic = inline_c.lstrip("/").strip()
@@ -961,7 +967,7 @@ def generate_package(package: str) -> None:
 
 
 def main() -> None:
-    for package in ("plot", "tune", "parse", "observe", "state", "flow", "lab", "book"):
+    for package in ("plot", "tune", "parse", "observe", "observe_michi", "state", "flow", "lab", "book"):
         generate_package(package)
 
 

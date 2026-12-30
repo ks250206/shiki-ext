@@ -15,6 +15,15 @@ pub enum SpanStatus {
   ErrorStatus(String),
 }
 
+/// Role of a span in a request, exported as the OpenTelemetry span kind.
+pub enum SpanKind {
+  InternalKind,
+  ServerKind,
+  ClientKind,
+  ProducerKind,
+  ConsumerKind,
+}
+
 /// Typed attribute value attached to spans and span events.
 pub enum AttrValue {
   StrVal(String),
@@ -40,6 +49,7 @@ pub struct Span {
   pub status: SpanStatus,
   pub attributes: Array[(String, AttrValue)],
   pub events: Array[SpanEvent],
+  pub kind: SpanKind = InternalKind,
 }
 
 /// Head-based trace sampling strategy evaluated when starting new spans.
@@ -217,6 +227,9 @@ impl Span {
     Span { events: self.events.push(SpanEvent { name, timestamp_ns, attributes }), ..self }
   }
 
+  /// Set the role of this span (`InternalKind` by default).
+  pub fn with_kind(self: Self, kind: SpanKind) -> Span { Span { kind, ..self } }
+
   /// Mark this span as completed without error.
   pub fn set_ok(self: Self) -> Span { Span { status: OkStatus, ..self } }
 
@@ -302,6 +315,7 @@ impl Tracer {
       status: Unset,
       attributes: [],
       events: [],
+      ..
     }
     (Tracer { seq: next_seq, ..self }, span)
   }
@@ -326,6 +340,7 @@ impl Tracer {
       status: Unset,
       attributes: [],
       events: [],
+      ..
     }
     (Tracer { seq: next_seq, ..self }, span)
   }
