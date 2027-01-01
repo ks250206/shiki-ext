@@ -35,7 +35,7 @@ pub enum TripCondition {
 
 ### `InterlockRule`
 
-Named safety interlock rule monitored continuously by the `RunEngine`.
+Named safety interlock rule evaluated by the `RunEngine`.
 
 ```shiki
 pub struct InterlockRule {
@@ -71,6 +71,19 @@ pub struct TripEvent {
 | `observed` | `F64` | 64-bit float |
 | `message` | `String` | string |
 
+### `SlewLimit`
+
+Absolute rate per second, measured on the device clock. RateExceeded retains its per-sample semantics.
+
+```shiki
+pub struct SlewLimit { pub channel: String, pub per_second: F64 }
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `channel` | `String` | string |
+| `per_second` | `F64` | 64-bit float |
+
 ### `check_interlocks`
 
 Evaluate all `rules` against `readings` (and previous values for rate checks), returning the first triggered trip.
@@ -98,3 +111,31 @@ pub fn safety_chart() -> Result[(state.Chart[Int, String], Array[String]), Strin
 
 - **Call (function):** `safety.safety_chart()`
 - **Returns:** `Result[(state.Chart[Int, String], Array[String]), String]` — `Ok` with 2-element tuple, or `Err(String)` on failure (unwrap with `?`)
+
+### `check_slew`
+
+```shiki
+pub fn check_slew(limit: SlewLimit, old: Reading, now: Reading) -> Result[Unit, String]
+```
+
+- **Call (function):** `safety.check_slew(limit, old, now)`
+- **Returns:** `Result[Unit, String]` — `Ok(())` on success or `Err(String)` on failure (propagate with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `limit` | `SlewLimit` | `SlewLimit` value |
+| `old` | `Reading` | `Reading` value |
+| `now` | `Reading` | `Reading` value |
+
+### `monitored_channels`
+
+```shiki
+pub fn monitored_channels(rules: Array[InterlockRule]) -> Array[String]
+```
+
+- **Call (function):** `safety.monitored_channels(rules)`
+- **Returns:** `Array[String]` — array of strings
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `rules` | `Array[InterlockRule]` | array of `InterlockRule` value |

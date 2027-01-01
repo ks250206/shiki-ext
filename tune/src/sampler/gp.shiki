@@ -1,3 +1,4 @@
+import std.linalg
 import std.gp
 import std.math
 import std.random.{Rng}
@@ -338,4 +339,64 @@ pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Directi
     out = out.push(NamedParam { name: dists[j].name, value: dists[j].dist.from_internal(chosen[j])? })
   }
   Ok((out, r_cur))
+}
+
+/// Coordinates in the unit cube. Fidelity 1 is the target experiment.
+pub struct Probe { pub x: Array[F64], pub fidelity: F64, pub cost: F64 }
+
+fn features(p: Probe, dimension: Int) -> Result[Array[F64], String] {
+  let row = p.x.push(p.fidelity)
+  if dimension < 1 || p.x.len() != dimension || !p.cost.is_finite() || p.cost <= 0.0 || row.iter().any(fn(x: F64) { !(x >= 0.0 && x <= 1.0) }) {
+    return Err("expected normalized coordinates and positive finite cost")
+  }
+  Ok(row)
+}
+
+fn project(model: gp.GpModel, x: Array[F64]) -> Result[Array[F64], String] {
+  let mut k: Array[F64] = []
+  for row in model.train_x() { k = k.push(model.kernel().covariance(row, x)?) }
+  linalg.solve_lower(model.cholesky_factor(), k)
+}
+
+/// Minimize a scalar objective. Rank by full-fidelity EI times the expected fraction
+/// of target variance removed by observing this probe, per unit cost.
+/// Noise is a variance in standardized objective units. Start with a target observation.
+pub fn choose_fidelity(history: Array[Probe], values: Array[F64], pool: Array[Probe], noise: F64) -> Result[Int, String] {
+  if history.is_empty() || history.len() != values.len() || pool.is_empty() || !noise.is_finite() || noise <= 0.0 {
+    return Err("invalid multi-fidelity study")
+  }
+  let dim = history[0].x.len()
+  let mut train: Array[Array[F64]] = []
+  let mut target: Array[F64] = []
+  for i in 0..<history.len() {
+    train = train.push(features(history[i], dim)?)
+    if !values[i].is_finite() {
+      return Err("non-finite objective")
+    }
+    if history[i].fidelity == 1.0 { target = target.push(values[i]) }
+  }
+  if target.is_empty() {
+    return Err("missing full-fidelity observation")
+  }
+  let (model, mu, sd) = fit_surrogate(train, values, noise)?
+  let best = (target.sorted()[0] - mu) / sd
+  let mut winner = 0
+  let mut top = -1.0
+  for i in 0..<pool.len() {
+    let low = features(pool[i], dim)?
+    let full = pool[i].x.push(1.0)
+    let (mean, v) = gp.predict(model, full)?
+    let (_, u) = gp.predict(model, low)?
+    let cov = model.kernel().covariance(low, full)? - math.compensated_dot(project(model, low)?, project(model, full)?)?
+    let fraction = if v > 0.0 { (cov * cov / (v * (u + model.noise()))).min(1.0) } else { 0.0 }
+    let score = gp.expected_improvement(mean, v, best, 0.0)? * fraction / pool[i].cost
+    if !score.is_finite() {
+      return Err("non-finite acquisition")
+    }
+    if score > top {
+      top = score
+      winner = i
+    }
+  }
+  Ok(winner)
 }

@@ -70,7 +70,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 - [`flow.agent`](./agent/) · `Budget`, `ToolCall`, `ModelTurn`, `AgentStep`, `AgentResult`, `EvalCase`, `EvalOutcome`, `EvalReport`, `run_agent`, `run_evals`
 - [`flow.dag`](./dag/) · `StepSpec`, `Workflow`, `step`
 - [`flow.engine`](./engine/) · `StepStatus`, `StepOutcome`, `RunState`, `retry_schedule_ms`, `import_checkpoint_json`, `execute_dag`, `execute_dag_async`
-- [`flow.hpc`](./hpc/) · `SlurmSpec`, `render_slurm`
+- [`flow.hpc`](./hpc/) · `SlurmSpec`, `render_slurm`, `submit_slurm`, `slurm_job_id`
 - [`flow.provenance`](./provenance/) · `Artifact`, `CacheEntry`, `ProvenanceEdge`, `ProvenanceGraph`, `content_hash`
 
 ## 公開 API

@@ -9,7 +9,7 @@ import sampler.{GridAxis, Sampler}
 import sampler.cmaes
 import sampler.gp
 import sampler.tpe
-import study.{DiscardPolicy, Study, StudyOptions, Trial}
+import study.{optimize_async, DiscardPolicy, Study, StudyOptions, Trial}
 import trial
 import trial.{Direction, Distribution, IntermediateStep, NamedDist, NamedParam, Outcome, ParamValue, PersistedTrial, TrialState}
 
@@ -530,5 +530,32 @@ import trial.{Direction, Distribution, IntermediateStep, NamedDist, NamedParam, 
   assert p.compose(j.JournalPreset.NatureSingle, 1, [
     fn(slot: p.Slot) { tplot.pareto_front_panel(slot, "Bad", mo, 0, 0, "f1", "f1") },
   ]).is_err()
+  Ok(())
+}
+
+@test async fn batch_replay() -> Result[Unit, String] effects { Async, Clock } {
+  let initial = Study.create("batch", Direction.Minimize, Sampler.Random, 5)?
+  let f = async fn(t: Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock } {
+    if t.number == 1 {
+      return Err("measurement failed")
+    }
+    let (next, x) = t.suggest_float("x", 0.0, 1.0)?
+    Ok((next, Outcome.Value(x)))
+  }
+  let a = await optimize_async(initial, 3, 3, f)?
+  let b = await optimize_async(Study.from_json(a.to_json()?)?, 2, 3, f)?
+  let c = await optimize_async(initial, 5, 3, f)?
+  assert b.completed_trials().len() == 4 && b.n_trials() == 5
+  assert b.to_json()? == c.to_json()?
+  Ok(())
+}
+
+@test fn cost_aware_selection() -> Result[Unit, String] {
+  let a = gp.Probe { x: [0.0], fidelity: 1.0, cost: 4.0 }
+  let b = gp.Probe { x: [1.0], fidelity: 0.8, cost: 1.0 }
+  let c = gp.Probe { x: [0.4], fidelity: 0.95, cost: 2.0 }
+  assert gp.choose_fidelity([a, b], [0.5, 1.0], [c, gp.Probe { cost: 1.0, ..c }], 0.001)? == 1
+  assert gp.choose_fidelity([b], [0.0], [a], 0.001).is_err()
+  assert gp.choose_fidelity([a, b], [0.5, 1.0], [gp.Probe { cost: 0.0, ..c }], 0.001).is_err()
   Ok(())
 }

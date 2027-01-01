@@ -70,6 +70,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | [`combinator`](./combinator/) | Execution helpers (`run`, `run_pretty`), mapping/validation (`map`, `map_res`, `verify`), branching and error commitment (`alt`, `alt2`, `cut`, `label`), repetition (`many0`, `sep_by`), and left-associative folding (`fold_left`). |
 | [`error`](./error/) | Structured parse failures (`ParseError`), furthest-error merging (`merge_errors`), and `std.diag` diagnostic conversion and rendering (`to_diagnostic`, `render_error`). |
 | [`input`](./input/) | Immutable Unicode character cursor `Input` with O(1) peek/advance and source-spanned wrapper `Spanned[T]`. |
+| [`stream`](./stream/) |  |
 | [`text`](./text/) | Text primitives including exact and case-insensitive literals (`tag`, `tag_ci`), character predicates, whitespace/newlines/comments, identifiers, integers, scientific floats, and quoted strings. |
 
 ## Re-exported symbols
@@ -80,6 +81,7 @@ These symbols can be imported directly from this module without importing their 
 - [`parse.combinator`](./combinator/) · `Recovered`, `run`, `run_prefix`, `run_pretty`, `spanned`, `map`, `map_res`, `verify`, `opt`, `cut`, `label`, `with_help`, `alt2`, `alt`, `pair`, `preceded`, `terminated`, `delimited`, `many0`, `many1`, `sep_by`, `sep_by1`, `sep_by_trailing`, `padded`, `fold_left`, `fold_right`, `prefix_chain`, `recover_until`, `many_recover`
 - [`parse.error`](./error/) · `ParseError`, `merge_errors`, `to_diagnostic`, `render_error`
 - [`parse.input`](./input/) · `Input`, `Spanned`
+- [`parse.stream`](./stream/) · `Lines`
 - [`parse.text`](./text/) · `eof`, `any_char`, `char_eq`, `satisfy`, `one_of`, `none_of`, `tag`, `tag_ci`, `take_while`, `take_while1`, `take_until`, `ws`, `ws1`, `hspace`, `eol`, `rest_of_line`, `line_comment`, `ident`, `uint_lit`, `int_lit`, `hex_int_lit`, `bin_int_lit`, `f64_lit`, `quoted_string`, `bool_lit`
 
 ## Public API

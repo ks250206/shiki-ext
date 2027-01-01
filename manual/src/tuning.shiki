@@ -1,5 +1,5 @@
-import localplot.plate as p
-import localplot
+import plot.plate as p
+import plot
 import tune
 import tune.importance
 import tune.pruner
@@ -54,7 +54,7 @@ fn run_pruning_study() -> Result[tune.Study, String] {
 
 /// Six-panel publication showcase for the `tune` black-box optimization package.
 pub fn render() -> Result[String, String] {
-  p.compose(localplot.JournalPreset.Custom(183.0, 124.0), 3, suite()?)
+  p.compose(plot.JournalPreset.Custom(183.0, 124.0), 3, suite()?)
 }
 fn suite() -> Result[Array[fn(p.Slot) -> Result[String, String]], String] {
   let s_tpe = run_single_study()?

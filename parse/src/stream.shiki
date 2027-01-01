@@ -1,0 +1,39 @@
+import std.bytes
+
+/// Incremental LF/CRLF record decoder. Only the unfinished UTF-8 record crosses calls.
+pub struct Lines { pending: Array[Int], limit: Int }
+
+impl Lines {
+  pub fn new(max_record_bytes: Int) -> Result[Lines, String] {
+    if max_record_bytes < 1 {
+      return Err("expected positive record size limit")
+    }
+    Ok(Lines { pending: [], limit: max_record_bytes })
+  }
+
+  pub fn feed(self: Self, chunk: Array[Int]) -> Result[(Lines, Array[String]), String] {
+    let mut pending = self.pending
+    let mut lines: Array[String] = []
+    for b in chunk {
+      if b == 10 {
+        let n = pending.len()
+        let end = if n > 0 && pending[n - 1] == 13 { n - 1 } else { n }
+        lines = lines.push(bytes.from_utf8(bytes.slice(pending, 0, end)?)?)
+        pending = []
+      } else {
+        if b < 0 || b > 255 || pending.len() >= self.limit {
+          return Err("invalid byte or record size exceeded")
+        }
+        pending = pending.push(b)
+      }
+    }
+    Ok((Lines { pending, limit: self.limit }, lines))
+  }
+
+  pub fn finish(self: Self) -> Result[Option[String], String] {
+    if self.pending.is_empty() {
+      return Ok(None)
+    }
+    Ok(Some(bytes.from_utf8(self.pending)?))
+  }
+}

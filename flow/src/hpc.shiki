@@ -1,3 +1,4 @@
+import std.process
 /// Resource and command specification for generating a Slurm HPC batch script.
 pub struct SlurmSpec {
   pub job_name: String,
@@ -62,4 +63,27 @@ pub fn render_slurm(spec: SlurmSpec) -> Result[String, String] {
     lines = lines.push(cmd)
   }
   Ok(lines.join("\n") + "\n")
+}
+
+/// Parse sbatch --parsable output (job id with optional cluster suffix).
+pub fn slurm_job_id(text: String) -> Result[Int, String] {
+  let fields = text.trim().split(";")
+  if fields.is_empty() || fields.len() > 2 || (fields.len() == 2 && !safe_token(fields[1])) {
+    return Err("invalid sbatch reply")
+  }
+  let id = fields[0].to_int().ok_or("missing Slurm job id")?
+  if id <= 0 {
+    return Err("invalid Slurm job id")
+  }
+  Ok(id)
+}
+
+/// Submit a trusted batch script via stdin, without shell interpolation of the process arguments.
+pub async fn submit_slurm(sbatch: String, spec: SlurmSpec) -> Result[Int, String] effects { Async, Process } {
+  let script = render_slurm(spec)?
+  let output = await process.spawn(sbatch, ["--parsable"], script, [], "")?
+  if output.code != 0 {
+    return Err("sbatch failed: " + output.stderr)
+  }
+  slurm_job_id(output.stdout)
 }

@@ -6,6 +6,8 @@ license = "MIT"
 
 [dependencies]
 tune = { path = "../tune" }
-plot = { git = "https://github.com/ks250206/shiki-ext.git", rev = "2706d8481b64353dbedae9495392818fda92e801", subdir = "plot" }
+plot = { path = "../plot" }
 zairyo = { git = "https://github.com/ks250206/zairyo.git", rev = "1f70c54c928fa643071ba96ea81b9028523f818b" }
-localplot = { path = "../plot" }
+
+[patch]
+plot = { path = "../plot" }

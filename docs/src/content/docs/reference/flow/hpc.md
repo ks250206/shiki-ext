@@ -61,3 +61,34 @@ pub fn render_slurm(spec: SlurmSpec) -> Result[String, String]
 | 引数 | 型 | 説明 |
 | --- | --- | --- |
 | `spec` | `SlurmSpec` | `SlurmSpec` 型 |
+
+### `slurm_job_id`
+
+Parse sbatch --parsable output (job id with optional cluster suffix).
+
+```shiki
+pub fn slurm_job_id(text: String) -> Result[Int, String]
+```
+
+- **呼び出し方（関数）:** `hpc.slurm_job_id(text)`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `text` | `String` | 対象テキスト文字列 |
+
+### `submit_slurm`
+
+Submit a trusted batch script via stdin, without shell interpolation of the process arguments.
+
+```shiki
+pub async fn submit_slurm(sbatch: String, spec: SlurmSpec) -> Result[Int, String] effects { Async, Process }
+```
+
+- **呼び出し方（関数）:** `hpc.submit_slurm(sbatch, spec)` · 必要なエフェクト: `effects { Async, Process }`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `sbatch` | `String` | 文字列 |
+| `spec` | `SlurmSpec` | `SlurmSpec` 型 |

@@ -61,8 +61,11 @@ fn main() -> Result[Unit, String] effects { Console } {
 | --- | --- |
 | [`device`](./device/) | 物理量ソフトリミット（`RangeLimit`）・センサ/アクチュエータ仕様（`ChannelSpec`）・計測レコード（`Reading`）・自動安全停止付き仮想ベンチ（`VirtualBench`）・`std.scpi` アダプタを提供します。 |
 | [`engine`](./engine/) | 安全インターロック監視・PID 整定（`std.control`）・自動安全停止・`observe` トレースを備えた Bluesky 風 `RunEngine`（`run_plan`）と CSV / JSONL エクスポートを実装します。 |
+| [`instrument`](./instrument/) |  |
 | [`plan`](./plan/) | 宣言的スキャン計画（`count`・`scan_1d`・`grid_2d`・`list_scan`）および `tune` の TPE サンプラーによる自律最適探索（`adaptive_tpe_scan`）を提供します。 |
 | [`safety`](./safety/) | 上限・下限・変化率のインターロック監視（`InterlockRule` / `check_interlocks`）と、`state` パッケージによる検証済み安全状態機械（`safety_chart`）を提供します。 |
+| [`telemetry`](./telemetry/) |  |
+| [`watch`](./watch/) |  |
 
 ## 再公開シンボル
 
@@ -70,8 +73,10 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 - [`lab.device`](./device/) · `RangeLimit`, `ChannelSpec`, `Reading`, `VirtualBench`, `AsyncDevice`, `AsyncVirtualBench`, `sensor`, `actuator`, `scpi_read`
 - [`lab.engine`](./engine/) · `Document`, `RunReport`, `PausedRun`, `PlanOutcome`, `AsyncRunReport`, `run_plan`, `run_plan_resumable`, `resume_plan`, `run_plan_async`, `documents_to_csv`, `documents_to_jsonl`
+- [`lab.instrument`](./instrument/) · `Supply`
 - [`lab.plan`](./plan/) · `PidSpec`, `AxisRange`, `PlanStep`, `count`, `scan_1d`, `grid_2d`, `list_scan`, `adaptive_tpe_scan`, `adaptive_gp_scan`
-- [`lab.safety`](./safety/) · `TripCondition`, `InterlockRule`, `TripEvent`, `check_interlocks`, `safety_chart`
+- [`lab.safety`](./safety/) · `SlewLimit`, `check_slew`, `TripCondition`, `InterlockRule`, `TripEvent`, `check_interlocks`, `safety_chart`
+- [`lab.watch`](./watch/) · `Watchdog`, `supervised`
 
 ## 公開 API
 

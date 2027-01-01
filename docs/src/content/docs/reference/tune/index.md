@@ -72,7 +72,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 - [`tune.importance`](./importance/) · `ParamImportance`
 - [`tune.pruner`](./pruner/) · `Pruner`, `median`, `percentile`, `successive_halving`, `hyperband`
 - [`tune.sampler`](./sampler/) · `Sampler`, `GridAxis`, `tpe_default`, `cmaes_default`, `nsgaii_with_population`, `gp_default`
-- [`tune.study`](./study/) · `Study`, `Trial`, `StudyOptions`, `DiscardPolicy`
+- [`tune.study`](./study/) · `optimize_async`, `Study`, `Trial`, `StudyOptions`, `DiscardPolicy`
 - [`tune.trial`](./trial/) · `Direction`, `TrialState`, `Outcome`, `ParamValue`, `Distribution`, `NamedParam`, `NamedDist`, `IntermediateStep`, `UserAttr`, `PersistedTrial`
 
 ## 公開 API

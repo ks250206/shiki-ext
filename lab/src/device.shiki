@@ -35,7 +35,7 @@ pub struct VirtualBench {
 impl RangeLimit {
   /// Construct a validated `RangeLimit` ensuring `min_val <= safe_val <= max_val`.
   pub fn new(min_val: F64, max_val: F64, safe_val: F64) -> Result[RangeLimit, String] {
-    if min_val.is_nan() || max_val.is_nan() || safe_val.is_nan() || min_val > max_val || safe_val < min_val || safe_val > max_val {
+    if !min_val.is_finite() || !max_val.is_finite() || !safe_val.is_finite() || min_val > max_val || safe_val < min_val || safe_val > max_val {
       return Err("invalid range limit: require min <= safe <= max")
     }
     Ok(RangeLimit { min_val, max_val, safe_val })
@@ -43,7 +43,7 @@ impl RangeLimit {
 
   /// Return `true` when `value` lies within `[min_val, max_val]`.
   pub fn contains(self: Self, value: F64) -> Bool {
-    !value.is_nan() && value >= self.min_val && value <= self.max_val
+    value.is_finite() && value >= self.min_val && value <= self.max_val
   }
 }
 

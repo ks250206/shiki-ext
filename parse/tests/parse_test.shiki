@@ -331,3 +331,16 @@ fn parse_cif_line(inp: parse.Input) -> Result[(Option[CifEntry], parse.Input), p
   let (zs, rest3) = parse.sep_by_trailing(parse.ident, parse.ws, parse.Input.new("x y ")).unwrap()
   assert zs == ["x", "y"] && rest3.is_eof()
 }
+
+@test fn fragmented_records() -> Result[Unit, String] {
+  let s = parse.Lines.new(4)?
+  let (a, first) = s.feed([65, 13])?
+  assert first.is_empty()
+  let (b, second) = a.feed([10, 10, 194])?
+  assert second == ["A", ""]
+  assert b.finish().is_err()
+  let (c, _) = b.feed([181])?
+  assert c.finish()? == Some("µ")
+  assert c.feed([65, 66, 67]).is_err()
+  Ok(())
+}

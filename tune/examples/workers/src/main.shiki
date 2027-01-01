@@ -1,0 +1,31 @@
+import tune
+import flow
+import std.process
+
+/// Each worker reads one decimal number on stdin and writes one objective value on stdout.
+async fn main() -> Result[Unit, String] effects { Async, Clock, Console, Process } {
+  let args = await Cli.args()?
+  if args.len() != 2 {
+    return Err("expected two worker executable paths or --submit and sbatch path")
+  }
+  if args[0] == "--submit" {
+    let spec = flow.SlurmSpec { job_name: "study", partition: "compute", nodes: 2, tasks_per_node: 1, cpus_per_task: 1, mem_mb: 512, walltime: "00:05:00", workdir: "", modules: [], commands: ["shiki run tune/examples/workers --policy workers.json -- /opt/lab/worker0 /opt/lab/worker1"] }
+    println(await flow.submit_slurm(args[1], spec)?)
+    return Ok(())
+  }
+  let study = tune.Study.create("distributed", tune.Direction.Minimize, tune.tpe_default(), 19)?
+  let result = await tune.optimize_async(study, 12, 2, async fn(t: tune.Trial) -> Result[(tune.Trial, tune.Outcome), String] effects { Async, Clock, Process } {
+    let (next, x) = t.suggest_float("x", 0.0, 1.0)?
+    let out = await process.spawn(args[t.number % 2], [], x.to_string() + "\n", [], "")?
+    if out.code != 0 {
+      return Err("worker failed: " + out.stderr)
+    }
+    let y = out.stdout.trim().to_f64().ok_or("missing worker output")?
+    Ok((next, tune.Outcome.Value(y)))
+  })?
+  println(result.to_json()?)
+  if result.completed_trials().len() != 12 {
+    return Err("one or more failed trials")
+  }
+  Ok(())
+}

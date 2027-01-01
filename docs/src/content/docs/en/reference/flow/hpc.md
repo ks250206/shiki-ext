@@ -61,3 +61,34 @@ pub fn render_slurm(spec: SlurmSpec) -> Result[String, String]
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `spec` | `SlurmSpec` | `SlurmSpec` value |
+
+### `slurm_job_id`
+
+Parse sbatch --parsable output (job id with optional cluster suffix).
+
+```shiki
+pub fn slurm_job_id(text: String) -> Result[Int, String]
+```
+
+- **Call (function):** `hpc.slurm_job_id(text)`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `text` | `String` | Input text string |
+
+### `submit_slurm`
+
+Submit a trusted batch script via stdin, without shell interpolation of the process arguments.
+
+```shiki
+pub async fn submit_slurm(sbatch: String, spec: SlurmSpec) -> Result[Int, String] effects { Async, Process }
+```
+
+- **Call (function):** `hpc.submit_slurm(sbatch, spec)` · Required effects: `effects { Async, Process }`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `sbatch` | `String` | string |
+| `spec` | `SlurmSpec` | `SlurmSpec` value |

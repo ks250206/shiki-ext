@@ -70,6 +70,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 | [`combinator`](./combinator/) | 実行ヘルパー（`run` / `run_pretty`）、変換・検証（`map` / `map_res` / `verify`）、選択・バックトラック制御（`alt` / `alt2` / `cut` / `label`）、繰り返し・区切り（`many0` / `sep_by`）、左結合畳み込み（`fold_left`）を提供します。 |
 | [`error`](./error/) | 構造化パースエラー（`ParseError`）、最遠エラー統合（`merge_errors`）、`std.diag` への変換・波線付き診断レンダリング（`to_diagnostic` / `render_error`）を提供します。 |
 | [`input`](./input/) | Unicode 文字配列を内部保持して O(1) 先読み・前進を行うイミュータブルなテキストカーソル `Input` と、ソース範囲付き結果 `Spanned[T]` を定義します。 |
+| [`stream`](./stream/) |  |
 | [`text`](./text/) | リテラル一致（`tag` / `tag_ci`）、文字述語、空白・改行・行コメント、識別子、整数・指数表記浮動小数点数、エスケープ対応文字列リテラルなどの基本パーサー群です。 |
 
 ## 再公開シンボル
@@ -80,6 +81,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 - [`parse.combinator`](./combinator/) · `Recovered`, `run`, `run_prefix`, `run_pretty`, `spanned`, `map`, `map_res`, `verify`, `opt`, `cut`, `label`, `with_help`, `alt2`, `alt`, `pair`, `preceded`, `terminated`, `delimited`, `many0`, `many1`, `sep_by`, `sep_by1`, `sep_by_trailing`, `padded`, `fold_left`, `fold_right`, `prefix_chain`, `recover_until`, `many_recover`
 - [`parse.error`](./error/) · `ParseError`, `merge_errors`, `to_diagnostic`, `render_error`
 - [`parse.input`](./input/) · `Input`, `Spanned`
+- [`parse.stream`](./stream/) · `Lines`
 - [`parse.text`](./text/) · `eof`, `any_char`, `char_eq`, `satisfy`, `one_of`, `none_of`, `tag`, `tag_ci`, `take_while`, `take_while1`, `take_until`, `ws`, `ws1`, `hspace`, `eol`, `rest_of_line`, `line_comment`, `ident`, `uint_lit`, `int_lit`, `hex_int_lit`, `bin_int_lit`, `f64_lit`, `quoted_string`, `bool_lit`
 
 ## 公開 API

@@ -60,6 +60,20 @@ pub struct GpOptions {
 | `n_candidates` | `Int` | Number of random + local candidate points scored on the GP surrogate per trial. |
 | `noise` | `F64` | Observation noise variance passed to the Matérn 5/2 GP kernel. |
 
+### `Probe`
+
+Coordinates in the unit cube. Fidelity 1 is the target experiment.
+
+```shiki
+pub struct Probe { pub x: Array[F64], pub fidelity: F64, pub cost: F64 }
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x` | `Array[F64]` | X-axis coordinates |
+| `fidelity` | `F64` | 64-bit float |
+| `cost` | `F64` | 64-bit float |
+
 ### `default_options`
 
 Default `GpOptions` (`n_startup_trials=10, ExpectedImprovement(0.01), n_candidates=256, noise=1e-4`).
@@ -89,3 +103,23 @@ pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Directi
 | `dists` | `Array[NamedDist]` | array of `NamedDist` value |
 | `opts` | `GpOptions` | `GpOptions` value |
 | `rng` | `Rng` | `Rng` value |
+
+### `choose_fidelity`
+
+Minimize a scalar objective. Rank by full-fidelity EI times the expected fraction
+of target variance removed by observing this probe, per unit cost.
+Noise is a variance in standardized objective units. Start with a target observation.
+
+```shiki
+pub fn choose_fidelity(history: Array[Probe], values: Array[F64], pool: Array[Probe], noise: F64) -> Result[Int, String]
+```
+
+- **Call (function):** `gp.choose_fidelity(history, values, pool, noise)`
+- **Returns:** `Result[Int, String]` — `Ok` with integer, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `history` | `Array[Probe]` | array of `Probe` value |
+| `values` | `Array[F64]` | Numeric data array |
+| `pool` | `Array[Probe]` | array of `Probe` value |
+| `noise` | `F64` | 64-bit float |

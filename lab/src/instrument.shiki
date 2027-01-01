@@ -1,0 +1,80 @@
+import std.scpi
+import device.{Reading, RangeLimit}
+
+/// Single-output SCPI instrument. Use a dedicated control connection and an independent stop connection.
+pub struct Supply {
+  control: TcpStream,
+  shutdown: TcpStream,
+  channel: String,
+  unit: String,
+  query: String,
+  set_command: String,
+  stop_command: String,
+  limits: RangeLimit,
+  options: scpi.Options,
+}
+
+impl Supply {
+  /// Caller owns both streams. Validate commands and range before any I/O.
+  pub fn new(control: TcpStream, shutdown: TcpStream, channel: String, unit: String, query: String, set_command: String, stop_command: String, limits: RangeLimit, options: scpi.Options) -> Result[Supply, String] {
+    let _ = RangeLimit.new(limits.min_val, limits.max_val, limits.safe_val)?
+    let _ = scpi.validate_options(options)?
+    if channel.is_empty() || !query.ends_with("?") || set_command.contains("?") || stop_command.contains("?") {
+      return Err("invalid channel or SCPI commands")
+    }
+    Ok(Supply { control, shutdown, channel, unit, query: scpi.validate_command(query)?, set_command: scpi.validate_command(set_command)?, stop_command: scpi.validate_command(stop_command)?, limits, options })
+  }
+}
+
+impl Supply {
+  async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock, Network } {
+    if channel != self.channel || !self.limits.contains(value) {
+      return Err("unknown channel or out-of-range setpoint")
+    }
+    await scpi.stream_write(self.control, self.set_command + " " + value.to_string(), self.options)
+  }
+
+  async fn read_channel(self: Self, channel: String) -> Result[Reading, String] effects { Async, Clock, Network } {
+    if channel != self.channel {
+      return Err("unknown SCPI channel")
+    }
+    let value = await scpi.stream_query_f64(self.control, self.control, self.query, self.options)?
+    if !value.is_finite() {
+      return Err("non-finite SCPI measurement")
+    }
+    let ns = await Clock.monotonic_nanos()?
+    Ok(Reading { channel, unit: self.unit, value, timestamp_ms: ns / 1000000 })
+  }
+
+  pub async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock, Network } {
+    await scpi.stream_write(self.shutdown, self.stop_command, self.options)
+  }
+
+  async fn acquire(self: Self, targets: Array[F64]) -> Result[Array[Reading], String] effects { Async, Clock, Network } {
+    let mut out: Array[Reading] = []
+    if targets.is_empty() || targets.iter().any(fn(x: F64) { !self.limits.contains(x) }) {
+      return Err("invalid sweep")
+    }
+    for value in targets {
+      await self.set_channel(self.channel, value)?
+      let r = await self.read_channel(self.channel)?
+      if !self.limits.contains(r.value) {
+        return Err("SCPI readback outside limits")
+      }
+      out = out.push(r)
+    }
+    Ok(out)
+  }
+
+  /// Send the configured stop command after success or error. A write is not confirmation of physical shutdown.
+  pub async fn sweep(self: Self, targets: Array[F64]) -> Result[Array[Reading], String] effects { Async, Clock, Network } {
+    let measured = await self.acquire(targets)
+    match await self.safe_stop() {
+      Ok(_) => measured,
+      Err(e) => match measured {
+        Ok(_) => Err("stop failed: " + e),
+        Err(cause) => Err(cause + "; stop failed: " + e),
+      },
+    }
+  }
+}

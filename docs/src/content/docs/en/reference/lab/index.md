@@ -61,8 +61,11 @@ fn main() -> Result[Unit, String] effects { Console } {
 | --- | --- |
 | [`device`](./device/) | Soft limits (`RangeLimit`), channel metadata (`ChannelSpec`), timestamped `Reading`s, `VirtualBench` with `safe_shutdown`, and `std.scpi` transport bridge. |
 | [`engine`](./engine/) | Bluesky-style `RunEngine` (`run_plan`) with continuous interlock monitoring, PID settling (`std.control`), automatic safe shutdown, `observe` tracing, and CSV/JSONL export. |
+| [`instrument`](./instrument/) |  |
 | [`plan`](./plan/) | Declarative scan plans (`count`, `scan_1d`, `grid_2d`, `list_scan`) plus closed-loop autonomous optimization (`adaptive_tpe_scan`) powered by `tune`. |
 | [`safety`](./safety/) | Threshold and rate-of-change safety interlocks (`InterlockRule`, `check_interlocks`) paired with a verified `state`-backed safety lifecycle chart (`safety_chart`). |
+| [`telemetry`](./telemetry/) |  |
+| [`watch`](./watch/) |  |
 
 ## Re-exported symbols
 
@@ -70,8 +73,10 @@ These symbols can be imported directly from this module without importing their 
 
 - [`lab.device`](./device/) · `RangeLimit`, `ChannelSpec`, `Reading`, `VirtualBench`, `AsyncDevice`, `AsyncVirtualBench`, `sensor`, `actuator`, `scpi_read`
 - [`lab.engine`](./engine/) · `Document`, `RunReport`, `PausedRun`, `PlanOutcome`, `AsyncRunReport`, `run_plan`, `run_plan_resumable`, `resume_plan`, `run_plan_async`, `documents_to_csv`, `documents_to_jsonl`
+- [`lab.instrument`](./instrument/) · `Supply`
 - [`lab.plan`](./plan/) · `PidSpec`, `AxisRange`, `PlanStep`, `count`, `scan_1d`, `grid_2d`, `list_scan`, `adaptive_tpe_scan`, `adaptive_gp_scan`
-- [`lab.safety`](./safety/) · `TripCondition`, `InterlockRule`, `TripEvent`, `check_interlocks`, `safety_chart`
+- [`lab.safety`](./safety/) · `SlewLimit`, `check_slew`, `TripCondition`, `InterlockRule`, `TripEvent`, `check_interlocks`, `safety_chart`
+- [`lab.watch`](./watch/) · `Watchdog`, `supervised`
 
 ## Public API
 

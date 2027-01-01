@@ -8,7 +8,7 @@ pub enum TripCondition {
   RateExceeded(String, F64),
 }
 
-/// Named safety interlock rule monitored continuously by the `RunEngine`.
+/// Named safety interlock rule evaluated by the `RunEngine`.
 pub struct InterlockRule {
   pub name: String,
   pub condition: TripCondition,
@@ -26,20 +26,26 @@ pub struct TripEvent {
 /// Evaluate all `rules` against `readings` (and previous values for rate checks), returning the first triggered trip.
 pub fn check_interlocks(rules: Array[InterlockRule], readings: Array[Reading], prev: Map[String, F64]) -> Option[TripEvent] {
   for r in readings {
+    if !r.value.is_finite() {
+      return Some(TripEvent { rule_name: "invalid_reading", channel: r.channel, observed: r.value, message: "non-finite reading" })
+    }
     for rule in rules {
       match rule.condition {
         AboveMax(ch, lim) => {
-          if r.channel == ch && r.value > lim {
+          if r.channel == ch && (!lim.is_finite() || r.value > lim) {
             return Some(TripEvent { rule_name: rule.name, channel: ch, observed: r.value, message: rule.message })
           }
         },
         BelowMin(ch, lim) => {
-          if r.channel == ch && r.value < lim {
+          if r.channel == ch && (!lim.is_finite() || r.value < lim) {
             return Some(TripEvent { rule_name: rule.name, channel: ch, observed: r.value, message: rule.message })
           }
         },
         RateExceeded(ch, max_delta) => {
           if r.channel == ch {
+            if !max_delta.is_finite() || max_delta < 0.0 {
+              return Some(TripEvent { rule_name: rule.name, channel: ch, observed: r.value, message: "invalid delta limit" })
+            }
             match prev.get(ch) {
               Some(old) => {
                 let delta = (r.value - old).abs()
@@ -81,4 +87,31 @@ pub fn safety_chart() -> Result[(state.Chart[Int, String], Array[String]), Strin
     state.on("fault", "RESET", "idle"),
   ]
   state.Chart.new("idle", 0, states, rules)
+}
+
+/// Absolute rate per second, measured on the device clock. RateExceeded retains its per-sample semantics.
+pub struct SlewLimit { pub channel: String, pub per_second: F64 }
+
+pub fn check_slew(limit: SlewLimit, old: Reading, now: Reading) -> Result[Unit, String] {
+  if old.channel != limit.channel || now.channel != limit.channel || old.unit != now.unit || !old.value.is_finite() || !now.value.is_finite() || old.timestamp_ms < 0 || now.timestamp_ms <= old.timestamp_ms || !limit.per_second.is_finite() || limit.per_second < 0.0 {
+    return Err("invalid reading, clock or slew limit for " + limit.channel)
+  }
+  let dt = (now.timestamp_ms - old.timestamp_ms).to_f64() / 1000.0
+  if (now.value - old.value).abs() / dt > limit.per_second {
+    return Err("slew exceeded for " + limit.channel)
+  }
+  Ok(())
+}
+
+pub fn monitored_channels(rules: Array[InterlockRule]) -> Array[String] {
+  let mut out: Array[String] = []
+  for rule in rules {
+    let ch = match rule.condition {
+      AboveMax(c, _) => c,
+      BelowMin(c, _) => c,
+      RateExceeded(c, _) => c,
+    }
+    if !out.contains(ch) { out = out.push(ch) }
+  }
+  out
 }

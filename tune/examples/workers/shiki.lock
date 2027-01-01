@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "workers",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "862d6050c33ddf1a12d077266ee1ba134c3b298a2ee58780a8ffa134516f6a26",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {
+        "flow": 1,
+        "tune": 3
+      }
+    },
+    {
+      "name": "flow",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "59d5e2e05df1d5c60f3f808c587f37010b3448210ff5034d42b926df7d885706",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Process"
+      ],
+      "dependencies": {
+        "observe": 2
+      }
+    },
+    {
+      "name": "observe",
+      "version": "0.2.0",
+      "source": "path",
+      "sha256": "d7a448f055ecf737eef130f7dcd2ab1fd1c02deda042afef71870645cb19e66f",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Network",
+        "Random"
+      ],
+      "dependencies": {}
+    },
+    {
+      "name": "tune",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "92dad30cf7afec4d43c79ea13864c35968ddd38658a96f4f99c7720eb11e9035",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock"
+      ],
+      "dependencies": {
+        "plot": 4
+      }
+    },
+    {
+      "name": "plot",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "e2a88f340d7a11aa2555540465cdbe3a2fd4217698c1924d92e5246216653d94",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {}
+    }
+  ]
+}

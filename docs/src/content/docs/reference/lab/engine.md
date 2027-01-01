@@ -203,7 +203,7 @@ pub fn resume_plan(
 
 ### `run_plan`
 
-連続安全インターロック・異常時自動 `safe_shutdown`・`observe` トレース付きで宣言的プランを最後まで実行します。
+Execute a declarative `PlanStep` sequence on `bench` to completion with read and PID interlocks, automatic `safe_shutdown`, and `observe` tracing.
 
 ```shiki
 pub fn run_plan(
@@ -232,7 +232,7 @@ pub fn run_plan(
 
 ### `run_plan_async`
 
-任意の `AsyncDevice` に対し、連続安全インターロック・異常およびトリップ時の確実な `safe_stop()`（停止失敗の併記伝播含む）・単調時計トレース付きでプランを非同期実行します。
+Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with read and PID interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
 
 ```shiki
 pub async fn run_plan_async[D: AsyncDevice](

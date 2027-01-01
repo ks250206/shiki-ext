@@ -93,6 +93,25 @@ pub struct Study {
 
 - **Fields:** Private (construct via associated functions and operate via the methods below).
 
+### `optimize_async`
+
+Ask a bounded wave, evaluate concurrently, then tell in trial-number order.
+An objective error records a failed trial. Checkpoint the returned study between waves.
+
+```shiki
+pub async fn optimize_async(initial: Study, count: Int, workers: Int, objective: async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock | e }) -> Result[Study, String] effects { Async, Clock | e }
+```
+
+- **Call (function):** `study.optimize_async(initial, count, workers, objective)` · Required effects: `effects { Async, Clock | e }`
+- **Returns:** `Result[Study, String]` — `Ok` with `Study` value, or `Err(String)` on failure (unwrap with `?`)
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `initial` | `Study` | `Study` value |
+| `count` | `Int` | integer |
+| `workers` | `Int` | integer |
+| `objective` | `async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock \| e }` | `async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock \| e }` value |
+
 ## `Study`
 
 Associated functions (`Study.fn_name(...)`) and methods (`value.method(...)`) on `Study`.
