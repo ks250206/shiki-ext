@@ -626,7 +626,13 @@ pub async fn execute_dag_async(
               if attempt < max_attempts {
                 let wait = retry.delay_ms(opts, attempt - 1).unwrap_or(0)
                 if wait > 0 {
-                  let _ = await Task.sleep(wait)
+                  match await Task.sleep(wait) {
+                    Ok(_) => (),
+                    Err(reason) => {
+                      final_res = Err(reason)
+                      break
+                    },
+                  }
                 }
               }
             },

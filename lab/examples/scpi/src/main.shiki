@@ -1,0 +1,24 @@
+import lab
+import std.scpi
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let control = await scpi.tcp_connect("127.0.0.1:18753")?
+  defer {
+    let _ = await Tcp.close(control)
+  }
+  let stop = await scpi.tcp_connect("127.0.0.1:18753")?
+  defer {
+    let _ = await Tcp.close(stop)
+  }
+  let d = lab.Supply.new(control, stop, "bias", "V", "MEAS:VOLT?", "VOLT", "OUTP OFF", lab.RangeLimit.new(0.0, 5.0, 0.0)?, scpi.default_options())?
+  let readings = await d.sweep([1.0, 2.0])?
+  if readings.len() != 2 || readings[1].value != 2.0 {
+    return Err("invalid readback")
+  }
+  let failure = await d.sweep([3.0])
+  if failure.is_ok() {
+    return Err("expected stop on excessive readback")
+  }
+  println(lab.documents_to_jsonl([lab.Document.StartDoc("loopback", "voltage", []), lab.Document.DescriptorDoc("loopback", ["bias"]), lab.Document.EventDoc(1, [readings[0]]), lab.Document.EventDoc(2, [readings[1]]), lab.Document.StopDoc("loopback", "success", 2)]).trim())
+  Ok(())
+}

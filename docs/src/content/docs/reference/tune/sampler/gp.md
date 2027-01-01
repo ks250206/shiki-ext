@@ -60,6 +60,20 @@ pub struct GpOptions {
 | `n_candidates` | `Int` | 1 試行ごとに GP サロゲート上で評価するグローバル＋局所候補点数。 |
 | `noise` | `F64` | Matérn 5/2 GP カーネルに渡す観測ノイズ分散。 |
 
+### `Probe`
+
+Coordinates in the unit cube. Fidelity 1 is the target experiment.
+
+```shiki
+pub struct Probe { pub x: Array[F64], pub fidelity: F64, pub cost: F64 }
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `x` | `Array[F64]` | X 座標（横軸）データ |
+| `fidelity` | `F64` | 実数（倍精度浮動小数点） |
+| `cost` | `F64` | 実数（倍精度浮動小数点） |
+
 ### `default_options`
 
 既定の `GpOptions`（`n_startup_trials=10, ExpectedImprovement(0.01), n_candidates=256, noise=1e-4`）。
@@ -89,3 +103,23 @@ pub fn sample_relative(history: Array[PersistedTrial], directions: Array[Directi
 | `dists` | `Array[NamedDist]` | `NamedDist` 型の配列 |
 | `opts` | `GpOptions` | `GpOptions` 型 |
 | `rng` | `Rng` | `Rng` 型 |
+
+### `choose_fidelity`
+
+Minimize a scalar objective. Rank by full-fidelity EI times the expected fraction
+of target variance removed by observing this probe, per unit cost.
+Noise is a variance in standardized objective units. Start with a target observation.
+
+```shiki
+pub fn choose_fidelity(history: Array[Probe], values: Array[F64], pool: Array[Probe], noise: F64) -> Result[Int, String]
+```
+
+- **呼び出し方（関数）:** `gp.choose_fidelity(history, values, pool, noise)`
+- **戻り値:** `Result[Int, String]` — 成功時は 整数、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `history` | `Array[Probe]` | `Probe` 型の配列 |
+| `values` | `Array[F64]` | 数値データの配列 |
+| `pool` | `Array[Probe]` | `Probe` 型の配列 |
+| `noise` | `F64` | 実数（倍精度浮動小数点） |

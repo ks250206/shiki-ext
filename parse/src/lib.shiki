@@ -1,3 +1,4 @@
+pub import stream.{Lines}
 pub import error.{ParseError, merge_errors, to_diagnostic, render_error}
 pub import input.{Input, Spanned}
 pub import text.{eof, any_char, char_eq, satisfy, one_of, none_of, tag, tag_ci, take_while, take_while1, take_until, ws, ws1, hspace, eol, rest_of_line, line_comment, ident, uint_lit, int_lit, hex_int_lit, bin_int_lit, f64_lit, quoted_string, bool_lit}

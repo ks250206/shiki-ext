@@ -236,7 +236,7 @@ import flow
           Ok("L(" + deps.get("root").unwrap_or("") + ")")
         }
       } else if id == "right" {
-        let _ = await Task.sleep(1)
+        await Task.sleep(1)?
         Ok("R(" + deps.get("root").unwrap_or("") + ")")
       } else {
         Ok(deps.get("left").unwrap_or("") + "+" + deps.get("right").unwrap_or(""))
@@ -315,4 +315,10 @@ import flow
   assert ast2.step_output("prep") == Some("poscar:Ge")
   assert ast2.step_output("analyze") == Some("summary:energy(poscar:Ge)")
   Ok(())
+}
+
+@test fn slurm_submission_response() {
+  assert flow.slurm_job_id("4986;cluster-a\n") == Ok(4986)
+  assert flow.slurm_job_id("Submitted batch job 4986").is_err()
+  assert flow.slurm_job_id("0").is_err()
 }

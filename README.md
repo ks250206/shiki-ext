@@ -2,7 +2,7 @@
 
 [公式ドキュメント（日本語）](https://ks250206.github.io/shiki-ext/) · [English documentation](https://ks250206.github.io/shiki-ext/en/) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
 
-式 Edition 2026 向けの作図、最適化、実験自動化、開発支援ライブラリです。**式 CLI 0.14.0 以降**（Edition 2026・`[workspace]` 対応）が必要です。
+式 Edition 2026 向けの作図、最適化、実験自動化、開発支援ライブラリです。**式 CLI 0.14.3 以降**（Edition 2026・`[workspace]` 対応）が必要です。
 
 数値計算には式の標準ライブラリを使い、独立した [Zairyo](https://github.com/ks250206/zairyo) が材料固有の型・物理モデル・原子シミュレーション・状態図・フェーズフィールド計算をすべて定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
 
@@ -21,6 +21,12 @@
 従来の `science` パッケージは削除されました。数値計算・統計・信号処理・単位・不確かさは式の標準ライブラリ（`std.*`）を直接 import してください（[移行表](DESIGN.md#science-からの移行)）。
 
 [参照版との互換パッケージ](compat/README.md) も別途用意しています。高度なソルバーや参照版固有の設定を式から使うための追加パッケージで、計算には MoonBit 製の実行ファイルを使います。上のパッケージは MoonBit なしで動きます。
+
+## 仮想電池で組成を探索する
+
+`shiki run autonomous --locked > battery.html` を実行すると、仮想電池の初期容量と推定寿命を比較できます。装置は不要です。組成の提案、放電、積分、寿命推定、パレート解の選択を式で実行し、図と再開用の Study を一つの HTML に保存します。
+
+[実験の再現、監視と検証](RESEARCH.md) · [作例](autonomous/src/main.shiki) · [模擬 SCPI 電源](lab/examples/scpi/src/main.shiki) · [並列ワーカー](tune/examples/workers/src/main.shiki)
 
 ## Zairyo と組み合わせる
 
@@ -103,8 +109,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
 - API 一覧　[zairyo](https://ks250206.github.io/zairyo/reference/zairyo/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
-- 式 CLI 0.14.0 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 13 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
-  0.14.0 の `shiki test` は、`tune` とそれに依存する `lab` で、同じモジュールの enum が同名のバリアントを持つ場合の不具合（[shiki-lang#916](https://github.com/ks250206/shiki-lang/pull/916) で修正中）により失敗します。そのため `scripts/check.sh` は、この2つのテストだけを `SHIKI_FRONTEND=stage0` で実行します。
+- 式 CLI 0.14.3 の `[patch]` で、`manual` と `autonomous` の作図に同じワークスペース版を使います。`scripts/check.sh` は全 15 パッケージ、ガイドの例、掲載 SVG、電池のレポートと API 一覧を検査します。
+- CI では `SHIKI_FRONTEND=stage0` で検証しています。
 
 ```sh
 shiki check

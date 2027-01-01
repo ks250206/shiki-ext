@@ -1,0 +1,48 @@
+name: Research verification
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SHIKI_FRONTEND: stage0
+      PYBAMM_DISABLE_TELEMETRY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Shiki 0.14.3
+        working-directory: ${{ runner.temp }}
+        run: |
+          pkg=shiki-0.14.3-x86_64-unknown-linux-gnu
+          curl -fLSsO "https://github.com/ks250206/shiki-lang/releases/download/v0.14.3/$pkg.zip"
+          echo "e2082277c045bcc45dc8e8f962166479e806009669a1e4b276796da3272549c4  $pkg.zip" | sha256sum -c -
+          unzip -q "$pkg.zip"
+          echo "$PWD/$pkg" >> "$GITHUB_PATH"
+      - name: Packages and documentation
+        run: bash scripts/check.sh
+      - name: Local adapters and deterministic replay
+        run: |
+          python3 -m venv "$RUNNER_TEMP/verification"
+          source "$RUNNER_TEMP/verification/bin/activate"
+          python -m pip install h5py
+          python scripts/test_workers.py
+          python scripts/test_scpi.py > "$RUNNER_TEMP/run.jsonl"
+          python scripts/test_nexus.py
+          python scripts/nexus.py "$RUNNER_TEMP/test.nxs" < "$RUNNER_TEMP/run.jsonl"
+          python scripts/live.py "$RUNNER_TEMP/monitor" < "$RUNNER_TEMP/run.jsonl"
+          python scripts/reproduce.py "$RUNNER_TEMP/replay"
+      - name: Verify generated references
+        run: |
+          git diff --exit-code -- docs/src/content/docs
+          test -z "$(git ls-files --others --exclude-standard docs/src/content/docs)"
+      - name: Check public declarations
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/check_api.py "${{ github.event.pull_request.base.sha }}"

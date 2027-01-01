@@ -1,0 +1,82 @@
+import lab
+import tune
+import tune.viz
+import book
+import flow
+import plot
+import plot.plate
+import plot.interactive
+import zairyo.battery
+import zairyo.battery.degradation as fade
+import std.html
+
+// Synthetic one-hour discharges at three cycle ages. The virtual time channel
+// is in seconds, independent of the bench I/O clock.
+fn discharge(x: F64, age: F64) -> Result[F64, String] {
+  let capacity = (1.2 + 0.9 * x - 0.55 * x * x) * (1.0 - age * (0.0002 + 0.0008 * x * x))
+  let bench = lab.VirtualBench.new()
+    .register(lab.actuator("t", "s", lab.RangeLimit.new(0.0, 3600.0, 0.0)?), 0.0)?
+    .register(lab.sensor("I", "A"), 0.0)?
+    .register(lab.sensor("V", "V"), 4.2)?
+  let plan = lab.scan_1d("t", 0.0, 3600.0, 5, ["I", "V"])?
+  let limits = [lab.InterlockRule { name: "low_voltage", condition: lab.TripCondition.BelowMin("V", 3.0), message: "discharge cutoff" }]
+  let report = lab.run_plan("sim-" + x.to_string() + "-" + age.to_string(), "discharge", [], plan, bench, limits, fn(b: lab.VirtualBench) {
+    let t = b.setpoints.get("t").unwrap()
+    b.update_sensor("I", capacity).update_sensor("V", 4.2 - 1.1 * t / 3600.0)
+  })?
+  if report.status != "success" {
+    return Err("discharge interrupted")
+  }
+  let mut samples: Array[battery.Sample] = []
+  for doc in report.documents {
+    match doc {
+      lab.Document.EventDoc(_, rs) => {
+        samples = samples.push(battery.Sample { time_s: rs[0].value, current_a: rs[1].value, voltage_v: rs[2].value })
+      },
+      _ => (),
+    }
+  }
+  Ok(battery.integrate(samples)?.discharge_ah)
+}
+
+fn objective(t: tune.Trial) -> Result[(tune.Trial, tune.Outcome), String] {
+  let (trial, x) = t.suggest_float("x", 0.0, 1.0)?
+  let q = discharge(x, 0.0)?
+  let retention = [100.0, 100.0 * discharge(x, 50.0)? / q, 100.0 * discharge(x, 100.0)? / q]
+  let fit = fade.fit_capacity_fade([0.0, 50.0, 100.0], retention, fade.FadeModel.Linear)?
+  Ok((trial, tune.Outcome.Values([q, fit.eol_cycle_80pct.ok_or("no EOL crossing")?])))
+}
+
+fn report(study: tune.Study) -> Result[String, String] {
+  let front = study.best_trials()
+  let mut md = "# 仮想電池の組成探索\n\n合成データ · MOTPE · seed 42 · " + study.n_trials().to_string() + " 試行\n\n組成 AₓB₁₋ₓ の初期容量と寿命を同時に最大化します。寿命は 0、50、100 サイクルの容量を直線回帰し、80% まで外挿した推定値です。実材料の予測には使えません。\n\n## パレート解\n\n| 試行 | x | 初期容量 (Ah) | 推定寿命 (サイクル) |\n| --- | --- | --- | --- |\n"
+  for t in front {
+    md = md + "| " + t.number.to_string() + " | " + t.param_float("x").unwrap().to_fixed(4).ok_or("format")? + " | " + t.values[0].to_fixed(4).ok_or("format")? + " | " + t.values[1].to_fixed(1).ok_or("format")? + " |\n"
+  }
+  let svg = plate.compose(plot.JournalPreset.Custom(180.0, 82.0), 2, [
+    fn(slot: plate.Slot) { viz.optimization_history_panel(slot, "Initial capacity", study, 0) },
+    fn(slot: plate.Slot) { viz.pareto_front_panel(slot, "Capacity vs lifetime", study, 0, 1, "Capacity (Ah)", "Cycles to 80%") },
+  ])?
+  let pts = study.completed_trials().iter().map(fn(t: tune.PersistedTrial) { (t.param_float("x").unwrap(), t.values[0], t.values[1]) }).collect()
+  let graph = interactive.scatter3(pts, ["x", "Ah", "Cycles"])?
+  let page = book.render_markdown(md)?
+  let data = html.escape(study.to_json()?)
+  Ok("<!doctype html><html lang='ja'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>仮想電池の組成探索</title><style>body{max-width:920px;margin:4vh auto;padding:1rem;font:16px/1.75 system-ui;color:#173349}h1,h2{line-height:1.3}h1{letter-spacing:.03em}.heading-anchor{display:none}main{display:flex;flex-direction:column}main>h2:first-of-type,main>table,main>.table-wrapper{order:2}details{order:3}figure{font-size:.9rem}input{accent-color:#057974}th{background:#edf5f6}tr:hover{background:#f3f7fa}output{display:block;font-variant-numeric:tabular-nums}summary{padding-top:2em}table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}td,th{border-bottom:1px solid #ddd;text-align:right;padding:5px}svg{width:100%;height:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><main>" + page.html + "<h2>全試行の比較</h2>" + svg + "<p>ドラッグで回転、スライダーで拡大と試行の選択ができます。</p>" + graph + "<details><summary>再開用の Study JSON</summary><pre>" + data + "</pre></details></main></html>")
+}
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let wf = flow.Workflow.new("battery").add_step(flow.step("search", "simulation", []).with_version("1")).add_step(flow.step("report", "html", ["search"]))
+  let params = Map.new().insert("search", "42")
+  let state = flow.execute_dag(wf, flow.RunState.new("example", "battery", 42), params, fn(id: String, inputs: Map[String, String], param: String) -> Result[String, String] {
+    if id == "search" {
+      let study = tune.Study.create_multi("virtual", [tune.Direction.Maximize, tune.Direction.Maximize], tune.tpe_default(), param.to_int().ok_or("seed")?)?
+      return study.optimize(16, objective)?.to_json()
+    }
+    report(tune.Study.from_json(inputs.get("search").ok_or("missing study")?)?)
+  })?
+  if !state.is_complete(wf) {
+    return Err("incomplete workflow: " + state.export_checkpoint_json())
+  }
+  println(state.step_output("report").ok_or("missing report")?)
+  Ok(())
+}

@@ -874,3 +874,37 @@ impl Study {
     })
   }
 }
+
+/// Ask a bounded wave, evaluate concurrently, then tell in trial-number order.
+/// An objective error records a failed trial. Checkpoint the returned study between waves.
+pub async fn optimize_async(initial: Study, count: Int, workers: Int, objective: async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock | e }) -> Result[Study, String] effects { Async, Clock | e } {
+  if workers < 1 || count < 0 {
+    return Err("expected positive worker count and nonnegative trial count")
+  }
+  let mut study = initial
+  let mut remaining = count
+  while remaining > 0 {
+    let width = remaining.min(workers)
+    let mut wave: Array[Trial] = []
+    for _ in 0..<width {
+      let (next, trial) = study.ask()?
+      study = next
+      wave = wave.push(trial)
+    }
+    let replies = await Task.all(wave, width, async fn(t: Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock | e } {
+      await objective(t)
+    })
+    for i in 0..<width {
+      let (trial, outcome) = match replies[i] {
+        Ok(pair) => pair,
+        Err(msg) => (wave[i], Outcome.Fail(msg)),
+      }
+      if trial.number != wave[i].number {
+        return Err("objective returned a different trial")
+      }
+      study = study.tell(trial, outcome)?
+    }
+    remaining -= width
+  }
+  Ok(study)
+}

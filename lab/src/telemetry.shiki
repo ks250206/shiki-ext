@@ -1,0 +1,59 @@
+import std.modbus
+import std.opcua
+import std.mqtt
+import std.scpi
+import engine.{Document, documents_to_jsonl}
+import device.{Reading}
+
+async fn measured(channel: String, unit: String, value: F64) -> Result[Reading, String] effects { Async, Clock } {
+  if channel.is_empty() || !value.is_finite() {
+    return Err("invalid measurement")
+  }
+  let now = await Clock.monotonic_nanos()?
+  Ok(Reading { channel, unit, value, timestamp_ms: now / 1000000 })
+}
+
+/// Read one unsigned Modbus TCP holding register with a linear calibration.
+pub async fn holding(stream: TcpStream, transaction: Int, slave: Int, address: Int, channel: String, unit: String, scale: F64, offset: F64) -> Result[Reading, String] effects { Async, Clock, Network } {
+  let raw = await modbus.tcp_read_holding_registers(stream, stream, transaction, slave, address, 1)?
+  if raw.len() != 1 || scale == 0.0 {
+    return Err("invalid register or calibration")
+  }
+  await measured(channel, unit, raw[0].to_f64() * scale + offset)
+}
+
+/// Convert OPC UA scalar values only when quality is good.
+pub fn scalar(data: opcua.DataValue) -> Result[F64, String] {
+  if !data.status.is_good() {
+    return Err("OPC UA quality is not good")
+  }
+  let value = match data.value.ok_or("missing OPC UA value")? {
+    opcua.Double(v) => v,
+    opcua.Float(v) => v,
+    opcua.Int32(v) => v.to_f64(),
+    opcua.UInt32(v) => v.to_f64(),
+    _ => return Err("unsupported OPC UA scalar"),
+  }
+  if !value.is_finite() {
+    return Err("non-finite OPC UA measurement")
+  }
+  Ok(value)
+}
+
+/// Read one node in a caller-managed session. Continue with the returned session.
+pub async fn node(stream: TcpStream, session: opcua.Session, id: opcua.NodeId, channel: String, unit: String) -> Result[(Reading, opcua.Session), String] effects { Async, Clock, Network } {
+  let (data, next) = await opcua.read_node(stream, stream, session, id)?
+  let r = await measured(channel, unit, scalar(data)?)?
+  Ok((r, next))
+}
+
+/// Publish one document to an already connected MQTT session at QoS 1. Return interleaved messages.
+pub async fn publish(stream: TcpStream, topic: String, packet_id: Int, doc: Document) -> Result[Array[mqtt.Message], String] effects { Async, Network } {
+  await mqtt.publish_text(stream, stream, topic, documents_to_jsonl([doc]), mqtt.AtLeastOnce, false, packet_id, mqtt.default_max_packet_bytes())
+}
+
+/// Query a scalar over an open serial connection.
+pub async fn serial_meter(port: SerialPort, command: String, channel: String, unit: String, options: scpi.Options) -> Result[Reading, String] effects { Async, Clock, Serial } {
+  let raw = await scpi.serial_query(port, command, options)?
+  await measured(channel, unit, scpi.parse_f64(raw)?)
+}

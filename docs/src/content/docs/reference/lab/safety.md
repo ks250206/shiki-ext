@@ -35,7 +35,7 @@ pub enum TripCondition {
 
 ### `InterlockRule`
 
-`RunEngine` が常時監視する名前付き安全インターロックルールです。
+Named safety interlock rule evaluated by the `RunEngine`.
 
 ```shiki
 pub struct InterlockRule {
@@ -71,6 +71,19 @@ pub struct TripEvent {
 | `observed` | `F64` | 実数（倍精度浮動小数点） |
 | `message` | `String` | 文字列 |
 
+### `SlewLimit`
+
+Absolute rate per second, measured on the device clock. RateExceeded retains its per-sample semantics.
+
+```shiki
+pub struct SlewLimit { pub channel: String, pub per_second: F64 }
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `channel` | `String` | 文字列 |
+| `per_second` | `F64` | 実数（倍精度浮動小数点） |
+
 ### `check_interlocks`
 
 全ルールを最新計測値（および変化率用の前回値）に対して評価し、最初に発火したトリップを返します。
@@ -98,3 +111,31 @@ pub fn safety_chart() -> Result[(state.Chart[Int, String], Array[String]), Strin
 
 - **呼び出し方（関数）:** `safety.safety_chart()`
 - **戻り値:** `Result[(state.Chart[Int, String], Array[String]), String]` — 成功時は 2 要素のタプル、失敗時は `Err(String)`（`?` で値を取り出し）
+
+### `check_slew`
+
+```shiki
+pub fn check_slew(limit: SlewLimit, old: Reading, now: Reading) -> Result[Unit, String]
+```
+
+- **呼び出し方（関数）:** `safety.check_slew(limit, old, now)`
+- **戻り値:** `Result[Unit, String]` — 成功時は `Ok(())`、失敗時は `Err(String)`（`?` でエラー伝播）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `limit` | `SlewLimit` | `SlewLimit` 型 |
+| `old` | `Reading` | `Reading` 型 |
+| `now` | `Reading` | `Reading` 型 |
+
+### `monitored_channels`
+
+```shiki
+pub fn monitored_channels(rules: Array[InterlockRule]) -> Array[String]
+```
+
+- **呼び出し方（関数）:** `safety.monitored_channels(rules)`
+- **戻り値:** `Array[String]` — 文字列の配列
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `rules` | `Array[InterlockRule]` | `InterlockRule` 型の配列 |

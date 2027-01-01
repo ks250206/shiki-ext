@@ -1,0 +1,48 @@
+import std.html
+
+/// Standalone HTML fragment. Drag to rotate the normalized axes, zoom with the slider and inspect a row with the cursor.
+pub fn scatter3(points: Array[(F64, F64, F64)], axes: Array[String]) -> Result[String, String] {
+  if points.is_empty() || axes.len() != 3 {
+    return Err("expected points and three axes")
+  }
+  let mut data: Array[String] = []
+  for (x, y, z) in points {
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+      return Err("non-finite coordinate")
+    }
+    data = data.push("[" + x.to_string() + "," + y.to_string() + "," + z.to_string() + "]")
+  }
+  let labels = axes.iter().map(fn(s: String) { "<span>" + html.escape(s) + "</span>" }).collect()
+  let start = "<figure style='margin:1rem 0'><figcaption>" + labels.join(" · ") + "</figcaption><canvas width='960' height='480' style='width:100%;touch-action:none;background:#f3f7fa'></canvas><label>Zoom <input type='range' min='50' max='200' value='100'></label> <label>Point <input type='range' min='0' value='0' max='" + (points.len() - 1).to_string() + "'></label> <output></output><script>(()=>{const rows=[" + data.join(",") + "];"
+  Ok(start + """
+const f=document.currentScript.parentNode,c=f.querySelector('canvas'),ctx=c.getContext('2d'),[zoom,index]=f.querySelectorAll('input'),out=f.querySelector('output');
+const labels=Array.from(f.querySelectorAll("figcaption span"),s=>s.textContent);
+const ranges=[0,1,2].map(j=>rows.reduce(([a,b],r)=>[Math.min(a,r[j]),Math.max(b,r[j])],[Infinity,-Infinity]));
+const points=rows.map(r=>r.map((v,j)=>{const [a,b]=ranges[j];return a===b?0:(v-a)/(b-a)-.5}));
+let angle=-.39,tilt=.35,coords=[];
+function project([x,y,z]){
+  const k=284*zoom.value/100, u=x*Math.cos(angle)-y*Math.sin(angle),v=x*Math.sin(angle)+y*Math.cos(angle);
+  return [480+k*u,240-k*(z*Math.cos(tilt)-v*Math.sin(tilt))];
+}
+function draw(){
+  ctx.clearRect(0,0,c.width,c.height);ctx.font='20px system-ui';
+  const base=[-.5,-.5,-.5];
+  labels.slice(0,3).forEach((label,j)=>{
+    const end=base.slice();end[j]=.5;
+    ctx.strokeStyle='#8297a6';ctx.beginPath();ctx.moveTo(...project(base));ctx.lineTo(...project(end));ctx.stroke();
+    ctx.fillStyle='#14374a';ctx.fillText(label,...project(end));
+  });
+  coords=points.map(project);
+  coords.forEach(([x,y],i)=>{ctx.fillStyle=i===+index.value?'#c34910':'#057974';ctx.beginPath();ctx.arc(x,y,i===+index.value?10:6,0,2*Math.PI);ctx.fill()});
+  out.textContent='#'+index.value+'   '+rows[index.value].map((v,j)=>labels[j]+' '+v.toPrecision(5)).join(' / ');
+}
+c.onpointerdown=e=>c.setPointerCapture(e.pointerId);
+c.onpointermove=e=>{
+  if(e.buttons){angle+=e.movementX*.012;tilt=Math.max(-1.5,Math.min(1.5,tilt+e.movementY*.012))}
+  else{let d=Infinity;coords.forEach(([x,y],i)=>{const r=Math.hypot(x-e.offsetX*c.width/c.clientWidth,y-e.offsetY*c.height/c.clientHeight);if(r<d){d=r;index.value=i}})}
+  draw();
+};
+zoom.oninput=index.oninput=draw;draw();
+})();</script></figure>
+""")
+}

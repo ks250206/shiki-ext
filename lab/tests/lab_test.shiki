@@ -1,3 +1,5 @@
+import std.opcua
+import lab.telemetry
 import std.scpi
 import std.serde
 import tune
@@ -324,4 +326,68 @@ impl lab.AsyncDevice for FailingStopDevice {
   let rep_ok_async = await lab.run_plan_async("pid-exact-async", "pid", [], exact_steps, dev_ok, [])?
   assert rep_ok_async.status == "success" && rep_ok_async.safety_state == "idle" && rep_ok_async.events == 1
   Ok(())
+}
+
+@test fn slew_pid_and_csv() -> Result[Unit, String] {
+  let a = lab.Reading { channel: "probe,1", value: 20.0, timestamp_ms: 500, unit: "C" }
+  let b = lab.Reading { value: 22.0, timestamp_ms: 1500, ..a }
+  let limit = lab.SlewLimit { channel: a.channel, per_second: 2.0 }
+  lab.check_slew(limit, a, b)?
+  assert lab.check_slew(limit, a, lab.Reading { timestamp_ms: 1000, ..b }).is_err()
+  assert lab.check_slew(limit, a, a).is_err()
+  assert lab.documents_to_csv([lab.Document.EventDoc(1, [a])]).contains("\"probe,1\"")
+  let rules = [lab.InterlockRule { name: "thermal", condition: lab.TripCondition.AboveMax("temp_c", 80.0), message: "hot" }]
+  let plan = [lab.PlanStep.SettlePid("bias_v", 2.0, 0.01, 50)]
+  let rep = lab.run_plan("pid", "test", [], plan, build_iv_bench(), rules, fn(d: lab.VirtualBench) { d.update_sensor("temp_c", 81.0) })?
+  assert rep.tripped.unwrap().rule_name == "thermal" && rep.bench.setpoints.get("bias_v") == Some(0.0)
+  Ok(())
+}
+
+@test async fn supervised_run() -> Result[Unit, String] effects { Async, Clock } {
+  let dev = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let monitor = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let rules = [lab.InterlockRule { name: "thermal", condition: lab.TripCondition.AboveMax("temp_c", 80.0), message: "hot" }]
+  let w = lab.Watchdog { rules, slew: [], interval_ms: 10, timeout_ms: 500 }
+  let steps = [lab.PlanStep.MoveTo("bias_v", 1.0)]
+  let ok = await lab.supervised("a", "test", [], steps, dev, monitor, [], w)?
+  assert ok.status == "success"
+  await monitor.update_sensor("temp_c", 100.0)?
+  let fail = await lab.supervised("b", "test", [], steps, dev, monitor, [], w)
+  assert fail.is_err()
+  let snapshot = await dev.snapshot()?
+  assert snapshot.setpoints.get("bias_v") == Some(0.0)
+  Ok(())
+}
+
+struct SlowControl { bench: lab.AsyncVirtualBench }
+impl lab.AsyncDevice for SlowControl {
+  async fn set_channel(self: Self, channel: String, value: F64) -> Result[Unit, String] effects { Async, Clock } {
+    await self.bench.set_channel(channel, value)?
+    await self.bench.update_sensor("temp_c", 120.0)?
+    await Task.sleep(250)?
+    await self.bench.update_sensor("temp_c", 20.0)
+  }
+  async fn read_channel(self: Self, channel: String) -> Result[lab.Reading, String] effects { Async, Clock } {
+    await self.bench.read_channel(channel)
+  }
+  async fn safe_stop(self: Self) -> Result[Unit, String] effects { Async, Clock } {
+    await self.bench.safe_stop()
+  }
+}
+
+@test async fn watchdog_during_blocked_control() -> Result[Unit, String] effects { Async, Clock } {
+  let bench = await lab.AsyncVirtualBench.new(build_iv_bench())?
+  let rules = [lab.InterlockRule { name: "hot", condition: lab.TripCondition.AboveMax("temp_c", 80.0), message: "interrupt" }]
+  let w = lab.Watchdog { rules, slew: [], interval_ms: 10, timeout_ms: 100 }
+  let plan = [lab.PlanStep.MoveTo("bias_v", 1.0)]
+  let r = await lab.supervised("race", "slow", [], plan, SlowControl { bench }, bench, [], w)
+  assert r.err() == Some("hot: interrupt")
+  let snap = await bench.snapshot()?
+  assert snap.setpoints.get("bias_v") == Some(0.0)
+  Ok(())
+}
+
+@test fn telemetry_scalar() {
+  assert telemetry.scalar(opcua.data_value(opcua.Double(1.25))) == Ok(1.25)
+  assert telemetry.scalar(opcua.data_value(opcua.StringVal("N/A"))).is_err()
 }

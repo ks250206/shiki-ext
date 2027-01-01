@@ -93,6 +93,25 @@ pub struct Study {
 
 - **フィールド:** 非公開（関連関数・コンストラクタから生成し、下のメソッドから操作します）
 
+### `optimize_async`
+
+Ask a bounded wave, evaluate concurrently, then tell in trial-number order.
+An objective error records a failed trial. Checkpoint the returned study between waves.
+
+```shiki
+pub async fn optimize_async(initial: Study, count: Int, workers: Int, objective: async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock | e }) -> Result[Study, String] effects { Async, Clock | e }
+```
+
+- **呼び出し方（関数）:** `study.optimize_async(initial, count, workers, objective)` · 必要なエフェクト: `effects { Async, Clock | e }`
+- **戻り値:** `Result[Study, String]` — 成功時は `Study` 型、失敗時は `Err(String)`（`?` で値を取り出し）
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `initial` | `Study` | `Study` 型 |
+| `count` | `Int` | 整数 |
+| `workers` | `Int` | 整数 |
+| `objective` | `async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock \| e }` | `async fn(Trial) -> Result[(Trial, Outcome), String] effects { Async, Clock \| e }` 型 |
+
 ## `Study`
 
 `Study` 型の関連関数（`Study.関数名(...)`）およびメソッド（`値.メソッド名(...)`）です。

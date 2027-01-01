@@ -3,7 +3,7 @@ import std.serde
 import state
 import observe
 import device.{AsyncDevice, Reading, VirtualBench}
-import safety.{InterlockRule, TripEvent, check_interlocks, safety_chart}
+import safety.{InterlockRule, TripEvent, monitored_channels, check_interlocks, safety_chart}
 import plan.{PidSpec, PlanStep}
 
 /// Bluesky-style structured experiment document emitted during a `RunEngine` execution.
@@ -65,10 +65,11 @@ fn run_pid_loop(
   tol: F64,
   max_iters: Int,
   spec: PidSpec,
+  interlocks: Array[InterlockRule],
   initial_bench: VirtualBench,
   plant_step: fn(VirtualBench) -> VirtualBench,
 ) -> Result[(VirtualBench, Option[TripEvent]), String] {
-  if tol.is_nan() || tol < 0.0 || max_iters < 0 {
+  if !target.is_finite() || !tol.is_finite() || tol < 0.0 || max_iters < 0 {
     return Err("invalid PID tolerance or max_iters")
   }
   let cfg = control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max)?
@@ -91,7 +92,19 @@ fn run_pid_loop(
     pid = next_pid
     let next_val = cur + u
     match bench.set(ch, next_val) {
-      Ok(b) => { bench = plant_step(b) },
+      Ok(b) => {
+        let before = bench.readings
+        bench = plant_step(b)
+        let mut readings: Array[Reading] = []
+        for key in monitored_channels(interlocks) {
+          let (after, r) = bench.read(key)?
+          bench = after
+          readings = readings.push(r)
+        }
+        if let Some(ev) = check_interlocks(interlocks, readings, before) {
+          return Ok((bench.safe_shutdown(), Some(ev)))
+        }
+      },
       Err(msg) => {
         return Ok((bench.safe_shutdown(), Some(TripEvent { rule_name: "pid_limit", channel: ch, observed: next_val, message: msg })))
       },
@@ -162,7 +175,7 @@ fn execute_steps_from(
         bench = next_bench
       },
       PlanStep.SettlePid(ch, target, tol, max_iters) => {
-        let (b2, trip) = run_pid_loop(ch, target, tol, max_iters, PidSpec.default_pid(), bench, plant_step)?
+        let (b2, trip) = run_pid_loop(ch, target, tol, max_iters, PidSpec.default_pid(), interlocks, bench, plant_step)?
         bench = b2
         match trip {
           Some(ev) => {
@@ -175,7 +188,7 @@ fn execute_steps_from(
         }
       },
       PlanStep.SettlePidWith(ch, target, tol, max_iters, pid_spec) => {
-        let (b2, trip) = run_pid_loop(ch, target, tol, max_iters, pid_spec, bench, plant_step)?
+        let (b2, trip) = run_pid_loop(ch, target, tol, max_iters, pid_spec, interlocks, bench, plant_step)?
         bench = b2
         match trip {
           Some(ev) => {
@@ -335,7 +348,7 @@ pub fn resume_plan(
   )
 }
 
-/// Execute a declarative `PlanStep` sequence on `bench` to completion with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
+/// Execute a declarative `PlanStep` sequence on `bench` to completion with read and PID interlocks, automatic `safe_shutdown`, and `observe` tracing.
 pub fn run_plan(
   run_uid: String,
   plan_name: String,
@@ -372,8 +385,9 @@ async fn run_pid_loop_async[D: AsyncDevice](
   tol: F64,
   max_iters: Int,
   spec: PidSpec,
+  interlocks: Array[InterlockRule],
 ) -> Result[Option[TripEvent], String] effects { Async, Clock } {
-  if tol.is_nan() || tol < 0.0 || max_iters < 0 {
+  if !target.is_finite() || !tol.is_finite() || tol < 0.0 || max_iters < 0 {
     return Err(await safe_stop_or_combine(device, "invalid PID tolerance or max_iters"))
   }
   let cfg = match control.pid_config(spec.kp, spec.ki, spec.kd, spec.out_min, spec.out_max) {
@@ -385,9 +399,30 @@ async fn run_pid_loop_async[D: AsyncDevice](
   let mut pid = control.pid(cfg)
   let dt = if spec.dt > 0.0 { spec.dt } else { 1.0 }
   let mut converged = false
-  for _ in 0..<max_iters {
+  let mut previous: Map[String, F64] = Map.new()
+  for i in 0..<(max_iters + 1) {
+    for key in monitored_channels(interlocks) {
+      let r = match await device.read_channel(key) {
+        Ok(reading) => reading,
+        Err(msg) => return Err(await safe_stop_or_combine(device, msg)),
+      }
+      if r.channel != key {
+        return Err(await safe_stop_or_combine(device, "wrong PID monitor channel"))
+      }
+      if let Some(ev) = check_interlocks(interlocks, [r], previous) {
+        await require_safe_stop(device, ev.message)?
+        return Ok(Some(ev))
+      }
+      previous = previous.insert(key, r.value)
+    }
+    if i == max_iters { break }
     let cur = match await device.read_channel(ch) {
-      Ok(r) => r.value,
+      Ok(r) => {
+        if r.channel != ch || !r.value.is_finite() {
+          return Err(await safe_stop_or_combine(device, "invalid PID readback"))
+        }
+        r.value
+      },
       Err(msg) => {
         return Err(await safe_stop_or_combine(device, msg))
       },
@@ -414,7 +449,12 @@ async fn run_pid_loop_async[D: AsyncDevice](
   }
   if !converged {
     let final_cur = match await device.read_channel(ch) {
-      Ok(r) => r.value,
+      Ok(r) => {
+        if r.channel != ch || !r.value.is_finite() {
+          return Err(await safe_stop_or_combine(device, "invalid PID readback"))
+        }
+        r.value
+      },
       Err(msg) => {
         return Err(await safe_stop_or_combine(device, msg))
       },
@@ -428,7 +468,7 @@ async fn run_pid_loop_async[D: AsyncDevice](
   Ok(None)
 }
 
-/// Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
+/// Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with read and PID interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
 pub async fn run_plan_async[D: AsyncDevice](
   run_uid: String,
   plan_name: String,
@@ -471,7 +511,7 @@ pub async fn run_plan_async[D: AsyncDevice](
         }
       },
       PlanStep.SettlePid(ch, target, tol, max_iters) => {
-        match await run_pid_loop_async(device, ch, target, tol, max_iters, PidSpec.default_pid())? {
+        match await run_pid_loop_async(device, ch, target, tol, max_iters, PidSpec.default_pid(), interlocks)? {
           Some(ev) => {
             let (sc_stop, _) = sc.send("ESTOP", ev.message)?
             sc = sc_stop
@@ -482,7 +522,7 @@ pub async fn run_plan_async[D: AsyncDevice](
         }
       },
       PlanStep.SettlePidWith(ch, target, tol, max_iters, spec) => {
-        match await run_pid_loop_async(device, ch, target, tol, max_iters, spec)? {
+        match await run_pid_loop_async(device, ch, target, tol, max_iters, spec, interlocks)? {
           Some(ev) => {
             let (sc_stop, _) = sc.send("ESTOP", ev.message)?
             sc = sc_stop
@@ -555,6 +595,12 @@ pub async fn run_plan_async[D: AsyncDevice](
   })
 }
 
+fn csv_cell(value: String) -> String {
+  if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
+    "\"" + value.replace("\"", "\"\"") + "\""
+  } else { value }
+}
+
 /// Export all `EventDoc` measurements from a run document stream as CSV (`seq,timestamp_ms,channel,value,unit`).
 pub fn documents_to_csv(docs: Array[Document]) -> String {
   let mut lines = ["seq,timestamp_ms,channel,value,unit"]
@@ -563,7 +609,7 @@ pub fn documents_to_csv(docs: Array[Document]) -> String {
       EventDoc(seq, readings) => {
         for r in readings {
           lines = lines.push(
-            seq.to_string() + "," + r.timestamp_ms.to_string() + "," + r.channel + "," + r.value.to_string() + "," + r.unit
+            seq.to_string() + "," + r.timestamp_ms.to_string() + "," + csv_cell(r.channel) + "," + r.value.to_string() + "," + csv_cell(r.unit)
           )
         }
       },

@@ -9,7 +9,7 @@ if grep -nRE --include="*.shiki" "^(pub )?import (science|atomistic|calphad|phas
   echo "Use std modules instead of removed science, and zairyo.{atomistic,calphad,phasefield} for materials modules" >&2
   exit 1
 fi
-for package in plot tune parse observe observe_michi state flow lab book examples paper manual render compat; do
+for package in plot tune parse observe observe_michi state flow lab book autonomous examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
@@ -21,6 +21,7 @@ for package in plot tune parse observe observe_michi state flow lab book example
   esac
 done
 python3 scripts/check_guides.py
+shiki run autonomous --locked | python3 scripts/check_report.py
 # Real HTTP between a michi service, the exporter, and a local collector.
 service=observe_michi/examples/service
 shiki fmt --check "$service"

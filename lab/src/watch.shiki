@@ -1,0 +1,95 @@
+import device.{AsyncDevice, Reading}
+import engine.{AsyncRunReport, run_plan_async}
+import plan.{PlanStep}
+import safety.{InterlockRule, SlewLimit, check_interlocks, check_slew, monitored_channels}
+
+/// Observe a separate sensor connection so slow control I/O cannot hold its lock.
+pub struct Watchdog {
+  pub rules: Array[InterlockRule],
+  pub slew: Array[SlewLimit],
+  pub interval_ms: Int,
+  pub timeout_ms: Int,
+}
+
+async fn poll[D: AsyncDevice + Send + Sync](monitor: D, w: Watchdog, previous: Map[String, Reading]) -> Result[Map[String, Reading], String] effects { Async, Clock } {
+  let mut channels = monitored_channels(w.rules)
+  for limit in w.slew {
+    if !limit.per_second.is_finite() || limit.per_second < 0.0 {
+      return Err("invalid slew limit")
+    }
+    if !channels.contains(limit.channel) { channels = channels.push(limit.channel) }
+  }
+  if channels.is_empty() || w.interval_ms < 1 || w.timeout_ms < 1 {
+    return Err("invalid watchdog configuration")
+  }
+  let mut next = previous
+  for ch in channels {
+    let r = match await Task.timeout(w.timeout_ms, monitor.read_channel(ch)) {
+      Ok(res) => res?,
+      Err(msg) => return Err("watchdog read " + ch + ": " + msg),
+    }
+    if r.channel != ch || !r.value.is_finite() || r.timestamp_ms < 0 {
+      return Err("invalid watchdog reading: " + ch)
+    }
+    let mut values: Map[String, F64] = Map.new()
+    if let Some(old) = previous.get(ch) {
+      values = values.insert(ch, old.value)
+      for limit in w.slew {
+        if limit.channel == ch { check_slew(limit, old, r)? }
+      }
+    }
+    if let Some(ev) = check_interlocks(w.rules, [r], values) {
+      return Err(ev.rule_name + ": " + ev.message)
+    }
+    next = next.insert(ch, r)
+  }
+  Ok(next)
+}
+
+async fn watch_loop[D: AsyncDevice + Send + Sync](monitor: D, w: Watchdog, shared: Mutex[Map[String, Reading]]) -> Result[AsyncRunReport, String] effects { Async, Clock } {
+  let mut prev = await Mutex.with(shared, fn(m: Map[String, Reading]) { (m, m) })?
+  while true {
+    await Task.sleep(w.interval_ms)?
+    let next = await poll(monitor, w, prev)?
+    await Mutex.with(shared, fn(_m: Map[String, Reading]) { (next, ()) })?
+    prev = next
+  }
+  Err("watchdog stopped")
+}
+
+/// Check before starting, race the plan against independent polling and check again on completion.
+/// On monitor failure, cancel the plan before requesting a safe stop.
+pub async fn supervised[D: AsyncDevice + Send + Sync, M: AsyncDevice + Send + Sync](uid: String, name: String, metadata: Array[(String, String)], steps: Array[PlanStep], device: D, monitor: M, rules: Array[InterlockRule], w: Watchdog) -> Result[AsyncRunReport, String] effects { Async, Clock } {
+  let first = match await poll(monitor, w, Map.new()) {
+    Err(msg) => return Err(await stop_error(device, msg)),
+    Ok(sample) => sample,
+  }
+  let shared = match await Mutex.new(first) {
+    Err(msg) => return Err(await stop_error(device, msg)),
+    Ok(m) => m,
+  }
+  let (winner, result) = await Task.select(watch_loop(monitor, w, shared), run_plan_async(uid, name, metadata, steps, device, rules))
+  if winner == 0 {
+    return Err(await stop_error(device, result.err().unwrap_or("watchdog stopped")))
+  }
+  // run_plan_async already stops on errors and trips.
+  let report = result?
+  if report.tripped.is_some() {
+    return Ok(report)
+  }
+  let last = match await Mutex.with(shared, fn(m: Map[String, Reading]) { (m, m) }) {
+    Err(msg) => return Err(await stop_error(device, msg)),
+    Ok(sample) => sample,
+  }
+  match await poll(monitor, w, last) {
+    Ok(_) => Ok(report),
+    Err(msg) => Err(await stop_error(device, msg)),
+  }
+}
+
+async fn stop_error[D: AsyncDevice](device: D, cause: String) -> String effects { Async, Clock } {
+  match await device.safe_stop() {
+    Ok(_) => cause,
+    Err(msg) => cause + "; safe_stop failed: " + msg,
+  }
+}

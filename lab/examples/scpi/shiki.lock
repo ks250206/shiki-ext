@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "loopback",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "954b683fe5a0e9de84d3199dfab9b0e78137d773b29280b79119caccf58727e1",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {
+        "lab": 1
+      }
+    },
+    {
+      "name": "lab",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "df2cc6b2db7e7760497de90927f30cae09f8877017b7e44901090bba8b94d174",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Network",
+        "Serial"
+      ],
+      "dependencies": {
+        "observe": 2,
+        "state": 3,
+        "tune": 4
+      }
+    },
+    {
+      "name": "observe",
+      "version": "0.2.0",
+      "source": "path",
+      "sha256": "d7a448f055ecf737eef130f7dcd2ab1fd1c02deda042afef71870645cb19e66f",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Network",
+        "Random"
+      ],
+      "dependencies": {}
+    },
+    {
+      "name": "state",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "045909533a59243fb7c595779a6f7df2c652510eb7b07895098d67671064683e",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {}
+    },
+    {
+      "name": "tune",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "92dad30cf7afec4d43c79ea13864c35968ddd38658a96f4f99c7720eb11e9035",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock"
+      ],
+      "dependencies": {
+        "plot": 5
+      }
+    },
+    {
+      "name": "plot",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "e2a88f340d7a11aa2555540465cdbe3a2fd4217698c1924d92e5246216653d94",
+      "license": "MIT",
+      "effects": [],
+      "dependencies": {}
+    }
+  ]
+}

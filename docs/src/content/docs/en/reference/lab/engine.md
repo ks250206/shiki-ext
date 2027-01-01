@@ -203,7 +203,7 @@ pub fn resume_plan(
 
 ### `run_plan`
 
-Execute a declarative `PlanStep` sequence on `bench` to completion with continuous safety interlocks, automatic `safe_shutdown`, and `observe` tracing.
+Execute a declarative `PlanStep` sequence on `bench` to completion with read and PID interlocks, automatic `safe_shutdown`, and `observe` tracing.
 
 ```shiki
 pub fn run_plan(
@@ -232,7 +232,7 @@ pub fn run_plan(
 
 ### `run_plan_async`
 
-Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with continuous safety interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
+Execute a declarative `PlanStep` sequence asynchronously against any `AsyncDevice` with read and PID interlocks, guaranteed `safe_stop()` on any error or trip, and monotonic-clock tracing.
 
 ```shiki
 pub async fn run_plan_async[D: AsyncDevice](

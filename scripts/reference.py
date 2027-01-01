@@ -736,12 +736,14 @@ def generate_package(package: str) -> None:
     groups: dict[str, list[tuple[str, dict]]] = {}
     for bucket in ("constants", "types", "functions"):
         for item in api[bucket]:
+            # Shiki 0.14.3 separates the local name and its module-qualified name.
+            item["name"] = item.get("qualifiedName", item["name"])
             module, _ = item["name"].rsplit(".", 1)
             groups.setdefault(module, []).append((item_kind(item, bucket), item))
 
     reexport_by_mod: dict[str, dict[str, list[str]]] = {}
     for entry in api["reexports"]:
-        module, name = entry["name"].rsplit(".", 1)
+        module, name = entry.get("qualifiedName", entry["name"]).rsplit(".", 1)
         groups.setdefault(module, [])
         reexport_by_mod.setdefault(module, {}).setdefault(entry["from"], []).append(name)
 
