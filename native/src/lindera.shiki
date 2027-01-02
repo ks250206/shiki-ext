@@ -1,0 +1,142 @@
+import std.bytes
+import std.ffi as ffi
+import morph
+import wire
+
+extern "C" fn sext_lindera_open(_dict: Array[Int], _user_dict: Array[Int], _mode: Int, _keep_ws: Int, _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_lindera_open_config(_json: Array[Int], _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_lindera_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lindera_tokenize(_handle: Int, _text: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_lindera_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_lindera_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lindera_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Segmentation mode for Lindera.
+@derive(Eq)
+pub enum Mode {
+  /// Standard dictionary segmentation.
+  Normal,
+  /// Search-oriented compound noun decomposition.
+  Decompose,
+}
+
+/// Configuration for building a Lindera tokenizer.
+@derive(Eq)
+pub struct Options {
+  /// Dictionary path (e.g. `/path/to/lindera-ipadic`) or `embedded://ipadic`.
+  pub dictionary: String,
+  /// Optional user dictionary `.csv` or `.bin` path (`""` for none).
+  pub user_dictionary: String,
+  /// Segmentation mode (`Normal` or `Decompose`).
+  pub mode: Mode,
+  /// Whether whitespace tokens are kept in output.
+  pub keep_whitespace: Bool,
+}
+
+/// Default Lindera options for the given dictionary path or URI.
+pub fn default_options(dictionary: String) -> Options {
+  Options {
+    dictionary: dictionary,
+    user_dictionary: "",
+    mode: Mode.Normal,
+    keep_whitespace: false,
+  }
+}
+
+/// Handle to a Lindera tokenizer.
+pub struct Tokenizer {
+  handle: Int,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_lindera_last_error(ffi.out(1024), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("Lindera error status " + code.to_string())
+      } else {
+        "Lindera error status " + code.to_string()
+      }
+    },
+    Err(_) => "Lindera error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_lindera_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("Lindera buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_lindera_buf_free(id)?
+  Ok(())
+}
+
+/// Build a Lindera tokenizer from `opts`. Prefer `with_tokenizer` for automatic cleanup.
+pub async fn open(opts: Options) -> Result[Tokenizer, String] effects { Async, Unsafe } {
+  let dict_raw = wire.encode_path(opts.dictionary)?
+  let user_raw = if opts.user_dictionary == "" { [] } else { wire.encode_path(opts.user_dictionary)? }
+  let mode_code = match opts.mode {
+    Mode.Normal => 0,
+    Mode.Decompose => 1,
+  }
+  let keep_ws = if opts.keep_whitespace { 1 } else { 0 }
+  let (st, info) = await sext_lindera_open(dict_raw, user_raw, mode_code, keep_ws, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Tokenizer { handle: info[0] })
+}
+
+/// Build a Lindera tokenizer from a full Lindera JSON configuration string
+/// (enabling character filters and token filters).
+pub async fn open_config_json(config_json: String) -> Result[Tokenizer, String] effects { Async, Unsafe } {
+  let raw = wire.encode_utf8(config_json)?
+  let (st, info) = await sext_lindera_open_config(raw, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Tokenizer { handle: info[0] })
+}
+
+/// Free a Lindera tokenizer handle.
+pub async fn close(tokenizer: Tokenizer) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_lindera_close(tokenizer.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Open a Lindera tokenizer, run `body`, and always release the handle on exit.
+pub async fn with_tokenizer[T](
+  opts: Options,
+  body: async fn(Tokenizer) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let tok = await open(opts)?
+  defer {
+    let _ = await sext_lindera_close(tok.handle)
+  }
+  await body(tok)
+}
+
+impl Tokenizer {
+  /// Tokenize UTF-8 `text` into morphological `morph.Token` values.
+  pub async fn tokenize(self: Self, text: String) -> Result[Array[morph.Token], String] effects { Async, Unsafe } {
+    let raw = wire.encode_utf8(text)?
+    let (st, buf, meta) = await sext_lindera_tokenize(self.handle, raw, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    morph.decode_tokens(payload)
+  }
+
+  /// Return surface strings for `text`.
+  pub async fn surfaces(self: Self, text: String) -> Result[Array[String], String] effects { Async, Unsafe } {
+    Ok(morph.surfaces(await self.tokenize(text)?))
+  }
+}

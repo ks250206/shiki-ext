@@ -1,0 +1,228 @@
+import std.binary
+import std.bytes
+import std.ffi as ffi
+import wire
+
+extern "C" fn sext_llama_open(_path: Array[Int], _n_ctx: Int, _n_threads: Int, _n_gpu_layers: Int, _flags: Int, _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_llama_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_llama_tokenize(_handle: Int, _text: Array[Int], _add_special: Int, _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_llama_detokenize(_handle: Int, _tokens: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_llama_generate(_handle: Int, _prompt: Array[Int], _cfg_i: Array[Int], _cfg_f: Array[F64], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_llama_embed(_handle: Int, _text: Array[Int], _normalize: Int, _out: ffi.Out[F64]) -> (ffi.CInt, Array[F64]) effects { Unsafe }
+extern "C" fn sext_llama_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_llama_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_llama_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Configuration for loading a GGUF model with llama.cpp.
+@derive(Eq)
+pub struct Options {
+  /// Context window length in tokens (default `2048`).
+  pub n_ctx: Int,
+  /// CPU threads (`0` uses llama.cpp default).
+  pub n_threads: Int,
+  /// Number of layers to offload to GPU (`0` = CPU only).
+  pub n_gpu_layers: Int,
+  /// Enable embedding extraction mode.
+  pub embeddings: Bool,
+  /// Suppress llama.cpp diagnostic logs on stderr.
+  pub quiet: Bool,
+}
+
+/// Default GGUF model options (2048 context, CPU, quiet logging).
+pub fn default_options() -> Options {
+  Options {
+    n_ctx: 2048,
+    n_threads: 0,
+    n_gpu_layers: 0,
+    embeddings: false,
+    quiet: true,
+  }
+}
+
+/// Sampling and decoding parameters for `Model.generate`.
+@derive(Eq)
+pub struct GenerateOptions {
+  /// Maximum number of new tokens to generate.
+  pub max_tokens: Int,
+  /// Sampling temperature (`0.0` uses deterministic greedy decoding).
+  pub temperature: F64,
+  /// Top-k cutoff (`0` disables top-k).
+  pub top_k: Int,
+  /// Nucleus sampling probability threshold (`1.0` disables top-p).
+  pub top_p: F64,
+  /// RNG seed (`< 0` selects random seed).
+  pub seed: Int,
+}
+
+/// Default deterministic greedy generation options (128 tokens).
+pub fn default_generate_options() -> GenerateOptions {
+  GenerateOptions {
+    max_tokens: 128,
+    temperature: 0.0,
+    top_k: 40,
+    top_p: 0.95,
+    seed: 42,
+  }
+}
+
+/// Decode a token ID array returned by `sext_llama_tokenize`.
+pub fn decode_tokens(data: Array[Int]) -> Result[Array[Int], String] {
+  let mut r = binary.reader(data)?
+  let (count, next) = r.read_u32_le()?
+  r = next
+  let mut out: Array[Int] = []
+  for _ in 0..<count {
+    let (tok, rn) = r.read_i64_le()?
+    r = rn
+    out = out.push(tok)
+  }
+  Ok(out)
+}
+
+/// Handle to a loaded GGUF model and context.
+pub struct Model {
+  handle: Int,
+  n_vocab: Int,
+  n_embd: Int,
+  n_ctx: Int,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_llama_last_error(ffi.out(1024), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("llama.cpp error status " + code.to_string())
+      } else {
+        "llama.cpp error status " + code.to_string()
+      }
+    },
+    Err(_) => "llama.cpp error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_llama_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("llama.cpp buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_llama_buf_free(id)?
+  Ok(())
+}
+
+/// Load a GGUF model from `path`. Prefer `with_model` for automatic cleanup.
+pub async fn open(path: String, opts: Options) -> Result[Model, String] effects { Async, Unsafe } {
+  if opts.n_ctx < 0 || opts.n_threads < 0 || opts.n_gpu_layers < 0 {
+    return Err("llama.cpp n_ctx, n_threads and n_gpu_layers must be nonnegative")
+  }
+  let raw_path = wire.encode_path(path)?
+  let flags = (if opts.embeddings { 1 } else { 0 }) + (if opts.quiet { 2 } else { 0 })
+  let (st, info) = await sext_llama_open(raw_path, opts.n_ctx, opts.n_threads, opts.n_gpu_layers, flags, ffi.out(4))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Model {
+    handle: info[0],
+    n_vocab: info[1],
+    n_embd: info[2],
+    n_ctx: info[3],
+  })
+}
+
+/// Release a loaded GGUF model and context.
+pub async fn close(model: Model) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_llama_close(model.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Load a GGUF model, run `body`, and always release the model on exit.
+pub async fn with_model[T](
+  path: String,
+  opts: Options,
+  body: async fn(Model) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let model = await open(path, opts)?
+  defer {
+    let _ = await sext_llama_close(model.handle)
+  }
+  await body(model)
+}
+
+impl Model {
+  /// Vocabulary size of the loaded model.
+  pub fn vocab_size(self: Self) -> Int { self.n_vocab }
+
+  /// Embedding dimension (`n_embd`) of the loaded model.
+  pub fn embedding_dim(self: Self) -> Int { self.n_embd }
+
+  /// Active context window length (`n_ctx`).
+  pub fn context_size(self: Self) -> Int { self.n_ctx }
+
+  /// Convert UTF-8 `text` into model token IDs.
+  pub async fn tokenize(self: Self, text: String, add_special: Bool) -> Result[Array[Int], String] effects { Async, Unsafe } {
+    let raw = wire.encode_utf8(text)?
+    let (st, buf, meta) = await sext_llama_tokenize(
+      self.handle,
+      raw,
+      if add_special { 1 } else { 0 },
+      ffi.out(wire.inline_cap()),
+      ffi.out(2),
+    )?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    decode_tokens(payload)
+  }
+
+  /// Convert token IDs back into UTF-8 text.
+  pub async fn detokenize(self: Self, tokens: Array[Int]) -> Result[String, String] effects { Async, Unsafe } {
+    let (st, buf, meta) = await sext_llama_detokenize(self.handle, tokens, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    bytes.from_utf8(payload)
+  }
+
+  /// Generate text continuation from `prompt`.
+  pub async fn generate(self: Self, prompt: String, opts: GenerateOptions) -> Result[String, String] effects { Async, Unsafe } {
+    if opts.max_tokens < 0 {
+      return Err("llama.cpp max_tokens must be nonnegative")
+    }
+    let raw = wire.encode_utf8(prompt)?
+    let (st, buf, meta) = await sext_llama_generate(
+      self.handle,
+      raw,
+      [opts.max_tokens, opts.top_k, opts.seed],
+      [opts.temperature, opts.top_p],
+      ffi.out(wire.inline_cap()),
+      ffi.out(2),
+    )?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    bytes.from_utf8(payload)
+  }
+
+  /// Compute an embedding vector of length `embedding_dim()`. Requires `opts.embeddings = true`.
+  pub async fn embed(self: Self, text: String, normalize: Bool) -> Result[Array[F64], String] effects { Async, Unsafe } {
+    if self.n_embd <= 0 {
+      return Err("model has invalid embedding dimension")
+    }
+    let raw = wire.encode_utf8(text)?
+    let (st, vec) = await sext_llama_embed(self.handle, raw, if normalize { 1 } else { 0 }, ffi.out(self.n_embd))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(vec)
+  }
+}

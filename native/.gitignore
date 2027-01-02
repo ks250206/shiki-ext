@@ -1,0 +1,6 @@
+build/
+*.so
+*.dylib
+*.dll
+*.a
+policy.json

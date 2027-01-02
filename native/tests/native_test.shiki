@@ -1,0 +1,175 @@
+import std.binary
+import std.bytes
+import native
+import native.wire
+import native.kv
+import native.morph
+import native.duckdb
+import native.lmdb
+import native.rocksdb
+import native.lindera
+import native.llama
+import native.whisper
+
+@test fn test_wire_strings_and_bytes() {
+  assert native.version() == "0.1.0"
+  let encoded = wire.encode_cstr("日本語テスト").unwrap()
+  assert bytes.from_utf8(encoded).unwrap() == "日本語テスト"
+  assert wire.encode_path("").is_err()
+  assert wire.encode_cstr("a\0b").is_err()
+  assert wire.validate_bytes([0, 127, 255]).is_ok()
+  assert wire.validate_bytes([256]).is_err()
+  assert wire.validate_bytes([-1]).is_err()
+
+  let w = binary.writer()
+  let w = wire.write_len_string(w, "式言語").unwrap()
+  let w = wire.write_len_bytes(w, [1, 2, 3, 4]).unwrap()
+  let r = binary.reader(w.to_bytes()).unwrap()
+  let (s, r) = wire.read_len_string(r).unwrap()
+  let (raw, r) = wire.read_len_bytes(r).unwrap()
+  assert s == "式言語"
+  assert raw == [1, 2, 3, 4]
+  assert r.is_eof()
+}
+
+@test fn test_kv_batch_and_entries_codec() {
+  let ops = [
+    kv.put_text("alpha", "1").unwrap(),
+    kv.delete_text("beta").unwrap(),
+  ]
+  let encoded = kv.encode_batch(ops).unwrap()
+  let r = binary.reader(encoded).unwrap()
+  let (count, r) = r.read_u32_le().unwrap()
+  assert count == 2
+  let (t1, r) = r.read_u8().unwrap()
+  let (k1, r) = wire.read_len_string(r).unwrap()
+  let (v1, r) = wire.read_len_string(r).unwrap()
+  assert t1 == 1 && k1 == "alpha" && v1 == "1"
+  let (t2, r) = r.read_u8().unwrap()
+  let (k2, r) = wire.read_len_string(r).unwrap()
+  assert t2 == 2 && k2 == "beta" && r.is_eof()
+
+  // Decode synthetic scan response
+  let w = binary.writer().write_u32_le(2).unwrap()
+  let w = wire.write_len_string(w, "k1").unwrap()
+  let w = wire.write_len_string(w, "v1").unwrap()
+  let w = wire.write_len_string(w, "k2").unwrap()
+  let w = wire.write_len_string(w, "値2").unwrap()
+  let entries = kv.decode_entries(w.to_bytes()).unwrap()
+  let text_entries = kv.entries_to_text(entries).unwrap()
+  assert text_entries.len() == 2
+  assert text_entries[0] == kv.TextEntry { key: "k1", value: "v1" }
+  assert text_entries[1] == kv.TextEntry { key: "k2", value: "値2" }
+}
+
+@test fn test_morph_token_codec_and_fields() {
+  let w = binary.writer().write_u32_le(2).unwrap()
+  let w = wire.write_len_string(w, "走っ").unwrap()
+  let w = w.write_u32_le(0).unwrap().write_u32_le(6).unwrap()
+  let w = w.write_u32_le(9).unwrap()
+  let details1 = ["動詞", "自立", "*", "*", "五段・ラ行", "連用タ接続", "走る", "ハシッ", "ハシッ"]
+  let mut w1 = w
+  for d in details1 {
+    w1 = wire.write_len_string(w1, d).unwrap()
+  }
+  let w2 = wire.write_len_string(w1, "た").unwrap()
+  let w2 = w2.write_u32_le(6).unwrap().write_u32_le(9).unwrap()
+  let w2 = w2.write_u32_le(2).unwrap()
+  let w2 = wire.write_len_string(w2, "助動詞").unwrap()
+  let w2 = wire.write_len_string(w2, "*").unwrap()
+
+  let tokens = morph.decode_tokens(w2.to_bytes()).unwrap()
+  assert tokens.len() == 2
+  assert tokens[0].pos() == "動詞"
+  assert tokens[0].pos1() == "自立"
+  assert tokens[0].pos2() == ""
+  assert tokens[0].base_form() == "走る"
+  assert tokens[0].reading() == "ハシッ"
+  assert tokens[1].base_form() == "た"
+  assert morph.surfaces(tokens) == ["走っ", "た"]
+  assert morph.base_forms(tokens) == ["走る", "た"]
+}
+
+@test fn test_duckdb_params_and_result_codec() {
+  let params = [
+    duckdb.Value.Null,
+    duckdb.Value.Bool(true),
+    duckdb.Value.Int(-42),
+    duckdb.Value.Float(3.5),
+    duckdb.Value.Text("hello"),
+    duckdb.Value.Blob([9, 8, 7]),
+  ]
+  let encoded = duckdb.encode_params(params).unwrap()
+  let r = binary.reader(encoded).unwrap()
+  let (n, _) = r.read_u32_le().unwrap()
+  assert n == 6
+
+  // Build synthetic result: 1 row x 6 columns
+  let w = binary.writer().write_i64_le(1).unwrap().write_u32_le(6).unwrap()
+  let w = wire.write_len_string(w, "c_null").unwrap()
+  let w = wire.write_len_string(w, "c_bool").unwrap()
+  let w = wire.write_len_string(w, "c_int").unwrap()
+  let w = wire.write_len_string(w, "c_float").unwrap()
+  let w = wire.write_len_string(w, "c_text").unwrap()
+  let w = wire.write_len_string(w, "c_blob").unwrap()
+  let w = w.write_u32_le(1).unwrap()
+  let w = w.write_u8(0).unwrap()
+  let w = w.write_u8(1).unwrap().write_u8(1).unwrap()
+  let w = w.write_u8(2).unwrap().write_i64_le(-42).unwrap()
+  let w = w.write_u8(3).unwrap().write_f64_le(3.5).unwrap()
+  let w = w.write_u8(4).unwrap()
+  let w = wire.write_len_string(w, "hello").unwrap()
+  let w = w.write_u8(5).unwrap()
+  let w = wire.write_len_bytes(w, [9, 8, 7]).unwrap()
+
+  let res = duckdb.decode_result(w.to_bytes()).unwrap()
+  assert res.rows_changed == 1
+  assert res.col_count() == 6
+  assert res.row_count() == 1
+  assert res.column_index("c_text") == Some(4)
+  assert res.column_index("missing") == None
+  assert res.get(0, 0) == Some(duckdb.Value.Null)
+  assert res.get(0, 1) == Some(duckdb.Value.Bool(true))
+  assert res.get(0, 2) == Some(duckdb.Value.Int(-42))
+  assert res.get(0, 3) == Some(duckdb.Value.Float(3.5))
+  assert res.get(0, 4) == Some(duckdb.Value.Text("hello"))
+  assert res.get(0, 5) == Some(duckdb.Value.Blob([9, 8, 7]))
+}
+
+@test fn test_llama_and_whisper_codecs_and_defaults() {
+  let lopt = lmdb.default_options()
+  assert lopt.map_size == 67108864 && !lopt.read_only
+  let ropt = rocksdb.default_options()
+  assert ropt.create_if_missing && !ropt.read_only
+  let indopt = lindera.default_options("/dic")
+  assert indopt.dictionary == "/dic" && indopt.mode == lindera.Mode.Normal
+  let dopt = duckdb.default_options()
+  assert !dopt.read_only && dopt.threads == 0
+  let mopt = llama.default_options()
+  assert mopt.n_ctx == 2048 && mopt.quiet
+  let gopt = llama.default_generate_options()
+  assert gopt.max_tokens == 128 && gopt.temperature == 0.0
+
+  // llama token list decoder
+  let w = binary.writer().write_u32_le(3).unwrap()
+  let w = w.write_i64_le(1).unwrap().write_i64_le(42).unwrap().write_i64_le(99).unwrap()
+  assert llama.decode_tokens(w.to_bytes()).unwrap() == [1, 42, 99]
+
+  // whisper options + transcript codec
+  let wopt = whisper.default_options()
+  assert !wopt.use_gpu && wopt.quiet
+  let topt = whisper.default_transcribe_options()
+  let enc = whisper.encode_transcribe_options(topt).unwrap()
+  assert !enc.is_empty()
+
+  let wt = wire.write_len_string(binary.writer(), "ja").unwrap().write_u32_le(2).unwrap()
+  let wt = wt.write_i64_le(0).unwrap().write_i64_le(1500).unwrap()
+  let wt = wire.write_len_string(wt, "こんにちは").unwrap()
+  let wt = wt.write_i64_le(1500).unwrap().write_i64_le(3000).unwrap()
+  let wt = wire.write_len_string(wt, "世界").unwrap()
+  let tr = whisper.decode_transcript(wt.to_bytes()).unwrap()
+  assert tr.language == "ja"
+  assert tr.segments.len() == 2
+  assert tr.segments[0].start_ms == 0 && tr.segments[0].end_ms == 1500
+  assert tr.text() == "こんにちは世界"
+}

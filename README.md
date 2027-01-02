@@ -17,6 +17,7 @@
 | [flow](https://ks250206.github.io/shiki-ext/guide/flow/) | Durable ワークフロー基盤（DAG・コンテンツハッシュキャッシュ・Provenance 来歴・承認ゲート・Slurm・AI エージェント＆Evals） | 観測に observe |
 | [lab](https://ks250206.github.io/shiki-ext/guide/lab/) | 実験装置オーケストレーション（SCPI / 仮想ベンチ・安全インターロック＋自動安全停止・宣言的スキャン・`tune` 自律実験・CSV/JSONL 記録） | observe, state, tune |
 | [book](https://ks250206.github.io/shiki-ext/guide/book/) | Node.js 不要・純 Shiki 製 HTML ドキュメント生成（Starlight/Fumadocs 風 3 カラム UI・GFM・コールアウト・タブ・シンタックスハイライト・日英 `Cmd+K` 検索・i18n・リンク切れ検査・`std.web` プレビュー） | 式標準のみ |
+| [native](https://ks250206.github.io/shiki-ext/guide/native/) | `extern "C"` ネイティブバインディング集（llama.cpp・whisper.cpp・DuckDB・RocksDB・LMDB・Lindera・MeCab） | 式標準＋各ネイティブライブラリ |
 
 従来の `science` パッケージは削除されました。数値計算・統計・信号処理・単位・不確かさは式の標準ライブラリ（`std.*`）を直接 import してください（[移行表](DESIGN.md#science-からの移行)）。
 
@@ -103,7 +104,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
 - API 一覧　[zairyo](https://ks250206.github.io/zairyo/reference/zairyo/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
-- 式 CLI 0.15.2 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 14 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
+- 式 CLI 0.15.2 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 15 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
 
 ```sh
 shiki check

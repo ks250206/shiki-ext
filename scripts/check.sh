@@ -9,7 +9,7 @@ if grep -nRE --include="*.shiki" "^(pub )?import (science|atomistic|calphad|phas
   echo "Use std modules instead of removed science, and zairyo.{atomistic,calphad,phasefield} for materials modules" >&2
   exit 1
 fi
-for package in plot tune parse observe observe_michi state flow lab book examples paper manual render compat; do
+for package in plot tune parse observe observe_michi state flow lab book native examples paper manual render compat; do
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"

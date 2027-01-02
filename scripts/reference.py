@@ -971,7 +971,7 @@ def generate_package(package: str) -> None:
 
 
 def main() -> None:
-    for package in ("plot", "tune", "parse", "observe", "observe_michi", "state", "flow", "lab", "book"):
+    for package in ("plot", "tune", "parse", "observe", "observe_michi", "state", "flow", "lab", "book", "native"):
         generate_package(package)
 
 

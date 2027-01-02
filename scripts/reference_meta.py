@@ -306,6 +306,31 @@ fn main() -> Result[Unit, String] effects { Console } {
   Ok(())
 }""",
     },
+    "native": {
+        "ja": {
+            "summary": "Shiki Edition 2026 の `extern \"C\"`（ADR 0350 / ADR 0375）を通じて llama.cpp・whisper.cpp・DuckDB・RocksDB・LMDB・Lindera・MeCab を呼び出すネイティブバインディングパッケージです。使うバックエンドのアダプタ `.so` だけをビルドして `--policy` に許可すれば動作します。",
+            "guide": "[ネイティブ FFI バインディングガイド](../../guide/native/)",
+            "install": "shiki add native --path ../shiki-ext/native",
+            "quickstart_note": "最小限の例：外部 `.so` なしで動く共通 KV バッチ・DuckDB パラメータのシリアライズを確認します。",
+        },
+        "en": {
+            "summary": "Native `extern \"C\"` bindings package (ADR 0350 / ADR 0375) for llama.cpp, whisper.cpp, DuckDB, RocksDB, LMDB, Lindera, and MeCab. Build and grant only the adapter `.so` libraries you use in `--policy`.",
+            "guide": "[Native FFI bindings guide](../../guide/native/)",
+            "install": "shiki add native --path ../shiki-ext/native",
+            "quickstart_note": "Minimal example: encode shared KV batch operations and typed DuckDB query parameters in pure Shiki (no `.so` required).",
+        },
+        "quickstart": """\
+import native
+import native.kv
+import native.duckdb
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let batch = kv.encode_batch([kv.put_text("k", "v")?, kv.delete_text("old")?])?
+  let params = duckdb.encode_params([duckdb.Value.Int(1), duckdb.Value.Text("Shiki")])?
+  println("native " + native.version() + " batch=" + batch.len().to_string() + " params=" + params.len().to_string())
+  Ok(())
+}""",
+    },
 }
 
 # Descriptions for all file modules in Shiki Ext (bilingual ja/en + optional runnable example).
@@ -699,5 +724,62 @@ fn main() -> Result[Unit, String] effects { Console } {
         "ja": "生成済み `SiteBundle`（テキストおよびバイナリアセット）をクリーン URL 解決・MIME 判定・パストラバーサル防止・`404.html` フォールバック付きで配信する `std.web` ベースのローカルプレビューサーバー（`resolve_request` / `serve_bundle`）です。",
         "en": "`std.web`-powered local preview router and server (`resolve_request`, `serve_bundle`) serving text and binary assets with clean-URL resolution, MIME detection, path-traversal protection, and `404.html` fallback.",
         "import": "import book.serve",
+    },
+
+    # ---------------- native (11) ----------------
+    "native": {
+        "ja": "`native` パッケージのトップレベルハブ。共通の KV 型（`Entry`・`TextEntry`・`BatchOp`）および形態素解析型（`Token`・`surfaces`・`base_forms`）を再公開します。",
+        "en": "Top-level hub for `native` re-exporting shared KV (`Entry`, `TextEntry`, `BatchOp`) and morphological analysis (`Token`, `surfaces`, `base_forms`) types.",
+        "import": "import native",
+    },
+    "native.wire": {
+        "ja": "`extern \"C\"` 境界の UTF-8 / C 文字列検証、長さ付きバイナリ読み書き、および 8 KiB 単一往復＋32 KiB ステージングチャンク取得（`collect_buffer`）を提供します。",
+        "en": "UTF-8/C-string validation, length-prefixed binary helpers, and the 8 KiB inline-plus-staged chunked transfer protocol (`collect_buffer`) across `extern \"C\"`.",
+        "import": "import native.wire",
+    },
+    "native.kv": {
+        "ja": "`native.lmdb` と `native.rocksdb` で共有する KV エントリ型（`Entry`・`TextEntry`）とアトミック書き込みバッチ（`BatchOp`・`encode_batch`・`decode_entries`）を定義します。",
+        "en": "Shared KV entry types (`Entry`, `TextEntry`) and atomic write-batch codecs (`BatchOp`, `encode_batch`, `decode_entries`) used by `native.lmdb` and `native.rocksdb`.",
+        "import": "import native.kv",
+    },
+    "native.morph": {
+        "ja": "`native.mecab` と `native.lindera` で共有する形態素トークン型（`Token`：品詞・活用・原形・読み・発音・バイト範囲）とバイナリデコーダ（`decode_tokens`）を提供します。",
+        "en": "Shared morphological token type (`Token` with POS, conjugation, base form, reading, pronunciation, and byte offsets) and binary decoder (`decode_tokens`) for `native.mecab` and `native.lindera`.",
+        "import": "import native.morph",
+    },
+    "native.duckdb": {
+        "ja": "DuckDB C API バインディング。インメモリ / ファイル DB の開閉（`with_db`）、SQL 実行（`query` / `execute`）、型付きパラメータバインド（`Value`・`query_params` / `execute_params`）を提供します。",
+        "en": "DuckDB C API binding with in-memory/file database handles (`with_db`), SQL queries (`query`, `execute`), and typed prepared parameters (`Value`, `query_params`, `execute_params`).",
+        "import": "import native.duckdb",
+    },
+    "native.rocksdb": {
+        "ja": "RocksDB C API バインディング。CRUD（`get` / `put` / `delete`）、アトミック書き込みバッチ（`write_batch`）、プレフィックススキャン（`scan_prefix`）、`flush`・`compact` を提供します。",
+        "en": "RocksDB C API binding providing CRUD (`get`, `put`, `delete`), atomic write batches (`write_batch`), prefix scans (`scan_prefix`), `flush`, and `compact`.",
+        "import": "import native.rocksdb",
+    },
+    "native.lmdb": {
+        "ja": "LMDB バインディング。メモリマップ環境（`with_env`）、CRUD・`put_if_absent`、単一トランザクションの `write_batch`、プレフィックススキャン（`scan_prefix`）、`sync` を提供します。",
+        "en": "LMDB binding providing memory-mapped environments (`with_env`), CRUD, `put_if_absent`, single-transaction `write_batch`, prefix scans (`scan_prefix`), and `sync`.",
+        "import": "import native.lmdb",
+    },
+    "native.lindera": {
+        "ja": "Lindera (`lindera-c`) バインディング。辞書 URI / パス・`Normal`/`Decompose` モード・ユーザー辞書（`with_tokenizer`）および JSON フィルター設定（`open_config_json`）での形態素解析を提供します。",
+        "en": "Lindera (`lindera-c`) binding supporting dictionary URIs/paths, `Normal`/`Decompose` modes, user dictionaries (`with_tokenizer`), and JSON filter configs (`open_config_json`).",
+        "import": "import native.lindera",
+    },
+    "native.mecab": {
+        "ja": "MeCab バインディング。辞書引数指定（`with_tagger`）と UTF-8 テキストの形態素解析（`tokenize` / `surfaces`）を提供します。",
+        "en": "MeCab binding supporting tagger arguments (`with_tagger`) and UTF-8 morphological analysis (`tokenize`, `surfaces`).",
+        "import": "import native.mecab",
+    },
+    "native.llama": {
+        "ja": "llama.cpp バインディング。GGUF 量子化モデルの読み込み（`with_model`）、トークン化・逆トークン化（`tokenize` / `detokenize`）、テキスト生成（`generate`）、埋め込み抽出（`embed`）を提供します。",
+        "en": "llama.cpp binding for loading GGUF quantized models (`with_model`), tokenization/detokenization (`tokenize`, `detokenize`), text generation (`generate`), and embeddings (`embed`).",
+        "import": "import native.llama",
+    },
+    "native.whisper": {
+        "ja": "whisper.cpp バインディング。GGML Whisper モデルの読み込み（`with_model`）と、長尺音声をチャンク転送する 16 kHz モノラル PCM 音声認識（`transcribe`）を提供します。",
+        "en": "whisper.cpp binding for loading GGML Whisper models (`with_model`) and transcribing 16 kHz mono PCM audio with automatic chunked upload (`transcribe`).",
+        "import": "import native.whisper",
     },
 }

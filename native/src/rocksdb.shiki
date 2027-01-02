@@ -1,0 +1,200 @@
+import std.bytes
+import std.ffi as ffi
+import kv
+import wire
+
+extern "C" fn sext_rocksdb_open(_path: Array[Int], _create: Int, _read_only: Int, _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_rocksdb_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_get(_handle: Int, _key: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_rocksdb_put(_handle: Int, _key: Array[Int], _val: Array[Int], _sync: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_del(_handle: Int, _key: Array[Int], _sync: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_write_batch(_handle: Int, _ops: Array[Int], _sync: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_scan(_handle: Int, _prefix: Array[Int], _limit: Int, _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_rocksdb_flush(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_compact(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_rocksdb_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_rocksdb_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Configuration for opening a RocksDB database directory.
+@derive(Eq)
+pub struct Options {
+  /// Create the database directory if it does not exist.
+  pub create_if_missing: Bool,
+  /// Open in read-only mode.
+  pub read_only: Bool,
+  /// Force `fsync` on writes (`put`, `delete`, `write_batch`).
+  pub sync_writes: Bool,
+}
+
+/// Default RocksDB options (`create_if_missing = true`, read-write, buffered WAL).
+pub fn default_options() -> Options {
+  Options { create_if_missing: true, read_only: false, sync_writes: false }
+}
+
+/// Handle to an open RocksDB database.
+pub struct Db {
+  handle: Int,
+  sync_writes: Bool,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_rocksdb_last_error(ffi.out(1024), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("RocksDB error status " + code.to_string())
+      } else {
+        "RocksDB error status " + code.to_string()
+      }
+    },
+    Err(_) => "RocksDB error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_rocksdb_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("RocksDB buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_rocksdb_buf_free(id)?
+  Ok(())
+}
+
+/// Open a RocksDB database at `path`. Prefer `with_db` for automatic cleanup.
+pub async fn open(path: String, opts: Options) -> Result[Db, String] effects { Async, Unsafe } {
+  let raw_path = wire.encode_path(path)?
+  let create = if opts.create_if_missing { 1 } else { 0 }
+  let ro = if opts.read_only { 1 } else { 0 }
+  let (st, info) = await sext_rocksdb_open(raw_path, create, ro, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Db { handle: info[0], sync_writes: opts.sync_writes })
+}
+
+/// Close an open RocksDB database.
+pub async fn close(db: Db) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_rocksdb_close(db.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Open a RocksDB database, run `body`, and always close the handle on exit.
+pub async fn with_db[T](
+  path: String,
+  opts: Options,
+  body: async fn(Db) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let db = await open(path, opts)?
+  defer {
+    let _ = await sext_rocksdb_close(db.handle)
+  }
+  await body(db)
+}
+
+impl Db {
+  /// Read raw bytes for `key`. Returns `Ok(None)` if not present.
+  pub async fn get(self: Self, key: Array[Int]) -> Result[Option[Array[Int]], String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let (st, buf, meta) = await sext_rocksdb_get(self.handle, key, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value == 10 {
+      return Ok(None)
+    }
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let data = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    Ok(Some(data))
+  }
+
+  /// Read a UTF-8 string value for UTF-8 `key`.
+  pub async fn get_text(self: Self, key: String) -> Result[Option[String], String] effects { Async, Unsafe } {
+    match await self.get(bytes.utf8(key)?)? {
+      Some(v) => Ok(Some(bytes.from_utf8(v)?)),
+      None => Ok(None),
+    }
+  }
+
+  /// Store raw bytes `value` under `key`.
+  pub async fn put(self: Self, key: Array[Int], value: Array[Int]) -> Result[Unit, String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let value = wire.validate_bytes(value)?
+    let st = await sext_rocksdb_put(self.handle, key, value, if self.sync_writes { 1 } else { 0 })?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+
+  /// Store a UTF-8 string `value` under UTF-8 `key`.
+  pub async fn put_text(self: Self, key: String, value: String) -> Result[Unit, String] effects { Async, Unsafe } {
+    await self.put(bytes.utf8(key)?, bytes.utf8(value)?)
+  }
+
+  /// Delete `key`.
+  pub async fn delete(self: Self, key: Array[Int]) -> Result[Unit, String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let st = await sext_rocksdb_del(self.handle, key, if self.sync_writes { 1 } else { 0 })?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+
+  /// Delete UTF-8 `key`.
+  pub async fn delete_text(self: Self, key: String) -> Result[Unit, String] effects { Async, Unsafe } {
+    await self.delete(bytes.utf8(key)?)
+  }
+
+  /// Apply a list of `kv.BatchOp` mutations in a single atomic RocksDB write batch.
+  pub async fn write_batch(self: Self, ops: Array[kv.BatchOp]) -> Result[Unit, String] effects { Async, Unsafe } {
+    let encoded = kv.encode_batch(ops)?
+    let st = await sext_rocksdb_write_batch(self.handle, encoded, if self.sync_writes { 1 } else { 0 })?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+
+  /// Scan entries matching `prefix` in lexicographic key order (`limit <= 0` for all).
+  pub async fn scan_prefix(self: Self, prefix: Array[Int], limit: Int) -> Result[Array[kv.Entry], String] effects { Async, Unsafe } {
+    let prefix = wire.validate_bytes(prefix)?
+    let (st, buf, meta) = await sext_rocksdb_scan(self.handle, prefix, limit, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    kv.decode_entries(payload)
+  }
+
+  /// Scan UTF-8 entries matching UTF-8 `prefix`.
+  pub async fn scan_prefix_text(self: Self, prefix: String, limit: Int) -> Result[Array[kv.TextEntry], String] effects { Async, Unsafe } {
+    let rows = await self.scan_prefix(bytes.utf8(prefix)?, limit)?
+    kv.entries_to_text(rows)
+  }
+
+  /// Flush in-memory memtables to SST files on disk.
+  pub async fn flush(self: Self) -> Result[Unit, String] effects { Async, Unsafe } {
+    let st = await sext_rocksdb_flush(self.handle)?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+
+  /// Compact the full key range.
+  pub async fn compact(self: Self) -> Result[Unit, String] effects { Async, Unsafe } {
+    let st = await sext_rocksdb_compact(self.handle)?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+}

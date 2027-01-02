@@ -26,7 +26,7 @@ export default defineConfig({
       expressiveCode: { shiki: { langs: [shiki] } },
       sidebar: [
         { label: '使い方', translations: { en: 'Guide' },
-          items: ['guide/start', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/observe', 'guide/state', 'guide/flow', 'guide/lab', 'guide/book', 'guide/compat'] },
+          items: ['guide/start', 'guide/tune', 'guide/plot', 'guide/parse', 'guide/observe', 'guide/state', 'guide/flow', 'guide/lab', 'guide/book', 'guide/native', 'guide/compat'] },
         { label: 'API リファレンス', translations: { en: 'API reference' },
           items: [
             { label: 'tune', collapsed: true, items: [{ autogenerate: { directory: 'reference/tune', collapsed: true } }] },
@@ -38,6 +38,7 @@ export default defineConfig({
             { label: 'flow', collapsed: true, items: [{ autogenerate: { directory: 'reference/flow', collapsed: true } }] },
             { label: 'lab', collapsed: true, items: [{ autogenerate: { directory: 'reference/lab', collapsed: true } }] },
             { label: 'book', collapsed: true, items: [{ autogenerate: { directory: 'reference/book', collapsed: true } }] },
+            { label: 'native', collapsed: true, items: [{ autogenerate: { directory: 'reference/native', collapsed: true } }] },
           ] },
       ],
     }),
