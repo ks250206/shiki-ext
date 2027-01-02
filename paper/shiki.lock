@@ -6,7 +6,7 @@
       "name": "paper",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "a97a5fd053d7b973ffa65a02b8fa07a37dbd9391d277df63907b12b6a9beb6ed",
+      "sha256": "d7dd07a386177199d845b5c179ef32b9765c4b7d693f816d7abec3450c9505f0",
       "license": "MIT",
       "effects": [],
       "dependencies": {
@@ -30,9 +30,9 @@
       "name": "zairyo",
       "version": "0.1.0",
       "source": "git",
-      "sha256": "71a2e2ad92acc73657f2bbc797cca9152b91ca40c3be89509862efda689f8ff8",
+      "sha256": "043e47e1d88294013ca3a55f59e4e33e66a44135e0329b050339e06c85e15332",
       "git": "https://github.com/ks250206/zairyo.git",
-      "rev": "1f70c54c928fa643071ba96ea81b9028523f818b",
+      "rev": "5667c82f601a1aadea1f39befc1a3f6f626dd7a7",
       "license": "MIT",
       "effects": [
         "Async",

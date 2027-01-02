@@ -6,7 +6,7 @@
       "name": "service",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "fa27630e700c1e737990c66e33e0bad7672771bf3431adce61b4b72c25990fa7",
+      "sha256": "c9ec648188cb4a65d695a289a8fccee95e83d4aae83036df1fda6c18ed108cf8",
       "license": "MIT",
       "effects": [],
       "dependencies": {
@@ -19,9 +19,9 @@
       "name": "michi",
       "version": "0.2.0",
       "source": "git",
-      "sha256": "7c96452abb95f7bbe201c60a78d6fca305bdf0f05416e045a90b6c57541eb616",
+      "sha256": "4b28d166bf6a62f0fb26b1e30a1ba8541a965323d5e6e28ce7d4cadb518b2b1e",
       "git": "https://github.com/ks250206/michi.git",
-      "rev": "2603e85f831966fb02feae05d4752df64ad09255",
+      "rev": "3e149bba2aa55578ae33d97cef734dc9c9ba1537",
       "license": "MIT",
       "effects": [
         "Async",
@@ -51,7 +51,7 @@
       "name": "observe_michi",
       "version": "0.1.0",
       "source": "path",
-      "sha256": "1667d4dd4f428e7fca79d9625fe115bd6fee68f819d86fe588e12e8a890b0a69",
+      "sha256": "85062b126ae5f59693a38c57d93aa0e0d73cb32241f38962934292ca7020f931",
       "license": "MIT",
       "effects": [
         "Async",

@@ -236,7 +236,7 @@ import flow
           Ok("L(" + deps.get("root").unwrap_or("") + ")")
         }
       } else if id == "right" {
-        let _ = await Task.sleep(1)
+        assert (await Task.sleep(1)).is_ok()
         Ok("R(" + deps.get("root").unwrap_or("") + ")")
       } else {
         Ok(deps.get("left").unwrap_or("") + "+" + deps.get("right").unwrap_or(""))

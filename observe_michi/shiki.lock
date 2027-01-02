@@ -6,7 +6,7 @@
       "name": "observe_michi",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "b4e2c3a327f493d4ceaa313e65b874a2bb134dfa021a21b7187b5ff00fa88642",
+      "sha256": "7749ab9a2de9e0a4f9e29ee17c593174dea782c7c6bb42bf19aacfdc80bb47b0",
       "license": "MIT",
       "effects": [],
       "dependencies": {
@@ -18,9 +18,9 @@
       "name": "michi",
       "version": "0.2.0",
       "source": "git",
-      "sha256": "7c96452abb95f7bbe201c60a78d6fca305bdf0f05416e045a90b6c57541eb616",
+      "sha256": "4b28d166bf6a62f0fb26b1e30a1ba8541a965323d5e6e28ce7d4cadb518b2b1e",
       "git": "https://github.com/ks250206/michi.git",
-      "rev": "2603e85f831966fb02feae05d4752df64ad09255",
+      "rev": "3e149bba2aa55578ae33d97cef734dc9c9ba1537",
       "license": "MIT",
       "effects": [
         "Async",

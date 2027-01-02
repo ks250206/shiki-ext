@@ -2,7 +2,7 @@
 
 [公式ドキュメント（日本語）](https://ks250206.github.io/shiki-ext/) · [English documentation](https://ks250206.github.io/shiki-ext/en/) · [式の言語ガイド](https://ks250206.github.io/shiki-lang/)
 
-式 Edition 2026 向けの作図、最適化、実験自動化、開発支援ライブラリです。**式 CLI 0.14.0 以降**（Edition 2026・`[workspace]` 対応）が必要です。
+式 Edition 2026 向けの作図、最適化、実験自動化、開発支援ライブラリです。**式 CLI 0.15.2 以降**（Edition 2026・`[workspace]` 対応）が必要です。
 
 数値計算には式の標準ライブラリを使い、独立した [Zairyo](https://github.com/ks250206/zairyo) が材料固有の型・物理モデル・原子シミュレーション・状態図・フェーズフィールド計算をすべて定義します。`plot` は論文用に図を組み、ファイルへの変換には `std.plot.export` を使います。
 
@@ -103,8 +103,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 - [標準ライブラリとの分担と移行例](DESIGN.md)
 - API 一覧　[zairyo](https://ks250206.github.io/zairyo/reference/zairyo/) · [tune](https://ks250206.github.io/shiki-ext/reference/tune/) · [plot](https://ks250206.github.io/shiki-ext/reference/plot/)
-- 式 CLI 0.14.0 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 13 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
-  0.14.0 の `shiki test` は、`tune` とそれに依存する `lab` で、同じモジュールの enum が同名のバリアントを持つ場合の不具合（[shiki-lang#916](https://github.com/ks250206/shiki-lang/pull/916) で修正中）により失敗します。そのため `scripts/check.sh` は、この2つのテストだけを `SHIKI_FRONTEND=stage0` で実行します。
+- 式 CLI 0.15.2 の `[workspace]`（リポジトリルート [shiki.toml](shiki.toml)）および `./scripts/check.sh` で、全 14 パッケージ、ガイドの例、掲載 SVG と API 一覧を検査します。
 
 ```sh
 shiki check

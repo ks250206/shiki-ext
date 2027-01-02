@@ -13,12 +13,7 @@ for package in plot tune parse observe observe_michi state flow lab book example
   shiki fmt --check "$package"
   shiki check "$package"
   shiki lint "$package"
-  case "$package" in
-    # Stage 2 of Shiki 0.14.0 cannot decode enums that share a variant name
-    # (shiki-lang#916).
-    tune | lab) SHIKI_FRONTEND=stage0 shiki test "$package" ;;
-    *) shiki test "$package" ;;
-  esac
+  shiki test "$package"
 done
 python3 scripts/check_guides.py
 # Real HTTP between a michi service, the exporter, and a local collector.

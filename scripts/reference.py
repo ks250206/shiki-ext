@@ -103,8 +103,12 @@ def translate_text(text: str, locale: str) -> str:
     return cleaned
 
 
+def qualified_name(item: dict) -> str:
+    return item.get("qualifiedName") or item["name"]
+
+
 def qualify_signature(package: str, item: dict, locale: str) -> str:
-    names = imports(package, item["name"])
+    names = imports(package, qualified_name(item))
     lines: list[str] = []
     for line in item["signature"].split("\n"):
         code, mark, comment = split_comment(line)
@@ -562,7 +566,7 @@ def parse_enum_variants(sig: str) -> list[tuple[str, str, str]]:
 
 def fallback_doc(item: dict, kind: str, locale: str) -> str:
     """Short localized fallback when an item has no explicit docstring."""
-    name = item["name"].split(".")[-1]
+    name = qualified_name(item).split(".")[-1]
     is_ja = locale == ""
     if kind == "const":
         return f"定数 `{name}`。" if is_ja else f"Constant `{name}`."
@@ -581,7 +585,7 @@ def is_file_module(package: str, module: str) -> bool:
 
 def render_item(package: str, module: str, namespace: str, item: dict, kind: str, locale: str, is_type_ns: bool) -> list[str]:
     is_ja = locale == ""
-    name = item["name"].split(".")[-1]
+    name = qualified_name(item).split(".")[-1]
     sig = qualify_signature(package, item, locale)
     out = [f"### `{name}`", ""]
 
@@ -736,12 +740,12 @@ def generate_package(package: str) -> None:
     groups: dict[str, list[tuple[str, dict]]] = {}
     for bucket in ("constants", "types", "functions"):
         for item in api[bucket]:
-            module, _ = item["name"].rsplit(".", 1)
+            module, _ = qualified_name(item).rsplit(".", 1)
             groups.setdefault(module, []).append((item_kind(item, bucket), item))
 
     reexport_by_mod: dict[str, dict[str, list[str]]] = {}
     for entry in api["reexports"]:
-        module, name = entry["name"].rsplit(".", 1)
+        module, name = qualified_name(entry).rsplit(".", 1)
         groups.setdefault(module, [])
         reexport_by_mod.setdefault(module, {}).setdefault(entry["from"], []).append(name)
 

@@ -6,7 +6,7 @@
       "name": "examples",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "13fc900e26dbc2087fcc001185b64ac8f8d105ac9c5ff056d0e171ffc7f8265c",
+      "sha256": "5ca40f1b647ff2d895d896815726920f3ee1feaa5c0ce2f605641da050a3b4ab",
       "license": "MIT",
       "effects": [],
       "dependencies": {
@@ -30,9 +30,9 @@
       "name": "zairyo",
       "version": "0.1.0",
       "source": "git",
-      "sha256": "71a2e2ad92acc73657f2bbc797cca9152b91ca40c3be89509862efda689f8ff8",
+      "sha256": "043e47e1d88294013ca3a55f59e4e33e66a44135e0329b050339e06c85e15332",
       "git": "https://github.com/ks250206/zairyo.git",
-      "rev": "1f70c54c928fa643071ba96ea81b9028523f818b",
+      "rev": "5667c82f601a1aadea1f39befc1a3f6f626dd7a7",
       "license": "MIT",
       "effects": [
         "Async",

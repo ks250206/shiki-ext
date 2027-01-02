@@ -168,7 +168,7 @@ def pairs(table, module):
 @cache
 def standard_functions(module):
     api = json.loads(subprocess.check_output(["shiki", "doc", module, "--format", "json"], cwd=root))
-    return {item["name"] for item in api["functions"]}
+    return {item.get("qualifiedName") or item["name"] for item in api["functions"]}
 
 
 index = {}
@@ -177,7 +177,7 @@ for pkg in (*repos, "plot", "compat"):
     api = json.loads(subprocess.check_output(["shiki","doc",str(root.parent / "zairyo") if pkg == "zairyo" else pkg,"--format","json"],cwd=root))
     for kind in ("constants","types","functions","reexports"):
         for item in api[kind]:
-            dest = pkg+"."+item["name"].removeprefix("lib.")
+            dest = pkg+"."+(item.get("qualifiedName") or item["name"]).removeprefix("lib.")
             origin = item.get("from", "")
             index[dest] = "std" if origin.startswith("std.") else "shiki"
             if origin.startswith("std.") and item["signature"].startswith("pub struct"):

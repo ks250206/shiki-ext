@@ -26,7 +26,10 @@ impl michi.Handler for ShowUser {
       Some(parent) => (await self.tracer.start_child(parent, "load user")).ok(),
       None => None,
     }
-    let _ = await Task.sleep(5)
+    match await Task.sleep(5) {
+      Ok(()) => (),
+      Err(_) => (),
+    }
     if let Some(span) = step {
       let _ = await self.tracer.finish_and_record(span.with_int("user.id", id))
     }

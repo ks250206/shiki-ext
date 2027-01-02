@@ -1,6 +1,6 @@
 # 標準ライブラリと拡張パッケージの分担
 
-式 CLI 0.14.0 以降（Edition 2026）に対応しています。`plot` は式の標準ライブラリだけに依存し、`tune` は Optuna / Rustuna 相当の汎用ブラックボックス最適化（可視化のみ `plot` に依存）を提供します。独立した [Zairyo](https://github.com/ks250206/zairyo) が材料研究に関するすべての型、単位、物理モデル、原子シミュレーション（`zairyo.atomistic`）、状態図・凝固計算（`zairyo.calphad`）、フェーズフィールド計算（`zairyo.phasefield`）を提供します。旧 `science` パッケージは削除され、数値計算は式の標準ライブラリ（`std.*`）を直接使います。`zairyo.<分野>.plot` や `tune.viz` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
+式 CLI 0.15.2 以降（Edition 2026）に対応しています。`plot` は式の標準ライブラリだけに依存し、`tune` は Optuna / Rustuna 相当の汎用ブラックボックス最適化（可視化のみ `plot` に依存）を提供します。独立した [Zairyo](https://github.com/ks250206/zairyo) が材料研究に関するすべての型、単位、物理モデル、原子シミュレーション（`zairyo.atomistic`）、状態図・凝固計算（`zairyo.calphad`）、フェーズフィールド計算（`zairyo.phasefield`）を提供します。旧 `science` パッケージは削除され、数値計算は式の標準ライブラリ（`std.*`）を直接使います。`zairyo.<分野>.plot` や `tune.viz` は解析結果をパネルに変換し、`plot` が投稿用の図に配置します。
 
 ## 科学計算
 

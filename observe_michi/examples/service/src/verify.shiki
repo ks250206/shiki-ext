@@ -87,10 +87,10 @@ async fn scenario(shared: app.Observed, bodies: Channel[String]) -> Result[Unit,
 
   // A refused batch is reported and discarded; an unreachable collector keeps the spans.
   let _ = await web.request(API, http.get("/users/6"))?
-  let refused = await (await exporter(shared, "http://" + COLLECTOR + "/refuse")?).flush()
+  let refused = exporter(shared, "http://" + COLLECTOR + "/refuse").await?.flush().await
   assert refused.is_err() && await shared.tracer.pending()? == 0
   let _ = await web.request(API, http.get("/users/7"))?
-  let unreachable = await (await exporter(shared, "http://127.0.0.1:4318")?).flush()
+  let unreachable = exporter(shared, "http://127.0.0.1:4318").await?.flush().await
   assert unreachable.is_err() && await shared.tracer.pending()? == 2
   // Stopping without a collector ends after three attempts and says what was lost.
   let stranded = await exporter(shared, "http://127.0.0.1:4318")?
@@ -98,7 +98,7 @@ async fn scenario(shared: app.Observed, bodies: Channel[String]) -> Result[Unit,
   await observe.run_exporter(stranded, 60000, note)?
   let last = await received(errors)?
   assert last.len() == 4 && last[3] == "export stopped with 2 spans undelivered"
-  let report = await (await exporter(shared, "http://" + COLLECTOR)?).flush()?
+  let report = exporter(shared, "http://" + COLLECTOR).await?.flush().await?
   assert report.spans == 2 && report.series > 0 && report.rejected == 1
   assert await shared.tracer.dropped()? == 0
   println("service: spans and metrics delivered")
