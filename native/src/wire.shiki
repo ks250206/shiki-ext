@@ -1,0 +1,113 @@
+import std.binary
+import std.bytes
+
+/// Default inline output buffer capacity (bytes) for single-call fast path.
+pub fn inline_cap() -> Int { 8192 }
+
+/// Default chunk size (bytes) when draining staged buffers from C/C++ adapters.
+pub fn chunk_cap() -> Int { 32768 }
+
+/// Encode a Shiki UTF-8 string into bytes for C APIs that reject interior NUL.
+pub fn encode_cstr(text: String) -> Result[Array[Int], String] {
+  let raw = bytes.utf8(text)?
+  if raw.contains(0) {
+    return Err("string contains NUL byte")
+  }
+  Ok(raw)
+}
+
+/// Encode a non-empty filesystem or dictionary path for C APIs.
+pub fn encode_path(path: String) -> Result[Array[Int], String] {
+  let raw = encode_cstr(path)?
+  if raw.is_empty() || raw.len() > 4096 {
+    return Err("invalid path length")
+  }
+  Ok(raw)
+}
+
+/// Encode a Shiki UTF-8 string into raw byte values (0..255).
+pub fn encode_utf8(text: String) -> Result[Array[Int], String] {
+  bytes.utf8(text)
+}
+
+/// Validate that every element is an unsigned byte in 0..255.
+pub fn validate_bytes(data: Array[Int]) -> Result[Array[Int], String] {
+  for b in data {
+    if b < 0 || b > 255 {
+      return Err("byte outside 0..255")
+    }
+  }
+  Ok(data)
+}
+
+/// Write a `u32_le` length-prefixed byte array into `w`.
+pub fn write_len_bytes(w: binary.Writer, data: Array[Int]) -> Result[binary.Writer, String] {
+  let w = w.write_u32_le(data.len())?
+  w.write_bytes(data)
+}
+
+/// Write a `u32_le` length-prefixed UTF-8 string into `w`.
+pub fn write_len_string(w: binary.Writer, text: String) -> Result[binary.Writer, String] {
+  let raw = bytes.utf8(text)?
+  write_len_bytes(w, raw)
+}
+
+/// Read a `u32_le` length-prefixed byte array from `r`.
+pub fn read_len_bytes(r: binary.Reader) -> Result[(Array[Int], binary.Reader), String] {
+  let (len, r) = r.read_u32_le()?
+  r.read_bytes(len)
+}
+
+/// Read a `u32_le` length-prefixed UTF-8 string from `r`.
+pub fn read_len_string(r: binary.Reader) -> Result[(String, binary.Reader), String] {
+  let (len, r) = r.read_u32_le()?
+  r.read_utf8(len)
+}
+
+/// Assemble a variable-length payload delivered with the inline-plus-staged protocol.
+///
+/// `meta` must be `[total_len, buf_id]`. When `buf_id == 0`, the entire payload is
+/// already in `first[0..total_len]`. When `buf_id > 0`, `first` holds the prefix
+/// and the remaining bytes are pulled in `chunk_cap()` chunks via `read_chunk`
+/// before `free_buf` releases the staged buffer on every exit path.
+pub async fn collect_buffer(
+  first: Array[Int],
+  meta: Array[Int],
+  read_chunk: async fn(Int, Int, Int) -> Result[Array[Int], String] effects { Async, Unsafe },
+  free_buf: async fn(Int) -> Result[Unit, String] effects { Async, Unsafe },
+) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  if meta.len() < 2 {
+    return Err("invalid native buffer metadata")
+  }
+  let total = meta[0]
+  let buf_id = meta[1]
+  if total < 0 || buf_id < 0 {
+    return Err("negative native buffer metadata")
+  }
+  if buf_id == 0 {
+    if total > first.len() {
+      return Err("native payload truncated without staging handle")
+    }
+    return Ok(first.slice(0, total).unwrap_or([]))
+  }
+  defer {
+    let _ = await free_buf(buf_id)
+  }
+  let mut out = if total <= first.len() {
+    first.slice(0, total).unwrap_or([])
+  } else {
+    first
+  }
+  let mut offset = out.len()
+  let step = chunk_cap()
+  while offset < total {
+    let want = (total - offset).min(step)
+    let chunk = await read_chunk(buf_id, offset, want)?
+    if chunk.len() != want {
+      return Err("native staged buffer returned unexpected chunk length")
+    }
+    out = out.concat(chunk)
+    offset += want
+  }
+  Ok(out)
+}

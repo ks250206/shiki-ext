@@ -23,6 +23,7 @@ hero:
 - [Parsing](./guide/parse/), [observability](./guide/observe/) and [statecharts](./guide/state/) support data processing and instrumentation.
 - [Workflows](./guide/flow/) and [lab automation](./guide/lab/) coordinate experiments.
 - [Book](./guide/book/) builds HTML documentation.
+- [Native FFI bindings (`native`)](./guide/native/) call llama.cpp, whisper.cpp, DuckDB, RocksDB, LMDB, Lindera and MeCab over `extern "C"`.
 
 ## Use the standalone [Zairyo library](https://ks250206.github.io/zairyo/en/)
 
@@ -41,5 +42,6 @@ Each reference page includes install commands, a runnable quickstart example, a 
 | [zairyo](https://ks250206.github.io/zairyo/en/reference/zairyo/) | XRD, XPS, EIS, Raman, crystals, optics, thermo, kinetics, mechanics, reliability, texture, microscopy, batteries, atomistic simulation (`zairyo.atomistic`), CALPHAD phase diagrams/solidification (`zairyo.calphad`), 2D phase-field (`zairyo.phasefield`) |
 | [tune](./reference/tune/) | Optuna/Rustuna-style black-box optimization (TPE/MOTPE, CMA-ES, NSGA-II, GP, pruners, PED-ANOVA importance, visualization) |
 | [plot](./reference/plot/) | Major journal presets, general 1D/2D scientific charts, colormaps, PDF/EPS/PNG export |
+| [native](./reference/native/) | `extern "C"` native bindings for llama.cpp, whisper.cpp, DuckDB, RocksDB, LMDB, Lindera and MeCab |
 
 [Shiki guide](https://ks250206.github.io/shiki-lang/en/)

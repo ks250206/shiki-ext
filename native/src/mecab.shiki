@@ -1,0 +1,92 @@
+import std.bytes
+import std.ffi as ffi
+import morph
+import wire
+
+extern "C" fn sext_mecab_open(_args: Array[Int], _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_mecab_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_mecab_tokenize(_handle: Int, _text: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_mecab_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_mecab_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_mecab_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Handle to a MeCab tagger instance.
+pub struct Tagger {
+  handle: Int,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_mecab_last_error(ffi.out(1024), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("MeCab error status " + code.to_string())
+      } else {
+        "MeCab error status " + code.to_string()
+      }
+    },
+    Err(_) => "MeCab error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_mecab_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("MeCab buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_mecab_buf_free(id)?
+  Ok(())
+}
+
+/// Open a MeCab tagger with CLI-style arguments (e.g. `""` or `"-d /var/lib/mecab/dic/ipadic-utf8"`).
+pub async fn open(args: String) -> Result[Tagger, String] effects { Async, Unsafe } {
+  let raw = wire.encode_cstr(args)?
+  let (st, info) = await sext_mecab_open(raw, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Tagger { handle: info[0] })
+}
+
+/// Close an open MeCab tagger.
+pub async fn close(tagger: Tagger) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_mecab_close(tagger.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Open a MeCab tagger, run `body`, and always release the tagger on exit.
+pub async fn with_tagger[T](
+  args: String,
+  body: async fn(Tagger) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let tagger = await open(args)?
+  defer {
+    let _ = await sext_mecab_close(tagger.handle)
+  }
+  await body(tagger)
+}
+
+impl Tagger {
+  /// Tokenize UTF-8 `text` into morphological `morph.Token` values.
+  pub async fn tokenize(self: Self, text: String) -> Result[Array[morph.Token], String] effects { Async, Unsafe } {
+    let raw = wire.encode_utf8(text)?
+    let (st, buf, meta) = await sext_mecab_tokenize(self.handle, raw, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    morph.decode_tokens(payload)
+  }
+
+  /// Return surface strings for `text`.
+  pub async fn surfaces(self: Self, text: String) -> Result[Array[String], String] effects { Async, Unsafe } {
+    Ok(morph.surfaces(await self.tokenize(text)?))
+  }
+}

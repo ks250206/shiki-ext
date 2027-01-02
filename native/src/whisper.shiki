@@ -1,0 +1,223 @@
+import std.binary
+import std.bytes
+import std.ffi as ffi
+import wire
+
+extern "C" fn sext_whisper_open(_path: Array[Int], _use_gpu: Int, _quiet: Int, _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_whisper_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_whisper_audio_new(_reserve: Int, _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_whisper_audio_push(_audio_id: Int, _samples: Array[F32]) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_whisper_audio_free(_audio_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_whisper_transcribe(_handle: Int, _audio_id: Int, _opts: Array[Int], _threads: Int, _temp: F64, _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_whisper_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_whisper_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_whisper_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Configuration for loading a GGML Whisper model file.
+@derive(Eq)
+pub struct Options {
+  /// Enable GPU acceleration when compiled into `libwhisper`.
+  pub use_gpu: Bool,
+  /// Suppress whisper.cpp diagnostic logs on stderr.
+  pub quiet: Bool,
+}
+
+/// Default Whisper model options (CPU, quiet logging).
+pub fn default_options() -> Options {
+  Options { use_gpu: false, quiet: true }
+}
+
+/// Decoding parameters for `Model.transcribe`.
+@derive(Eq)
+pub struct TranscribeOptions {
+  /// ISO-639-1 language code (`"ja"`, `"en"`, etc.) or `"auto"` for detection.
+  pub language: String,
+  /// Translate non-English speech to English.
+  pub translate: Bool,
+  /// Omit timestamps from segments.
+  pub no_timestamps: Bool,
+  /// Worker threads (`0` uses whisper.cpp default).
+  pub n_threads: Int,
+  /// Initial text prompt to condition decoding (`""` for none).
+  pub initial_prompt: String,
+  /// Initial sampling temperature (`0.0` for greedy decoding).
+  pub temperature: F64,
+}
+
+/// Default transcription options (auto language detection, greedy decoding).
+pub fn default_transcribe_options() -> TranscribeOptions {
+  TranscribeOptions {
+    language: "auto",
+    translate: false,
+    no_timestamps: false,
+    n_threads: 0,
+    initial_prompt: "",
+    temperature: 0.0,
+  }
+}
+
+/// A single timestamped transcription segment.
+@derive(Eq)
+pub struct Segment {
+  /// Segment start time in milliseconds.
+  pub start_ms: Int,
+  /// Segment end time in milliseconds.
+  pub end_ms: Int,
+  /// Decoded UTF-8 text.
+  pub text: String,
+}
+
+/// Complete transcription output.
+@derive(Eq)
+pub struct Transcript {
+  /// Detected or selected language code (e.g. `"ja"`, `"en"`).
+  pub language: String,
+  /// Ordered transcription segments.
+  pub segments: Array[Segment],
+}
+
+impl Transcript {
+  /// Concatenate all segment texts into one string.
+  pub fn text(self: Self) -> String {
+    let mut out = ""
+    for seg in self.segments {
+      out += seg.text
+    }
+    out
+  }
+}
+
+/// Encode `TranscribeOptions` into the adapter's binary options payload.
+pub fn encode_transcribe_options(opts: TranscribeOptions) -> Result[Array[Int], String] {
+  let flags = (if opts.translate { 1 } else { 0 }) + (if opts.no_timestamps { 2 } else { 0 })
+  let w = binary.writer().write_u32_le(flags)?
+  let w = wire.write_len_string(w, opts.language)?
+  let w = wire.write_len_string(w, opts.initial_prompt)?
+  Ok(w.to_bytes())
+}
+
+/// Decode a `Transcript` from the whisper adapter wire format.
+pub fn decode_transcript(data: Array[Int]) -> Result[Transcript, String] {
+  let mut r = binary.reader(data)?
+  let (language, r1) = wire.read_len_string(r)?
+  let (count, r2) = r1.read_u32_le()?
+  r = r2
+  let mut segments: Array[Segment] = []
+  for _ in 0..<count {
+    let (start_ms, s1) = r.read_i64_le()?
+    let (end_ms, s2) = s1.read_i64_le()?
+    let (text, s3) = wire.read_len_string(s2)?
+    r = s3
+    segments = segments.push(Segment { start_ms: start_ms, end_ms: end_ms, text: text })
+  }
+  Ok(Transcript { language: language, segments: segments })
+}
+
+/// Handle to a loaded Whisper model.
+pub struct Model {
+  handle: Int,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_whisper_last_error(ffi.out(1024), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("Whisper error status " + code.to_string())
+      } else {
+        "Whisper error status " + code.to_string()
+      }
+    },
+    Err(_) => "Whisper error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_whisper_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("Whisper buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_whisper_buf_free(id)?
+  Ok(())
+}
+
+/// Load a GGML Whisper model from `path`. Prefer `with_model` for automatic cleanup.
+pub async fn open(path: String, opts: Options) -> Result[Model, String] effects { Async, Unsafe } {
+  let raw_path = wire.encode_path(path)?
+  let gpu = if opts.use_gpu { 1 } else { 0 }
+  let quiet = if opts.quiet { 1 } else { 0 }
+  let (st, info) = await sext_whisper_open(raw_path, gpu, quiet, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Model { handle: info[0] })
+}
+
+/// Release a loaded Whisper model.
+pub async fn close(model: Model) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_whisper_close(model.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Load a Whisper model, run `body`, and always release the model on exit.
+pub async fn with_model[T](
+  path: String,
+  opts: Options,
+  body: async fn(Model) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let model = await open(path, opts)?
+  defer {
+    let _ = await sext_whisper_close(model.handle)
+  }
+  await body(model)
+}
+
+impl Model {
+  /// Transcribe 16 kHz mono float32 PCM samples (automatically chunked across `array_limit`).
+  pub async fn transcribe(self: Self, pcm_16khz: Array[F32], opts: TranscribeOptions) -> Result[Transcript, String] effects { Async, Unsafe } {
+    if opts.n_threads < 0 {
+      return Err("Whisper n_threads must be nonnegative")
+    }
+    let encoded_opts = encode_transcribe_options(opts)?
+    let (st_new, info) = await sext_whisper_audio_new(pcm_16khz.len(), ffi.out(1))?
+    if st_new.value != 0 {
+      return Err(await last_error(st_new.value))
+    }
+    let audio_id = info[0]
+    defer {
+      let _ = await sext_whisper_audio_free(audio_id)
+    }
+    let step = wire.chunk_cap()
+    let mut offset = 0
+    while offset < pcm_16khz.len() {
+      let end = (offset + step).min(pcm_16khz.len())
+      let chunk = pcm_16khz.slice(offset, end).unwrap_or([])
+      let st_push = await sext_whisper_audio_push(audio_id, chunk)?
+      if st_push.value != 0 {
+        return Err(await last_error(st_push.value))
+      }
+      offset = end
+    }
+    let (st, buf, meta) = await sext_whisper_transcribe(
+      self.handle,
+      audio_id,
+      encoded_opts,
+      opts.n_threads,
+      opts.temperature,
+      ffi.out(wire.inline_cap()),
+      ffi.out(2),
+    )?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    decode_transcript(payload)
+  }
+}

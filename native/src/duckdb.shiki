@@ -1,0 +1,273 @@
+import std.binary
+import std.bytes
+import std.ffi as ffi
+import wire
+
+extern "C" fn sext_duckdb_open(_path: Array[Int], _read_only: Int, _threads: Int, _mem_limit: Array[Int], _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_duckdb_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_duckdb_query(_handle: Int, _sql: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_duckdb_query_params(_handle: Int, _sql: Array[Int], _params: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_duckdb_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_duckdb_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_duckdb_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Scalar value passed as a prepared parameter or returned in a DuckDB result cell.
+@derive(Eq)
+pub enum Value {
+  Null,
+  Bool(Bool),
+  Int(Int),
+  Float(F64),
+  Text(String),
+  Blob(Array[Int]),
+}
+
+/// Configuration for opening a DuckDB database.
+@derive(Eq)
+pub struct Options {
+  /// Open an existing database file in read-only mode.
+  pub read_only: Bool,
+  /// Worker thread count (`0` uses DuckDB's default).
+  pub threads: Int,
+  /// Memory limit string such as `"512MB"` (`""` uses DuckDB's default).
+  pub memory_limit: String,
+}
+
+/// Default DuckDB options (read-write, default threads and memory limit).
+pub fn default_options() -> Options {
+  Options { read_only: false, threads: 0, memory_limit: "" }
+}
+
+/// Materialized result of a DuckDB query.
+@derive(Eq)
+pub struct QueryResult {
+  pub columns: Array[String],
+  pub rows: Array[Array[Value]],
+  pub rows_changed: Int,
+}
+
+impl QueryResult {
+  /// Number of returned rows.
+  pub fn row_count(self: Self) -> Int { self.rows.len() }
+
+  /// Number of columns.
+  pub fn col_count(self: Self) -> Int { self.columns.len() }
+
+  /// Find the 0-based index of column `name`.
+  pub fn column_index(self: Self, name: String) -> Option[Int] {
+    for i in 0..<self.columns.len() {
+      if self.columns[i] == name {
+        return Some(i)
+      }
+    }
+    None
+  }
+
+  /// Fetch cell `(row, col)` if in bounds.
+  pub fn get(self: Self, row: Int, col: Int) -> Option[Value] {
+    if row < 0 || row >= self.rows.len() {
+      return None
+    }
+    let r = self.rows[row]
+    if col < 0 || col >= r.len() {
+      return None
+    }
+    Some(r[col])
+  }
+}
+
+/// Encode prepared statement parameters into the DuckDB adapter wire format.
+pub fn encode_params(params: Array[Value]) -> Result[Array[Int], String] {
+  let mut w = binary.writer().write_u32_le(params.len())?
+  for p in params {
+    match p {
+      Value.Null => {
+        w = w.write_u8(0)?
+      },
+      Value.Bool(b) => {
+        w = w.write_u8(1)?
+        w = w.write_u8(if b { 1 } else { 0 })?
+      },
+      Value.Int(v) => {
+        w = w.write_u8(2)?
+        w = w.write_i64_le(v)?
+      },
+      Value.Float(v) => {
+        w = w.write_u8(3)?
+        w = w.write_f64_le(v)?
+      },
+      Value.Text(s) => {
+        w = w.write_u8(4)?
+        w = wire.write_len_string(w, s)?
+      },
+      Value.Blob(raw) => {
+        let raw = wire.validate_bytes(raw)?
+        w = w.write_u8(5)?
+        w = wire.write_len_bytes(w, raw)?
+      },
+    }
+  }
+  Ok(w.to_bytes())
+}
+
+/// Decode a DuckDB query result buffer produced by `sext_duckdb_query*`.
+pub fn decode_result(data: Array[Int]) -> Result[QueryResult, String] {
+  let mut r = binary.reader(data)?
+  let (rows_changed, r1) = r.read_i64_le()?
+  let (col_count, r2) = r1.read_u32_le()?
+  r = r2
+  let mut columns: Array[String] = []
+  for _ in 0..<col_count {
+    let (name, rn) = wire.read_len_string(r)?
+    r = rn
+    columns = columns.push(name)
+  }
+  let (row_count, r3) = r.read_u32_le()?
+  r = r3
+  let mut rows: Array[Array[Value]] = []
+  for _ in 0..<row_count {
+    let mut row: Array[Value] = []
+    for _ in 0..<col_count {
+      let (tag, rt) = r.read_u8()?
+      r = rt
+      let val = match tag {
+        0 => Value.Null,
+        1 => {
+          let (b, rn) = r.read_u8()?
+          r = rn
+          Value.Bool(b != 0)
+        },
+        2 => {
+          let (v, rn) = r.read_i64_le()?
+          r = rn
+          Value.Int(v)
+        },
+        3 => {
+          let (v, rn) = r.read_f64_le()?
+          r = rn
+          Value.Float(v)
+        },
+        4 => {
+          let (s, rn) = wire.read_len_string(r)?
+          r = rn
+          Value.Text(s)
+        },
+        5 => {
+          let (raw, rn) = wire.read_len_bytes(r)?
+          r = rn
+          Value.Blob(raw)
+        },
+        _ => return Err("unknown DuckDB cell tag: " + tag.to_string()),
+      }
+      row = row.push(val)
+    }
+    rows = rows.push(row)
+  }
+  Ok(QueryResult { columns: columns, rows: rows, rows_changed: rows_changed })
+}
+
+/// Handle to an open DuckDB database + connection.
+pub struct Database {
+  handle: Int,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_duckdb_last_error(ffi.out(2048), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("DuckDB error status " + code.to_string())
+      } else {
+        "DuckDB error status " + code.to_string()
+      }
+    },
+    Err(_) => "DuckDB error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_duckdb_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("DuckDB buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_duckdb_buf_free(id)?
+  Ok(())
+}
+
+/// Open a DuckDB database (`":memory:"` or a file path). Prefer `with_db` for automatic cleanup.
+pub async fn open(path: String, opts: Options) -> Result[Database, String] effects { Async, Unsafe } {
+  if opts.threads < 0 {
+    return Err("DuckDB threads must be nonnegative")
+  }
+  let raw_path = if path == "" || path == ":memory:" { [] } else { wire.encode_path(path)? }
+  let raw_mem = if opts.memory_limit == "" { [] } else { wire.encode_cstr(opts.memory_limit)? }
+  let ro = if opts.read_only { 1 } else { 0 }
+  let (st, info) = await sext_duckdb_open(raw_path, ro, opts.threads, raw_mem, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Database { handle: info[0] })
+}
+
+/// Close an open DuckDB database.
+pub async fn close(db: Database) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_duckdb_close(db.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Open a DuckDB database, run `body`, and always close the handle on exit.
+pub async fn with_db[T](
+  path: String,
+  opts: Options,
+  body: async fn(Database) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let db = await open(path, opts)?
+  defer {
+    let _ = await sext_duckdb_close(db.handle)
+  }
+  await body(db)
+}
+
+impl Database {
+  /// Execute a SQL query and return all columns and rows.
+  pub async fn query(self: Self, sql: String) -> Result[QueryResult, String] effects { Async, Unsafe } {
+    let raw_sql = wire.encode_cstr(sql)?
+    let (st, buf, meta) = await sext_duckdb_query(self.handle, raw_sql, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    decode_result(payload)
+  }
+
+  /// Execute a SQL statement (DDL/DML) and return the number of changed rows.
+  pub async fn execute(self: Self, sql: String) -> Result[Int, String] effects { Async, Unsafe } {
+    let res = await self.query(sql)?
+    Ok(res.rows_changed)
+  }
+
+  /// Execute a parameterized SQL query (`?` or `$1` placeholders) with typed `Value` bindings.
+  pub async fn query_params(self: Self, sql: String, params: Array[Value]) -> Result[QueryResult, String] effects { Async, Unsafe } {
+    let raw_sql = wire.encode_cstr(sql)?
+    let encoded = encode_params(params)?
+    let (st, buf, meta) = await sext_duckdb_query_params(self.handle, raw_sql, encoded, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    decode_result(payload)
+  }
+
+  /// Execute a parameterized SQL statement and return the number of changed rows.
+  pub async fn execute_params(self: Self, sql: String, params: Array[Value]) -> Result[Int, String] effects { Async, Unsafe } {
+    let res = await self.query_params(sql, params)?
+    Ok(res.rows_changed)
+  }
+}

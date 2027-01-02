@@ -23,6 +23,7 @@ hero:
 - [パーサー](./guide/parse/)、[ログ・分散トレース](./guide/observe/)、[状態機械](./guide/state/) でデータと装置の状態を扱う
 - [ワークフロー](./guide/flow/) と [実験装置の制御](./guide/lab/) で実験を自動化する
 - [book](./guide/book/) で HTML ドキュメントを生成する
+- [ネイティブ FFI バインディング（native）](./guide/native/) で llama.cpp・whisper.cpp・DuckDB・RocksDB・LMDB・Lindera・MeCab を呼び出す
 
 ## 独立した [Zairyo](https://ks250206.github.io/zairyo/) で材料を解析する
 
@@ -41,5 +42,6 @@ hero:
 | [zairyo](https://ks250206.github.io/zairyo/reference/zairyo/) | XRD・XPS・EIS・ラマン・結晶・光学・熱力学・速度論・力学・信頼性・集合組織・顕微鏡・電池・原子シミュレーション（`zairyo.atomistic`）・CALPHAD 状態図/凝固（`zairyo.calphad`）・2D フェーズフィールド（`zairyo.phasefield`） |
 | [tune](./reference/tune/) | Optuna / Rustuna スタイルのブラックボックス最適化（TPE/MOTPE・CMA-ES・NSGA-II・GP・プルーナー・PED-ANOVA 重要度・可視化） |
 | [plot](./reference/plot/) | 主要論文誌プリセット・汎用 1D/2D プロット・カラーマップ・PDF/EPS/PNG 出力 |
+| [native](./reference/native/) | `extern "C"` ネイティブバインディング集（llama.cpp・whisper.cpp・DuckDB・RocksDB・LMDB・Lindera・MeCab） |
 
 [式の言語ガイド](https://ks250206.github.io/shiki-lang/)

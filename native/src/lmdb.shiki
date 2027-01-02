@@ -1,0 +1,210 @@
+import std.bytes
+import std.ffi as ffi
+import kv
+import wire
+
+extern "C" fn sext_lmdb_open(_path: Array[Int], _map_size: Int, _max_dbs: Int, _flags: Int, _info: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_lmdb_close(_handle: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lmdb_get(_handle: Int, _key: Array[Int], _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_lmdb_put(_handle: Int, _key: Array[Int], _val: Array[Int], _flags: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lmdb_del(_handle: Int, _key: Array[Int]) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lmdb_write_batch(_handle: Int, _ops: Array[Int]) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lmdb_scan(_handle: Int, _prefix: Array[Int], _limit: Int, _out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+extern "C" fn sext_lmdb_sync(_handle: Int, _force: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lmdb_buf_read(_id: Int, _offset: Int, _out: ffi.Out[Int]) -> (ffi.CInt, Array[Int]) effects { Unsafe }
+extern "C" fn sext_lmdb_buf_free(_id: Int) -> ffi.CInt effects { Unsafe }
+extern "C" fn sext_lmdb_last_error(_out: ffi.Out[Int], _meta: ffi.Out[Int]) -> (ffi.CInt, Array[Int], Array[Int]) effects { Unsafe }
+
+/// Configuration for opening an LMDB environment.
+@derive(Eq)
+pub struct Options {
+  /// Virtual memory map size in bytes (default 64 MiB).
+  pub map_size: Int,
+  /// Maximum number of named databases (`0` uses default single unnamed DB).
+  pub max_dbs: Int,
+  /// Open the environment in read-only mode (`MDB_RDONLY`).
+  pub read_only: Bool,
+  /// Treat `path` as a file rather than a directory (`MDB_NOSUBDIR`).
+  pub no_subdir: Bool,
+}
+
+/// Default LMDB options (64 MiB map, read-write directory environment).
+pub fn default_options() -> Options {
+  Options { map_size: 67108864, max_dbs: 0, read_only: false, no_subdir: false }
+}
+
+/// Handle to an open LMDB environment.
+pub struct Env {
+  handle: Int,
+}
+
+async fn last_error(code: Int) -> String effects { Async, Unsafe } {
+  match await sext_lmdb_last_error(ffi.out(1024), ffi.out(1)) {
+    Ok((st, buf, meta)) => {
+      if st.value == 0 && meta.len() >= 1 && meta[0] > 0 {
+        let slice = buf.slice(0, meta[0]).unwrap_or([])
+        bytes.from_utf8(slice).unwrap_or("LMDB error status " + code.to_string())
+      } else {
+        "LMDB error status " + code.to_string()
+      }
+    },
+    Err(_) => "LMDB error status " + code.to_string(),
+  }
+}
+
+async fn read_chunk(id: Int, offset: Int, len: Int) -> Result[Array[Int], String] effects { Async, Unsafe } {
+  let (st, data) = await sext_lmdb_buf_read(id, offset, ffi.out(len))?
+  if st.value != 0 {
+    return Err("LMDB buffer read failed: status " + st.value.to_string())
+  }
+  Ok(data)
+}
+
+async fn free_chunk(id: Int) -> Result[Unit, String] effects { Async, Unsafe } {
+  let _ = await sext_lmdb_buf_free(id)?
+  Ok(())
+}
+
+/// Open an LMDB environment at `path`. Prefer `with_env` for automatic cleanup.
+pub async fn open(path: String, opts: Options) -> Result[Env, String] effects { Async, Unsafe } {
+  if opts.map_size < 0 || opts.max_dbs < 0 {
+    return Err("LMDB map_size and max_dbs must be nonnegative")
+  }
+  let raw_path = wire.encode_path(path)?
+  let flags = (if opts.read_only { 1 } else { 0 }) + (if opts.no_subdir { 2 } else { 0 })
+  let (st, info) = await sext_lmdb_open(raw_path, opts.map_size, opts.max_dbs, flags, ffi.out(1))?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(Env { handle: info[0] })
+}
+
+/// Close an open LMDB environment.
+pub async fn close(env: Env) -> Result[Unit, String] effects { Async, Unsafe } {
+  let st = await sext_lmdb_close(env.handle)?
+  if st.value != 0 {
+    return Err(await last_error(st.value))
+  }
+  Ok(())
+}
+
+/// Open an LMDB environment, run `body`, and always close the handle on exit.
+pub async fn with_env[T](
+  path: String,
+  opts: Options,
+  body: async fn(Env) -> Result[T, String] effects { Async, Unsafe | e },
+) -> Result[T, String] effects { Async, Unsafe | e } {
+  let env = await open(path, opts)?
+  defer {
+    let _ = await sext_lmdb_close(env.handle)
+  }
+  await body(env)
+}
+
+impl Env {
+  /// Read raw bytes for `key`. Returns `Ok(None)` if not present.
+  pub async fn get(self: Self, key: Array[Int]) -> Result[Option[Array[Int]], String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let (st, buf, meta) = await sext_lmdb_get(self.handle, key, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value == 10 {
+      return Ok(None)
+    }
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let data = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    Ok(Some(data))
+  }
+
+  /// Read a UTF-8 string value for UTF-8 `key`.
+  pub async fn get_text(self: Self, key: String) -> Result[Option[String], String] effects { Async, Unsafe } {
+    match await self.get(bytes.utf8(key)?)? {
+      Some(v) => Ok(Some(bytes.from_utf8(v)?)),
+      None => Ok(None),
+    }
+  }
+
+  /// Store raw bytes `value` under `key`, overwriting any existing entry.
+  pub async fn put(self: Self, key: Array[Int], value: Array[Int]) -> Result[Unit, String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let value = wire.validate_bytes(value)?
+    let st = await sext_lmdb_put(self.handle, key, value, 0)?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+
+  /// Insert `key` -> `value` only if `key` does not already exist. Returns `true` if inserted.
+  pub async fn put_if_absent(self: Self, key: Array[Int], value: Array[Int]) -> Result[Bool, String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let value = wire.validate_bytes(value)?
+    let st = await sext_lmdb_put(self.handle, key, value, 1)?
+    if st.value == 11 {
+      return Ok(false)
+    }
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(true)
+  }
+
+  /// Store a UTF-8 string `value` under UTF-8 `key`.
+  pub async fn put_text(self: Self, key: String, value: String) -> Result[Unit, String] effects { Async, Unsafe } {
+    await self.put(bytes.utf8(key)?, bytes.utf8(value)?)
+  }
+
+  /// Delete `key`. Returns `true` if a key was removed, `false` if absent.
+  pub async fn delete(self: Self, key: Array[Int]) -> Result[Bool, String] effects { Async, Unsafe } {
+    let key = wire.validate_bytes(key)?
+    let st = await sext_lmdb_del(self.handle, key)?
+    if st.value == 10 {
+      return Ok(false)
+    }
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(true)
+  }
+
+  /// Delete UTF-8 `key`. Returns `true` if a key was removed.
+  pub async fn delete_text(self: Self, key: String) -> Result[Bool, String] effects { Async, Unsafe } {
+    await self.delete(bytes.utf8(key)?)
+  }
+
+  /// Apply a list of `kv.BatchOp` mutations in a single atomic LMDB write transaction.
+  pub async fn write_batch(self: Self, ops: Array[kv.BatchOp]) -> Result[Unit, String] effects { Async, Unsafe } {
+    let encoded = kv.encode_batch(ops)?
+    let st = await sext_lmdb_write_batch(self.handle, encoded)?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+
+  /// Scan entries matching `prefix` in lexicographic key order (`limit <= 0` for all).
+  pub async fn scan_prefix(self: Self, prefix: Array[Int], limit: Int) -> Result[Array[kv.Entry], String] effects { Async, Unsafe } {
+    let prefix = wire.validate_bytes(prefix)?
+    let (st, buf, meta) = await sext_lmdb_scan(self.handle, prefix, limit, ffi.out(wire.inline_cap()), ffi.out(2))?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    let payload = await wire.collect_buffer(buf, meta, read_chunk, free_chunk)?
+    kv.decode_entries(payload)
+  }
+
+  /// Scan UTF-8 entries matching UTF-8 `prefix`.
+  pub async fn scan_prefix_text(self: Self, prefix: String, limit: Int) -> Result[Array[kv.TextEntry], String] effects { Async, Unsafe } {
+    let rows = await self.scan_prefix(bytes.utf8(prefix)?, limit)?
+    kv.entries_to_text(rows)
+  }
+
+  /// Flush data buffers to disk (`force = true` forces synchronous flush).
+  pub async fn sync(self: Self, force: Bool) -> Result[Unit, String] effects { Async, Unsafe } {
+    let st = await sext_lmdb_sync(self.handle, if force { 1 } else { 0 })?
+    if st.value != 0 {
+      return Err(await last_error(st.value))
+    }
+    Ok(())
+  }
+}

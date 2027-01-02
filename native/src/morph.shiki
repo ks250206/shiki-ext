@@ -1,0 +1,101 @@
+import std.binary
+import wire
+
+/// Morphological token produced by `native.mecab` or `native.lindera`.
+///
+/// `details` stores the dictionary feature fields (for IPADIC:
+/// `[品詞, 品詞細分類1, 品詞細分類2, 品詞細分類3, 活用型, 活用形, 原形, 読み, 発音]`).
+@derive(Eq)
+pub struct Token {
+  pub surface: String,
+  pub byte_start: Int,
+  pub byte_end: Int,
+  pub details: Array[String],
+}
+
+impl Token {
+  /// Return detail field `idx`, or `""` when absent or `"*"`.
+  pub fn field(self: Self, idx: Int) -> String {
+    if idx < 0 || idx >= self.details.len() {
+      return ""
+    }
+    let v = self.details[idx]
+    if v == "*" { "" } else { v }
+  }
+
+  /// Major part of speech (IPADIC field 0, e.g. `"名詞"`).
+  pub fn pos(self: Self) -> String { self.field(0) }
+
+  /// Part-of-speech subcategory 1 (IPADIC field 1).
+  pub fn pos1(self: Self) -> String { self.field(1) }
+
+  /// Part-of-speech subcategory 2 (IPADIC field 2).
+  pub fn pos2(self: Self) -> String { self.field(2) }
+
+  /// Part-of-speech subcategory 3 (IPADIC field 3).
+  pub fn pos3(self: Self) -> String { self.field(3) }
+
+  /// Conjugation type (IPADIC field 4).
+  pub fn conj_type(self: Self) -> String { self.field(4) }
+
+  /// Conjugation form (IPADIC field 5).
+  pub fn conj_form(self: Self) -> String { self.field(5) }
+
+  /// Base / dictionary form (IPADIC field 6), falling back to `surface`.
+  pub fn base_form(self: Self) -> String {
+    let b = self.field(6)
+    if b == "" { self.surface } else { b }
+  }
+
+  /// Reading in katakana (IPADIC field 7).
+  pub fn reading(self: Self) -> String { self.field(7) }
+
+  /// Pronunciation in katakana (IPADIC field 8).
+  pub fn pronunciation(self: Self) -> String { self.field(8) }
+}
+
+/// Extract the surface strings of a token sequence.
+pub fn surfaces(tokens: Array[Token]) -> Array[String] {
+  let mut out: Array[String] = []
+  for tok in tokens {
+    out = out.push(tok.surface)
+  }
+  out
+}
+
+/// Extract base forms (dictionary lemmas) of a token sequence.
+pub fn base_forms(tokens: Array[Token]) -> Array[String] {
+  let mut out: Array[String] = []
+  for tok in tokens {
+    out = out.push(tok.base_form())
+  }
+  out
+}
+
+/// Decode the shared binary token stream emitted by `mecab` and `lindera` adapters.
+pub fn decode_tokens(data: Array[Int]) -> Result[Array[Token], String] {
+  let mut r = binary.reader(data)?
+  let (count, next) = r.read_u32_le()?
+  r = next
+  let mut out: Array[Token] = []
+  for _ in 0..<count {
+    let (surface, r1) = wire.read_len_string(r)?
+    let (byte_start, r2) = r1.read_u32_le()?
+    let (byte_end, r3) = r2.read_u32_le()?
+    let (n_details, r4) = r3.read_u32_le()?
+    r = r4
+    let mut details: Array[String] = []
+    for _ in 0..<n_details {
+      let (d, rn) = wire.read_len_string(r)?
+      r = rn
+      details = details.push(d)
+    }
+    out = out.push(Token {
+      surface: surface,
+      byte_start: byte_start,
+      byte_end: byte_end,
+      details: details,
+    })
+  }
+  Ok(out)
+}

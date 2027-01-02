@@ -1,0 +1,80 @@
+import std.binary
+import std.bytes
+import wire
+
+/// Raw key-value pair returned by embedded KV stores (`lmdb`, `rocksdb`).
+@derive(Eq)
+pub struct Entry {
+  pub key: Array[Int],
+  pub value: Array[Int],
+}
+
+/// UTF-8 key-value pair convenience view.
+@derive(Eq)
+pub struct TextEntry {
+  pub key: String,
+  pub value: String,
+}
+
+/// Mutation inside an atomic KV write batch.
+@derive(Eq)
+pub enum BatchOp {
+  Put(Array[Int], Array[Int]),
+  Delete(Array[Int]),
+}
+
+/// Construct a UTF-8 `BatchOp.Put`.
+pub fn put_text(key: String, value: String) -> Result[BatchOp, String] {
+  Ok(BatchOp.Put(bytes.utf8(key)?, bytes.utf8(value)?))
+}
+
+/// Construct a UTF-8 `BatchOp.Delete`.
+pub fn delete_text(key: String) -> Result[BatchOp, String] {
+  Ok(BatchOp.Delete(bytes.utf8(key)?))
+}
+
+/// Encode a sequence of `BatchOp`s into the shared binary wire format.
+pub fn encode_batch(ops: Array[BatchOp]) -> Result[Array[Int], String] {
+  let mut w = binary.writer().write_u32_le(ops.len())?
+  for op in ops {
+    match op {
+      BatchOp.Put(k, v) => {
+        let k = wire.validate_bytes(k)?
+        let v = wire.validate_bytes(v)?
+        w = w.write_u8(1)?
+        w = wire.write_len_bytes(w, k)?
+        w = wire.write_len_bytes(w, v)?
+      },
+      BatchOp.Delete(k) => {
+        let k = wire.validate_bytes(k)?
+        w = w.write_u8(2)?
+        w = wire.write_len_bytes(w, k)?
+      },
+    }
+  }
+  Ok(w.to_bytes())
+}
+
+/// Decode a length-prefixed list of raw `Entry` values returned by a KV scan.
+pub fn decode_entries(data: Array[Int]) -> Result[Array[Entry], String] {
+  let mut r = binary.reader(data)?
+  let (count, next) = r.read_u32_le()?
+  r = next
+  let mut out: Array[Entry] = []
+  for _ in 0..<count {
+    let (key, r1) = wire.read_len_bytes(r)?
+    let (value, r2) = wire.read_len_bytes(r1)?
+    r = r2
+    out = out.push(Entry { key: key, value: value })
+  }
+  Ok(out)
+}
+
+/// Decode raw `Entry` values into UTF-8 `TextEntry` values.
+pub fn entries_to_text(entries: Array[Entry]) -> Result[Array[TextEntry], String] {
+  let mut out: Array[TextEntry] = []
+  for e in entries {
+    out = out.push(TextEntry { key: bytes.from_utf8(e.key)?, value: bytes.from_utf8(e.value)? })
+  }
+  Ok(out)
+}
